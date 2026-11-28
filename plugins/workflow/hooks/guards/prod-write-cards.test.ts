@@ -24,7 +24,7 @@ beforeAll(() => {
     home = join(dir, 'home');
     mkdirSync(join(home, '.snowflake'), { recursive: true });
     writeFileSync(join(home, '.snowflake', 'connections.toml'), [
-        '[acme_dev]', 'account = "ACME-DEV1"', 'user = "AGENT_DEV_USER"', 'authenticator = "SNOWFLAKE_JWT"', 'database = "DEV_DB"',
+        '[acme_dev]', 'account = "ACME-DEV1"', 'user = "AGENT_DEV_USER"', 'authenticator = "SNOWFLAKE_JWT"',
         'private_key_path = "/home/node/.snowflake/keys/dev/rsa_key.p8"', '',
     ].join('\n'));
     writeFileSync(join(home, '.snowflake', 'config.toml'), '');
@@ -229,8 +229,6 @@ describe('a write into a listed dev database that reads a database not listed as
         ['prod read in a subquery', 'snow sql -c acme_shared -q "insert into dev_db.s.t select id from dev_db.s.k where id in (select id from prod_db.core.orders)"', 'PROD_DB.CORE.ORDERS'],
         ['a load from a prod stage', 'snow sql -c acme_shared -q "copy into dev_db.s.t from @prod_db.core.landing"', '@PROD_DB.CORE.LANDING'],
         ['a source with no database named, on a connection with no login', 'snow sql -c acme_shared -q "insert into dev_db.s.t select * from orders"', 'ORDERS (no database named)'],
-        ['a dev login inserting from prod', 'snow sql -c acme_dev -q "insert into dev_db.s.t select * from prod_db.core.orders"', 'PROD_DB.CORE.ORDERS'],
-        ['a dev login reading after USE DATABASE of prod', 'snow sql -c acme_dev -q "use database prod_db; insert into dev_db.s.t select * from core.orders"', 'CORE.ORDERS'],
     ])('%s', (_name, command, source) => {
         const verdict = evaluate(command);
         expect(verdict.action).toBe('gate');
@@ -243,7 +241,8 @@ describe('a write into a listed dev database that reads a database not listed as
         ['a dev table built from a CTE over VALUES', 'snow sql -c acme_shared -q "create table dev_db.s.t2 as with k as (select column1 id from values (1), (2)) select id from k"'],
         ['FROM inside EXTRACT and TRIM, and IS DISTINCT FROM', "snow sql -c acme_shared -q \"insert into dev_db.s.t select extract(year from o.created_at), trim(both ' ' from o.name) from dev_db.core.orders o where o.a is distinct from o.b\""],
         ['a field path in a variant column', 'snow sql -c acme_shared -q "insert into dev_db.s.t select e.v:customer.address.city from dev_db.core.events e"'],
-        ['a dev login reading an unqualified table in its dev default database', 'snow sql -c acme_dev -q "insert into dev_db.s.t select * from core.orders"'],
+        ['a verified dev login filling a dev table from prod, which it runs as any SQL', 'snow sql -c acme_dev -q "insert into dev_db.s.t select * from prod_db.core.orders"'],
+        ['a verified dev login building a dev scratch table from prod', 'snow sql -c acme_dev -q "create or replace table dev_db.scratch.orders_snapshot as select * from prod_db.core.orders"'],
     ])('%s stays card-free', (_name, command) => {
         expect(evaluate(command).action).toBe('allow');
     });

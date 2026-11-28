@@ -6169,11 +6169,6 @@ export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand
     const trusted = topLevel ? trustedLoginConnection(cmd) : null;
     const trustedEntry = trusted === null ? undefined : scope.snowflake.find(e => e.connection === trusted);
     if (trustedEntry && stepEnvironmentProven(command, cmd) && trustedDevLogin(trustedEntry.connection, trustedEntry.login)) {
-        // A dev-only login can still read production, so a write that copies from there keeps its card. SQL the guard
-        // can't read runs as on main.
-        const input = sqlInputFor(cmd);
-        const defaultDatabase = snowFlagDatabase(cmd) ?? snowConnectionSection(trustedEntry.connection)?.database;
-        if (!input.unreadable && snowDevReads(cmd, input.texts, typeof defaultDatabase === 'string' ? defaultDatabase : null)?.length) return null;
         return `snowflake connection ${trustedEntry.connection}, ${DEV_ONLY_LOGIN} ${trustedEntry.login!.user}`;
     }
     if (changers.length || changesShellState(command) || !stepEnvironmentProven(command, cmd, SNOW_ENVIRONMENT_NAME, true)) return null;
