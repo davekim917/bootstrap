@@ -6169,6 +6169,11 @@ export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand
     const trusted = topLevel ? trustedLoginConnection(cmd) : null;
     const trustedEntry = trusted === null ? undefined : scope.snowflake.find(e => e.connection === trusted);
     if (trustedEntry && stepEnvironmentProven(command, cmd) && trustedDevLogin(trustedEntry.connection, trustedEntry.login)) {
+        // A dev-only login can still read production, so a write that copies from there keeps its card. SQL the guard
+        // can't read runs as on main.
+        const input = sqlInputFor(cmd);
+        const defaultDatabase = snowFlagDatabase(cmd) ?? snowConnectionSection(trustedEntry.connection)?.database;
+        if (!input.unreadable && snowDevReads(cmd, input.texts, typeof defaultDatabase === 'string' ? defaultDatabase : null)?.length) return null;
         return `snowflake connection ${trustedEntry.connection}, ${DEV_ONLY_LOGIN} ${trustedEntry.login!.user}`;
     }
     if (changers.length || changesShellState(command) || !stepEnvironmentProven(command, cmd, SNOW_ENVIRONMENT_NAME, true)) return null;
@@ -6179,6 +6184,7 @@ export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand
     const fromFile = cmd.args.some(a => /^(?:-f|--filename)(?:=|$)/.test(a));
     if (fromFile && plain.texts.some(t => findDestructiveSqlStatement(t))) return null;
 
+    if (snowDevReads(cmd, plain.texts, null)?.length) return null;
     const allowed = new Set(entry.databases.map(d => d.toUpperCase()));
     let matched = false;
     for (const arg of plain.texts) {
@@ -8987,6 +8993,218 @@ function writeTarget(statement: string): { kind: string; parts: string[] } | nul
     return { kind, parts: parts as string[] };
 }
 
+type SnowToken = { kind: 'word' | 'quoted' | 'punct' | 'other'; value: string };
+
+/** A Snowflake statement as identifiers and punctuation, with strings, `$$` bodies and comments dropped. */
+function snowTokens(text: string): SnowToken[] {
+    const tokens: SnowToken[] = [];
+    const word = /[A-Za-z_][A-Za-z0-9_$]*/y;
+    const number = /[0-9][0-9.]*(?:[eE][+-]?[0-9]+)?/y;
+    for (let i = 0; i < text.length;) {
+        const c = text[i];
+        const pair = text.slice(i, i + 2);
+        if (/\s/.test(c)) {
+            i++;
+        } else if (pair === '--' || pair === '//') {
+            const end = text.indexOf('\n', i);
+            i = end < 0 ? text.length : end;
+        } else if (pair === '/*') {
+            const end = text.indexOf('*/', i + 2);
+            i = end < 0 ? text.length : end + 2;
+        } else if (pair === '$$') {
+            const end = text.indexOf('$$', i + 2);
+            i = end < 0 ? text.length : end + 2;
+            tokens.push({ kind: 'other', value: '$$' });
+        } else if (c === "'") {
+            for (i++; i < text.length; i++) {
+                if (text[i] === '\\') i++;
+                else if (text[i] === "'" && text[i + 1] === "'") i++;
+                else if (text[i] === "'") break;
+            }
+            i++;
+            tokens.push({ kind: 'other', value: "'" });
+        } else if (c === '"') {
+            let value = '';
+            for (i++; i < text.length; i++) {
+                if (text[i] === '"' && text[i + 1] === '"') {
+                    value += '"';
+                    i++;
+                } else if (text[i] === '"') {
+                    break;
+                } else {
+                    value += text[i];
+                }
+            }
+            i++;
+            tokens.push({ kind: 'quoted', value });
+        } else {
+            word.lastIndex = i;
+            number.lastIndex = i;
+            const w = word.exec(text);
+            const n = w ? null : number.exec(text);
+            if (w) tokens.push({ kind: 'word', value: w[0].toUpperCase() });
+            else if (n) tokens.push({ kind: 'other', value: n[0] });
+            else tokens.push({ kind: 'punct', value: c });
+            i += w?.[0].length ?? n?.[0].length ?? 1;
+        }
+    }
+    return tokens;
+}
+
+const isSnowName = (t: SnowToken | undefined) => t?.kind === 'word' || t?.kind === 'quoted';
+const isSnowPunct = (t: SnowToken | undefined, value: string) => t?.kind === 'punct' && t.value === value;
+
+/** The dotted name starting at token `start`, as its parts (`a..b` keeps an empty schema), and the token after it. */
+function snowNameAt(tokens: SnowToken[], start: number): { parts: string[]; end: number } {
+    const parts = [tokens[start].value];
+    let j = start + 1;
+    while (isSnowPunct(tokens[j], '.')) {
+        if (isSnowName(tokens[j + 1])) {
+            parts.push(tokens[j + 1].value);
+            j += 2;
+        } else if (isSnowPunct(tokens[j + 1], '.')) {
+            parts.push('');
+            j += 1;
+        } else {
+            break;
+        }
+    }
+    return { parts, end: j };
+}
+
+const SNOW_SOURCE_KEYWORDS = new Set(['FROM', 'JOIN', 'USING', 'CLONE']);
+const SNOW_SOURCE_LIST_ENDS = new Set(['WHERE', 'GROUP', 'ORDER', 'HAVING', 'QUALIFY', 'LIMIT', 'UNION', 'INTERSECT', 'EXCEPT', 'MINUS', 'ON', 'WINDOW', 'SET', 'WHEN', 'SELECT', 'VALUES', 'FILE_FORMAT', 'PATTERN', 'FILES']);
+
+/**
+ * The objects a Snowflake statement reads outside the `allowed` databases, as written, in order. A name of three or more
+ * parts reads its first part's database. A table, view or stage that a FROM, JOIN, USING or CLONE names with fewer parts
+ * reads `defaultDatabase`, which null leaves unknown, so it counts unless it is one of the statement's own CTEs. A
+ * subquery, VALUES, a table function or a function call reads no object of its own, and a path after `:` is a field.
+ */
+function nonDevReads(text: string, allowed: Set<string>, defaultDatabase: string | null): string[] {
+    const tokens = snowTokens(text);
+    const isName = isSnowName;
+    const isPunct = isSnowPunct;
+    const closeOf = (open: number) => {
+        let depth = 0;
+        for (let j = open; j < tokens.length; j++) {
+            if (isPunct(tokens[j], '(')) depth++;
+            else if (isPunct(tokens[j], ')') && --depth === 0) return j;
+        }
+        return tokens.length;
+    };
+    const ctes = new Set<string>();
+    for (let i = 0; i < tokens.length; i++) {
+        if (!isName(tokens[i]) || isPunct(tokens[i - 1], '.') || isPunct(tokens[i + 1], '.')) continue;
+        const as = isPunct(tokens[i + 1], '(') ? closeOf(i + 1) + 1 : i + 1;
+        if (tokens[as]?.kind === 'word' && tokens[as].value === 'AS' && isPunct(tokens[as + 1], '(')) ctes.add(tokens[i].value);
+    }
+    const found: string[] = [];
+    const note = (name: string) => {
+        if (!found.includes(name)) found.push(name);
+    };
+    const groups: Array<{ selects: boolean; source: boolean; inList: boolean }> = [{ selects: true, source: false, inList: false }];
+    let expectSource = false;
+    let inList = false;
+    for (let i = 0; i < tokens.length; i++) {
+        const t = tokens[i];
+        const group = groups[groups.length - 1];
+        if (isPunct(t, '(')) {
+            groups.push({ selects: false, source: expectSource, inList });
+            expectSource = false;
+            inList = false;
+            continue;
+        }
+        if (isPunct(t, ')')) {
+            const closed = groups.length > 1 ? groups.pop()! : group;
+            inList = closed.source || closed.inList;
+            expectSource = false;
+            continue;
+        }
+        if (t.kind === 'word' && (t.value === 'SELECT' || t.value === 'DELETE')) group.selects = true;
+        const distinctFrom = t.value === 'FROM' && tokens[i - 1]?.kind === 'word' && tokens[i - 1].value === 'DISTINCT';
+        if (t.kind === 'word' && SNOW_SOURCE_KEYWORDS.has(t.value) && !distinctFrom && (group.selects || groups.length === 1)) {
+            expectSource = true;
+            inList = true;
+            continue;
+        }
+        if (isPunct(t, ',') && inList) {
+            expectSource = true;
+            continue;
+        }
+        if (t.kind === 'word' && SNOW_SOURCE_LIST_ENDS.has(t.value)) inList = false;
+        const source = expectSource;
+        expectSource = false;
+        if (source && t.kind === 'word' && ['TABLE', 'LATERAL'].includes(t.value)) continue;
+        let start = i;
+        let stage = false;
+        if (isPunct(t, '@')) {
+            if (!isName(tokens[i + 1])) continue;
+            start = i + 1;
+            stage = true;
+        }
+        if (!isName(tokens[start]) || isPunct(tokens[start - 1], '.') || (!stage && isPunct(tokens[start - 1], ':'))) continue;
+        const { parts, end } = snowNameAt(tokens, start);
+        i = end - 1;
+        if (isPunct(tokens[end], '(')) continue;
+        const written = (stage ? '@' : '') + parts.join('.');
+        if (parts.length >= 3) {
+            if (!allowed.has(parts[0].toUpperCase())) note(written);
+        } else if (source || stage) {
+            if (!stage && parts.length === 1 && ctes.has(parts[0])) continue;
+            if (defaultDatabase === null) note(`${written} (no database named)`);
+            else if (!allowed.has(defaultDatabase.toUpperCase())) note(`${defaultDatabase.toUpperCase()}.${written}`);
+        }
+    }
+    return found;
+}
+
+/**
+ * What the writes into a dev database in a listed `snow sql` step read outside its dev databases, in order, with `USE DATABASE` and `USE
+ * SCHEMA` moving the default database along the way; null when the step isn't on a listed connection.
+ */
+function snowDevReads(cmd: ResolvedCommand, texts: string[], defaultDatabase: string | null): string[] | null {
+    const connection = snowStepConnection(cmd);
+    const entry = connection === null ? undefined : currentDevScope()?.snowflake.find(e => e.connection === connection);
+    if (!entry) return null;
+    const allowed = new Set(entry.databases.map(d => d.toUpperCase()));
+    const found: string[] = [];
+    for (const text of texts) {
+        let current = defaultDatabase;
+        for (const seg of sqlStatements(text)) {
+            const tokens = snowTokens(seg.text);
+            if (tokens[0]?.kind === 'word' && tokens[0].value === 'USE') {
+                const object = tokens[1]?.kind === 'word' && ['DATABASE', 'SCHEMA'].includes(tokens[1].value) ? tokens[1].value : null;
+                const at = object ? 2 : 1;
+                const namesDatabase = isSnowName(tokens[at]) && !(object === null && tokens[1]?.kind === 'word' && ['ROLE', 'ROLES', 'SECONDARY', 'WAREHOUSE'].includes(tokens[1].value));
+                const name = namesDatabase ? snowNameAt(tokens, at).parts : [];
+                if (name.length && !(object === 'SCHEMA' && name.length < 2)) current = name[0];
+                continue;
+            }
+            if (!writeStatements(seg.text).length && !findDestructiveSqlStatement(seg.text)) continue;
+            // Only a write into a dev database copies what it reads there; any other write is the target check's to judge.
+            const target = bodyTarget(seg.text);
+            if (!target || target.parts.length !== 3 || !allowed.has(target.parts[0])) continue;
+            for (const name of nonDevReads(seg.text, allowed, current)) if (!found.includes(name)) found.push(name);
+        }
+    }
+    return found;
+}
+
+/** The connection a `snow sql` step names with a literal `-c`/`--connection`, or null. */
+function snowStepConnection(cmd: ResolvedCommand): string | null {
+    if (cmd.name !== 'snow' || cmd.args[0] !== 'sql') return null;
+    let connection: string | null = null;
+    for (let i = 1; i < cmd.args.length; i++) {
+        const m = /^(?:-c|--connection)(?:=([\s\S]*))?$/.exec(cmd.args[i]);
+        if (!m) continue;
+        const value = m[1] ?? cmd.args[++i];
+        if (value === undefined || !SNOWFLAKE_NAME_RE.test(value) || (connection !== null && connection !== value)) return null;
+        connection = value;
+    }
+    return connection;
+}
+
 const DBT_WRITE_SUBCOMMANDS = new Set(['run', 'build', 'seed', 'snapshot', 'clone', 'retry', 'run-operation']);
 // dbt's global options (dbt-core cli/main.py global_flags, params.py) that take a value; the subcommand-only ones that
 // dbt also accepts there are kept for older versions.
@@ -9160,15 +9378,31 @@ function dbtSavedRun(cmd: ResolvedCommand, project: string): Record<string, any>
     }
 }
 
-/** The account a Snowflake CLI connection names in ~/.snowflake/connections.toml; null when it can't be read. */
-function snowConnectionAccount(name: string): string | null {
+/** A Snowflake CLI connection's section of ~/.snowflake/connections.toml; null when it can't be read. */
+function snowConnectionSection(name: string): Record<string, unknown> | null {
     const toml = (globalThis as { Bun?: { TOML?: { parse(text: string): unknown } } }).Bun?.TOML;
     try {
-        const section = (toml?.parse(readFileSync(join(process.env.HOME || homedir(), '.snowflake', 'connections.toml'), 'utf-8')) as Record<string, any> | undefined)?.[name];
-        return typeof section?.account === 'string' ? section.account : null;
+        const section = (toml?.parse(readFileSync(join(process.env.HOME || homedir(), '.snowflake', 'connections.toml'), 'utf-8')) as Record<string, unknown> | undefined)?.[name];
+        return section && typeof section === 'object' && !Array.isArray(section) ? section as Record<string, unknown> : null;
     } catch {
         return null;
     }
+}
+
+/** The account a Snowflake CLI connection names in ~/.snowflake/connections.toml; null when it can't be read. */
+function snowConnectionAccount(name: string): string | null {
+    const account = snowConnectionSection(name)?.account;
+    return typeof account === 'string' ? account : null;
+}
+
+/** The database a `snow sql` step's last `--database`/`--dbname` option names, or null. */
+function snowFlagDatabase(cmd: ResolvedCommand): string | null {
+    let database: string | null = null;
+    for (let i = 1; i < cmd.args.length; i++) {
+        const m = /^--(?:database|dbname)(?:=([\s\S]*))?$/.exec(cmd.args[i]);
+        if (m) database = m[1] ?? cmd.args[++i] ?? null;
+    }
+    return database;
 }
 
 const accountKey = (a: string) => a.trim().toUpperCase().replace(/\.SNOWFLAKECOMPUTING\.COM$/, '');
@@ -9308,10 +9542,18 @@ function unresolvedSnowConnectionFix(cmd: ResolvedCommand, reason: string): stri
     return `${reason}: this snow step ${why}, so the guard can't tell which account and login it writes with, and it is refused instead of sent for approval. Write the connection out: snow sql -c <connection> …. A listed dev connection then runs without approval, and any other goes to a person for approval.`;
 }
 
-/** What a write statement does, for its card. */
-function writeEffect(st: { pattern: string; text: string }, dialect: string): SqlEffect {
+/** What a write statement does, for its card. `reads` are the sources outside the dev databases it fills a dev table from. */
+function writeEffect(st: { pattern: string; text: string }, dialect: string, reads: string[] = []): SqlEffect {
     const target = writeTarget(st.text);
     const object = target ? target.parts.join('.') : null;
+    if (reads.length && object) {
+        return {
+            title: `${st.pattern} in ${dialect} ${object} from ${reads[0]}${reads.length > 1 ? ` (+${reads.length - 1} more)` : ''}`,
+            effect: `Runs ${st.pattern} on ${code(object)}, in a listed dev database, filling it from ${reads.map(code).join(', ')}, which no listed dev database holds: ${code(clip(oneLine(st.text), 160))}.`,
+            plain: `Copies data from ${code(reads[0])} into ${code(object)} with ${st.pattern}`,
+            note: '(it reads a database not listed as dev)',
+        };
+    }
     return {
         title: `${st.pattern} in ${dialect}${object ? ` ${object}` : ''}`,
         effect: `Runs ${st.pattern}${object ? ` on ${code(object)}` : ''}, on a target the guard can't prove is dev: ${code(clip(oneLine(st.text), 160))}.`,
@@ -9819,6 +10061,7 @@ function databasePlace(cmd: ResolvedCommand, dialect: string): string {
 }
 
 function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
+    const devReadsOf = (text: string) => (cmd.name === 'snow' ? snowDevReads(cmd, [text], snowFlagDatabase(cmd)) ?? [] : []);
     // psql may read a backslash command as running to the end of its line, which the gate also checks; a statement
     // only that reading finds was guessed at, not parsed.
     const snowRead = (t: string) => {
@@ -9885,7 +10128,11 @@ function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
                 }
             }
             const whereElsewhere: WhereElsewhere = (verb, table) => (at < 0 ? null : whereAt(verb, table, targetIn(r, verb, table).before[at]));
-            const effect = sqlEffect(found, dialect, whereElsewhere);
+            const reads = devReadsOf(found.text);
+            const plainEffect = sqlEffect(found, dialect, whereElsewhere);
+            const effect = reads.length
+                ? { ...plainEffect, title: `${plainEffect.title} from ${reads[0]}`, effect: `${plainEffect.effect} It reads ${reads.map(code).join(', ')}, which no listed dev database holds.` }
+                : plainEffect;
             const key = found.parsed ? `parsed\u0000${found.pattern}\u0000${oneLine(found.text)}` : `unparsed\u0000${effect.title}`;
             const n = (inReading.get(key) ?? 0) + 1;
             inReading.set(key, n);
@@ -9924,7 +10171,7 @@ function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
                 if (egressIn(st.text) || fileArgs.has(st.text.trim()) || textKeys.has(textKey(st.text)) || (byObject !== null && objectKeys.has(byObject))) continue;
                 textKeys.add(textKey(st.text));
                 if (byObject !== null) objectKeys.add(byObject);
-                writes.push(writeEffect(st, dialect));
+                writes.push(writeEffect(st, dialect, devReadsOf(st.text)));
             }
             return;
         }
@@ -9938,7 +10185,7 @@ function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
             if (byObject !== null && destructiveElsewhere.has(byObject) && !statements.some(s => s.reading === reading && objectKey(s.text) === byObject)) continue;
             textKeys.add(textKey(st.text));
             if (byObject !== null) objectKeys.add(byObject);
-            writes.push(writeEffect(st, dialect));
+            writes.push(writeEffect(st, dialect, devReadsOf(st.text)));
         }
     });
     const effects = [...egress, ...statements.map(st => st.effect), ...writes];

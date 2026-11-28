@@ -139,9 +139,14 @@ describe('a verified dev login runs any SQL without a card', () => {
             'snow sql -c acme_dev -f /tmp/w/teardown.sql --format csv 2>&1 | tail -2',
         ].join('; ')],
         ['a file named by a quoted variable set on the line', 'cd /tmp/w/q; F=/tmp/w/q/preserve.sql; snow sql -c acme_dev --format csv -f "$F" > preserve.out 2> preserve.stderr; tail -4 preserve.out; head -3 preserve.stderr'],
-        ['a file written by a heredoc, read through a quoted variable', "A=/tmp/w; cat > $A/freeze.sql <<'EOF'\ncreate or replace table dev_db.s.t as select * from prod_db.s.t;\nEOF\ncd /tmp; timeout 600 snow sql -c acme_dev -f \"$A/freeze.sql\" --format csv > $A/freeze.out 2>&1; tail -16 $A/freeze.out"],
+        ['a file written by a heredoc, read through a quoted variable', "A=/tmp/w; cat > $A/freeze.sql <<'EOF'\ncreate or replace table dev_db.s.t as select * from dev_db.s.src;\nEOF\ncd /tmp; timeout 600 snow sql -c acme_dev -f \"$A/freeze.sql\" --format csv > $A/freeze.out 2>&1; tail -16 $A/freeze.out"],
     ])('%s', (_name, command) => {
         expect(verdict(command.replaceAll('/tmp/', `${dir}/tmp/`))).toBe('allow');
+    });
+
+    test('a file written by a heredoc that fills a dev table from prod takes the card', () => {
+        const command = "A=/tmp/w; cat > $A/freeze.sql <<'EOF'\ncreate or replace table dev_db.s.t as select * from prod_db.s.t;\nEOF\ncd /tmp; timeout 600 snow sql -c acme_dev -f \"$A/freeze.sql\" --format csv > $A/freeze.out 2>&1; tail -16 $A/freeze.out";
+        expect(verdict(command.replaceAll('/tmp/', `${dir}/tmp/`))).toBe('gate');
     });
 });
 
