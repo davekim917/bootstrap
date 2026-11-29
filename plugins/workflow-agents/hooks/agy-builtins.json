@@ -1,14 +1,29 @@
 {
-    "capturedAgyVersion": "1.5.16",
+    "capturedAgyVersion": "1.5.20",
     "subagents": {
+        "DeepCoder": [
+            "agy 1.5.20: listed under 'Available subagents' in a stored system prompt"
+        ],
+        "DeepInvestigator": [
+            "agy 1.5.20: listed under 'Available subagents' in a stored system prompt"
+        ],
+        "browser": [
+            "agy 1.5.20: listed under 'Available subagents' in a stored system prompt"
+        ],
         "image-generator": [
+            "agy 1.5.20: listed under 'Available subagents' in a stored system prompt",
             "agy 1.5.16: listed under 'Available subagents' in a stored system prompt"
         ],
         "research": [
+            "agy 1.5.20: listed under 'Available subagents' in a stored system prompt",
             "agy 1.5.16: listed under 'Available subagents' in a stored system prompt"
         ],
         "self": [
+            "agy 1.5.20: listed under 'Available subagents' in a stored system prompt",
             "agy 1.5.16: listed under 'Available subagents' in a stored system prompt"
+        ],
+        "teamwork": [
+            "agy 1.5.20: listed under 'Available subagents' in a stored system prompt"
         ]
     }
 }

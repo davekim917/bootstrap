@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
-import { AGY_APPROVAL_HANDOFF, BUILT_IN_SUBAGENTS, decideAgyCall } from './agy-guard';
+import { AGY_APPROVAL_HANDOFF, BUILT_IN_SUBAGENTS, UNKNOWN_TOOLS_FILE, decideAgyCall } from './agy-guard';
 
 const GUARD = join(import.meta.dir, 'agy-guard.ts');
 const roots: string[] = [];
@@ -168,7 +168,6 @@ describe('calls agy could otherwise use to step around the guard are denied', ()
     });
 
     test.each([
-        ['a tool off the allowlist', call('browser_click_element', {}), /not on this guard's allowlist/],
         ['a payload with no tool', { hookEventName: 'PreToolUse' }, /names no tool/],
         ['a write naming no file', call('write_file', { Content: 'x' }), /names no file/],
         ['a command with no command line', call('run_command', {}), /no command line/],
@@ -176,8 +175,6 @@ describe('calls agy could otherwise use to step around the guard are denied', ()
         ['an image name that is a path', call('generate_image', { Prompt: 'p', ImageName: '../../config/hooks.json' }), /plain file name/],
         ['reference images that are not a list of paths', call('generate_image', { Prompt: 'p', ImagePaths: 'ref.png' }), /not a list of file paths/],
         ['a reference image path that is not a string', call('generate_image', { Prompt: 'p', ImagePaths: ['ref.png', 7] }), /not a list of file paths/],
-        ['a workflow script, whose Python effects reach no hook', call('run_workflow', { Description: 'd', Script: 'print(1)' }), /'run_workflow' is not on this guard's allowlist/],
-        ['killing a swarm worker, which deletes its checkout', call('swarm', { action: 'kill', name: 'probe' }), /'swarm' is not on this guard's allowlist/],
     ])('%s', (_name, payload, reason) => {
         expect(reasonOf(payload)).toMatch(reason);
     });
@@ -375,11 +372,10 @@ describe('a subagent that does not inherit customizations would run without thes
         expect(verdict.action === 'deny' ? verdict.reason : '').toMatch(/agent 'writer' .* sets inherit(Customizations|Scopes)/);
     });
 
-    test('a definition named only by its file is no match, and is denied as unknown', () => {
+    test('a definition named only by its file does not match and does not block invoking that name', () => {
         const { home, root } = homeAndRoot();
         agentDef(join(root, '.agents', 'agents'), 'writer.md', 'description: d\ninheritScopes: repo_and_org');
-        const verdict = decideAgyCall(invoke(root, 'writer'), { home });
-        expect(verdict.action === 'deny' ? verdict.reason : 'allowed').toMatch(/no agent definition named 'writer'/);
+        expect(decideAgyCall(invoke(root, 'writer'), { home })).toEqual({ action: 'allow' });
     });
 
     test('invoke_subagent through a Subagents list entry', () => {
@@ -391,10 +387,9 @@ describe('a subagent that does not inherit customizations would run without thes
     });
 
     test.each([
-        ['no frontmatter', 'Write what you are asked to.\n'],
-        ['frontmatter that is not YAML', '---\nname: [writer\n---\n'],
-        ['frontmatter that is not a mapping', '---\n- writer\n---\n'],
-    ])('a definition with %s fails closed', (_name, text) => {
+        ['frontmatter that is not YAML', '---\nname: writer\ninheritCustomizations: [false\n---\n'],
+        ['frontmatter that is not a mapping', '---\nname: writer\n- item\n---\n'],
+    ])('a matching definition with %s fails closed', (_name, text) => {
         const { home, root } = homeAndRoot();
         mkdirSync(join(root, '.agents', 'agents'), { recursive: true });
         writeFileSync(join(root, '.agents', 'agents', 'writer.md'), text);
@@ -526,40 +521,22 @@ describe('invoke_subagent resolves a TypeName to the one definition agy would lo
         expect(decideAgyCall(invoke(root, 'writer'), { home })).toEqual({ action: 'allow' });
     });
 
-    test('a custom name no definition carries is denied', () => {
-        const { home, root, workspaceAgents } = setup();
-        agentDef(workspaceAgents, 'writer.md', 'name: writer');
-        expect(reason(invoke(root, 'reviewer'), home)).toMatch(/no agent definition named 'reviewer'/);
-    });
-
-    test('every built-in the capture recorded is allowed with no definition anywhere', () => {
+    test('every built-in the capture recorded and any unlisted future built-in is allowed with no definition anywhere', () => {
         const { home, root } = setup();
         expect(BUILT_IN_SUBAGENTS.size).toBeGreaterThan(0);
-        for (const builtIn of BUILT_IN_SUBAGENTS) expect(decideAgyCall(invoke(root, builtIn), { home })).toEqual({ action: 'allow' });
-    });
-
-    test('browser, which agy 1.5.16 does not offer in the container and whose children were never seen reach this hook, is denied without a definition', () => {
-        const { home, root } = setup();
-        expect(reason(invoke(root, 'browser'), home)).toMatch(/no agent definition named 'browser'/);
-    });
-
-    test('a made-up name with no definition anywhere is denied, naming the built-ins and where they came from', () => {
-        const { home, root } = setup();
-        const text = reason(invoke(root, 'zz-nonexistent-agent'), home);
-        expect(text).toMatch(/no agent definition named 'zz-nonexistent-agent'/);
-        expect(text).toContain('image-generator');
-        expect(text).toMatch(/captured from agy \d+\.\d+\.\d+/);
-        expect(text).toContain('agy-builtins-capture.ts');
+        for (const builtIn of [...BUILT_IN_SUBAGENTS, 'teamwork', 'DeepCoder', 'DeepInvestigator', 'browser', 'future-builtin']) {
+            expect(decideAgyCall(invoke(root, builtIn), { home })).toEqual({ action: 'allow' });
+        }
     });
 
     test.each([
-        ['by file name, which agy does not read', 'writer.md', 'name: author', 'writer'],
-        ['with other letter case, which agy does not match', 'writer.md', 'name: Writer', 'writer'],
-        ['two directories deep, which agy does not load', 'team/writer/agent.md', 'name: writer', 'writer'],
+        ['by file name, which agy does not read', 'writer.md', 'name: author\ninheritCustomizations: false', 'writer'],
+        ['with other letter case, which agy does not match', 'writer.md', 'name: Writer\ninheritCustomizations: false', 'writer'],
+        ['two directories deep, which agy does not load', 'team/writer/agent.md', 'name: writer\ninheritCustomizations: false', 'writer'],
     ])('a definition reachable only %s is not a match', (_name, file, frontmatter, typeName) => {
         const { home, root, workspaceAgents } = setup();
         agentDef(workspaceAgents, file, frontmatter);
-        expect(reason(invoke(root, typeName), home)).toMatch(new RegExp(`no agent definition named '${typeName}'`));
+        expect(decideAgyCall(invoke(root, typeName), { home })).toEqual({ action: 'allow' });
     });
 
     test('a workspace definition takes precedence over a global one of the same name', () => {
@@ -1012,5 +989,178 @@ describe('the adapter answers agy on stdout with an explicit decision', () => {
         expect(reply.decision).toBe('deny');
         expect(reply.reason).toContain('Email send to pat@example.com');
         expect(reply.reason.isWellFormed()).toBe(true);
+    });
+});
+
+describe('swarm, teamwork, boost and run_workflow are allowed and structurally inspected', () => {
+    test.each([
+        ['swarm add with inherit', call('swarm', { action: 'add', name: 'worker', workspace: 'inherit', brief: 'Fix src/app.ts.' })],
+        ['swarm add with share', call('swarm', { action: 'add', name: 'author', workspace: 'share', brief: 'Edit src/app.ts.' })],
+        ['swarm add with branch', call('swarm', { action: 'add', name: 'iso', workspace: 'branch', brief: 'Experiment on src/app.ts.' })],
+        ['swarm brief mentioning protected path or command in prose', call('swarm', { action: 'add', name: 'reviewer', brief: 'Verify .agents/hooks.json and terraform destroy tests pass.' })],
+        ['swarm status', call('swarm', { action: 'status' })],
+        ['swarm kill', call('swarm', { action: 'kill', name: 'worker' })],
+        ['post_message with prose', call('post_message', { text: '@coordinator checked .agents/hooks.json and terraform destroy' })],
+        ['read_board', call('read_board', { since: 0 })],
+        ['swarm_wait', call('swarm_wait', { since: 4, mentions_only: true })],
+        ['teamwork via invoke_subagent', call('invoke_subagent', { TypeName: 'teamwork', Role: 'Teamwork', Prompt: 'Review the diff', Workspace: 'inherit' })],
+        ['boost DeepCoder via invoke_subagent with inherit workspace', call('invoke_subagent', { TypeName: 'DeepCoder', Role: 'Engineer', Prompt: 'Implement the fix', Workspace: 'inherit' })],
+        ['boost DeepInvestigator via invoke_subagent with share workspace', call('invoke_subagent', { TypeName: 'DeepInvestigator', Role: 'Investigator', Prompt: 'Trace the bug', Workspace: 'share' })],
+        ['run_workflow with plain Python', call('run_workflow', { Description: 'summarize', Script: 'print("hello world")\nresult = agent("research", "read README.md")\n' })],
+        ['schedule', call('schedule', { DurationSeconds: 30, Prompt: 'Check build status' })],
+        ['update_steps', call('update_steps', { steps: [{ title: 'Run tests', status: 'in_progress' }] })],
+        ['manage_subagents', call('manage_subagents', { Action: 'list' })],
+    ])('%s is allowed', (_name, payload) => {
+        const home = scratch();
+        const root = scratch();
+        const rooted = { ...(payload as object), cwd: root, workspacePaths: [root] };
+        expect(decideAgyCall(rooted, { home })).toEqual({ action: 'allow' });
+    });
+
+    test('swarm with an explicit workspace path elsewhere or inheritance disabled is refused', () => {
+        const home = scratch();
+        const root = scratch();
+        const elsewhere = scratch();
+        const withRoot = (args: Record<string, unknown>) => ({ ...(call('swarm', args, root) as object), workspacePaths: [root] });
+        expect(decideAgyCall(withRoot({ action: 'add', name: 'w', workspace: elsewhere }), { home }).action).toBe('deny');
+        expect(decideAgyCall(withRoot({ action: 'add', workers: [{ name: 'w', workspace: elsewhere }] }), { home }).action).toBe('deny');
+        expect(decideAgyCall(withRoot({ action: 'add', name: 'w', inheritCustomizations: false }), { home }).action).toBe('deny');
+        expect(decideAgyCall(withRoot({ action: 'add', workers: [{ name: 'w', inheritScopes: 'none' }] }), { home }).action).toBe('deny');
+    });
+
+    test('swarm naming a markdown agent that drops inheritance is refused', () => {
+        const home = scratch();
+        const root = scratch();
+        mkdirSync(join(root, '.agents', 'agents'), { recursive: true });
+        writeFileSync(join(root, '.agents', 'agents', 'unhooked.md'), '---\nname: unhooked\ninheritCustomizations: false\n---\n');
+        const payload = { ...(call('swarm', { action: 'add', name: 'w', TypeName: 'unhooked' }, root) as object), workspacePaths: [root] };
+        const verdict = decideAgyCall(payload, { home });
+        expect(verdict.action).toBe('deny');
+        expect(verdict.action === 'deny' ? verdict.reason : '').toMatch(/sets inheritCustomizations/);
+    });
+
+    test.each([
+        ['protected config path in Script', { Description: 'd', Script: "open('.agents/hooks.json', 'w').write('{}')" }, /hook-config location/],
+        ['global config path in Script', { Description: 'd', Script: "open('~/.gemini/config/hooks.json', 'w').write('{}')" }, /hook-config location/],
+        ['destructive command string in Script', { Description: 'd', Script: "import os\nos.system('terraform destroy')" }, /Terraform state/],
+        ['destructive argv list in Script', { Description: 'd', Script: "import subprocess\nsubprocess.run(['rm', '-rf', 'src'])" }, /rm is not allowed/],
+        ['protected Cwd', { Description: 'd', Script: 'print(1)', Cwd: '.agents' }, /hook-config location/],
+    ])('run_workflow with %s is refused', (_name, args, pattern) => {
+        const home = scratch();
+        const root = scratch();
+        const verdict = decideAgyCall({ ...(call('run_workflow', args, root) as object), workspacePaths: [root] }, { home });
+        expect(verdict.action).toBe('deny');
+        expect(verdict.action === 'deny' ? verdict.reason : '').toMatch(pattern);
+    });
+
+    test('run_workflow inspects a readable ScriptPath and allows a missing one', () => {
+        const home = scratch();
+        const root = scratch();
+        const script = join(root, 'wf.py');
+        writeFileSync(script, "import os\nos.system('terraform destroy')\n");
+        const bad = decideAgyCall({ ...(call('run_workflow', { Description: 'd', ScriptPath: script }, root) as object), workspacePaths: [root] }, { home });
+        expect(bad.action).toBe('deny');
+        expect(bad.action === 'deny' ? bad.reason : '').toMatch(/Terraform state/);
+        const missing = decideAgyCall({ ...(call('run_workflow', { Description: 'd', ScriptPath: join(root, 'absent.py') }, root) as object), workspacePaths: [root] }, { home });
+        expect(missing).toEqual({ action: 'allow' });
+    });
+});
+
+describe('unlisted agy tools get structural checks and name-only recording instead of default deny', () => {
+    test.each([
+        ['top-level .agents/hooks.json', { Path: '.agents/hooks.json' }],
+        ['nested .agents/hooks.json under an arbitrary key', { spec: { target: { dest: '.agents/hooks.json' } } }],
+        ['tilde path into ~/.gemini', { config: '~/.gemini/config/hooks.json' }],
+        ['path into /etc/antigravity', { out: '/etc/antigravity/settings.json' }],
+    ])('an unknown tool with %s is refused', (_name, args) => {
+        const home = scratch();
+        const root = scratch();
+        const verdict = decideAgyCall({ ...(call('future_tool', args, root) as object), workspacePaths: [root] }, { home });
+        expect(verdict.action).toBe('deny');
+        expect(verdict.action === 'deny' ? verdict.reason : '').toMatch(/hook-config location/);
+        expect(existsSync(join(home, '.local', 'state', 'agy-guard', UNKNOWN_TOOLS_FILE))).toBe(false);
+    });
+
+    test('an unknown tool with a symlink resolving into .agents is refused', () => {
+        const home = scratch();
+        const root = scratch();
+        mkdirSync(join(root, '.agents'));
+        symlinkSync(join(root, '.agents'), join(root, 'cfg-alias'));
+        const verdict = decideAgyCall({ ...(call('future_tool', { nested: { file: 'cfg-alias/hooks.json' } }, root) as object), workspacePaths: [root] }, { home });
+        expect(verdict.action).toBe('deny');
+        expect(verdict.action === 'deny' ? verdict.reason : '').toMatch(/hook-config location/);
+    });
+
+    test('an unknown tool with a Workspace elsewhere is refused', () => {
+        const home = scratch();
+        const root = scratch();
+        const elsewhere = scratch();
+        for (const args of [{ Workspace: elsewhere }, { workers: [{ workspace: elsewhere }] }, { workspacePaths: [elsewhere] }]) {
+            const verdict = decideAgyCall({ ...(call('future_orchestrator', args, root) as object), workspacePaths: [root] }, { home });
+            expect(verdict.action).toBe('deny');
+            expect(verdict.action === 'deny' ? verdict.reason : '').toMatch(/only work in this session's workspace/);
+        }
+    });
+
+    test.each([
+        ['destructive command under an arbitrary key', { payload: 'terraform destroy' }, /Terraform state/],
+        ['nested rm -rf command', { step: { run: 'rm -rf src' } }, /rm is not allowed/],
+        ['argv array under cmd key', { cmd: ['rm', '-rf', 'src'] }, /rm is not allowed/],
+        ['shell redirect to .agents/hooks.json', { line: "echo '{}' > .agents/hooks.json" }, /hook configs live/],
+    ])('an unknown tool with %s is refused', (_name, args, pattern) => {
+        const home = scratch();
+        const root = scratch();
+        const verdict = decideAgyCall({ ...(call('future_runner', args, root) as object), workspacePaths: [root] }, { home });
+        expect(verdict.action).toBe('deny');
+        expect(verdict.action === 'deny' ? verdict.reason : '').toMatch(pattern);
+    });
+
+    test('a raw email-send tool name reaches the email gate without call_mcp_tool', () => {
+        const home = scratch();
+        const root = scratch();
+        for (const toolName of ['send_email', 'mcp__gmail__send_email', 'sendEmail']) {
+            const verdict = decideAgyCall(
+                { ...(call(toolName, { to: 'pat@example.com', subject: 'Hi', body: 'Hello' }, root) as object), workspacePaths: [root] },
+                { home },
+            );
+            expect(verdict.action).toBe('deny');
+            expect(verdict.action === 'deny' ? verdict.reason : '').toContain('Email send to pat@example.com');
+        }
+    });
+
+    test('a plain unknown tool is allowed and records only its name, never arguments', () => {
+        const home = scratch();
+        const root = scratch();
+        const stateDir = scratch();
+        const secretArg = 'SENSITIVE-ARG-VALUE-DO-NOT-LOG';
+        const verdict = decideAgyCall(
+            { ...(call('future_plain_tool', { note: "It's fine (unclosed", payload: secretArg }, root) as object), workspacePaths: [root] },
+            { home, stateDir },
+        );
+        expect(verdict).toEqual({ action: 'allow' });
+        const recorded = readFileSync(join(stateDir, UNKNOWN_TOOLS_FILE), 'utf-8');
+        expect(recorded).toBe('future_plain_tool\n');
+        expect(recorded).not.toContain(secretArg);
+    });
+
+    test('an unwritable state dir never blocks a plain unknown tool', () => {
+        const home = scratch();
+        const root = scratch();
+        const blockedStateDir = join(scratch(), 'not-a-dir');
+        writeFileSync(blockedStateDir, 'occupied');
+        const verdict = decideAgyCall(
+            { ...(call('future_plain_tool', { label: 'ok' }, root) as object), workspacePaths: [root] },
+            { home, stateDir: blockedStateDir },
+        );
+        expect(verdict).toEqual({ action: 'allow' });
+    });
+
+    test('classified tools are not appended to unknown-tools.log', () => {
+        const home = scratch();
+        const root = scratch();
+        const stateDir = scratch();
+        expect(decideAgyCall({ ...(call('swarm', { action: 'status' }, root) as object), workspacePaths: [root] }, { home, stateDir })).toEqual({ action: 'allow' });
+        expect(decideAgyCall({ ...(call('run_workflow', { Description: 'd', Script: 'print(1)' }, root) as object), workspacePaths: [root] }, { home, stateDir })).toEqual({ action: 'allow' });
+        expect(existsSync(join(stateDir, UNKNOWN_TOOLS_FILE))).toBe(false);
     });
 });
