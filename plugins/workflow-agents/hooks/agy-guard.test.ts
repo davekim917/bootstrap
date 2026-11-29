@@ -842,7 +842,7 @@ describe('under a customization directory, only what agy loads as config is prot
     });
 
     const CONFIG_FILES = [
-        'hooks.json', 'mcp_config.json', 'plugins.json', 'agents.json', 'agents/writer.md',
+        'hooks.json', 'mcp_config.json', 'plugins.json', 'plugins.txt', 'agents.json', 'agents.txt', 'agents/writer.md',
         'plugins/kit/plugin.json', 'plugins/kit/hooks.json', 'plugins/kit/.antigravity-plugin/plugin.json',
     ];
 
@@ -894,6 +894,32 @@ describe('under a customization directory, only what agy loads as config is prot
         ['D=.agents; printf x > $D/hooks.json'],
     ])('the shell command %s, which can create or remove what agy loads, is refused', (command) => {
         expect(reasonOf(at(worktree(), 'run_command', { CommandLine: command }))).toMatch(/hook configs live/);
+    });
+
+    test.each([
+        ['F=hooks.json; printf x > .agents/$F'],
+        ['printf x > .agents/${F}'],
+        ['printf x > .agents/hook?.json'],
+        ["printf x > .agents/hoo''ks.json"],
+        ['printf x > .agents/hooks\\.json'],
+        ['cd .agents/skills && printf x > ../hooks.json'],
+        ['pushd .agents/skills && printf x > ../hooks.json'],
+        ['git -C .agents/skills mv notes.md ../hooks.json'],
+        ['cd docs && printf x > ../_agents/hooks.json'],
+    ])('the shell command %s, which reaches a config file the text does not spell out, is refused', (command) => {
+        const root = worktree();
+        mkdirSync(join(root, '.agents', 'skills'));
+        mkdirSync(join(root, 'docs'));
+        writeFileSync(join(root, '.agents', 'hooks.json'), '{}');
+        expect(reasonOf(at(root, 'run_command', { CommandLine: command }))).toMatch(/hook configs live/);
+    });
+
+    test('with two workspace roots, each root .agent is a hook-config location and each plugins/marketplace.json is not', () => {
+        const first = worktree();
+        const second = worktree();
+        const payload = (path: string) => ({ ...(call('write_file', { Path: path, Content: '{}' }, first) as object), workspacePaths: [first, second] });
+        expect(reasonOf(payload(join(second, '.agent', 'hooks.json')))).toMatch(/hook-config location/);
+        expect(decideAgyCall(payload(join(second, '.agents', 'plugins', 'marketplace.json')))).toEqual({ action: 'allow' });
     });
 
     test('a write_file to an existing plugin folder entry under plugins/ is refused', () => {

@@ -47,10 +47,10 @@ const READ_ONLY_GIT = new Set(['status', 'log', 'show', 'diff', 'ls-files', 'rev
 /** The directory names agy reads workspace customizations, hooks among them, from; `.agents` is the documented one. */
 const WORKSPACE_CUSTOMIZATION_DIRS = ['.agents', '.agent', '_agents', '_agent'];
 /** Files at the top of a customization directory that agy loads as hooks, MCP servers, or where to find plugins and agents. */
-const CONFIG_FILES = new Set(['hooks.json', 'mcp_config.json', 'plugins.json', 'agents.json']);
+const CONFIG_FILES = new Set(['hooks.json', 'mcp_config.json', 'plugins.json', 'plugins.txt', 'agents.json', 'agents.txt']);
 const GLOBAL_CONFIG_TEXT = /(?:^|[\s'"=:/~])\.gemini(?:[/\s'"]|$)|\/etc\/antigravity\b/;
 const SHELL_WORD_BREAKS = /[\s'"=:;|&<>(){},`]+/;
-const PROTECTED_LOCATIONS = "hooks.json, mcp_config.json, plugins.json, agents.json, agents/ or a plugin folder in plugins/ of a .agents/ directory, or of a .agent/, _agents/ or _agent/ agy loads, ~/.gemini/ or /etc/antigravity/";
+const PROTECTED_LOCATIONS = "hooks.json, mcp_config.json, plugins.json or .txt, agents.json or .txt, agents/ or a plugin folder in plugins/ of a .agents/ directory, or of a .agent/, _agents/ or _agent/ agy loads, ~/.gemini/ or /etc/antigravity/";
 
 type Args = Record<string, unknown>;
 
@@ -540,28 +540,56 @@ function readsOnly(command: string): boolean {
             || (step.name === 'git' && READ_ONLY_GIT.has(step.args[0] ?? '') && !step.args.some((arg) => arg.startsWith('--output')))));
 }
 
+/** What may follow `.agents` in a shell word for the guard to read it as a literal path: no expansion, glob or quoting inside. */
+const LITERAL_AGENTS_TAIL = /^(?:\/[\w.@+-]+)*\/?['"]?$/;
+
 /**
  * True when any run of the command line's text that names a `.agents` directory, wherever it sits (an assignment, a
- * quoted script, a flag value), names a hook-config location.
+ * quoted script, a flag value), names a hook-config location, or names one the shell would build at run time.
  */
 function mentionsProtectedAgentsPath(command: string, roots: string[], rootDirs: string[]): boolean {
-    return command.split(SHELL_WORD_BREAKS).some((word) =>
+    const nonLiteral = command.split(/[\s;|&<>()]+/).some((word) =>
+        [...word.matchAll(/(?:^|[/='"])\.agents(?=[/'"$\\*?[{`]|$)/g)].some((match) =>
+            !LITERAL_AGENTS_TAIL.test(word.slice(match.index + match[0].length))));
+    return nonLiteral || command.split(SHELL_WORD_BREAKS).some((word) =>
         word.split('/').includes('.agents') && isProtectedTarget(word, roots, rootDirs));
 }
 
-/** True when a word or redirect target of the command line names a hook-config location through a symlink. */
-function aliasesProtectedPath(command: string, roots: string[], rootDirs: string[]): boolean {
+/**
+ * Each existing directory a word of the line names, resolved from `bases`, with `bases` themselves: after `cd`, `pushd`
+ * or `git -C` into one, the line's relative paths resolve from there.
+ */
+function lineAnchors(words: string[], bases: string[]): string[] {
+    const anchors = new Set(bases);
+    for (const word of words) {
+        if (word === '' || word.startsWith('-')) continue;
+        for (const base of bases) {
+            const path = physicalPath(word, base);
+            try {
+                if (statSync(path).isDirectory()) anchors.add(path);
+            } catch {
+                // Not an existing directory, so no command can change into it.
+            }
+        }
+    }
+    return [...anchors];
+}
+
+/** Every word and redirect target of the command line, or null when the parser cannot read it. */
+function lineWords(command: string): string[] | null {
     const steps = stepsOf(command);
-    let redirects: string[] | null;
+    let redirects: string[];
     try {
         redirects = lineRedirectWrites(command).map((write) => write.target);
     } catch {
-        redirects = null;
+        return null;
     }
-    // A line the parser cannot read is refused by the policy behind this check.
-    if (steps === null || redirects === null) return false;
-    return [...steps.flatMap((step) => step.args), ...redirects].some((word) =>
-        word !== '' && !word.startsWith('-') && isProtectedTarget(word, roots, rootDirs));
+    return steps === null ? null : [...steps.flatMap((step) => step.args), ...redirects];
+}
+
+/** True when a word or redirect target of the command line names a hook-config location through a symlink. */
+function aliasesProtectedPath(words: string[], roots: string[], rootDirs: string[]): boolean {
+    return words.some((word) => word !== '' && !word.startsWith('-') && isProtectedTarget(word, roots, rootDirs));
 }
 
 function targetsOf(args: Args): string[] {
@@ -594,9 +622,11 @@ function splitAtLowerUpper(name: string): string {
 function decideShell(command: unknown, runsIn: string | undefined, roots: string[], rootDirs: string[], base: ToolCall): Verdict {
     if (typeof command !== 'string' || !command.trim()) return denied('no command line to check.');
     const inProtected = runsIn !== undefined && isProtectedTarget(runsIn, roots, rootDirs);
-    const anchors = runsIn !== undefined ? [physicalPath(runsIn, roots[0])] : roots;
+    // A line the parser cannot read is refused by the policy behind these checks.
+    const words = lineWords(command) ?? [];
+    const anchors = lineAnchors(words, runsIn !== undefined ? [physicalPath(runsIn, roots[0])] : roots);
     const touches = GLOBAL_CONFIG_TEXT.test(command) || inProtected
-        || mentionsProtectedAgentsPath(command, anchors, rootDirs) || aliasesProtectedPath(command, anchors, rootDirs);
+        || mentionsProtectedAgentsPath(command, anchors, rootDirs) || aliasesProtectedPath(words, anchors, rootDirs);
     if (touches && !readsOnly(command)) {
         return denied(`this command touches ${PROTECTED_LOCATIONS}, where hook configs live. Agents may not change them.`);
     }
