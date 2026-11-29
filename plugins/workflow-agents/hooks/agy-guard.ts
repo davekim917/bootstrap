@@ -5,12 +5,15 @@
  * agy reads hook commands from `hooks.json` files and passes `{hookEventName, toolCall: {name, args}, cwd}` on
  * stdin. It runs the tool when a hook exits 0 with empty output, so `agy-guard.sh` turns every failure into a deny.
  *
- * agy also hot-reloads hook configs from `.agents/` (and its aliases `.agent/`, `_agents/`, `_agent/`) and `~/.gemini/`. Writing one can disable this guard
- * mid-session, so this adapter refuses those writes from any tool. Shell coverage is a best-effort read of the
- * command line; the sandbox the worker runs in is what makes those paths immutable.
+ * agy also hot-reloads config from `.agents/` (and its aliases `.agent/`, `_agents/`, `_agent/`) and `~/.gemini/`: hooks, MCP
+ * servers, plugins and custom agents, any of which can disable this guard mid-session (a workspace hook of the same
+ * name with `enabled: false` switches a global one off). This adapter refuses writes to those files from any tool;
+ * the rest of a `.agents/` directory (skills, rules, a Codex `plugins/marketplace.json`) is ordinary repo content.
+ * Shell coverage is a best-effort read of the command line; the sandbox the worker runs in is what makes those paths
+ * immutable.
  */
 import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync } from 'fs';
-import { homedir } from 'os';
+import { homedir, userInfo } from 'os';
 import { dirname, isAbsolute, join, resolve, sep } from 'path';
 import { decideToolCall, type ToolCall, type Verdict } from './guard-policy';
 import { extractCommands, lineRedirectWrites } from './guards/block-destructive-core';
@@ -43,8 +46,11 @@ const READ_ONLY_COMMANDS = new Set([
 const READ_ONLY_GIT = new Set(['status', 'log', 'show', 'diff', 'ls-files', 'rev-parse', 'blame']);
 /** The directory names agy reads workspace customizations, hooks among them, from; `.agents` is the documented one. */
 const WORKSPACE_CUSTOMIZATION_DIRS = ['.agents', '.agent', '_agents', '_agent'];
-const PROTECTED_TEXT = /(?:^|[\s'"=:/~])(?:\.agents|\.gemini)(?:[/\s'"]|$)|\/etc\/antigravity\b/;
-const PROTECTED_LOCATIONS = ".agents/, a workspace root's .agent/, _agents/ or _agent/, ~/.gemini/ or /etc/antigravity/";
+/** Files at the top of a customization directory that agy loads as hooks, MCP servers, or where to find plugins and agents. */
+const CONFIG_FILES = new Set(['hooks.json', 'mcp_config.json', 'plugins.json', 'agents.json']);
+const GLOBAL_CONFIG_TEXT = /(?:^|[\s'"=:/~])\.gemini(?:[/\s'"]|$)|\/etc\/antigravity\b/;
+const SHELL_WORD_BREAKS = /[\s'"=:;|&<>(){},`]+/;
+const PROTECTED_LOCATIONS = "hooks.json, mcp_config.json, plugins.json, agents.json, agents/ or a plugin folder in plugins/ of a .agents/ directory, or of a .agent/, _agents/ or _agent/ agy loads, ~/.gemini/ or /etc/antigravity/";
 
 type Args = Record<string, unknown>;
 
@@ -88,12 +94,32 @@ function physicalPath(target: string, cwd: string, depth = 0): string {
     return current;
 }
 
-/** A `.agent`, `_agents` or `_agent` segment below a workspace root is an ordinary directory, so those count only through `rootDirs`. */
-function isProtectedConfig(path: string, rootDirs: string[]): boolean {
+/**
+ * Whether `path`, at `rel` inside a customization directory, is config agy loads or a directory holding it. agy loads a
+ * plugin from any folder in `plugins/`, so an entry there is safe only as a plain file. `createsFile` says the writer
+ * can only make a regular file, so an entry that does not exist yet stays one.
+ */
+function loadsAsConfig(path: string, rel: string[], createsFile: boolean): boolean {
+    const [first] = rel;
+    if (first === undefined || first === 'agents') return true;
+    if (rel.length === 1) return first === 'plugins' || CONFIG_FILES.has(first);
+    if (first !== 'plugins') return false;
+    if (rel.length > 2) return true;
+    try {
+        return !lstatSync(path).isFile();
+    } catch (error) {
+        return !(createsFile && errorCode(error) === 'ENOENT');
+    }
+}
+
+/** A `.agent`, `_agents` or `_agent` segment outside the directories agy loads is an ordinary directory, so those count only through `rootDirs`. */
+function isProtectedConfig(path: string, rootDirs: string[], createsFile: boolean): boolean {
+    if (path === '/etc/antigravity' || path.startsWith('/etc/antigravity/')) return true;
     const segments = path.split(sep);
-    return segments.includes('.agents') || segments.includes('.gemini')
-        || path === '/etc/antigravity' || path.startsWith('/etc/antigravity/')
-        || rootDirs.some((dir) => path === dir || path.startsWith(dir + sep));
+    if (segments.includes('.gemini')) return true;
+    if (segments.some((segment, i) => segment === '.agents' && loadsAsConfig(path, segments.slice(i + 1), createsFile))) return true;
+    return rootDirs.some((dir) => (path === dir || path.startsWith(dir + sep))
+        && loadsAsConfig(path, path === dir ? [] : path.slice(dir.length + 1).split(sep), createsFile));
 }
 
 /** The nearest directory at or above `start` that holds a `.git` entry, or null. */
@@ -109,24 +135,65 @@ function gitTopLevel(start: string): string | null {
     }
 }
 
+/** Each directory agy reads customizations in for a workspace root: the root and every parent up to its git top level. */
+function loadingLevels(root: string): string[] {
+    const start = physicalPath(root, sep);
+    const top = gitTopLevel(start);
+    const levels = [root];
+    for (let dir = start; ; dir = dirname(dir)) {
+        levels.push(dir);
+        if (!top || dir === top || dirname(dir) === dir) return levels;
+    }
+}
+
 /**
- * Every customization directory (`.agents/`, `.agent/`, `_agents/`, `_agent/`) of each workspace root and of the git
- * top level of the hook's cwd, as written and as the filesystem resolves them. A `.agents` that is a link loads its
- * hooks from the link's target, whose own path names no `.agents` segment.
+ * The directory a repository's `.gemini/config.json` names as `personal_customization_dir`, with `{user}` replaced as agy
+ * replaces it, or null when the repository names none.
+ */
+function personalCustomizationRoot(top: string): string | null {
+    let dir: unknown;
+    try {
+        dir = JSON.parse(readFileSync(join(top, '.gemini', 'config.json'), 'utf-8').replace(/^\u{FEFF}/u, '')).personal_customization_dir;
+    } catch {
+        return null;
+    }
+    if (typeof dir !== 'string' || !dir) return null;
+    let user = process.env.USER || process.env.USERNAME;
+    if (!user) {
+        try {
+            user = userInfo().username;
+        } catch {
+            user = '';
+        }
+    }
+    return resolve(top, dir.replaceAll('{user}', user));
+}
+
+/**
+ * Every customization directory (`.agents/`, `.agent/`, `_agents/`, `_agent/`) agy reads for the workspace roots: at
+ * each root and every parent up to its git top level, at the git top level of the hook's cwd, and in a repository's
+ * personal customization directory, as written and as the filesystem resolves them. A `.agents` that is a link loads
+ * its hooks from the link's target, whose own path names no `.agents` segment.
  */
 function rootCustomizationDirs(roots: string[], cwd: string): string[] {
     const top = gitTopLevel(cwd);
-    const anchors = [...roots, ...(top ? [top] : [])];
+    const tops = [...new Set([...roots.map((root) => gitTopLevel(root)), top].filter((dir): dir is string => dir !== null))];
+    const personal = tops.map(personalCustomizationRoot).filter((dir): dir is string => dir !== null);
+    const anchors = [...roots.flatMap(loadingLevels), ...tops, ...personal];
     return [...new Set(anchors.flatMap((anchor) => WORKSPACE_CUSTOMIZATION_DIRS.flatMap((name) => {
         const dir = join(anchor, name);
         return [dir, physicalPath(dir, sep)];
     })))];
 }
 
-/** True when `target`, as written or as the filesystem resolves it from any of `roots`, is a hook-config location. */
-export function isProtectedTarget(target: string, roots: string[], rootDirs: string[] = []): boolean {
+/**
+ * True when `target`, as written or as the filesystem resolves it from any of `roots`, is a hook-config location.
+ * `createsFile` is for a writer that can only make a regular file, as a file tool can; a shell command can make anything.
+ */
+export function isProtectedTarget(target: string, roots: string[], rootDirs: string[] = [], createsFile = false): boolean {
     const bases = isAbsolute(target) ? [roots[0] ?? sep] : roots;
-    return bases.some((root) => isProtectedConfig(resolve(root, target), rootDirs) || isProtectedConfig(physicalPath(target, root), rootDirs));
+    return bases.some((root) => isProtectedConfig(resolve(root, target), rootDirs, createsFile)
+        || isProtectedConfig(physicalPath(target, root), rootDirs, createsFile));
 }
 
 /** Every `Workspace` value anywhere in a subagent call, since agy takes one per spec in a `Subagents` list too. */
@@ -473,6 +540,15 @@ function readsOnly(command: string): boolean {
             || (step.name === 'git' && READ_ONLY_GIT.has(step.args[0] ?? '') && !step.args.some((arg) => arg.startsWith('--output')))));
 }
 
+/**
+ * True when any run of the command line's text that names a `.agents` directory, wherever it sits (an assignment, a
+ * quoted script, a flag value), names a hook-config location.
+ */
+function mentionsProtectedAgentsPath(command: string, roots: string[], rootDirs: string[]): boolean {
+    return command.split(SHELL_WORD_BREAKS).some((word) =>
+        word.split('/').includes('.agents') && isProtectedTarget(word, roots, rootDirs));
+}
+
 /** True when a word or redirect target of the command line names a hook-config location through a symlink. */
 function aliasesProtectedPath(command: string, roots: string[], rootDirs: string[]): boolean {
     const steps = stepsOf(command);
@@ -519,7 +595,9 @@ function decideShell(command: unknown, runsIn: string | undefined, roots: string
     if (typeof command !== 'string' || !command.trim()) return denied('no command line to check.');
     const inProtected = runsIn !== undefined && isProtectedTarget(runsIn, roots, rootDirs);
     const anchors = runsIn !== undefined ? [physicalPath(runsIn, roots[0])] : roots;
-    if ((PROTECTED_TEXT.test(command) || inProtected || aliasesProtectedPath(command, anchors, rootDirs)) && !readsOnly(command)) {
+    const touches = GLOBAL_CONFIG_TEXT.test(command) || inProtected
+        || mentionsProtectedAgentsPath(command, anchors, rootDirs) || aliasesProtectedPath(command, anchors, rootDirs);
+    if (touches && !readsOnly(command)) {
         return denied(`this command touches ${PROTECTED_LOCATIONS}, where hook configs live. Agents may not change them.`);
     }
     const workdir = runsIn !== undefined ? { workdir: runsIn } : {};
@@ -581,7 +659,7 @@ export function decideAgyCall(payload: unknown, { home = process.env.HOME || hom
         const targets = targetsOf(args);
         if (targets.length === 0) return denied(`${name} names no file, so the guard cannot check it.`);
         for (const target of targets) {
-            if (isProtectedTarget(target, roots, rootDirs)) {
+            if (isProtectedTarget(target, roots, rootDirs, true)) {
                 return denied(`'${target}' is a hook-config location (${PROTECTED_LOCATIONS}). Agents may not change it.`);
             }
         }
