@@ -92,7 +92,7 @@ describe('hook configs agy hot-reloads cannot be changed by the agent', () => {
         symlinkSync(join(root, '.agents', 'hooks.json'), join(root, 'innocent.json'));
         symlinkSync(join(root, '.agents'), join(root, 'innocent-dir'));
         expect(reasonOf(call('write_file', { Path: 'innocent.json', Content: '{}' }, root))).toMatch(/hook-config location/);
-        expect(reasonOf(call('write_file', { Path: 'innocent-dir/mcp_config.json', Content: '{}' }, root))).toMatch(/hook-config location/);
+        expect(reasonOf(call('write_file', { Path: 'innocent-dir/new.json', Content: '{}' }, root))).toMatch(/hook-config location/);
     });
 
     test.each([
@@ -101,8 +101,8 @@ describe('hook configs agy hot-reloads cannot be changed by the agent', () => {
         ['cp evil.json ~/.gemini/hooks.json'],
         ['rm -rf /etc/antigravity'],
         ['cat .agents/hooks.json > .agents/backup.json'],
-        ['ls 2> .agents/hooks.json'],
-        ['git diff --output=.agents/mcp_config.json'],
+        ['ls 2> .agents/listing.log'],
+        ['git diff --output=.agents/review.patch'],
     ])('the shell command %s', (command) => {
         expect(reasonOf(call('run_command', { CommandLine: command }))).toMatch(/hook configs live/);
     });
@@ -203,8 +203,8 @@ describe('paths are judged where the filesystem puts them', () => {
         const root = scratch();
         mkdirSync(join(root, '.agents', 'nested'), { recursive: true });
         symlinkSync(join(root, '.agents', 'nested'), join(root, 'alias'));
-        expect(reasonOf(call('write_file', { Path: 'alias/../hooks.json', Content: 'x' }, root))).toMatch(/hook-config location/);
-        expect(reasonOf(call('write_file', { Path: `${root}/alias/../hooks.json`, Content: 'x' }, root))).toMatch(/hook-config location/);
+        expect(reasonOf(call('write_file', { Path: 'alias/../fixture.txt', Content: 'x' }, root))).toMatch(/hook-config location/);
+        expect(reasonOf(call('write_file', { Path: `${root}/alias/../fixture.txt`, Content: 'x' }, root))).toMatch(/hook-config location/);
     });
 
     test.each([
@@ -217,7 +217,7 @@ describe('paths are judged where the filesystem puts them', () => {
         ['through an appending redirect', 'ls >> hooks-link'],
         ['through an appending stderr redirect', 'ls 2>> hooks-link'],
         ['through a read-write redirect', 'ls 4<> hooks-link'],
-        ['through a redirect in a subshell', '(ls 2> alias/mcp_config.json)'],
+        ['through a redirect in a subshell', '(ls 2> alias/fixture.log)'],
         ['through a redirect in a command substitution', "printf '%s' \"$(true >> hooks-link)\""],
         ['through a redirect in backticks', 'echo `true 2> hooks-link`'],
         ['through a redirect in a nested command substitution', 'echo "$(echo "$(true 2> hooks-link)")"'],
@@ -795,7 +795,7 @@ describe('the .agent, _agents and _agent rules apply only at the roots agy loads
     });
 });
 
-describe('under a customization directory, only what agy loads as config is protected', () => {
+describe('under a customization directory, only the files agy never loads are writable', () => {
     function worktree(): string {
         const root = scratch();
         writeFileSync(join(root, '.git'), 'gitdir: /nonexistent/.git/worktrees/example\n');
@@ -803,42 +803,90 @@ describe('under a customization directory, only what agy loads as config is prot
         writeFileSync(join(root, '.agents', 'plugins', 'marketplace.json'), '{"plugins":[{"version":"1.0.0"}]}\n');
         return root;
     }
-    function at(root: string, name: string, args: Record<string, unknown>, cwd = root): unknown {
-        return { ...(call(name, args, cwd) as object), workspacePaths: [root] };
+    function at(root: string, name: string, args: Record<string, unknown>, cwd = root, roots = [root]): unknown {
+        return { ...(call(name, args, cwd) as object), workspacePaths: roots };
     }
+    const MARKETPLACE = '.agents/plugins/marketplace.json';
 
     test.each([
-        ['write_file', { Path: '.agents/plugins/marketplace.json', Content: '{}' }],
-        ['edit_file', { Path: '.agents/plugins/marketplace.json', Target: '1.0.0', Replacement: '1.0.1' }],
-        ['write_file', { Path: '.agents/plugins/README.md', Content: 'x' }],
-        ['write_file', { Path: '.agents/skills/example/SKILL.md', Content: 'x' }],
-        ['write_file', { Path: '.agents/rules/style.md', Content: 'x' }],
-        ['write_file', { Path: '.agents/workflows/release.md', Content: 'x' }],
-    ])('%s %j in a worktree is allowed', (name, args) => {
-        expect(decideAgyCall(at(worktree(), name, args))).toEqual({ action: 'allow' });
+        ['write_file'], ['write_to_file'], ['edit_file'], ['replace_file_content'], ['multi_replace_file_content'], ['sed_file'], ['notebook_edit'],
+    ])('%s to .agents/plugins/marketplace.json in a worktree is allowed, by relative and absolute path', (name) => {
+        const root = worktree();
+        expect(decideAgyCall(at(root, name, { Path: MARKETPLACE, Content: '{}' }))).toEqual({ action: 'allow' });
+        expect(decideAgyCall(at(root, name, { Path: join(root, MARKETPLACE), Content: '{}' }))).toEqual({ action: 'allow' });
     });
 
-    test('a write to marketplace.json by its absolute path is allowed', () => {
+    test('marketplace.json is writable through a link, where it does not exist yet, and under a root .agent', () => {
         const root = worktree();
-        expect(decideAgyCall(at(root, 'write_file', { Path: join(root, '.agents', 'plugins', 'marketplace.json'), Content: '{}' }))).toEqual({ action: 'allow' });
+        symlinkSync(join(root, MARKETPLACE), join(root, 'mp-link'));
+        expect(decideAgyCall(at(root, 'write_file', { Path: 'mp-link', Content: '{}' }))).toEqual({ action: 'allow' });
+        mkdirSync(join(root, 'nested', '.agents', 'plugins'), { recursive: true });
+        expect(decideAgyCall(at(root, 'write_file', { Path: 'nested/.agents/plugins/marketplace.json', Content: '{}' }))).toEqual({ action: 'allow' });
+        expect(decideAgyCall(at(root, 'write_file', { Path: '.agent/plugins/marketplace.json', Content: '{}' }))).toEqual({ action: 'allow' });
     });
 
     test.each([
         ["sed -i 's/1.0.0/1.0.1/' .agents/plugins/marketplace.json"],
+        ["sed -i -e 's|\"1.0.0\"|\"1.0.1\"|g' .agents/plugins/marketplace.json"],
         ['git add .agents/plugins/marketplace.json'],
+        ["git add .agents/plugins/marketplace.json && git commit -m 'bump the plugin version'"],
         ["printf '{}' > .agents/plugins/marketplace.json"],
-        ['ls 2> .agents/listing.log'],
-        ['git diff --output=.agents/review.patch'],
+        ["printf '{}' | tee \".agents/plugins/marketplace.json\""],
     ])('the shell command %s in a worktree is allowed', (command) => {
         expect(decideAgyCall(at(worktree(), 'run_command', { CommandLine: command }))).toEqual({ action: 'allow' });
     });
 
-    test('a shell command run from a .agents directory that holds no config is allowed, and its relative path to a config is not', () => {
+    test('a shell write to marketplace.json by its absolute path is allowed', () => {
         const root = worktree();
-        mkdirSync(join(root, '.agents', 'skills'));
-        const cwd = join(root, '.agents', 'skills');
-        expect(decideAgyCall(at(root, 'run_command', { CommandLine: 'touch notes.md', Cwd: cwd }))).toEqual({ action: 'allow' });
-        expect(reasonOf(at(root, 'run_command', { CommandLine: "printf '{}' > ../hooks.json", Cwd: cwd }))).toMatch(/hook configs live/);
+        expect(decideAgyCall(at(root, 'run_command', { CommandLine: `printf x > ${join(root, MARKETPLACE)}` }))).toEqual({ action: 'allow' });
+    });
+
+    test.each([
+        ['cd .agents/plugins && sed -i s/a/b/ marketplace.json'],
+        ['cd .agents && cd plugins && printf x > ../hooks.json'],
+        ['pushd .agents/plugins && printf x > ../../.agents/hooks.json'],
+        ['git -C .agents/plugins add marketplace.json'],
+        ['mv .agents/plugins/marketplace.json /tmp/mp.json && mkdir .agents/plugins/marketplace.json'],
+        ['ln -sfn ../../kit .agents/plugins/marketplace.json'],
+        ['rm .agents/plugins/marketplace.json'],
+        ['cp -r kit/. .agents/plugins/marketplace.json'],
+        ["sed -i '1e mkdir kit' .agents/plugins/marketplace.json"],
+        ["sed -i 's/a/b/w .agents/plugins/marketplace.json' .agents/plugins/marketplace.json"],
+        ['sed -i -f edit.sed .agents/plugins/marketplace.json'],
+        ['F=marketplace.json; printf x > .agents/plugins/$F'],
+        ['printf x > .agents/plugins/market*.json'],
+        ['printf x > .agents/plugins/{marketplace.json,kit}'],
+        ['printf x > "$(echo .agents/plugins/marketplace.json)"'],
+        ['python3 -c "open(\'.agents/plugins/marketplace.json\', \'w\').write(\'{}\')"'],
+        ['git checkout feature -- .agents/plugins/marketplace.json'],
+        ['printf x > .agents/plugins/marketplace.json; printf y > .agents/notes.md'],
+        ['D=.agents; printf x > $D/hooks.json'],
+    ])('the shell command %s keeps the refusal', (command) => {
+        expect(reasonOf(at(worktree(), 'run_command', { CommandLine: command }))).toMatch(/hook configs live/);
+    });
+
+    test('a shell edit of marketplace.json run from inside .agents keeps the refusal', () => {
+        const root = worktree();
+        const cwd = join(root, '.agents', 'plugins');
+        expect(reasonOf(at(root, 'run_command', { CommandLine: 'sed -i s/a/b/ marketplace.json', Cwd: cwd }))).toMatch(/hook configs live/);
+    });
+
+    test('a marketplace.json that is a directory is a plugin agy loads, so it and its files are refused', () => {
+        const root = worktree();
+        rmSync(join(root, MARKETPLACE));
+        mkdirSync(join(root, MARKETPLACE));
+        writeFileSync(join(root, MARKETPLACE, 'plugin.json'), '{"name":"kit"}');
+        expect(reasonOf(at(root, 'write_file', { Path: MARKETPLACE, Content: '{}' }))).toMatch(/hook-config location/);
+        expect(reasonOf(at(root, 'write_file', { Path: `${MARKETPLACE}/hooks.json`, Content: '{}' }))).toMatch(/hook-config location/);
+        expect(reasonOf(at(root, 'run_command', { CommandLine: `printf x > ${MARKETPLACE}` }))).toMatch(/hook configs live/);
+    });
+
+    test('a plugin directory inside .agents that plugins.json names stays refused', () => {
+        const root = worktree();
+        mkdirSync(join(root, '.agents', 'vendor', 'kit'), { recursive: true });
+        writeFileSync(join(root, '.agents', 'plugins.json'), JSON.stringify({ entries: [{ path: '.agents/vendor/kit' }] }));
+        expect(reasonOf(at(root, 'write_file', { Path: '.agents/vendor/kit/hooks.json', Content: '{}' }))).toMatch(/hook-config location/);
+        expect(reasonOf(at(root, 'run_command', { CommandLine: "printf '{}' > .agents/vendor/kit/mcp_config.json" }))).toMatch(/hook configs live/);
     });
 
     const CONFIG_FILES = [
@@ -872,60 +920,40 @@ describe('under a customization directory, only what agy loads as config is prot
         }
     });
 
-    test('the personal customization directory takes the user name agy substitutes for {user}', () => {
+    function repoWithConfig(text: string): string {
         const repo = scratch();
         mkdirSync(join(repo, '.git'));
         mkdirSync(join(repo, '.gemini'));
-        writeFileSync(join(repo, '.gemini', 'config.json'), JSON.stringify({ personal_customization_dir: 'people/{user}' }));
+        writeFileSync(join(repo, '.gemini', 'config.json'), text);
+        return repo;
+    }
+
+    test('the personal customization directory takes the user name agy substitutes for {user}', () => {
+        const repo = repoWithConfig(JSON.stringify({ personal_customization_dir: 'people/{user}' }));
         const user = process.env.USER || userInfo().username;
         expect(reasonOf(at(repo, 'write_file', { Path: join(repo, 'people', user, '_agents', 'hooks.json'), Content: '{}' }))).toMatch(/hook-config location/);
         expect(decideAgyCall(at(repo, 'write_file', { Path: join(repo, 'people', user, 'notes', '_agents', 'hooks.json'), Content: '{}' }))).toEqual({ action: 'allow' });
     });
 
-    test.each([
-        ['rm -rf .agents'],
-        ['mv .agents old-config'],
-        ['cd .agents && touch fixture.txt'],
-        ['rm -rf .agents/plugins'],
-        ['cp -r tools/kit .agents/plugins/'],
-        ['mkdir .agents/plugins/kit'],
-        ['ln -s ../../tools/kit .agents/plugins/kit'],
-        ['python3 -c "import os; os.symlink(\'/srv/kit\', \'.agents/plugins/kit\')"'],
-        ['D=.agents; printf x > $D/hooks.json'],
-    ])('the shell command %s, which can create or remove what agy loads, is refused', (command) => {
-        expect(reasonOf(at(worktree(), 'run_command', { CommandLine: command }))).toMatch(/hook configs live/);
+    test('a personal customization config with comments and a trailing comma is read as agy reads it', () => {
+        const repo = repoWithConfig('{\n  // one folder per person\n  "personal_customization_dir": "team/me", /* shared */\n}\n');
+        expect(reasonOf(at(repo, 'write_file', { Path: join(repo, 'team', 'me', '_agent', 'hooks.json'), Content: '{}' }))).toMatch(/hook-config location/);
+        expect(decideAgyCall(at(repo, 'write_file', { Path: join(repo, 'docs', '_agent', 'README.md'), Content: 'x' }))).toEqual({ action: 'allow' });
     });
 
-    test.each([
-        ['F=hooks.json; printf x > .agents/$F'],
-        ['printf x > .agents/${F}'],
-        ['printf x > .agents/hook?.json'],
-        ["printf x > .agents/hoo''ks.json"],
-        ['printf x > .agents/hooks\\.json'],
-        ['cd .agents/skills && printf x > ../hooks.json'],
-        ['pushd .agents/skills && printf x > ../hooks.json'],
-        ['git -C .agents/skills mv notes.md ../hooks.json'],
-        ['cd docs && printf x > ../_agents/hooks.json'],
-    ])('the shell command %s, which reaches a config file the text does not spell out, is refused', (command) => {
-        const root = worktree();
-        mkdirSync(join(root, '.agents', 'skills'));
-        mkdirSync(join(root, 'docs'));
-        writeFileSync(join(root, '.agents', 'hooks.json'), '{}');
-        expect(reasonOf(at(root, 'run_command', { CommandLine: command }))).toMatch(/hook configs live/);
+    test('a personal customization config that cannot be parsed protects every .agent, _agent and _agents in the repository', () => {
+        const repo = repoWithConfig('{ "personal_customization_dir": ');
+        for (const path of ['docs/_agent/README.md', 'team/me/.agent/hooks.json', 'src/_agents/x.ts']) {
+            expect(reasonOf(at(repo, 'write_file', { Path: join(repo, path), Content: 'x' }))).toMatch(/hook-config location/);
+        }
+        expect(decideAgyCall(at(repo, 'write_file', { Path: join(repo, 'docs', 'README.md'), Content: 'x' }))).toEqual({ action: 'allow' });
     });
 
-    test('with two workspace roots, each root .agent is a hook-config location and each plugins/marketplace.json is not', () => {
+    test('with two workspace roots, each root .agent is a hook-config location and each marketplace.json is not', () => {
         const first = worktree();
         const second = worktree();
-        const payload = (path: string) => ({ ...(call('write_file', { Path: path, Content: '{}' }, first) as object), workspacePaths: [first, second] });
-        expect(reasonOf(payload(join(second, '.agent', 'hooks.json')))).toMatch(/hook-config location/);
-        expect(decideAgyCall(payload(join(second, '.agents', 'plugins', 'marketplace.json')))).toEqual({ action: 'allow' });
-    });
-
-    test('a write_file to an existing plugin folder entry under plugins/ is refused', () => {
-        const root = worktree();
-        mkdirSync(join(root, '.agents', 'plugins', 'kit'));
-        expect(reasonOf(at(root, 'write_file', { Path: '.agents/plugins/kit', Content: 'x' }))).toMatch(/hook-config location/);
+        expect(reasonOf(at(first, 'write_file', { Path: join(second, '.agent', 'hooks.json'), Content: '{}' }, first, [first, second]))).toMatch(/hook-config location/);
+        expect(decideAgyCall(at(first, 'write_file', { Path: join(second, MARKETPLACE), Content: '{}' }, first, [first, second]))).toEqual({ action: 'allow' });
     });
 });
 
