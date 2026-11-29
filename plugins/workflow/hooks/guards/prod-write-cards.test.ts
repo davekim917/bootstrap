@@ -268,6 +268,21 @@ test('the card starts from the database --database names, before any USE', () =>
     expect(describeGate(command, verdict.reason ?? '', dir).label).toContain('from PROD_DB.CORE.ORDERS');
 });
 
+test('a stage named without its database is placed in the --database one, with the @ in front', () => {
+    const command = 'snow sql -c acme_shared --database prod_db -q "copy into dev_db.s.t from @core.landing"';
+    const verdict = evaluate(command);
+    expect(verdict.action).toBe('gate');
+    expect(describeGate(command, verdict.reason ?? '', dir).label).toContain('from @PROD_DB.CORE.LANDING');
+});
+
+test('a card rendered after the SQL scan cache has turned over still names the source', () => {
+    const command = 'snow sql -c acme_shared -q "insert into dev_db.s.t select * from prod_db.core.orders"';
+    const verdict = evaluate(command);
+    expect(verdict.action).toBe('gate');
+    for (let i = 0; i < 70; i++) evaluate(`snow sql -c acme_shared -q "insert into dev_db.s.fill${i} select * from dev_db.s.src"`);
+    expect(describeGate(command, verdict.reason ?? '', dir).summary).toContain('filling it from `PROD_DB.CORE.ORDERS`');
+});
+
 test('a verified dev login keeps main\'s card wording, even for a write that fills a dev table from prod beside an unload', () => {
     const command = "snow sql -c acme_dev -q \"copy into @dev_db.s.out from dev_db.s.t; insert into dev_db.s.t2 select * from prod_db.core.orders\"";
     const verdict = evaluate(command);

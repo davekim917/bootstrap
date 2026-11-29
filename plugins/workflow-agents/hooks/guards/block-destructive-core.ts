@@ -9150,13 +9150,14 @@ function nonDevReads(text: string, allowed: Set<string>, defaultDatabase: string
         const { parts, end } = snowNameAt(tokens, start);
         i = end - 1;
         if (isPunct(tokens[end], '(')) continue;
-        const written = (stage ? '@' : '') + parts.join('.');
+        const at = stage ? '@' : '';
+        const written = at + parts.join('.');
         if (parts.length >= width) {
             if (!allowed.has(parts[0].toUpperCase())) note(written);
         } else if (source || stage) {
             if (!stage && parts.length === 1 && ctes.has(parts[0])) continue;
             if (defaultDatabase === null) note(`${written} (no database named)`);
-            else if (!allowed.has(defaultDatabase.toUpperCase())) note(`${defaultDatabase.toUpperCase()}.${written}`);
+            else if (!allowed.has(defaultDatabase.toUpperCase())) note(`${at}${defaultDatabase.toUpperCase()}.${parts.join('.')}`);
         }
     }
     return found;
@@ -10085,11 +10086,13 @@ function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
     const entry = connection === null ? undefined : currentDevScope()?.snowflake.find(e => e.connection === connection);
     const devReads = entry && !trustedDevLogin(entry.connection, entry.login) ? snowDevReadsByStatement(cmd, readings.map(r => r.text)) : null;
     // Each write statement of a reading, by the segment it is: a statement that runs twice is two segments.
+    // Read once: writeStatements' cache can evict a text between two reads and hand back different instances.
+    const writesOf = readings.map(r => writeStatements(r.text));
     const writeSegment = new Map<FoundStatement, number>();
-    readings.forEach(({ text }) => {
-        const all = writeStatements(text).length ? sqlStatements(text) : [];
+    writesOf.forEach((writes, r) => {
+        const all = writes.length ? sqlStatements(readings[r].text) : [];
         let next = 0;
-        for (const st of writeStatements(text)) {
+        for (const st of writes) {
             const at = all.findIndex((seg, i) => i >= next && oneLine(seg.text) === oneLine(st.text));
             if (at < 0) continue;
             writeSegment.set(st, at);
@@ -10187,13 +10190,13 @@ function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
     };
     const textKeys = new Set<string>();
     const objectKeys = new Set(statements.map(st => objectKey(st.text)).filter((k): k is string => k !== null));
-    const primary = readings.findIndex(({ text }) => writeStatements(text).length > 0);
+    const primary = writesOf.findIndex(writes => writes.length > 0);
     // A file option's value can reach the readings as text when an expansion shifts the words; it names a file, not SQL.
     const fileArgs = new Set(cmd.args.filter((_, i) => /^(?:-f|--file|--filename)$/.test(cmd.args[i - 1] ?? '')));
     egress.push(...egressEffectsIn(readings.map(r => r.text), dialect));
-    readings.forEach(({ text }, reading) => {
+    writesOf.forEach((found, reading) => {
         if (primary >= 0 && reading > primary) {
-            for (const st of writeStatements(text)) {
+            for (const st of found) {
                 const byObject = objectKey(st.text);
                 if (egressIn(st.text) || fileArgs.has(st.text.trim()) || textKeys.has(textKey(st.text)) || (byObject !== null && objectKeys.has(byObject))) continue;
                 textKeys.add(textKey(st.text));
@@ -10205,7 +10208,7 @@ function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
         // In the first reading, a statement this card already names as deleting or overwriting is that statement.
         const destructiveHere = new Set(statements.filter(st => st.reading === reading).map(st => oneLine(st.text)));
         const destructiveElsewhere = new Set(statements.filter(st => st.reading !== reading).map(st => objectKey(st.text)).filter((k): k is string => k !== null));
-        for (const st of writeStatements(text)) {
+        for (const st of found) {
             if (destructiveHere.has(oneLine(st.text)) || egressIn(st.text) || fileArgs.has(st.text.trim())) continue;
             const byObject = objectKey(st.text);
             // A destructive statement another reading found, on the same object, is this one read another way.
