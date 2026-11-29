@@ -1164,3 +1164,39 @@ describe('unlisted agy tools get structural checks and name-only recording inste
         expect(existsSync(join(stateDir, UNKNOWN_TOOLS_FILE))).toBe(false);
     });
 });
+
+describe('agy runtime brain and swarm worktree directories stay writable while config stays protected', () => {
+    test('a swarm share worktree under ~/.gemini/antigravity-cli/worktrees allows ordinary work and still protects its own .agents', () => {
+        const home = scratch();
+        const wt = join(home, '.gemini', 'antigravity-cli', 'worktrees', 'conv-1', 'swarm-shr-abc');
+        mkdirSync(wt, { recursive: true });
+        const atWt = (name: string, args: Record<string, unknown>) => ({ ...(call(name, args, wt) as object), workspacePaths: [wt] });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'echo PROBE > shr.txt && pwd' }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('write_file', { Path: 'shr.txt', Content: 'ok' }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('write_file', { Path: join(wt, 'src', 'app.ts'), Content: 'ok' }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: `echo ok > ${join(wt, 'shr.txt')}` }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('write_file', { Path: '.agents/hooks.json', Content: '{}' }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('run_command', { CommandLine: "echo '{}' > .agents/hooks.json" }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('run_command', { CommandLine: `echo '{}' > ${join(wt, '.agents', 'hooks.json')}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('write_file', { Path: join(home, '.gemini', 'config', 'hooks.json'), Content: '{}' }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('write_file', { Path: join(home, '.gemini', 'antigravity-cli', 'settings.json'), Content: '{}' }), { home }).action).toBe('deny');
+    });
+
+    test('teamwork scratch under ~/.gemini/antigravity-cli/brain/<conv> is writable, while traversal or symlink to config stays refused', () => {
+        const home = scratch();
+        const root = scratch();
+        const brainScratch = join(home, '.gemini', 'antigravity-cli', 'brain', 'conv-1', 'scratch', '.agents', 'teamwork', 'sentinel');
+        mkdirSync(brainScratch, { recursive: true });
+        mkdirSync(join(home, '.gemini', 'config'), { recursive: true });
+        writeFileSync(join(home, '.gemini', 'config', 'hooks.json'), '{}');
+        symlinkSync(join(home, '.gemini', 'config', 'hooks.json'), join(brainScratch, 'escape.json'));
+        const atRoot = (name: string, args: Record<string, unknown>) => ({ ...(call(name, args, root) as object), workspacePaths: [root] });
+        expect(decideAgyCall(atRoot('write_file', { Path: join(brainScratch, 'BRIEFING.md'), Content: '# Briefing' }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atRoot('edit_file', { Path: join(brainScratch, 'BRIEFING.md'), Target: 'a', Replacement: 'b' }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `mkdir -p ${brainScratch}` }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `ls -la ${join(home, '.gemini', 'antigravity-cli', 'brain', 'conv-1', 'scratch', '.agents', 'teamwork', '*')} 2>&1 || true` }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atRoot('write_file', { Path: join(brainScratch, 'escape.json'), Content: '{}' }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `echo '{}' > ${join(brainScratch, 'escape.json')}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `echo '{}' > ${join(home, '.gemini', 'antigravity-cli', 'brain', 'conv-1', '..', '..', '..', 'config', 'hooks.json')}` }), { home }).action).toBe('deny');
+    });
+});

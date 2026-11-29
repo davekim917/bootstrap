@@ -68,6 +68,11 @@ const WORKSPACE_CUSTOMIZATION_DIRS = ['.agents', '.agent', '_agents', '_agent'];
 const ALIAS_DIRS = new Set(WORKSPACE_CUSTOMIZATION_DIRS.filter((name) => name !== '.agents'));
 const AGENTS_TEXT = /(?:^|[\s'"=:/~])\.agents(?:[/\s'";|&<>()]|$)/;
 const GLOBAL_CONFIG_TEXT = /(?:^|[\s'"=:/~])\.gemini(?:[/\s'";|&<>()]|$)|\/etc\/antigravity\b/;
+/** Conversation artifact/scratch dirs and swarm worktrees live under `.gemini/<product>/`, where agy loads no global hooks. */
+const AGY_BRAIN_PATH = /(?:^|\/)\.gemini\/antigravity(?:-cli|-ide)?\/brain\/[^/]+(?:\/|$)/;
+const AGY_WORKTREE_PATH = /(?:^|\/)\.gemini\/antigravity(?:-cli|-ide)?\/worktrees\/[^/]+\/[^/]+(?:\/|$)/;
+const AGY_RUNTIME_TOKEN = /(?:~|\/[^\s'";|&<>()]*)?\/?\.gemini\/antigravity(?:-cli|-ide)?\/(?:brain\/[A-Za-z0-9_-]+|worktrees\/[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+)(?:\/[^\s'";|&<>()]*)*/g;
+const WORKSPACE_DIR_SEGMENT = /(?:^|\/)(?:\.agents|\.agent|_agents|_agent)(?:\/|$)/;
 /**
  * Files inside a customization directory that agy never loads (`.agents/plugins/marketplace.json` is Codex's repo
  * marketplace; agy reads a marketplace only from one named to `agy plugin install`), relative to that directory.
@@ -144,7 +149,9 @@ function customizationDirOf(path: string, scope: CustomizationScope): string | n
  * is one, since agy loads a plugin from any directory in `plugins/`. A shell command could swap it for a directory.
  */
 function isProtectedConfig(path: string, scope: CustomizationScope, fileTool: boolean): boolean {
-    if (path === '/etc/antigravity' || path.startsWith('/etc/antigravity/') || path.split(sep).includes('.gemini')) return true;
+    if (path === '/etc/antigravity' || path.startsWith('/etc/antigravity/')) return true;
+    if (AGY_BRAIN_PATH.test(path)) return false;
+    if (path.split(sep).includes('.gemini') && !AGY_WORKTREE_PATH.test(path)) return true;
     const dir = customizationDirOf(path, scope);
     if (dir === null) return false;
     if (!fileTool || !WRITABLE_CONFIG_FILES.has(path.slice(dir.length + 1))) return true;
@@ -156,6 +163,14 @@ function isProtectedConfig(path: string, scope: CustomizationScope, fileTool: bo
     } catch (error) {
         return errorCode(error) !== 'ENOENT';
     }
+}
+
+function stripAgyRuntimeTokens(command: string): string {
+    return command.replace(AGY_RUNTIME_TOKEN, (token) => {
+        if (/(?:^|\/)\.\.(?:\/|$)/.test(token) || /[$`\\{}]/.test(token)) return token;
+        if (AGY_WORKTREE_PATH.test(token) && (/[*?[\]]/.test(token) || WORKSPACE_DIR_SEGMENT.test(token))) return token;
+        return ' ';
+    });
 }
 
 /**
@@ -694,7 +709,8 @@ function decideShell(command: unknown, runsIn: string | undefined, roots: string
     if (typeof command !== 'string' || !command.trim()) return denied('no command line to check.');
     const inProtected = runsIn !== undefined && isProtectedTarget(runsIn, roots, scope);
     const anchors = runsIn !== undefined ? [physicalPath(runsIn, roots[0])] : roots;
-    const touches = GLOBAL_CONFIG_TEXT.test(command) || AGENTS_TEXT.test(command) || inProtected || aliasesProtectedPath(command, anchors, scope);
+    const stripped = stripAgyRuntimeTokens(command);
+    const touches = GLOBAL_CONFIG_TEXT.test(stripped) || AGENTS_TEXT.test(stripped) || inProtected || aliasesProtectedPath(command, anchors, scope);
     if (touches && !readsOnly(command)) {
         return denied(`this command touches ${PROTECTED_LOCATIONS}, where hook configs live. Agents may not change them.`);
     }
