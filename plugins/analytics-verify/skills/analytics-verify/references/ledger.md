@@ -64,7 +64,8 @@ deliverable against it, and checks it against the request itself.
   the ledger claim that holds its value, which the deliverable must show. Or `{"none":
   "searched: <where>"}`.
 - **`choices`**: every decision that could change the headline: period, population,
-  exclusions, basis, which date field, comparison set. `[]` only if the request fixes all
+  exclusions, basis, which date field, comparison set, or author-defined acceptance
+  gates, thresholds, and screening rules. `[]` only if the request fixes all
   of them. Each has a `name`, what was `chosen`, and `decided_by`:
   - `requester`: `where` quotes the message that settles it.
   - `reference`: `where` names the reference's convention it follows (the dashboard reads
@@ -87,10 +88,22 @@ flips the headline's sign (+ to - or to zero) but is only `omit`ted: the answer 
 
 | type | required | notes |
 |---|---|---|
-| `query` | `sql`, `result`, `as_of`, `grain` | `as_of` is the exact cutoff, an ISO datetime with timezone. A value that doesn't parse fails; a date alone, or a time without an offset, fails once a shown claim rests on the source and warns otherwise. `grain` is what one row counts. |
-| `file` | `path` | Give an `as_of` too. |
+| `query` | `sql`, `result`, `as_of`, `grain` | `as_of` is the exact cutoff, an ISO datetime with timezone. A value that doesn't parse fails; a date alone, or a time without an offset, fails once a shown claim rests on the source and warns otherwise. `grain` is what one row counts. Optional: `code`, `diagnostics`, `row_cap_checked`. |
+| `file` | `path` | Give an `as_of` too. Optional: `code`, `diagnostics`, `row_cap_checked`. |
 | `web` | `url`, `retrieved`, `entity` | `entity` is the exact business, place or body. `effective` is the date of the evidence itself; without it, the check warns that the source is undated. |
 | `doc` | `ref` | Who said it, where and when. |
+
+Optional fields on `query` and `file` sources (all backwards-compatible):
+
+- **`code`**: a relative file path (string) or non-empty list of relative file paths to
+  the script, model, notebook, dbt model, or LookML file(s) that produced the result.
+  Each declared path must exist on disk so the verifier receives the code alongside the
+  output.
+- **`diagnostics`**: a relative file path to run-health telemetry, training-matrix sanity
+  checks, or reconciliation output. Must exist on disk when declared.
+- **`row_cap_checked`**: boolean `true` to acknowledge that a CSV source legitimately has
+  an exact classic API/BI row-limit count (`500`, `1,000`, `5,000`, `10,000`, `50,000`,
+  or `100,000` data rows). Without it, `check` emits `WARN truncation`.
 
 A source date (`as_of`, `retrieved`, `effective`) more than a day after `--today` fails.
 
@@ -190,6 +203,10 @@ What needs a claim: [What needs a ledger entry](verifier-brief.md#what-needs-a-l
   - "About", "around" and "~" don't loosen the match. "Nearly" and "almost" mean below
     the number and within its rounding: "nearly 50" fails for 50 and for 49.4.
 - Each claim is shown or omitted on purpose.
+- Every declared `"code"` or `"diagnostics"` path on a `query` or `file` source exists on
+  disk. Any `query` or `file` CSV source whose data-row count equals a classic API/BI row
+  cap (`500`, `1,000`, `5,000`, `10,000`, `50,000`, `100,000`) emits `WARN truncation`
+  unless `"row_cap_checked": true` is set.
 - Every absence, universal or causal sentence ("no", "never", "all", "every", "because",
   "drove", "led to" and the like) that no claim's anchor covers is listed as `WARN
   strength`. It judges nothing: bind it to a claim, rewrite it to what the evidence

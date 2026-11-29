@@ -774,6 +774,44 @@ class Claim:
         self.labels: set[Decimal] = set()
 
 
+_ROW_CAP_COUNTS = frozenset({500, 1000, 5000, 10000, 50000, 100000})
+
+
+def _check_source_extras(sid, src, kind, tables: _Tables, f: Findings):
+    if 'code' in src:
+        code = src['code']
+        if _text(code):
+            paths = [code]
+        elif isinstance(code, list) and code and all(_text(p) for p in code):
+            paths = code
+        else:
+            paths = None
+            f.fail('source', f'{sid}: "code" must be a file path or a non-empty list of file paths')
+        for rel in paths or ():
+            if not os.path.isfile(tables.path(rel)):
+                f.fail('source', f'{sid}: code file {rel} does not exist')
+    if 'diagnostics' in src:
+        diag = src['diagnostics']
+        if not _text(diag):
+            f.fail('source', f'{sid}: "diagnostics" must be a file path')
+        elif not os.path.isfile(tables.path(diag)):
+            f.fail('source', f'{sid}: diagnostics file {diag} does not exist')
+    checked = src.get('row_cap_checked')
+    if 'row_cap_checked' in src and not isinstance(checked, bool):
+        f.fail('source', f'{sid}: "row_cap_checked" must be true or false')
+    table = src.get('result') if kind == 'query' else src.get('path')
+    if (checked is not True and isinstance(table, str)
+            and os.path.splitext(table)[1].lower() == '.csv'
+            and os.path.isfile(tables.path(table))):
+        try:
+            _, rows = tables.rows(table)
+        except InputError:
+            return
+        if len(rows) in _ROW_CAP_COUNTS:
+            f.warn('truncation', f'{sid}: {table} has exactly {len(rows)} data rows (a common API/BI row cap); '
+                                 'confirm it was not silently truncated, or set "row_cap_checked": true')
+
+
 def check_ledger(ledger, base, today, stale_days, f: Findings):
     """Schema, source metadata, cell binding, quotes, derived values and relations.
     Returns {claim_id: Claim}."""
@@ -854,6 +892,8 @@ def check_ledger(ledger, base, today, stale_days, f: Findings):
                 f.fail('source', f'{sid}: a doc source needs "ref" (who said it, where, when)')
         else:
             f.fail('source', f'{sid}: type must be query, file, web or doc')
+        if kind in ('query', 'file'):
+            _check_source_extras(sid, src, kind, tables, f)
 
     by_id: dict[str, Claim] = {}
     for i, raw in enumerate(claims):

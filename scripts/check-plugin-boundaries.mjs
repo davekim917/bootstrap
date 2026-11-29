@@ -518,6 +518,7 @@ if (analyticsVerifyClaudeManifest?.version !== analyticsVerifyCodexManifest?.ver
 for (const file of [
   'skills/analytics-verify/SKILL.md',
   'skills/analytics-verify/scripts/check_claims.py',
+  'skills/analytics-verify/references/domain-checks.md',
   'skills/analytics-verify/references/ledger.md',
   'skills/analytics-verify/references/verifier-brief.md',
   'always-on.md',

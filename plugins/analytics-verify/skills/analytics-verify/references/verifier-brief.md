@@ -41,12 +41,19 @@ Work in this order. A number can only be right for a question you've pinned down
    that is Unsupported: the requester has to answer it, not the author or you.
 2. **Check every choice the request left open.** Go through `ask.choices`, and add any
    the author made without listing (a window, an exclusion, a comparison set, a date
-   field): an unlisted choice that would change the answer is Unsupported.
+   field, an acceptance gate, threshold, or screening rule): an unlisted choice that
+   would change the answer is Unsupported.
    - `requester`: find it in the source material. `reference`: confirm the reference
      really uses that convention.
    - `author`: are the alternatives the ones the requester would reach for? Their
      reference's period and population are always one of them. If the obvious one is
      missing, run it yourself.
+   - **Author-defined acceptance gates and screens:** treat any threshold, `|bias|`
+     floor, single-feature hurdle, or one-at-a-time screen the author invented as an
+     `author` choice. Challenge it when the gate sits below sampling or fold noise,
+     rewards a baseline whose opposing errors cancel out, or discards coupled features or
+     an accurate model whose only flaw disappears under simple post-hoc reconciliation or
+     calibration.
    - If the headline changes direction or size under a reasonable alternative and the
      deliverable leads with one reading as the answer, that is Wrong. The fix is to lead
      with what the conclusion depends on, not to pick the other window.
@@ -101,11 +108,21 @@ Work in this order. A number can only be right for a question you've pinned down
    - strong wording and descriptions nobody sourced, including what `check` doesn't
      list ("only", "the main driver"), and claims whose source is weaker than the sentence
 11. **For SQL, also check:** join fan-out, distinct entity counts, denominators that shift
-   between groups, partial periods, the cutoff's timezone, nulls versus zeros, and gaps
-   in source coverage by period.
+    between groups, partial periods, the cutoff's timezone, nulls versus zeros, and gaps
+    in source coverage by period.
+11b. **Domain & script checks:** Whenever a script, model, dbt/LookML change,
+    spreadsheet, or notebook produced the data, inspect the code and run logs or
+    telemetry themselves (via the source's `"code"` and `"diagnostics"` files), not only
+    the saved output CSV or Parquet — look for silent fallbacks, dropped features or
+    rows, inference-mode bugs, and compiled SQL. Load only the matching section(s) of
+    [domain-checks.md](domain-checks.md) for the deliverable type and check every
+    applicable failure mode. Also read any `WARN truncation` line from `check_claims.py`
+    and confirm whether a round-cap row count was silently truncated.
 12. **Check the conclusions.** Each insight or recommendation follows from the numbers
     shown, is no stronger than the evidence, and holds up against the obvious other
-    explanation.
+    explanation. For any negative conclusion ("X doesn't work", "no harm", "competitor
+    lacks Y"), check that the tested search space, MDE/CI, or official docs actually rule
+    it out rather than leaving it untested or crippled.
 
 ## Report
 

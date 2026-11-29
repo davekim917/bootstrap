@@ -1664,5 +1664,84 @@ class AuthorCatchesFirst(LedgerCase):
         self.assertNotIn('strength', out)
 
 
+class SourceArtifactsAndRowCaps(LedgerCase):
+    def csv_of_rows(self, n):
+        return 'id,v\n' + ''.join(f'r{i},{i}\n' for i in range(n))
+
+    def test_code_and_diagnostics_are_optional_and_validated(self):
+        os.makedirs(os.path.join(self.dir, 'scripts'), exist_ok=True)
+        files = {'q.sql': 'select 1', 't.csv': 'k,v\na,1\n', 'scripts/train.py': 'x = 1\n',
+                 'eval.py': 'y = 2\n', 'diag.json': '{"nan_rate": 0}\n'}
+        for base_src in (
+            {'type': 'query', 'sql': 'q.sql', 'result': 't.csv', 'as_of': '2026-09-23T17:00:00-07:00', 'grain': 'row'},
+            {'type': 'file', 'path': 't.csv', 'as_of': '2026-09-23T17:00:00-07:00'},
+        ):
+            for extra in ({}, {'code': 'scripts/train.py'}, {'code': ['scripts/train.py', 'eval.py']},
+                          {'code': 'scripts/train.py', 'diagnostics': 'diag.json'}):
+                code, out = self.check(self.led([], sources={'s': {**base_src, **extra}}, files=files), 'Nothing here.')
+                self.assertEqual(code, 0, (base_src['type'], extra, out))
+            for bad_code in ('', '   ', [], None, 123, True, {}, ['scripts/train.py', ''], ['scripts/train.py', 42]):
+                code, out = self.check(self.led([], sources={'s': {**base_src, 'code': bad_code}}, files=files), 'Nothing here.')
+                self.assertEqual(code, 1, (base_src['type'], bad_code))
+                self.assertIn('"code" must be a file path or a non-empty list of file paths', out)
+            for missing_code in ('missing.py', ['scripts/train.py', 'missing.py']):
+                code, out = self.check(self.led([], sources={'s': {**base_src, 'code': missing_code}}, files=files), 'Nothing here.')
+                self.assertEqual(code, 1, (base_src['type'], missing_code))
+                self.assertIn('s: code file missing.py does not exist', out)
+            for bad_diag in ('', '   ', None, [], ['diag.json'], 123, True):
+                code, out = self.check(self.led([], sources={'s': {**base_src, 'diagnostics': bad_diag}}, files=files), 'Nothing here.')
+                self.assertEqual(code, 1, (base_src['type'], bad_diag))
+                self.assertIn('"diagnostics" must be a file path', out)
+            code, out = self.check(self.led([], sources={'s': {**base_src, 'diagnostics': 'missing.json'}}, files=files), 'Nothing here.')
+            self.assertEqual(code, 1)
+            self.assertIn('s: diagnostics file missing.json does not exist', out)
+
+    def test_exact_row_caps_warn_truncation_unless_checked(self):
+        for kind, count in (('file', 500), ('query', 1000), ('file', 5000)):
+            files = {'q.sql': 'select 1', 'out.csv': self.csv_of_rows(count)}
+            src = ({'type': 'query', 'sql': 'q.sql', 'result': 'out.csv', 'as_of': '2026-09-23T17:00:00-07:00', 'grain': 'row'}
+                   if kind == 'query' else {'type': 'file', 'path': 'out.csv', 'as_of': '2026-09-23T17:00:00-07:00'})
+            code, out = self.check(self.led([], sources={'s': src}, files=files), 'Nothing here.')
+            self.assertEqual(code, 0, out)
+            self.assertIn(f'WARN truncation s: out.csv has exactly {count} data rows', out)
+            code, out = self.check(self.led([], sources={'s': {**src, 'row_cap_checked': False}}, files=files), 'Nothing here.')
+            self.assertEqual(code, 0, out)
+            self.assertIn(f'WARN truncation s: out.csv has exactly {count} data rows', out)
+            code, out = self.check(self.led([], sources={'s': {**src, 'row_cap_checked': True}}, files=files), 'Nothing here.')
+            self.assertEqual(code, 0, out)
+            self.assertNotIn('truncation', out)
+        files = {'out.csv': self.csv_of_rows(500)}
+        for bad in ('true', 1, None):
+            src = {'type': 'file', 'path': 'out.csv', 'as_of': '2026-09-23T17:00:00-07:00', 'row_cap_checked': bad}
+            code, out = self.check(self.led([], sources={'s': src}, files=files), 'Nothing here.')
+            self.assertEqual(code, 1, bad)
+            self.assertIn('"row_cap_checked" must be true or false', out)
+
+    def test_non_cap_row_counts_and_non_csv_sources_do_not_warn(self):
+        for count in (2, 499, 501, 999, 1001):
+            src = {'type': 'file', 'path': 'out.csv', 'as_of': '2026-09-23T17:00:00-07:00'}
+            code, out = self.check(self.led([], sources={'s': src}, files={'out.csv': self.csv_of_rows(count)}), 'Nothing here.')
+            self.assertEqual(code, 0, out)
+            self.assertNotIn('truncation', out)
+        json_src = {'type': 'file', 'path': 'items.json', 'as_of': '2026-09-23T17:00:00-07:00'}
+        code, out = self.check(self.led([], sources={'s': json_src}, files={'items.json': json.dumps(list(range(500)))}), 'Nothing here.')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('truncation', out)
+
+    def test_changed_surfaces_source_code_and_diagnostics_edits(self):
+        base_src = {'s': {'type': 'file', 'path': 't.csv', 'as_of': '2026-09-23T17:00:00-07:00',
+                          'code': 'train_v1.py', 'diagnostics': 'diag_v1.json'}}
+        claims = [{'id': 'mae', 'value': 10, 'source': 's'}, {'id': 'doubled', 'value': 20, 'expr': 'mae * 2'}]
+        doc = self.write('d.md', 'Same.')
+        old = self.write('old.json', {'sources': base_src, 'claims': claims})
+        for key, new_val in (('code', 'train_v2.py'), ('diagnostics', 'diag_v2.json')):
+            new_src = {'s': {**base_src['s'], key: new_val}}
+            new = self.write('new.json', {'sources': new_src, 'claims': claims})
+            code, out = run(['changed', doc, doc, '--old-ledger', old, '--new-ledger', new])
+            self.assertEqual(code, 0, out)
+            self.assertIn('Claims changed, added or removed: mae', out)
+            self.assertIn('Claims derived from them: doubled', out)
+
+
 if __name__ == '__main__':
     unittest.main()

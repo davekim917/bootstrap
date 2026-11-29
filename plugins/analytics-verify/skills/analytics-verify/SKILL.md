@@ -16,12 +16,16 @@ description: >
 
 # Analytics verify
 
-In agent-written analyses the computation is usually right. The errors sit in the
-claims around it: numbers rounded up or retyped, the wrong unit ("people" for
-accounts), sums that don't add, dropped rows, vague cutoffs, stale or wrong-location
-sources, embellished copy, and new errors added while fixing old ones. Rereading your
-own work doesn't catch these, because you reread your own beliefs. What catches them is
-binding every claim to its source, then having someone who didn't write it check it.
+In plain SQL pulls the arithmetic is usually right, and the errors sit in the claims
+around it: numbers rounded up or retyped, the wrong unit ("people" for accounts), sums
+that don't add, dropped rows, vague cutoffs, stale or wrong-location sources,
+embellished copy, and new errors added while fixing old ones. In experiment, modeling,
+and semantic-layer work, silent code defects — dropped features, fallback branches,
+wrong join cardinality, training pathologies, or misconfigured evaluation — routinely
+flip the verdict upstream of arithmetic, so the code and run telemetry have to be
+checked alongside the output files. Rereading your own work doesn't catch either class,
+because you reread your own beliefs. What catches them is binding every claim to its
+source and code, then having someone who didn't write it check it.
 
 The costliest errors sit upstream of all of these: an exact calculation of the wrong
 thing. The wrong measure (shipments to a retailer when the question was the retailer's
@@ -34,11 +38,12 @@ number is trusted.
 
 The loop applies to a figure or factual finding you derived from data or research (a
 query result, a metric, a count from a dataset, a sourced external fact) that someone
-will use to decide or will pass on. It does not apply to reporting the state of your own
-work (what you changed, build, test or deploy output, PR, CI or deploy status, counts of
-files or tests), or to relaying a number someone else gave you unchanged. A query result
-or analytical finding is in scope however you frame it, including as "what the query
-returned" in a status update.
+will use to decide or will pass on — including distilling findings into shared memory or
+wiki pages and advising against follow-up work based on prior results. It does not apply
+to reporting the state of your own work (what you changed, build, test or deploy output,
+PR, CI or deploy status, counts of files or tests), or to relaying a number someone else
+gave you unchanged. A query result or analytical finding is in scope however you frame
+it, including as "what the query returned" in a status update.
 
 - **Full loop (default):** any such claim someone may forward, publish or act on,
   including a chat answer.
@@ -60,10 +65,10 @@ If you're unsure which loop a data claim needs, use the full loop.
      wiki metric, a prior deck). Pull it now. Your headline has to reconcile to it, or
      open with the bridge;
    - every choice that could change the headline (period, population, exclusions, basis,
-     date field) and who decided it. When the request leaves one open, use the
-     reference's convention, or ask in the thread. A choice you make yourself carries its
-     alternatives: rerun the headline under each, and if one flips the answer, the
-     deliverable leads with both readings.
+     date field, acceptance gates or screening rules) and who decided it. When the
+     request leaves one open, use the reference's convention, or ask in the thread. A
+     choice you make yourself carries its alternatives: rerun the headline under each,
+     and if one flips the answer, the deliverable leads with both readings.
 2. **Put the deliverable in a file** (message, Markdown, or the HTML a PDF renders
    from). What you send is exactly that file, including any caveats or open questions
    you plan to send with it (step 7).
@@ -86,6 +91,9 @@ If you're unsure which loop a data claim needs, use the full loop.
    - Before a finding rests on a date (how old, what came first, inside a window),
      confirm which event the column records: created, updated, answered or shipped.
      One row per customer that is updated in place keeps its created date.
+   - When a script, model, notebook, dbt model, or LookML file produced a `query` or
+     `file` result, declare it on the source via `"code"` (and run-health telemetry via
+     `"diagnostics"`) so the verifier checks the code alongside the output.
    - Every number in the deliverable is accounted for, including years, dates and
      spelled-out counts. A range is two claims. The check refuses wording it can't read
      exactly; [references/ledger.md](references/ledger.md) lists what it reads.
@@ -100,6 +108,10 @@ If you're unsure which loop a data claim needs, use the full loop.
    data moved, rerun with `--rel-tol` and report the drift it lists.
    - `labels`: fix every number whose words or heading name a different row, series or
      unit from its source.
+   - Each `WARN truncation` line flags a CSV source whose row count hits a classic API
+     or BI limit (`500`, `1,000`, `5,000`, `10,000`, `50,000`, `100,000`). Confirm it was
+     not silently truncated; if the round count is real, set `"row_cap_checked": true` on
+     the source.
    - Each `WARN strength` line is an absence, universal or causal sentence no claim
      anchors. Bind it to a claim whose source shows that strength (the source and period
      searched, the whole population, a design that isolates the cause), or rewrite it to
@@ -207,6 +219,46 @@ If you're unsure which loop a data claim needs, use the full loop.
    states a figure, comparison or claim from the analysis, in this message or a later
    status post, goes back to step 6.
 
+## Domain checks
+
+Beyond the core frame and ledger checks, load **only** the section(s) of
+[references/domain-checks.md](references/domain-checks.md) matching the deliverable —
+once while building it, and again as the verifier:
+
+- **Quick numbers, extracts & cross-system pulls** (Section 1): row caps, sampling,
+  RBAC/RLS invisibility, ETL freshness lag, cross-system join drop rates.
+- **A/B tests & experimentation readouts** (Section 2): SRM, randomization vs analysis
+  unit, peeking & multiple comparisons, post-treatment selection (ITT), A/A balance &
+  single-whale outliers, MDE/CI on nulls, novelty/carryover/SUTVA.
+- **Analytics insights, driver trees & root-cause** (Section 3): Simpson's paradox &
+  mix shift, calendar/selling-day normalization, right-censoring & survivorship,
+  bridge-to-100%, baseline selection.
+- **dbt, LookML & semantic-layer changes** (Section 4): join fanout & `primary_key`,
+  ratio-of-sums, compiled SQL, incremental vs full-refresh drift, prod-vs-dev
+  reconciliation table, timezones, downstream blast radius.
+- **ML, forecasting, tuning & modeling bakeoffs** (Section 5): code & run-log treatment
+  fidelity, training-matrix health telemetry, acceptance gates as `ask.choices`,
+  zero-refit calibration/stacking check, negative-result search-space proof.
+- **Charts, slides, dashboards & financial/sizing models** (Section 6): visual-vs-text
+  sync, rendered-image inspection, unit consistency, hardcoded overrides, fixed/step
+  costs, sensitivity bands.
+- **Qualitative synthesis & competitive/external research** (Section 7): unique-entity
+  deduplication, corpus denominator & selection bias, official-doc check for absences.
+
+## Negative conclusions and post-verification distillation
+
+- **Negative conclusions ("X doesn't work", "no harm", "competitor lacks Y"):** state
+  the exact space tested (population, window, features, hyperparameters, MDE/CI, or
+  official docs checked). Separate what was **ruled out under fair evaluation** from what
+  **failed in one configuration, was crippled by a bug or constraint, or was not yet
+  properly tested**.
+- **Memory, wiki pages & decision-steering summaries:** distilling verified findings into
+  shared memory, wiki pages, or advice against follow-up work is in scope. Preserve the
+  verified scope bounds (period, population, cutoff), material caveats, and any passing
+  or open alternatives instead of flattening a scoped result into unqualified dogma. Any
+  summary that drops a caveat or widens a claim beyond the verified file goes back
+  through verification.
+
 ## Writing rules
 
 The check can't see these.
@@ -224,10 +276,11 @@ The check can't see these.
 
 Say these plainly when they apply. The script catches numbers with no source, values
 retyped or rounded away from their file, displays that overstate their source, sums
-that don't hold, dropped rows, queries that don't reproduce, quantities hidden in
-exemptions, query cutoffs without a timezone, undated or old evidence (as a warning),
-and files edited after verification. It lists strong wording without a claim but can't
-judge it. The receipt covers the file, not
+that don't hold, dropped rows, queries that don't reproduce, missing `"code"` or
+`"diagnostics"` paths on declared sources, quantities hidden in exemptions, query cutoffs
+without a timezone, undated or old evidence and exact API/BI row-cap counts (as
+warnings), and files edited after verification. It lists strong wording without a claim
+but can't judge it. The receipt covers the file, not
 lines added around it when you send. It can't catch wrong evidence (a
 miscounted menu), a true number in a false sentence, wrong unit words, or stale facts
 about people and places. Nor can it tell whether you measured the right thing: it
