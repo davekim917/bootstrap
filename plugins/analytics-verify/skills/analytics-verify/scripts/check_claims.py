@@ -8,7 +8,7 @@ source, a misread menu, or a false sentence built from correct numbers all pass.
   check     LEDGER DELIVERABLE...   account for every number; bind claims to sources
   scaffold  RESULT.csv --source ID --key COL[,COL] [--columns A,B] [--prefix P]
   reproduce DELIVERED.csv RERUN.csv --key COL[,COL] [--rel-tol X] [--abs-tol Y]
-  changed   OLD NEW [--old-ledger A --new-ledger B]
+  changed   OLD NEW [--old-ledger A --new-ledger B [--old-report R]]
   hash      FILE...
   labels    LEDGER DELIVERABLE...   each shown number beside what its source calls it
   receipt   REPORT LEDGER DELIVERABLE...
@@ -775,9 +775,30 @@ class Claim:
 
 
 _ROW_CAP_COUNTS = frozenset({500, 1000, 5000, 10000, 50000, 100000})
+_MAX_ROW_CAP = max(_ROW_CAP_COUNTS)
+_SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
 
 
-def _check_source_extras(sid, src, kind, tables: _Tables, f: Findings):
+def _scan_csv_row_cap(path):
+    try:
+        with open(path, newline='', encoding='utf-8-sig') as fh:
+            reader = csv.reader(fh, strict=True)
+            if next(reader, None) is None:
+                return 0, None
+            count = 0
+            for row in reader:
+                if not row:
+                    continue
+                count += 1
+                if count > _MAX_ROW_CAP:
+                    return None, None
+            return count, None
+    except (UnicodeError, OSError, csv.Error) as exc:
+        return None, str(exc)
+
+
+def _source_evidence(sid, src, tables: _Tables):
+    entries, errors = [], []
     if 'code' in src:
         code = src['code']
         if _text(code):
@@ -786,30 +807,56 @@ def _check_source_extras(sid, src, kind, tables: _Tables, f: Findings):
             paths = code
         else:
             paths = None
-            f.fail('source', f'{sid}: "code" must be a file path or a non-empty list of file paths')
+            errors.append(f'{sid}: "code" must be a file path or a non-empty list of file paths')
         for rel in paths or ():
-            if not os.path.isfile(tables.path(rel)):
-                f.fail('source', f'{sid}: code file {rel} does not exist')
+            entries.append(('code', rel, tables.path(rel)))
     if 'diagnostics' in src:
         diag = src['diagnostics']
-        if not _text(diag):
-            f.fail('source', f'{sid}: "diagnostics" must be a file path')
-        elif not os.path.isfile(tables.path(diag)):
-            f.fail('source', f'{sid}: diagnostics file {diag} does not exist')
-    checked = src.get('row_cap_checked')
-    if 'row_cap_checked' in src and not isinstance(checked, bool):
-        f.fail('source', f'{sid}: "row_cap_checked" must be true or false')
+        if _text(diag):
+            entries.append(('diagnostics', diag, tables.path(diag)))
+        else:
+            errors.append(f'{sid}: "diagnostics" must be a file path')
+    return entries, errors
+
+
+def _ledger_evidence(ledger, base):
+    tables = _Tables(base)
+    entries, errors = [], []
+    sources = ledger.get('sources') if isinstance(ledger, dict) else None
+    if not isinstance(sources, dict):
+        return entries, errors
+    for sid, src in sources.items():
+        if not isinstance(src, dict) or src.get('type') not in ('query', 'file'):
+            continue
+        src_entries, src_errors = _source_evidence(sid, src, tables)
+        for field, rel, full in src_entries:
+            entries.append((sid, field, rel, full))
+        errors.extend(src_errors)
+    return entries, errors
+
+
+def _check_source_extras(sid, src, kind, tables: _Tables, f: Findings):
+    entries, errors = _source_evidence(sid, src, tables)
+    for err in errors:
+        f.fail('source', err)
+    for field, rel, full in entries:
+        if not os.path.isfile(full):
+            f.fail('source', f'{sid}: {field} file {rel} does not exist')
+        else:
+            try:
+                digest = sha256(full)
+            except OSError as exc:
+                f.fail('source', f'{sid}: cannot read {field} file {rel} ({exc})')
+            else:
+                f.note('evidence', f'{sid} ({field}): {digest}  {rel}')
     table = src.get('result') if kind == 'query' else src.get('path')
-    if (checked is not True and isinstance(table, str)
-            and os.path.splitext(table)[1].lower() == '.csv'
-            and os.path.isfile(tables.path(table))):
-        try:
-            _, rows = tables.rows(table)
-        except InputError:
-            return
-        if len(rows) in _ROW_CAP_COUNTS:
-            f.warn('truncation', f'{sid}: {table} has exactly {len(rows)} data rows (a common API/BI row cap); '
-                                 'confirm it was not silently truncated, or set "row_cap_checked": true')
+    if isinstance(table, str) and os.path.splitext(table)[1].lower() == '.csv' and os.path.isfile(tables.path(table)):
+        count, err = _scan_csv_row_cap(tables.path(table))
+        if err:
+            f.warn('truncation', f'{sid}: could not scan {table} for row-cap ({err})')
+        elif count in _ROW_CAP_COUNTS:
+            f.warn('truncation', f'{sid}: {table} has exactly {count} data rows (a common API/BI row cap); '
+                                 'confirm via pagination or an independent total count that it was not silently truncated')
 
 
 def check_ledger(ledger, base, today, stale_days, f: Findings):
@@ -1861,6 +1908,8 @@ def _units(path):
 def cmd_changed(args):
     if bool(args.old_ledger) != bool(args.new_ledger):
         raise InputError('pass both --old-ledger and --new-ledger, or neither')
+    if args.old_report and not args.old_ledger:
+        raise InputError('--old-report requires --old-ledger and --new-ledger')
     old, new = _units(args.old), _units(args.new)
     sm = difflib.SequenceMatcher(None, old, new, autojunk=False)
     changed = 0
@@ -1884,6 +1933,72 @@ def cmd_changed(args):
         sa, sb = la.get('sources') or {}, lb.get('sources') or {}
         src_moved = {k for k in sa.keys() | sb.keys()
                      if json.dumps(sa.get(k), sort_keys=True, default=str) != json.dumps(sb.get(k), sort_keys=True, default=str)}
+        old_base = os.path.dirname(os.path.abspath(args.old_ledger))
+        new_base = os.path.dirname(os.path.abspath(args.new_ledger))
+        old_ev, _ = _ledger_evidence(la, old_base)
+        new_ev, new_ev_errors = _ledger_evidence(lb, new_base)
+        evidence_moved = list(new_ev_errors)
+        prior_report = args.old_report
+        if prior_report is None and (old_ev or new_ev):
+            prior_report = _find_prior_report(args.old_ledger, (old_base, new_base))
+        parsed_ev, ev_bases = None, ()
+        if prior_report is not None:
+            _, _, r_fields = _read_report(prior_report)
+            parsed_ev, _ = _parse_evidence_header(r_fields)
+            ev_bases = (old_base, new_base, os.path.dirname(os.path.abspath(prior_report)), os.getcwd())
+        old_ev_map = {(sid, field, rel): full for sid, field, rel, full in old_ev}
+        new_ev_keys = {(sid, field, rel) for sid, field, rel, _ in new_ev}
+        for sid, field, rel, full in new_ev:
+            if not os.path.isfile(full):
+                src_moved.add(sid)
+                evidence_moved.append(f'{rel} ({field} on {sid}: missing on disk)')
+                continue
+            try:
+                cur_digest = sha256(full)
+            except OSError as exc:
+                src_moved.add(sid)
+                evidence_moved.append(f'{rel} ({field} on {sid}: cannot read: {exc})')
+                continue
+            if parsed_ev is not None:
+                prior_digests = _evidence_digests_for(parsed_ev, full, ev_bases)
+                if not prior_digests and (sid, field, rel) in old_ev_map:
+                    prior_digests = _evidence_digests_for(parsed_ev, old_ev_map[(sid, field, rel)], ev_bases)
+                if not prior_digests:
+                    src_moved.add(sid)
+                    evidence_moved.append(f'{rel} ({field} on {sid}: not hashed in prior report)')
+                elif len(prior_digests) > 1:
+                    src_moved.add(sid)
+                    evidence_moved.append(f'{rel} ({field} on {sid}: conflicting digests in prior report)')
+                elif next(iter(prior_digests)) != cur_digest:
+                    src_moved.add(sid)
+                    evidence_moved.append(f'{rel} ({field} on {sid}: digest changed)')
+            elif (sid, field, rel) not in old_ev_map:
+                src_moved.add(sid)
+                evidence_moved.append(f'{rel} ({field} on {sid}: newly declared)')
+            elif os.path.realpath(old_ev_map[(sid, field, rel)]) != os.path.realpath(full):
+                old_full = old_ev_map[(sid, field, rel)]
+                if not os.path.isfile(old_full):
+                    src_moved.add(sid)
+                    evidence_moved.append(f'{rel} ({field} on {sid}: missing in old baseline)')
+                else:
+                    try:
+                        old_digest = sha256(old_full)
+                    except OSError as exc:
+                        src_moved.add(sid)
+                        evidence_moved.append(f'{rel} ({field} on {sid}: cannot read old baseline: {exc})')
+                    else:
+                        if old_digest != cur_digest:
+                            src_moved.add(sid)
+                            evidence_moved.append(f'{rel} ({field} on {sid}: digest changed)')
+            else:
+                src_moved.add(sid)
+                evidence_moved.append(
+                    f'{rel} ({field} on {sid}: no prior digest; pass --old-report or keep verify-r<N>.md beside --old-ledger)'
+                )
+        for sid, field, rel, _ in old_ev:
+            if (sid, field, rel) not in new_ev_keys:
+                src_moved.add(sid)
+                evidence_moved.append(f'{rel} ({field} on {sid}: removed)')
         moved |= {k for k, c in cb.items() if c.get('source') in src_moved}
         deps, frontier = set(), set(moved)
         while frontier:
@@ -1903,6 +2018,7 @@ def cmd_changed(args):
         ea, eb = listed(la, 'exempt'), listed(lb, 'exempt')
         ask_moved = json.dumps(la.get('ask'), sort_keys=True, default=str) != json.dumps(lb.get('ask'), sort_keys=True, default=str)
         print('Ask changed: ' + ('yes, so re-check the question first' if ask_moved else 'no'))
+        print('Evidence files changed: ' + ('; '.join(evidence_moved) or 'none'))
         print('Claims changed, added or removed: ' + (', '.join(sorted(k for k in moved if k)) or 'none'))
         print('Claims derived from them: ' + (', '.join(sorted(deps)) or 'none'))
         print('Relations touching them: ' + ('; '.join(hit_rels) or 'none'))
@@ -1930,7 +2046,7 @@ def cmd_hash(args):
     return 0
 
 
-_META = re.compile(r'^\s*(artifact-sha256|ledger-sha256|verifier|family|verdict)\s*:\s*(.*?)\s*$', re.I)
+_META = re.compile(r'^\s*(artifact-sha256|ledger-sha256|evidence-sha256|verifier|family|verdict)\s*:\s*(.*?)\s*$', re.I)
 _OPEN_SECTIONS = ('wrong', 'stale', 'unsupported')
 
 
@@ -2038,6 +2154,54 @@ def _open_cross_family_frame(report):
     return None
 
 
+def _parse_evidence_header(fields):
+    parsed, malformed = [], []
+    for v in fields.get('evidence-sha256', []):
+        parts = v.split(None, 1)
+        if len(parts) != 2 or not _SHA256_RE.fullmatch(parts[0].lower()) or not parts[1].strip():
+            malformed.append(v)
+            continue
+        parsed.append((parts[0].lower(), parts[1].strip()))
+    return parsed, malformed
+
+
+def _evidence_digests_for(parsed, target_full, bases):
+    target = os.path.realpath(target_full)
+    hits = set()
+    for digest, label in parsed:
+        if os.path.isabs(label):
+            candidates = (os.path.realpath(label),)
+        else:
+            candidates = tuple(os.path.realpath(os.path.join(b, label)) for b in bases)
+        if target in candidates:
+            hits.add(digest)
+    return hits
+
+
+def _find_prior_report(old_ledger_path, dirs):
+    wanted = sha256(old_ledger_path)
+    seen, candidates = set(), []
+    for folder in dirs:
+        real_dir = os.path.realpath(folder)
+        if real_dir in seen or not os.path.isdir(folder):
+            continue
+        seen.add(real_dir)
+        for name in os.listdir(folder):
+            m = _ROUND.fullmatch(name)
+            if m:
+                candidates.append((int(m.group(1)), os.path.join(folder, name)))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    for _, path in candidates:
+        try:
+            _, _, fields = _read_report(path)
+        except (OSError, UnicodeError):
+            continue
+        lh = (fields.get('ledger-sha256') or [''])[0].split()
+        if lh and lh[0].lower() == wanted:
+            return path
+    return None
+
+
 def cmd_receipt(args):
     lines, i, fields = _read_report(args.report)
     f = Findings()
@@ -2054,6 +2218,31 @@ def cmd_receipt(args):
     ledger_hash = (fields.get('ledger-sha256') or [''])[0].split()
     if not ledger_hash or ledger_hash[0].lower() != sha256(args.ledger):
         f.fail('receipt', f'{args.ledger} is not the ledger that was verified')
+    ledger = load_json(args.ledger)
+    ledger_base = os.path.dirname(os.path.abspath(args.ledger))
+    report_base = os.path.dirname(os.path.abspath(args.report))
+    evidence, ev_errors = _ledger_evidence(ledger, ledger_base)
+    for err in ev_errors:
+        f.fail('receipt', err)
+    parsed_ev, bad_ev = _parse_evidence_header(fields)
+    for raw in bad_ev:
+        f.fail('receipt', f'evidence-sha256 needs "<64-hex sha256>  <path>" (got {raw!r})')
+    ev_bases = (ledger_base, report_base, os.getcwd())
+    for sid, field, rel, full in evidence:
+        if not os.path.isfile(full):
+            f.fail('receipt', f'{rel} ({field} on source {sid}) does not exist')
+            continue
+        try:
+            actual = sha256(full)
+        except OSError as exc:
+            f.fail('receipt', f'cannot read {rel} ({field} on source {sid}): {exc}')
+            continue
+        digests = _evidence_digests_for(parsed_ev, full, ev_bases)
+        if len(digests) > 1:
+            f.fail('receipt', f'conflicting evidence-sha256 lines for {rel} ({field} on source {sid})')
+        elif not digests or next(iter(digests)) != actual:
+            f.fail('receipt', f'{rel} ({field} on source {sid}) is not the file that was verified '
+                              '(edited after the check, or never checked)')
     verdict = (fields.get('verdict') or [''])[0].upper()
     who = (fields.get('verifier') or [''])[0]
     if verdict != 'CLEAR':
@@ -2123,6 +2312,7 @@ def main(argv=None):
     p.add_argument('new')
     p.add_argument('--old-ledger')
     p.add_argument('--new-ledger')
+    p.add_argument('--old-report', help='prior verify-r<N>.md holding baseline evidence-sha256 digests')
     p.set_defaults(fn=cmd_changed)
 
     p = sub.add_parser('hash', help='sha256 of files, for a verification receipt')

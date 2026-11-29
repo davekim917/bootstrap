@@ -88,8 +88,8 @@ flips the headline's sign (+ to - or to zero) but is only `omit`ted: the answer 
 
 | type | required | notes |
 |---|---|---|
-| `query` | `sql`, `result`, `as_of`, `grain` | `as_of` is the exact cutoff, an ISO datetime with timezone. A value that doesn't parse fails; a date alone, or a time without an offset, fails once a shown claim rests on the source and warns otherwise. `grain` is what one row counts. Optional: `code`, `diagnostics`, `row_cap_checked`. |
-| `file` | `path` | Give an `as_of` too. Optional: `code`, `diagnostics`, `row_cap_checked`. |
+| `query` | `sql`, `result`, `as_of`, `grain` | `as_of` is the exact cutoff, an ISO datetime with timezone. A value that doesn't parse fails; a date alone, or a time without an offset, fails once a shown claim rests on the source and warns otherwise. `grain` is what one row counts. Optional: `code`, `diagnostics`. |
+| `file` | `path` | Give an `as_of` too. Optional: `code`, `diagnostics`. |
 | `web` | `url`, `retrieved`, `entity` | `entity` is the exact business, place or body. `effective` is the date of the evidence itself; without it, the check warns that the source is undated. |
 | `doc` | `ref` | Who said it, where and when. |
 
@@ -97,13 +97,12 @@ Optional fields on `query` and `file` sources (all backwards-compatible):
 
 - **`code`**: a relative file path (string) or non-empty list of relative file paths to
   the script, model, notebook, dbt model, or LookML file(s) that produced the result.
-  Each declared path must exist on disk so the verifier receives the code alongside the
-  output.
+  Each declared path must exist on disk, is hashed by SHA-256 (`NOTE evidence` in
+  `check`), and is bound by `evidence-sha256: <sha256>  <path>` in the verifier's report
+  header so in-place edits after review fail `receipt` and surface in `changed`.
 - **`diagnostics`**: a relative file path to run-health telemetry, training-matrix sanity
-  checks, or reconciliation output. Must exist on disk when declared.
-- **`row_cap_checked`**: boolean `true` to acknowledge that a CSV source legitimately has
-  an exact classic API/BI row-limit count (`500`, `1,000`, `5,000`, `10,000`, `50,000`,
-  or `100,000` data rows). Without it, `check` emits `WARN truncation`.
+  checks, or reconciliation output. Must exist on disk when declared and is SHA-256 bound
+  in `receipt` and `changed` the same way as `code`.
 
 A source date (`as_of`, `retrieved`, `effective`) more than a day after `--today` fails.
 
@@ -204,9 +203,11 @@ What needs a claim: [What needs a ledger entry](verifier-brief.md#what-needs-a-l
     the number and within its rounding: "nearly 50" fails for 50 and for 49.4.
 - Each claim is shown or omitted on purpose.
 - Every declared `"code"` or `"diagnostics"` path on a `query` or `file` source exists on
-  disk. Any `query` or `file` CSV source whose data-row count equals a classic API/BI row
-  cap (`500`, `1,000`, `5,000`, `10,000`, `50,000`, `100,000`) emits `WARN truncation`
-  unless `"row_cap_checked": true` is set.
+  disk (and its SHA-256 digest is printed as `NOTE evidence`). Any `query` or `file` CSV
+  source is streamed up to `100,001` rows; if its data-row count equals a classic API/BI
+  row cap (`500`, `1,000`, `5,000`, `10,000`, `50,000`, `100,000`), or if the CSV cannot
+  be decoded or parsed, `check` always emits `WARN truncation` for the verifier to
+  confirm via pagination metadata or an independent total count.
 - Every absence, universal or causal sentence ("no", "never", "all", "every", "because",
   "drove", "led to" and the like) that no claim's anchor covers is listed as `WARN
   strength`. It judges nothing: bind it to a claim, rewrite it to what the evidence
@@ -222,7 +223,7 @@ What needs a claim: [What needs a ledger entry](verifier-brief.md#what-needs-a-l
 check     LEDGER DELIVERABLE...          # all files share one ledger
 scaffold  RESULT.csv --source q1 --key Year [--columns A,B] [--prefix new_]
 reproduce DELIVERED.csv RERUN.csv --key Year [--rel-tol 0.001] [--abs-tol 0]
-changed   OLD NEW [--old-ledger A --new-ledger B]   # link destinations count as text
+changed   OLD NEW [--old-ledger A --new-ledger B [--old-report R]]  # link destinations and evidence digests count
 hash      FILE...
 labels    claims.json DELIVERABLE...         # each shown number beside what its source calls it
 receipt   verify-r2.md claims.json DELIVERABLE...
@@ -237,7 +238,10 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   tolerance (as drift, not a match). It refuses a table with duplicate column names or
   ragged rows.
 - `receipt` reads only the header block at the very top of the report, and fails if
-  those fields appear anywhere else. `family:` is `other` or `same`. It fails a report
+  those fields appear anywhere else. When any `query` or `file` source declares `code` or
+  `diagnostics`, `receipt` also requires a matching `evidence-sha256: <sha256>  <path>`
+  header line for each declared file so in-place edits after review fail verification.
+  `family:` is `other` or `same`. It fails a report
   that doesn't open with a `## Frame` section right after the header giving `Question:`,
   `Measure:`, `Choices:`, `Reference:` and `Answers it:` once each. A CLEAR report fails
   if it still lists items under Wrong, Stale or Unsupported, or if its Frame doesn't say

@@ -109,9 +109,10 @@ If you're unsure which loop a data claim needs, use the full loop.
    - `labels`: fix every number whose words or heading name a different row, series or
      unit from its source.
    - Each `WARN truncation` line flags a CSV source whose row count hits a classic API
-     or BI limit (`500`, `1,000`, `5,000`, `10,000`, `50,000`, `100,000`). Confirm it was
-     not silently truncated; if the round count is real, set `"row_cap_checked": true` on
-     the source.
+     or BI limit (`500`, `1,000`, `5,000`, `10,000`, `50,000`, `100,000`), or a CSV that
+     could not be scanned. Confirm via pagination metadata or an independent total count
+     that it was not silently truncated and provide that proof for the verifier; the
+     warning stays visible so it cannot be cleared without verification.
    - Each `WARN strength` line is an absence, universal or causal sentence no claim
      anchors. Bind it to a claim whose source shows that strength (the source and period
      searched, the whole population, a design that isolates the cause), or rewrite it to
@@ -162,8 +163,12 @@ If you're unsure which loop a data claim needs, use the full loop.
    ```
    python3 <skill-dir>/scripts/check_claims.py changed old.md new.md --old-ledger old.json --new-ledger claims.json
    ```
-   It re-checks those lines and claims, then the whole final file; run it once per
-   changed file. Three rounds is the usual budget, not a cap. Run another while any open
+   Pass `--old-report verify-r<N>.md` if the prior report isn't named `verify-r<N>.md`
+   beside `old.json`; `changed` also compares declared `"code"` and `"diagnostics"`
+   SHA-256 digests against the prior report so in-place edits cannot skip domain review.
+   It re-checks those lines, evidence files, and claims, then the whole final file; run it
+   once per changed file. Three rounds is the usual budget, not a cap. Run another while
+   any open
    finding is yours to fix (Wrong, Stale or overstated, Unsupported, or an open Frame
    line), unless a stop below applies. A number that moved only because live data
    refreshed is drift to report, not a finding.
@@ -192,7 +197,8 @@ If you're unsure which loop a data claim needs, use the full loop.
 7. **Deliver with a receipt and a one-line stamp.** Run
    `check_claims.py receipt verify-r<N>.md claims.json <deliverable> [<notes>]` first,
    naming every verified file. PASS means
-   the verifier's report covers these exact bytes with a clean verdict; any later edit
+   the verifier's report covers these exact bytes — deliverable(s), ledger, and every
+   declared `"code"` and `"diagnostics"` file — with a clean verdict; any later edit
    sends you back to step 6. Put the stamp in your message to the requester, not inside
    the verified file (that would change its bytes). The stamp says what ran, who
    checked, and what wasn't checked:
@@ -234,8 +240,8 @@ once while building it, and again as the verifier:
   mix shift, calendar/selling-day normalization, right-censoring & survivorship,
   bridge-to-100%, baseline selection.
 - **dbt, LookML & semantic-layer changes** (Section 4): join fanout & `primary_key`,
-  ratio-of-sums, compiled SQL, incremental vs full-refresh drift, prod-vs-dev
-  reconciliation table, timezones, downstream blast radius.
+  ratio-of-sums, compiled SQL, incremental vs full-refresh drift, prod-vs-dev or
+  source-to-mart reconciliation, timezones, downstream blast radius.
 - **ML, forecasting, tuning & modeling bakeoffs** (Section 5): code & run-log treatment
   fidelity, training-matrix health telemetry, acceptance gates as `ask.choices`,
   zero-refit calibration/stacking check, negative-result search-space proof.
@@ -253,11 +259,14 @@ once while building it, and again as the verifier:
   **failed in one configuration, was crippled by a bug or constraint, or was not yet
   properly tested**.
 - **Memory, wiki pages & decision-steering summaries:** distilling verified findings into
-  shared memory, wiki pages, or advice against follow-up work is in scope. Preserve the
-  verified scope bounds (period, population, cutoff), material caveats, and any passing
-  or open alternatives instead of flattening a scoped result into unqualified dogma. Any
-  summary that drops a caveat or widens a claim beyond the verified file goes back
-  through verification.
+  shared memory (`memory/`), wiki pages, recaps, or advice against follow-up work is in
+  scope. Summaries that outlive a thread must preserve the verified scope bounds (period,
+  population, cutoff), material caveats, and any passing or untested alternatives rather
+  than flattening a scoped result into unqualified dogma. Consistent with Step 7,
+  rewritten or distilled findings written to `memory/`, a wiki, or a recap always require
+  independent verification and a receipt covering the new file — even when the summary
+  preserves scope and caveats — because any restatement can introduce retyping or framing
+  errors the prior receipt cannot see.
 
 ## Writing rules
 
@@ -276,10 +285,10 @@ The check can't see these.
 
 Say these plainly when they apply. The script catches numbers with no source, values
 retyped or rounded away from their file, displays that overstate their source, sums
-that don't hold, dropped rows, queries that don't reproduce, missing `"code"` or
-`"diagnostics"` paths on declared sources, quantities hidden in exemptions, query cutoffs
-without a timezone, undated or old evidence and exact API/BI row-cap counts (as
-warnings), and files edited after verification. It lists strong wording without a claim
+that don't hold, dropped rows, queries that don't reproduce, missing or modified
+`"code"` or `"diagnostics"` files on declared sources, quantities hidden in exemptions,
+query cutoffs without a timezone, undated or old evidence and exact API/BI row-cap
+counts or unscannable CSVs (as warnings), and files edited after verification. It lists strong wording without a claim
 but can't judge it. The receipt covers the file, not
 lines added around it when you send. It can't catch wrong evidence (a
 miscounted menu), a true number in a false sentence, wrong unit words, or stale facts

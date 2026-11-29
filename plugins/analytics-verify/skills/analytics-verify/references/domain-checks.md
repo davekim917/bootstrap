@@ -23,8 +23,9 @@ use it at Step 11b of [verifier-brief.md](verifier-brief.md).
   silently at round limits (`500`, `1,000`, `5,000`, `10,000`, `50,000`, `100,000` rows).
   Check whether the export hit a cap, whether a `truncated` or `next_page` flag was left
   unread, and confirm the full count with `COUNT(*)` or complete pagination.
-  `check_claims.py check` emits `WARN truncation` on any CSV source with one of those
-  exact row counts unless the source sets `"row_cap_checked": true`.
+  `check_claims.py check` always emits `WARN truncation` on any CSV source with one of
+  those exact row counts (or a CSV that could not be scanned); the warning stays visible
+  for the verifier to confirm against pagination metadata or an independent total count.
 - **Analytics sampling.** Product and web analytics tools (such as GA4 or Mixpanel) can
   silently sample high-cardinality or long-window queries. Check response metadata for
   sampling or thresholding flags; presenting a sampled estimate as an exact count is
@@ -64,10 +65,13 @@ use it at Step 11b of [verifier-brief.md](verifier-brief.md).
   (Bonferroni or Benjamini-Hochberg FDR) or pre-registration is Unsupported as a
   confirmed effect; label it exploratory.
 - **Post-treatment selection bias (ITT vs per-protocol).** Filtering to users who
-  completed a post-assignment action (opened the modal, clicked, upgraded) breaks
-  randomization whenever treatment changes who reaches that step. Lead with
-  intent-to-treat across all assigned/exposed units, and show the selection rate beside
-  any triggered or per-protocol cut.
+  completed a post-assignment action (reached a downstream step, opened the modal,
+  clicked, upgraded) breaks randomization whenever treatment changes who reaches that
+  step. Lead with **intent-to-treat (ITT) across all randomized / assigned units** as the
+  primary denominator. Treat exposed-only, triggered, or per-protocol slices as secondary
+  diagnostics only — restricting to exposed units whenever treatment can affect exposure
+  reintroduces selection bias — and show the exposure or selection rate by arm beside any
+  such cut.
 - **Pre-period (A/A) balance & single-whale outlier sensitivity.** Check pre-experiment
   balance on the primary metric across variants (or adjust with CUPED / diff-in-diff).
   For heavy-tailed metrics (revenue, spend, order count), test winsorizing or excluding
@@ -135,10 +139,15 @@ use it at Step 11b of [verifier-brief.md](verifier-brief.md).
   a tight lookback watermark, soft deletes or status reversals in upstream tables never
   removed or updated in the incremental target, and a non-unique `unique_key` producing
   merge duplicates or nondeterministic overwrites.
-- **Mandatory prod-vs-dev reconciliation table.** Any dbt or LookML model/metric change
-  must include a prod-vs-dev diff across three windows — **historical** (closed periods,
-  which must match unless an intentional backfill or bugfix is bridged), **recent
-  closed**, and **current open** — showing row counts and headline metrics side by side.
+- **Prod-vs-dev (or source-to-mart) reconciliation table.** When a dbt or LookML change
+  modifies an existing model or metric that has a production counterpart, include a
+  prod-vs-dev diff across three windows — **historical** (closed periods, which must
+  match unless an intentional backfill or bugfix is bridged), **recent closed**, and
+  **current open** — showing row counts and headline metrics side by side. For a
+  brand-new model or metric with no production counterpart, include a source-to-mart
+  reconciliation against upstream raw tables instead, verifying grain, row counts, and
+  control sums (and explaining any intentional filters or exclusions). If reconciliation
+  proof is missing, hold only the specific claims that depend on it.
 - **Timezone and `CURRENT_DATE()` alignment.** Mixing UTC warehouse timestamps with a
   local-timezone `CURRENT_DATE()` or BI report timezone shifts boundary-day rows across
   periods. Confirm date truncations and cutoffs share one timezone with the reference
@@ -195,10 +204,14 @@ use it at Step 11b of [verifier-brief.md](verifier-brief.md).
 - **Zero-refit counterfactual check before rejecting an accurate model.** Before
   discarding a candidate that wins on accuracy (MAE, RMSE, pinball loss, log-loss)
   because it misses a bias, calibration, or coherence gate, test zero-refit post-hoc
-  fixes on the **cached out-of-fold / validation predictions** — additive/multiplicative
-  bias calibration, hierarchical reconciliation, Platt/isotonic calibration, or simple
-  blending/stacking with the baseline. Rejecting a more accurate model when cached
-  post-processing resolves its gate failure is an incomplete bakeoff.
+  fixes on cached predictions — additive/multiplicative bias calibration, hierarchical
+  reconciliation, Platt/isotonic calibration, or simple blending/stacking with the
+  baseline. **Never fit and score a calibration or bias adjustment on the same validation
+  rows**: an additive shift zeros mean bias in-sample by construction. Fit the post-hoc
+  step strictly on earlier or out-of-fold predictions and score it **out-of-sample** on
+  held-out rows (or via cross-fitting / expanding-origin splits). Rejecting a more
+  accurate model when properly out-of-sample post-processing resolves its gate failure is
+  an incomplete bakeoff.
 - **Negative-result burden of proof ("X doesn't work").** Ruling out a model family,
   feature group, or signal requires a higher bar than a positive result. State the exact
   search space tested (features, hyperparameters, horizons, preprocessing, sample size)
