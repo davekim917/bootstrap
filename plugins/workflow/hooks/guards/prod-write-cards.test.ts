@@ -205,8 +205,7 @@ describe('reads, and writes into a listed dev target, stay card-free', () => {
         ['psql \\copy to a local file', PG + ' -c "\\copy orders to \'orders.csv\' csv"'],
         ['a temporary table', 'snow sql -c acme_prod -q "create temporary table t (x int)"'],
         ['a dev login writing', 'snow sql -c acme_dev -q "insert into dev_db.s.t values (1)"'],
-        ['a dev write that reads prod, on a connection with no login', 'snow sql -c acme_shared -q "insert into dev_db.s.t select * from prod_db.core.orders"'],
-        ['a dev table built from prod, on a connection with no login', 'snow sql -c acme_shared -q "create table dev_db.s.t2 as select * from prod_db.core.orders"'],
+        ['a dev write that reads only dev, on a connection with no login', 'snow sql -c acme_shared -q "insert into dev_db.s.t select * from dev_db.core.orders"'],
         ['a write on a listed dev Postgres', DEV_PG + ' -c "insert into orders values (1)"'],
         ['dbt on the default target', 'cd PROJECT && dbt build --select orders'],
         ['dbt on the dev target', 'cd PROJECT && dbt run --target dev'],
@@ -218,6 +217,89 @@ describe('reads, and writes into a listed dev target, stay card-free', () => {
     ])('%s', (_name, command) => {
         expect(evaluate(command).action).toBe('allow');
     });
+});
+
+describe('a write into a listed dev database that reads a database not listed as dev takes the card, naming that source', () => {
+    test.each([
+        ['an insert from prod, on a connection with no login', 'snow sql -c acme_shared -q "insert into dev_db.s.t select * from prod_db.core.orders"', 'PROD_DB.CORE.ORDERS'],
+        ['a dev table built from prod, on a connection with no login', 'snow sql -c acme_shared -q "create table dev_db.s.t2 as select * from prod_db.core.orders"', 'PROD_DB.CORE.ORDERS'],
+        ['a replace joining prod to dev', 'snow sql -c acme_shared -q "create or replace table dev_db.s.t as select o.* from dev_db.s.keys k join prod_db.core.orders o on o.id = k.id"', 'PROD_DB.CORE.ORDERS'],
+        ['a merge using prod', 'snow sql -c acme_shared -q "merge into dev_db.s.t d using prod_db.core.orders p on d.id = p.id when matched then update set d.a = p.a"', 'PROD_DB.CORE.ORDERS'],
+        ['a clone of a prod table', 'snow sql -c acme_shared -q "create table dev_db.s.t3 clone prod_db.core.orders"', 'PROD_DB.CORE.ORDERS'],
+        ['prod read in a subquery', 'snow sql -c acme_shared -q "insert into dev_db.s.t select id from dev_db.s.k where id in (select id from prod_db.core.orders)"', 'PROD_DB.CORE.ORDERS'],
+        ['a load from a prod stage', 'snow sql -c acme_shared -q "copy into dev_db.s.t from @prod_db.core.landing"', '@PROD_DB.CORE.LANDING'],
+        ['a source with no database named, on a connection with no login', 'snow sql -c acme_shared -q "insert into dev_db.s.t select * from orders"', 'ORDERS (no database named)'],
+        ['a dev schema cloned from a prod schema', 'snow sql -c acme_shared -q "create schema dev_db.s2 clone prod_db.core"', 'PROD_DB.CORE'],
+        ['an unqualified source after USE DATABASE switches to prod', 'snow sql -c acme_shared -q "use database prod_db; insert into dev_db.s.t select * from core.orders"', 'PROD_DB.CORE.ORDERS'],
+    ])('%s', (_name, command, source) => {
+        const verdict = evaluate(command);
+        expect(verdict.action).toBe('gate');
+        const card = describeGate(command, verdict.reason ?? '', dir);
+        expect(card.label).toContain(`from ${source}`);
+        expect(card.summary).not.toContain("on a target the guard can't prove is dev");
+    });
+
+    test.each([
+        ['a dev table built from a CTE over VALUES', 'snow sql -c acme_shared -q "create table dev_db.s.t2 as with k as (select column1 id from values (1), (2)) select id from k"'],
+        ['FROM inside EXTRACT and TRIM, and IS DISTINCT FROM', "snow sql -c acme_shared -q \"insert into dev_db.s.t select extract(year from o.created_at), trim(both ' ' from o.name) from dev_db.core.orders o where o.a is distinct from o.b\""],
+        ['a field path in a variant column', 'snow sql -c acme_shared -q "insert into dev_db.s.t select e.v:customer.address.city from dev_db.core.events e"'],
+        ['a dev schema cloned from a dev schema', 'snow sql -c acme_shared -q "create schema dev_db.s2 clone dev_db.core"'],
+        ['an unqualified source after USE DATABASE of a dev database', 'snow sql -c acme_shared -q "use database dev_db; insert into dev_db.s.t select * from core.orders"'],
+        ['a verified dev login filling a dev table from prod, which it runs as any SQL', 'snow sql -c acme_dev -q "insert into dev_db.s.t select * from prod_db.core.orders"'],
+        ['a verified dev login building a dev scratch table from prod', 'snow sql -c acme_dev -q "create or replace table dev_db.scratch.orders_snapshot as select * from prod_db.core.orders"'],
+    ])('%s stays card-free', (_name, command) => {
+        expect(evaluate(command).action).toBe('allow');
+    });
+});
+
+test('each run of a repeated write names the source its own USE chose', () => {
+    const command = 'snow sql -c acme_shared -q "use database prod_a; insert into dev_db.s.t select * from core.orders; use database prod_b; insert into dev_db.s.t select * from core.orders"';
+    const verdict = evaluate(command);
+    expect(verdict.action).toBe('gate');
+    const { summary } = describeGate(command, verdict.reason ?? '', dir);
+    expect(summary).toContain('filling it from `PROD_A.CORE.ORDERS`');
+    expect(summary).toContain('filling it from `PROD_B.CORE.ORDERS`');
+});
+
+test('the card starts from the database --database names, before any USE', () => {
+    const command = 'snow sql -c acme_shared --database prod_db -q "insert into dev_db.s.t select * from core.orders"';
+    const verdict = evaluate(command);
+    expect(verdict.action).toBe('gate');
+    expect(describeGate(command, verdict.reason ?? '', dir).label).toContain('from PROD_DB.CORE.ORDERS');
+});
+
+test('a stage named without its database is placed in the --database one, with the @ in front', () => {
+    const command = 'snow sql -c acme_shared --database prod_db -q "copy into dev_db.s.t from @core.landing"';
+    const verdict = evaluate(command);
+    expect(verdict.action).toBe('gate');
+    expect(describeGate(command, verdict.reason ?? '', dir).label).toContain('from @PROD_DB.CORE.LANDING');
+});
+
+test('a card rendered after the SQL scan cache has turned over still names the source', () => {
+    const command = 'snow sql -c acme_shared -q "insert into dev_db.s.t select * from prod_db.core.orders"';
+    const verdict = evaluate(command);
+    expect(verdict.action).toBe('gate');
+    for (let i = 0; i < 70; i++) evaluate(`snow sql -c acme_shared -q "insert into dev_db.s.fill${i} select * from dev_db.s.src"`);
+    expect(describeGate(command, verdict.reason ?? '', dir).summary).toContain('filling it from `PROD_DB.CORE.ORDERS`');
+});
+
+test('a verified dev login keeps main\'s card wording, even for a write that fills a dev table from prod beside an unload', () => {
+    const command = "snow sql -c acme_dev -q \"copy into @dev_db.s.out from dev_db.s.t; insert into dev_db.s.t2 select * from prod_db.core.orders\"";
+    const verdict = evaluate(command);
+    expect(verdict.action).toBe('gate');
+    const card = describeGate(command, verdict.reason ?? '', dir);
+    expect(card.label).toBe('Send Snowflake data out of the account (COPY INTO a stage or external location) (+1 more)');
+    expect(card.summary).toBe([
+        "Sends data out of the account (COPY INTO a stage or external location) in Snowflake (connection `acme_dev`), plus 1 more statement that change or send data; data that has left the account can't be called back.",
+        '',
+        'If you approve: Sends data out of the account (COPY INTO a stage or external location): `copy into @dev_db.s.out from dev_db.s.t`.',
+        "And: Runs INSERT on `DEV_DB.S.T2`, on a target the guard can't prove is dev: `insert into dev_db.s.t2 select * from prod_db.core.orders`.",
+        "Undo: none for data that has left the account; it can't be called back.",
+        'Database: connection `acme_dev`',
+        `Directory: \`${dir}\``,
+        `Step needing approval: \`${command}\``,
+        'Guard rule: Data leaving the account: Snowflake SQL sends data out (COPY INTO a stage or external location) — copy into @dev_db.s.out from dev_db.s.t',
+    ].join('\n'));
 });
 
 describe('database code run by an interpreter goes through the same readers', () => {
