@@ -128,24 +128,42 @@ function isProtectedConfig(path: string, scope: CustomizationScope, fileTool: bo
     if (dir === null) return false;
     if (!fileTool || !WRITABLE_CONFIG_FILES.has(path.slice(dir.length + 1))) return true;
     try {
-        return !lstatSync(path).isFile();
+        const info = lstatSync(path);
+        // A second hard link is another name for these bytes, which a shell command could reach under a path the guard
+        // does not read as this file.
+        return !info.isFile() || info.nlink !== 1;
     } catch (error) {
         return errorCode(error) !== 'ENOENT';
     }
 }
 
-/** `text` read as JSON with comments and trailing commas, as agy reads its config files. */
-function parseJsonc(text: string): unknown {
+/**
+ * `text` read as JSON with comments and trailing commas, as agy reads its config files, with the keys of its top-level
+ * object in order, duplicates kept, since `JSON.parse` keeps only the last of each.
+ */
+function parseJsonc(text: string): { value: unknown; topLevelKeys: string[] } {
     let out = '';
     let inString = false;
+    let stringStart = -1;
+    let lastString: string | null = null;
+    let depth = 0;
+    const topLevelKeys: string[] = [];
     for (let i = 0; i < text.length; i++) {
         const c = text[i];
         if (inString) {
             out += c;
             if (c === '\\') out += text[++i] ?? '';
-            else if (c === '"') inString = false;
+            else if (c === '"') {
+                inString = false;
+                lastString = out.slice(stringStart);
+            }
         } else if (c === '"') {
             inString = true;
+            stringStart = out.length;
+            out += c;
+        } else if (c === ':' && depth === 1 && lastString !== null && /^\s*$/.test(out.slice(stringStart + lastString.length))) {
+            topLevelKeys.push(JSON.parse(lastString));
+            lastString = null;
             out += c;
         } else if (c === '/' && text[i + 1] === '/') {
             while (i < text.length && text[i] !== '\n') i++;
@@ -156,11 +174,16 @@ function parseJsonc(text: string): unknown {
             i = end + 1;
             out += ' ';
         } else {
-            if (c === '}' || c === ']') out = out.replace(/,\s*$/, '');
+            if (c === '{' || c === '[') depth++;
+            if (c === '}' || c === ']') {
+                depth--;
+                out = out.replace(/,\s*$/, '');
+            }
+            if (!/\s/.test(c)) lastString = null;
             out += c;
         }
     }
-    return JSON.parse(out);
+    return { value: JSON.parse(out), topLevelKeys };
 }
 
 /**
@@ -174,17 +197,20 @@ function personalCustomizationRoot(top: string): string | null | 'unreadable' {
     } catch (error) {
         return ['ENOENT', 'ENOTDIR'].includes(errorCode(error)) ? null : 'unreadable';
     }
-    let config: unknown;
+    let parsed: { value: unknown; topLevelKeys: string[] };
     try {
-        config = parseJsonc(text.replace(/^\u{FEFF}/u, ''));
+        parsed = parseJsonc(text.replace(/^\u{FEFF}/u, ''));
     } catch {
         return 'unreadable';
     }
+    const config = parsed.value;
     if (!config || typeof config !== 'object' || Array.isArray(config)) return 'unreadable';
-    // Go's encoding/json matches a key to a field without regard to case, and the last match wins.
+    // Go's encoding/json matches a key to a field without regard to case; two keys that match leave which one agy
+    // used to its decoder's ordering, so the guard does not guess.
     const fold = (key: string) => key.toUpperCase().toLowerCase();
-    const matches = Object.entries(config).filter(([key]) => fold(key) === 'personal_customization_dir');
-    const dir = matches.length ? matches[matches.length - 1][1] : undefined;
+    const matches = parsed.topLevelKeys.filter((key) => fold(key) === 'personal_customization_dir');
+    if (matches.length > 1) return 'unreadable';
+    const dir = matches.length ? (config as Record<string, unknown>)[matches[0]] : undefined;
     if (dir === undefined || dir === '') return null;
     if (typeof dir !== 'string') return 'unreadable';
     let user = process.env.USER || process.env.USERNAME;

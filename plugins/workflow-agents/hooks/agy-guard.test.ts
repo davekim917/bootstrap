@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { AGY_APPROVAL_HANDOFF, BUILT_IN_SUBAGENTS, decideAgyCall } from './agy-guard';
@@ -872,6 +872,13 @@ describe('under a customization directory, only the files agy never loads are wr
         expect(reasonOf(at(root, 'run_command', { CommandLine: 'sed -i s/a/b/ marketplace.json', Cwd: cwd }))).toMatch(/hook configs live/);
     });
 
+    test('a marketplace.json with a second hard link keeps the refusal for file tools too', () => {
+        const root = worktree();
+        linkSync(join(root, MARKETPLACE), join(root, 'mp-hardlink'));
+        expect(reasonOf(at(root, 'write_file', { Path: MARKETPLACE, Content: '{}' }))).toMatch(/hook-config location/);
+        expect(reasonOf(at(root, 'edit_file', { Path: MARKETPLACE, Target: '1.0.0', Replacement: '1.0.1' }))).toMatch(/hook-config location/);
+    });
+
     test('a marketplace.json that is a directory is a plugin agy loads, so it and its files are refused', () => {
         const root = worktree();
         rmSync(join(root, MARKETPLACE));
@@ -945,6 +952,16 @@ describe('under a customization directory, only the files agy never loads are wr
     test('a personal customization config key is matched without regard to case, as Go decodes it', () => {
         const repo = repoWithConfig(JSON.stringify({ Personal_Customization_DIR: 'team/me' }));
         expect(reasonOf(at(repo, 'write_file', { Path: join(repo, 'team', 'me', '_agents', 'hooks.json'), Content: '{}' }))).toMatch(/hook-config location/);
+    });
+
+    test.each([
+        ['two keys that differ in case', '{"personal_customization_dir": "team/me", "PERSONAL_CUSTOMIZATION_DIR": "team/you"}'],
+        ['the same key twice', '{"personal_customization_dir": "team/me", "personal_customization_dir": "team/you"}'],
+    ])('a personal customization config with %s protects every .agent, _agent and _agents in the repository', (_name, text) => {
+        const repo = repoWithConfig(text);
+        for (const path of ['docs/_agent/README.md', 'team/me/.agent/hooks.json', 'team/you/_agents/hooks.json']) {
+            expect(reasonOf(at(repo, 'write_file', { Path: join(repo, path), Content: 'x' }))).toMatch(/hook-config location/);
+        }
     });
 
     test('a personal customization config that cannot be parsed protects every .agent, _agent and _agents in the repository', () => {
