@@ -253,6 +253,8 @@ const wwbdClaudeManifest = readJson('plugins/wwbd/.claude-plugin/plugin.json');
 const wwbdCodexManifest = readJson('plugins/wwbd/.codex-plugin/plugin.json');
 const wwedClaudeManifest = readJson('plugins/wwed/.claude-plugin/plugin.json');
 const wwedCodexManifest = readJson('plugins/wwed/.codex-plugin/plugin.json');
+const ambitiouslyDelusionalClaudeManifest = readJson('plugins/ambitiously-delusional/.claude-plugin/plugin.json');
+const ambitiouslyDelusionalCodexManifest = readJson('plugins/ambitiously-delusional/.codex-plugin/plugin.json');
 const analyticsVerifyClaudeManifest = readJson('plugins/analytics-verify/.claude-plugin/plugin.json');
 const analyticsVerifyCodexManifest = readJson('plugins/analytics-verify/.codex-plugin/plugin.json');
 const testAuditClaudeManifest = readJson('plugins/test-audit/.claude-plugin/plugin.json');
@@ -294,6 +296,7 @@ const codexRoster = new Map([
   ['bootstrap-orchestrate', './plugins/orchestrate'],
   ['wwbd', './plugins/wwbd'],
   ['wwed', './plugins/wwed'],
+  ['ambitiously-delusional', './plugins/ambitiously-delusional'],
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
@@ -341,6 +344,15 @@ if (!codexWwedEntry) {
   );
 }
 
+const codexAmbitiouslyDelusionalEntry = codexEntries.find((entry) => entry.name === 'ambitiously-delusional');
+if (!codexAmbitiouslyDelusionalEntry) {
+  fail('.agents/plugins/marketplace.json must register ambitiously-delusional');
+} else if (codexAmbitiouslyDelusionalEntry.version !== ambitiouslyDelusionalCodexManifest?.version) {
+  fail(
+    `ambitiously-delusional version must match between .agents marketplace and .codex-plugin manifest (${codexAmbitiouslyDelusionalEntry.version} !== ${ambitiouslyDelusionalCodexManifest?.version})`,
+  );
+}
+
 const codexAnalyticsVerifyEntry = codexEntries.find((entry) => entry.name === 'analytics-verify');
 if (!codexAnalyticsVerifyEntry) {
   fail('.agents/plugins/marketplace.json must register analytics-verify');
@@ -384,6 +396,7 @@ const claudeRoster = new Map([
   ['bootstrap-orchestrate', './plugins/orchestrate'],
   ['wwbd', './plugins/wwbd'],
   ['wwed', './plugins/wwed'],
+  ['ambitiously-delusional', './plugins/ambitiously-delusional'],
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
@@ -429,6 +442,15 @@ if (!claudeWwedEntry) {
 } else if (claudeWwedEntry.version !== wwedClaudeManifest?.version) {
   fail(
     `wwed version must match between .claude-plugin marketplace and plugin manifest (${claudeWwedEntry.version} !== ${wwedClaudeManifest?.version})`,
+  );
+}
+
+const claudeAmbitiouslyDelusionalEntry = claudeEntries.find((entry) => entry.name === 'ambitiously-delusional');
+if (!claudeAmbitiouslyDelusionalEntry) {
+  fail('.claude-plugin/marketplace.json must register ambitiously-delusional');
+} else if (claudeAmbitiouslyDelusionalEntry.version !== ambitiouslyDelusionalClaudeManifest?.version) {
+  fail(
+    `ambitiously-delusional version must match between .claude-plugin marketplace and plugin manifest (${claudeAmbitiouslyDelusionalEntry.version} !== ${ambitiouslyDelusionalClaudeManifest?.version})`,
   );
 }
 
@@ -490,14 +512,51 @@ if (wwedClaudeManifest?.version !== wwedCodexManifest?.version) {
 if (!exists('plugins/wwed/skills/wwed/SKILL.md')) {
   fail('plugins/wwed must ship skills/wwed/SKILL.md');
 }
-// wwbd and wwed are advisory skills loaded by name or description, never a standing nudge.
-for (const plugin of ['wwbd', 'wwed']) {
-  for (const activationPath of [`plugins/${plugin}/hooks`, `plugins/${plugin}/always-on.md`]) {
+if (ambitiouslyDelusionalClaudeManifest?.name !== 'ambitiously-delusional') {
+  fail('plugins/ambitiously-delusional/.claude-plugin/plugin.json name must be ambitiously-delusional');
+}
+if (ambitiouslyDelusionalCodexManifest?.name !== 'ambitiously-delusional') {
+  fail('plugins/ambitiously-delusional/.codex-plugin/plugin.json name must be ambitiously-delusional');
+}
+if (ambitiouslyDelusionalClaudeManifest?.version !== ambitiouslyDelusionalCodexManifest?.version) {
+  fail(
+    `ambitiously-delusional Claude and Codex manifests must share one version (${ambitiouslyDelusionalClaudeManifest?.version} !== ${ambitiouslyDelusionalCodexManifest?.version})`,
+  );
+}
+for (const [label, manifest] of [
+  ['Claude', ambitiouslyDelusionalClaudeManifest],
+  ['Codex', ambitiouslyDelusionalCodexManifest],
+]) {
+  if (normalizeSource(manifest?.skills) !== './skills') {
+    fail(`plugins/ambitiously-delusional ${label} manifest skills must point at ./skills/`);
+  }
+}
+for (const file of [
+  'skills/ambitiously-delusional/SKILL.md',
+  'NOTICE.md',
+  'LICENSE-MCATEER',
+]) {
+  if (!exists(`plugins/ambitiously-delusional/${file}`)) {
+    fail(`plugins/ambitiously-delusional must ship ${file}`);
+  }
+}
+const MCATEER_LICENSE_SHA256 = 'd9f4854c51a32298db4da8b686983d004e8542bfabbb2e434b23bb1f5a5e2e21';
+const mcAteerLicense = readText('plugins/ambitiously-delusional/LICENSE-MCATEER');
+if (mcAteerLicense !== undefined && createHash('sha256').update(mcAteerLicense).digest('hex') !== MCATEER_LICENSE_SHA256) {
+  fail('plugins/ambitiously-delusional/LICENSE-MCATEER must be upstream DannyMac180/skills LICENSE verbatim');
+}
+// wwbd, wwed and ambitiously-delusional are advisory skills loaded by name or description, never a standing nudge.
+for (const [plugin, claudeM, codexM] of [
+  ['wwbd', wwbdClaudeManifest, wwbdCodexManifest],
+  ['wwed', wwedClaudeManifest, wwedCodexManifest],
+  ['ambitiously-delusional', ambitiouslyDelusionalClaudeManifest, ambitiouslyDelusionalCodexManifest],
+]) {
+  for (const activationPath of [`plugins/${plugin}/hooks`, `plugins/${plugin}/always-on.md`, `plugins/${plugin}/.nanoclaw-always-on.md`]) {
     if (exists(activationPath)) fail(`${activationPath} must not exist; ${plugin} is invoke-only`);
   }
   for (const [label, manifest] of [
-    ['Claude', plugin === 'wwbd' ? wwbdClaudeManifest : wwedClaudeManifest],
-    ['Codex', plugin === 'wwbd' ? wwbdCodexManifest : wwedCodexManifest],
+    ['Claude', claudeM],
+    ['Codex', codexM],
   ]) {
     if (manifest?.hooks !== undefined) fail(`plugins/${plugin} ${label} manifest must not declare hooks; ${plugin} is invoke-only`);
   }
@@ -1353,6 +1412,8 @@ for (const filePath of activeContractFiles) {
 checkSkillMarkdownLinks(codexSkillsRoot);
 checkSkillMarkdownLinks(orchestrateSkillsRoot);
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwbd/skills'));
+checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwed/skills'));
+checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/ambitiously-delusional/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/concise/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/test-audit/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/slack-humanizer/skills'));

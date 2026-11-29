@@ -1,0 +1,34 @@
+{
+  "name": "ambitiously-delusional",
+  "version": "1.0.0",
+  "description": "Ambitiously Delusional — raises the bar on a task or prompt before settling for an incremental tweak, combining order-of-magnitude escalation with practitioner depth from raw primary sources, locked to a hard invariant, external proof bar, and safety fences. Invoked by name or description.",
+  "author": {
+    "name": "David Kim"
+  },
+  "repository": "https://github.com/davekim917/bootstrap",
+  "license": "MIT",
+  "keywords": [
+    "prompting",
+    "ambition",
+    "escalation",
+    "advisory",
+    "verification"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Ambitiously Delusional",
+    "shortDescription": "Order-of-magnitude and depth framing skill",
+    "longDescription": "Raises the bar on a task before settling for an incremental tweak — pairing order-of-magnitude escalation or practitioner depth from raw primary sources with a hard invariant, external proof bar, honest ceiling, and explicit safety fences.",
+    "developerName": "David Kim",
+    "category": "Coding",
+    "capabilities": [
+      "Interactive"
+    ],
+    "websiteURL": "https://github.com/davekim917/bootstrap",
+    "defaultPrompt": [
+      "Make this ask ambitiously delusional before we build.",
+      "Raise the bar on this task without expanding scope."
+    ],
+    "brandColor": "#1e3a8a"
+  }
+}
