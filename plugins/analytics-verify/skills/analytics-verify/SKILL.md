@@ -164,8 +164,10 @@ If you're unsure which loop a data claim needs, use the full loop.
    python3 <skill-dir>/scripts/check_claims.py changed old.md new.md --old-ledger old.json --new-ledger claims.json
    ```
    Pass `--old-report verify-r<N>.md` if the prior report isn't named `verify-r<N>.md`
-   beside `old.json`; `changed` also compares declared `"code"` and `"diagnostics"`
-   SHA-256 digests against the prior report so in-place edits cannot skip domain review.
+   beside `old.json`, or when multiple reports match `old.md` and `old.json`; `changed`
+   validates the prior report against both `old.md` and `old.json` and compares declared
+   `"code"` and `"diagnostics"` SHA-256 digests against it so in-place edits cannot skip
+   domain review.
    It re-checks those lines, evidence files, and claims, then the whole final file; run it
    once per changed file. Three rounds is the usual budget, not a cap. Run another while
    any open

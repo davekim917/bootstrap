@@ -1937,6 +1937,180 @@ class SourceArtifactsAndRowCaps(LedgerCase):
             self.assertIn('Claims changed, added or removed: mae', out)
             self.assertIn('Claims derived from them: doubled', out)
 
+    def test_changed_validates_baseline_report_deliverable_ledger_and_ambiguity(self):
+        os.makedirs(os.path.join(self.dir, 'scripts'), exist_ok=True)
+        train_p = self.write('scripts/train.py', 'lr = 0.01\n')
+        src = {'s': {'type': 'file', 'path': 't.csv', 'as_of': '2026-09-23T17:00:00-07:00', 'code': 'scripts/train.py'}}
+        claims = [{'id': 'mae', 'value': 10, 'source': 's'}, {'id': 'doubled', 'value': 20, 'expr': 'mae * 2'}]
+        doc_a = self.write('a.md', 'Deliverable A.')
+        doc_b = self.write('b.md', 'Deliverable B.')
+        doc_new = self.write('a_new.md', 'Deliverable A revised.')
+        old = self.write('old.json', {'sources': src, 'claims': claims})
+        new = self.write('claims.json', {'sources': src, 'claims': claims})
+        other_led = self.write('other.json', {'sources': src, 'claims': [claims[0]]})
+
+        r1 = self.report_with_evidence(doc_a, old, [('scripts/train.py', train_p)], verdict='CHANGES', name='verify-r1.md')
+        self.write('scripts/train.py', 'lr = 0.99\n')
+        r2_other_doc = self.report_with_evidence(
+            doc_b, old, [('scripts/train.py', train_p)], verdict='CLEAR', name='verify-r2.md',
+        )
+
+        code, out = run(['changed', doc_a, doc_new, '--old-ledger', old, '--new-ledger', new])
+        self.assertEqual(code, 0, out)
+        self.assertIn('Evidence files changed: scripts/train.py (code on s: digest changed)', out)
+        self.assertIn('Claims changed, added or removed: mae', out)
+        self.assertIn('Claims derived from them: doubled', out)
+
+        code, out = run(['changed', doc_b, doc_b, '--old-ledger', old, '--new-ledger', new])
+        self.assertEqual(code, 0, out)
+        self.assertIn('Evidence files changed: none', out)
+        self.assertIn('Claims changed, added or removed: none', out)
+
+        os.remove(r1)
+        code, out = run(['changed', doc_a, doc_new, '--old-ledger', old, '--new-ledger', new])
+        self.assertEqual(code, 0, out)
+        self.assertIn('no prior digest', out)
+        self.assertIn('Claims changed, added or removed: mae', out)
+        self.assertIn('Claims derived from them: doubled', out)
+
+        code, out = run(['changed', doc_a, doc_new, '--old-ledger', old, '--new-ledger', new, '--old-report', r2_other_doc])
+        self.assertEqual(code, 2, out)
+        self.assertIn('artifact-sha256 does not match the old deliverable', out)
+
+        wrong_led_report = self.report_with_evidence(
+            doc_a, other_led, [('scripts/train.py', train_p)], verdict='CLEAR', name='wrong-led.md',
+        )
+        code, out = run(['changed', doc_a, doc_new, '--old-ledger', old, '--new-ledger', new, '--old-report', wrong_led_report])
+        self.assertEqual(code, 2, out)
+        self.assertIn('ledger-sha256 does not match --old-ledger', out)
+
+        bad_ev_report = self.write('bad-ev.md', '\n'.join([
+            f'artifact-sha256: {cc.sha256(doc_a)}  a.md',
+            f'ledger-sha256: {cc.sha256(old)}  old.json',
+            f'evidence-sha256: {cc.sha256(train_p)}',
+            'verdict: CLEAR',
+            'verifier: gpt-6.1-sol',
+            'family: other',
+            '',
+            SECTIONS,
+        ]))
+        code, out = run(['changed', doc_a, doc_new, '--old-ledger', old, '--new-ledger', new, '--old-report', bad_ev_report])
+        self.assertEqual(code, 2, out)
+        self.assertIn('malformed evidence-sha256 line', out)
+
+        os.remove(r2_other_doc)
+        self.write('scripts/train.py', 'lr = 0.01\n')
+        r1 = self.report_with_evidence(doc_a, old, [('scripts/train.py', train_p)], verdict='CHANGES', name='verify-r1.md')
+        self.write('scripts/train.py', 'lr = 0.99\n')
+        self.report_with_evidence(doc_a, old, [('scripts/train.py', train_p)], verdict='CHANGES', name='verify-r2.md')
+
+        code, out = run(['changed', doc_a, doc_new, '--old-ledger', old, '--new-ledger', new])
+        self.assertEqual(code, 0, out)
+        self.assertIn('ambiguous prior reports (verify-r1.md, verify-r2.md)', out)
+        self.assertIn('Claims changed, added or removed: mae', out)
+        self.assertIn('Claims derived from them: doubled', out)
+
+        code, out = run(['changed', doc_a, doc_new, '--old-ledger', old, '--new-ledger', new, '--old-report', r1])
+        self.assertEqual(code, 0, out)
+        self.assertIn('Evidence files changed: scripts/train.py (code on s: digest changed)', out)
+        self.assertIn('Claims changed, added or removed: mae', out)
+
+        self.write('scripts/train.py', 'lr = 0.01\n')
+        code, out = run(['changed', doc_a, doc_a, '--old-ledger', old, '--new-ledger', new, '--old-report', r1])
+        self.assertEqual(code, 0, out)
+        self.assertIn('Evidence files changed: none', out)
+
+        for folder in ('d1', 'd2'):
+            os.makedirs(os.path.join(self.dir, folder), exist_ok=True)
+        d1_train = self.write('d1/train.py', 'v = 1\n')
+        d2_train = self.write('d2/train.py', 'v = 2\n')
+        snap_src = {'s': {'type': 'file', 'path': 't.csv', 'as_of': '2026-09-23T17:00:00-07:00', 'code': 'train.py'}}
+        d1_led = self.write('d1/claims.json', {'sources': snap_src, 'claims': claims})
+        d2_led = self.write('d2/claims.json', {'sources': snap_src, 'claims': claims})
+        self.report_with_evidence(doc_a, d1_led, [('train.py', d1_train)], verdict='CHANGES', name='d1/verify-r1.md')
+        self.report_with_evidence(doc_a, d1_led, [('train.py', d2_train)], verdict='CLEAR', name='d2/verify-r2.md')
+        code, out = run(['changed', doc_a, doc_a, '--old-ledger', d1_led, '--new-ledger', d2_led])
+        self.assertEqual(code, 0, out)
+        self.assertIn('Evidence files changed: train.py (code on s: digest changed)', out)
+        self.assertIn('Claims changed, added or removed: mae', out)
+
+    def test_evidence_binding_keeps_declared_lexical_paths_and_rejects_symlink_swaps(self):
+        real1 = self.write('real1.py', 'model = "v1"\n')
+        real2 = self.write('real2.py', 'model = "v2"\n')
+        link_a = os.path.join(self.dir, 'a.py')
+        link_b = os.path.join(self.dir, 'b.py')
+        os.symlink(real1, link_a)
+        os.symlink(real2, link_b)
+        self.write('t.csv', 'k,v\nmae,10\n')
+        src = {'s': {'type': 'file', 'path': 't.csv', 'as_of': '2026-09-23T17:00:00-07:00',
+                     'code': ['./a.py', 'b.py']}}
+        claims = [{'id': 'mae', 'value': 10, 'source': 's'}, {'id': 'doubled', 'value': 20, 'expr': 'mae * 2'}]
+        led = self.write('claims.json', {'ask': ASK, 'sources': src, 'claims': []})
+        doc = self.write('d.md', 'Nothing here.')
+
+        code, out = run(['check', led, doc])
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'NOTE evidence  s (code): {cc.sha256(real1)}  a.py', out)
+        self.assertIn(f'NOTE evidence  s (code): {cc.sha256(real2)}  b.py', out)
+        self.assertNotIn('real1.py', out)
+        self.assertNotIn('real2.py', out)
+
+        target_report = self.report_with_evidence(doc, led, [(real1, real1), (real2, real2)], name='verify-targets.md')
+        code, out = run(['receipt', target_report, led, doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('./a.py (code on source s) is not the file that was verified', out)
+        self.assertIn('b.py (code on source s) is not the file that was verified', out)
+
+        declared_report = self.report_with_evidence(doc, led, [('a.py', link_a), ('b.py', link_b)], name='verify-r1.md')
+        code, out = run(['receipt', declared_report, led, doc])
+        self.assertEqual(code, 0, out)
+
+        chg_led = self.write('chg.json', {'sources': src, 'claims': claims})
+        chg_report = self.report_with_evidence(doc, chg_led, [('a.py', link_a), ('b.py', link_b)], name='verify-r2.md')
+        code, out = run(['changed', doc, doc, '--old-ledger', chg_led, '--new-ledger', chg_led, '--old-report', chg_report])
+        self.assertEqual(code, 0, out)
+        self.assertIn('Evidence files changed: none', out)
+
+        os.unlink(link_a)
+        os.unlink(link_b)
+        os.symlink(real2, link_a)
+        os.symlink(real1, link_b)
+
+        for rep in (declared_report, target_report):
+            code, out = run(['receipt', rep, led, doc])
+            self.assertEqual(code, 1, (rep, out))
+            self.assertIn('./a.py (code on source s) is not the file that was verified', out)
+            self.assertIn('b.py (code on source s) is not the file that was verified', out)
+
+        code, out = run(['changed', doc, doc, '--old-ledger', chg_led, '--new-ledger', chg_led, '--old-report', chg_report])
+        self.assertEqual(code, 0, out)
+        self.assertIn('./a.py (code on s: digest changed)', out)
+        self.assertIn('b.py (code on s: digest changed)', out)
+        self.assertIn('Claims changed, added or removed: mae', out)
+        self.assertIn('Claims derived from them: doubled', out)
+
+        os.makedirs(os.path.join(self.dir, 'scripts'), exist_ok=True)
+        train_p = self.write('scripts/train.py', 'lr = 0.01\n')
+        sub_led = self.write('sub_claims.json', {
+            'sources': {'s': {'type': 'file', 'path': 't.csv', 'as_of': '2026-09-23T17:00:00-07:00',
+                              'code': 'scripts/train.py'}},
+            'claims': [],
+        })
+        wrong_base_report = self.report_with_evidence(doc, sub_led, [('train.py', train_p)], name='scripts/verify-sub.md')
+        fixed_base_report = self.report_with_evidence(
+            doc, sub_led, [('scripts/train.py', train_p)], name='scripts/verify-fixed.md',
+        )
+        prev_cwd = os.getcwd()
+        try:
+            os.chdir(os.path.join(self.dir, 'scripts'))
+            code, out = run(['receipt', wrong_base_report, sub_led, doc])
+            self.assertEqual(code, 1, out)
+            self.assertIn('scripts/train.py (code on source s) is not the file that was verified', out)
+            code, out = run(['receipt', fixed_base_report, sub_led, doc])
+            self.assertEqual(code, 0, out)
+        finally:
+            os.chdir(prev_cwd)
+
 
 if __name__ == '__main__':
     unittest.main()

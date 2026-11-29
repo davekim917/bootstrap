@@ -140,7 +140,7 @@ nowhere else in it. `## Frame` comes right after them, before any other heading.
 ```
 artifact-sha256: <check_claims.py hash <deliverable>; one line per file>
 ledger-sha256: <check_claims.py hash claims.json>
-evidence-sha256: <check_claims.py hash <file>; one line per declared code/diagnostics file, required when any source declares code or diagnostics>
+evidence-sha256: <sha256 and ledger-declared path (relative to the ledger's folder, as printed by check's NOTE evidence lines); one line per declared code/diagnostics file, required when any source declares code or diagnostics>
 verifier: <your actual model, reasoning effort and how you ran, e.g. "<id from the run header's model: line>, high, fresh codex exec session">
 family: other | same
 verdict: CLEAR | CHANGES

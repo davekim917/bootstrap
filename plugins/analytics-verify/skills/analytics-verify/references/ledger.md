@@ -98,8 +98,10 @@ Optional fields on `query` and `file` sources (all backwards-compatible):
 - **`code`**: a relative file path (string) or non-empty list of relative file paths to
   the script, model, notebook, dbt model, or LookML file(s) that produced the result.
   Each declared path must exist on disk, is hashed by SHA-256 (`NOTE evidence` in
-  `check`), and is bound by `evidence-sha256: <sha256>  <path>` in the verifier's report
-  header so in-place edits after review fail `receipt` and surface in `changed`.
+  `check`), and is bound to its ledger-declared path (relative to the ledger's folder,
+  without dereferencing symlinks) by `evidence-sha256: <sha256>  <path>` in the
+  verifier's report header so in-place edits or symlink swaps after review fail `receipt`
+  and surface in `changed`.
 - **`diagnostics`**: a relative file path to run-health telemetry, training-matrix sanity
   checks, or reconciliation output. Must exist on disk when declared and is SHA-256 bound
   in `receipt` and `changed` the same way as `code`.
@@ -240,7 +242,10 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
 - `receipt` reads only the header block at the very top of the report, and fails if
   those fields appear anywhere else. When any `query` or `file` source declares `code` or
   `diagnostics`, `receipt` also requires a matching `evidence-sha256: <sha256>  <path>`
-  header line for each declared file so in-place edits after review fail verification.
+  header line bound to each ledger-declared path (relative to the ledger's folder,
+  without dereferencing symlinks) so in-place edits or symlink swaps after review fail
+  verification. `changed` validates prior reports against both the old deliverable and
+  old ledger and fails closed when the baseline is missing or ambiguous.
   `family:` is `other` or `same`. It fails a report
   that doesn't open with a `## Frame` section right after the header giving `Question:`,
   `Measure:`, `Choices:`, `Reference:` and `Answers it:` once each. A CLEAR report fails
