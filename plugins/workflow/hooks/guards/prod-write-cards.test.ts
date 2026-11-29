@@ -252,6 +252,22 @@ describe('a write into a listed dev database that reads a database not listed as
     });
 });
 
+test('each run of a repeated write names the source its own USE chose', () => {
+    const command = 'snow sql -c acme_shared -q "use database prod_a; insert into dev_db.s.t select * from core.orders; use database prod_b; insert into dev_db.s.t select * from core.orders"';
+    const verdict = evaluate(command);
+    expect(verdict.action).toBe('gate');
+    const { summary } = describeGate(command, verdict.reason ?? '', dir);
+    expect(summary).toContain('filling it from `PROD_A.CORE.ORDERS`');
+    expect(summary).toContain('filling it from `PROD_B.CORE.ORDERS`');
+});
+
+test('the card starts from the database --database names, before any USE', () => {
+    const command = 'snow sql -c acme_shared --database prod_db -q "insert into dev_db.s.t select * from core.orders"';
+    const verdict = evaluate(command);
+    expect(verdict.action).toBe('gate');
+    expect(describeGate(command, verdict.reason ?? '', dir).label).toContain('from PROD_DB.CORE.ORDERS');
+});
+
 test('a verified dev login keeps main\'s card wording, even for a write that fills a dev table from prod beside an unload', () => {
     const command = "snow sql -c acme_dev -q \"copy into @dev_db.s.out from dev_db.s.t; insert into dev_db.s.t2 select * from prod_db.core.orders\"";
     const verdict = evaluate(command);

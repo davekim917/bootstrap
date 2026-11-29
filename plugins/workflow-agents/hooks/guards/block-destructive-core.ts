@@ -6179,7 +6179,7 @@ export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand
     const fromFile = cmd.args.some(a => /^(?:-f|--filename)(?:=|$)/.test(a));
     if (fromFile && plain.texts.some(t => findDestructiveSqlStatement(t))) return null;
 
-    if (snowDevReads(cmd, plain.texts, null)?.length) return null;
+    if (snowDevReads(cmd, plain.texts)?.length) return null;
     const allowed = new Set(entry.databases.map(d => d.toUpperCase()));
     let matched = false;
     for (const arg of plain.texts) {
@@ -9166,21 +9166,24 @@ function nonDevReads(text: string, allowed: Set<string>, defaultDatabase: string
  * What the writes into a dev database in a listed `snow sql` step read outside its dev databases, in order, with `USE DATABASE` and `USE
  * SCHEMA` moving the default database along the way; null when the step isn't on a listed connection.
  */
-function snowDevReads(cmd: ResolvedCommand, texts: string[], defaultDatabase: string | null): string[] | null {
-    const byStatement = snowDevReadsByStatement(cmd, texts, defaultDatabase);
-    return byStatement && [...new Set(byStatement.flatMap(s => s.reads))];
+function snowDevReads(cmd: ResolvedCommand, texts: string[]): string[] | null {
+    const byStatement = snowDevReadsByStatement(cmd, texts);
+    return byStatement && [...new Set(byStatement.flat().flatMap(reads => reads ?? []))];
 }
 
-/** snowDevReads for each write into a dev database that reads outside them, with the statement's text. */
-function snowDevReadsByStatement(cmd: ResolvedCommand, texts: string[], defaultDatabase: string | null): Array<{ text: string; reads: string[] }> | null {
+/**
+ * For each text, the sources each of its statements reads outside the dev databases, by its index in sqlStatements(text),
+ * when it writes into a dev database; null at any other index. The default database starts at the step's
+ * `--database`/`--dbname` and follows `USE DATABASE` and `USE SCHEMA`. Null when the step isn't on a listed connection.
+ */
+function snowDevReadsByStatement(cmd: ResolvedCommand, texts: string[]): Array<Array<string[] | null>> | null {
     const connection = snowStepConnection(cmd);
     const entry = connection === null ? undefined : currentDevScope()?.snowflake.find(e => e.connection === connection);
     if (!entry) return null;
     const allowed = new Set(entry.databases.map(d => d.toUpperCase()));
-    const found: Array<{ text: string; reads: string[] }> = [];
-    for (const text of texts) {
-        let current = defaultDatabase;
-        for (const seg of sqlStatements(text)) {
+    return texts.map(text => {
+        let current = snowFlagDatabase(cmd);
+        return sqlStatements(text).map(seg => {
             const tokens = snowTokens(seg.text);
             if (tokens[0]?.kind === 'word' && tokens[0].value === 'USE') {
                 const object = tokens[1]?.kind === 'word' && ['DATABASE', 'SCHEMA'].includes(tokens[1].value) ? tokens[1].value : null;
@@ -9188,17 +9191,25 @@ function snowDevReadsByStatement(cmd: ResolvedCommand, texts: string[], defaultD
                 const namesDatabase = isSnowName(tokens[at]) && !(object === null && tokens[1]?.kind === 'word' && ['ROLE', 'ROLES', 'SECONDARY', 'WAREHOUSE'].includes(tokens[1].value));
                 const name = namesDatabase ? snowNameAt(tokens, at).parts : [];
                 if (name.length && !(object === 'SCHEMA' && name.length < 2)) current = name[0];
-                continue;
+                return null;
             }
-            if (!writeStatements(seg.text).length && !findDestructiveSqlStatement(seg.text)) continue;
+            if (!writeStatements(seg.text).length && !findDestructiveSqlStatement(seg.text)) return null;
             // Only a write into a dev database copies what it reads there; any other write is the target check's to judge.
             const target = bodyTarget(seg.text);
-            if (!target || !inDevDatabase(target, allowed)) continue;
-            const reads = nonDevReads(seg.text, allowed, current, target.kind === 'schema' ? 2 : 3);
-            if (reads.length) found.push({ text: seg.text, reads });
-        }
+            if (!target || !inDevDatabase(target, allowed)) return null;
+            return nonDevReads(seg.text, allowed, current, target.kind === 'schema' ? 2 : 3);
+        });
+    });
+}
+
+/** The database a `snow sql` step's last `--database`/`--dbname` option names, or null. */
+function snowFlagDatabase(cmd: ResolvedCommand): string | null {
+    let database: string | null = null;
+    for (let i = 1; i < cmd.args.length; i++) {
+        const m = /^--(?:database|dbname)(?:=([\s\S]*))?$/.exec(cmd.args[i]);
+        if (m) database = m[1] ?? cmd.args[++i] ?? null;
     }
-    return found;
+    return database;
 }
 
 /** The connection a `snow sql` step names with a literal `-c`/`--connection`, or null. */
@@ -10072,10 +10083,20 @@ function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
     // A verified dev login runs any SQL, so its card keeps main's wording; a login-less one names what a dev write reads.
     const connection = cmd.name === 'snow' ? snowStepConnection(cmd) : null;
     const entry = connection === null ? undefined : currentDevScope()?.snowflake.find(e => e.connection === connection);
-    const devReads = entry && !trustedDevLogin(entry.connection, entry.login)
-        ? snowDevReadsByStatement(cmd, readings.filter(r => !r.guessed).map(r => r.text), null) ?? []
-        : [];
-    const devReadsOf = (text: string) => devReads.find(r => oneLine(r.text) === oneLine(text))?.reads ?? [];
+    const devReads = entry && !trustedDevLogin(entry.connection, entry.login) ? snowDevReadsByStatement(cmd, readings.map(r => r.text)) : null;
+    // Each write statement of a reading, by the segment it is: a statement that runs twice is two segments.
+    const writeSegment = new Map<FoundStatement, number>();
+    readings.forEach(({ text }) => {
+        const all = writeStatements(text).length ? sqlStatements(text) : [];
+        let next = 0;
+        for (const st of writeStatements(text)) {
+            const at = all.findIndex((seg, i) => i >= next && oneLine(seg.text) === oneLine(st.text));
+            if (at < 0) continue;
+            writeSegment.set(st, at);
+            next = at + 1;
+        }
+    });
+    const readsAt = (reading: number, at: number | undefined) => (at === undefined || at < 0 ? [] : devReads?.[reading]?.[at] ?? []);
     // Per reading and target: the statements on that target, and how many of them come before each segment.
     const onTarget = new Map<string, { list: ReturnType<typeof sqlStatements>; before: number[] }>();
     const targetIn = (reading: number, verb: 'UPDATE' | 'DELETE', table: string) => {
@@ -10134,7 +10155,7 @@ function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
                 }
             }
             const whereElsewhere: WhereElsewhere = (verb, table) => (at < 0 ? null : whereAt(verb, table, targetIn(r, verb, table).before[at]));
-            const reads = devReadsOf(found.text);
+            const reads = readsAt(r, at);
             const plainEffect = sqlEffect(found, dialect, whereElsewhere);
             const effect = reads.length
                 ? { ...plainEffect, title: `${plainEffect.title} from ${reads[0]}`, effect: `${plainEffect.effect} It reads ${reads.map(code).join(', ')}, which no listed dev database holds.` }
@@ -10177,7 +10198,7 @@ function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
                 if (egressIn(st.text) || fileArgs.has(st.text.trim()) || textKeys.has(textKey(st.text)) || (byObject !== null && objectKeys.has(byObject))) continue;
                 textKeys.add(textKey(st.text));
                 if (byObject !== null) objectKeys.add(byObject);
-                writes.push(writeEffect(st, dialect, devReadsOf(st.text)));
+                writes.push(writeEffect(st, dialect, readsAt(reading, writeSegment.get(st))));
             }
             return;
         }
@@ -10191,7 +10212,7 @@ function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
             if (byObject !== null && destructiveElsewhere.has(byObject) && !statements.some(s => s.reading === reading && objectKey(s.text) === byObject)) continue;
             textKeys.add(textKey(st.text));
             if (byObject !== null) objectKeys.add(byObject);
-            writes.push(writeEffect(st, dialect, devReadsOf(st.text)));
+            writes.push(writeEffect(st, dialect, readsAt(reading, writeSegment.get(st))));
         }
     });
     const effects = [...egress, ...statements.map(st => st.effect), ...writes];
