@@ -6,7 +6,7 @@
  * stdin. It runs the tool when a hook exits 0 with empty output, so `agy-guard.sh` turns every failure into a deny.
  *
  * agy also hot-reloads hook configs from `.agents/` (and its aliases `.agent/`, `_agents/`, `_agent/`) and `~/.gemini/`. Writing one can disable this guard
- * mid-session, so this adapter refuses those writes from any tool. The exceptions are the files in
+ * mid-session, so this adapter refuses those writes from any tool. The exception is a file tool's write to a file in
  * `WRITABLE_CONFIG_FILES`, which agy never loads. Shell coverage is a best-effort read of the command line; the sandbox
  * the worker runs in is what makes those paths immutable.
  */
@@ -52,14 +52,7 @@ const GLOBAL_CONFIG_TEXT = /(?:^|[\s'"=:/~])\.gemini(?:[/\s'";|&<>()]|$)|\/etc\/
  * marketplace; agy reads a marketplace only from one named to `agy plugin install`), relative to that directory.
  */
 const WRITABLE_CONFIG_FILES = new Set([join('plugins', 'marketplace.json')]);
-/** A `.agents` mention in a shell word that is a literal path to a writable file: no expansion, glob or quoting inside. */
-const WRITABLE_MENTION = /^['"]?[\w./~@+=:-]*?(?:^|\/|=|['"])\.agents\/plugins\/marketplace\.json['"]?$/;
-/** Commands that, given only literal paths, write a file's bytes and cannot turn it into a directory or link. */
-const CONTENT_WRITERS = new Set(['printf', 'echo', 'tee', 'true']);
-const CONTENT_WRITING_GIT = new Set([...READ_ONLY_GIT, 'add', 'commit']);
-/** One sed `s` command with flags that neither run a command (`e`) nor write another file (`w`). */
-const SED_SUBSTITUTION = /^s([^\w\s\\])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1[gpiImM0-9]*$/;
-const PROTECTED_LOCATIONS = ".agents/ (all but plugins/marketplace.json), a .agent/, _agents/ or _agent/ that agy loads, ~/.gemini/ or /etc/antigravity/";
+const PROTECTED_LOCATIONS = ".agents/ (all but plugins/marketplace.json, through a file tool), a .agent/, _agents/ or _agent/ that agy loads, ~/.gemini/ or /etc/antigravity/";
 
 type Args = Record<string, unknown>;
 
@@ -126,18 +119,18 @@ function customizationDirOf(path: string, scope: CustomizationScope): string | n
 
 /**
  * A `.agent`, `_agents` or `_agent` segment below a workspace root is an ordinary directory, so those count only through
- * `scope`. A writable file is writable only as a regular file, since agy loads a plugin from any directory in
- * `plugins/`; `createsFile` says the writer can only make a regular file, so one that does not exist yet stays one.
+ * `scope`. A writable file is writable only by a file tool, which can make nothing but a regular file, and only while it
+ * is one, since agy loads a plugin from any directory in `plugins/`. A shell command could swap it for a directory.
  */
-function isProtectedConfig(path: string, scope: CustomizationScope, createsFile: boolean): boolean {
+function isProtectedConfig(path: string, scope: CustomizationScope, fileTool: boolean): boolean {
     if (path === '/etc/antigravity' || path.startsWith('/etc/antigravity/') || path.split(sep).includes('.gemini')) return true;
     const dir = customizationDirOf(path, scope);
     if (dir === null) return false;
-    if (!WRITABLE_CONFIG_FILES.has(path.slice(dir.length + 1))) return true;
+    if (!fileTool || !WRITABLE_CONFIG_FILES.has(path.slice(dir.length + 1))) return true;
     try {
         return !lstatSync(path).isFile();
     } catch (error) {
-        return !(createsFile && errorCode(error) === 'ENOENT');
+        return errorCode(error) !== 'ENOENT';
     }
 }
 
@@ -188,7 +181,10 @@ function personalCustomizationRoot(top: string): string | null | 'unreadable' {
         return 'unreadable';
     }
     if (!config || typeof config !== 'object' || Array.isArray(config)) return 'unreadable';
-    const dir = (config as Record<string, unknown>).personal_customization_dir;
+    // Go's encoding/json matches a key to a field without regard to case, and the last match wins.
+    const fold = (key: string) => key.toUpperCase().toLowerCase();
+    const matches = Object.entries(config).filter(([key]) => fold(key) === 'personal_customization_dir');
+    const dir = matches.length ? matches[matches.length - 1][1] : undefined;
     if (dir === undefined || dir === '') return null;
     if (typeof dir !== 'string') return 'unreadable';
     let user = process.env.USER || process.env.USERNAME;
@@ -250,12 +246,12 @@ function customizationScope(roots: string[], cwd: string): CustomizationScope {
 
 /**
  * True when `target`, as written or as the filesystem resolves it from any of `roots`, is a hook-config location.
- * `createsFile` is for a writer that can only make a regular file, as a file tool can.
+ * `fileTool` says the writer is a file tool rather than a shell command.
  */
-export function isProtectedTarget(target: string, roots: string[], scope: CustomizationScope = NO_SCOPE, createsFile = false): boolean {
+export function isProtectedTarget(target: string, roots: string[], scope: CustomizationScope = NO_SCOPE, fileTool = false): boolean {
     const bases = isAbsolute(target) ? [roots[0] ?? sep] : roots;
-    return bases.some((root) => isProtectedConfig(resolve(root, target), scope, createsFile)
-        || isProtectedConfig(physicalPath(target, root), scope, createsFile));
+    return bases.some((root) => isProtectedConfig(resolve(root, target), scope, fileTool)
+        || isProtectedConfig(physicalPath(target, root), scope, fileTool));
 }
 
 /** Every `Workspace` value anywhere in a subagent call, since agy takes one per spec in a `Subagents` list too. */
@@ -617,55 +613,6 @@ function aliasesProtectedPath(command: string, roots: string[], scope: Customiza
         word !== '' && !word.startsWith('-') && isProtectedTarget(word, roots, scope));
 }
 
-/** True when sed's arguments give it only `SED_SUBSTITUTION` scripts and the options that edit a file in place. */
-function substitutesOnly(args: string[]): boolean {
-    const scripts: string[] = [];
-    let named = false;
-    const files: string[] = [];
-    for (let i = 0; i < args.length; i++) {
-        const arg = args[i];
-        if (arg === '-e' || arg === '--expression') {
-            scripts.push(args[++i] ?? '');
-            named = true;
-        } else if (arg.startsWith('--expression=')) {
-            scripts.push(arg.slice('--expression='.length));
-            named = true;
-        } else if (/^-(?:[Enrsuz]*i\S*|[Enrsuz]+)$|^--(?:in-place(?:=\S*)?|regexp-extended|quiet|silent|separate)$/.test(arg)) {
-            continue;
-        } else if (arg.startsWith('-')) {
-            return false;
-        } else {
-            files.push(arg);
-        }
-    }
-    if (!named && files.length) scripts.push(files.shift() as string);
-    return scripts.length > 0 && scripts.every((script) => SED_SUBSTITUTION.test(script));
-}
-
-/**
- * True when a line that names a customization directory only edits writable files' bytes: every `.agents` mention is a
- * literal path to one, every word lands on no protected path, and every step is a content writer. Anything else, such
- * as a directory change, an expansion, or a command that could swap the file for a directory or link, is not.
- */
-function editsOnlyWritableConfig(command: string, roots: string[], scope: CustomizationScope): boolean {
-    if (/[$`]/.test(command)) return false;
-    const mentions = command.split(/[\s;|&<>()]+/).filter((word) => /(?:^|[/='"])\.agents(?:[^\w.-]|$)/.test(word));
-    if (!mentions.every((word) => WRITABLE_MENTION.test(word))) return false;
-    const steps = stepsOf(command);
-    let redirects: string[];
-    try {
-        redirects = lineRedirectWrites(command).map((write) => write.target);
-    } catch {
-        return false;
-    }
-    if (steps === null) return false;
-    const words = [...steps.flatMap((step) => step.args), ...redirects];
-    if (words.some((word) => word !== '' && !word.startsWith('-') && isProtectedTarget(word, roots, scope))) return false;
-    return steps.every((step) => READ_ONLY_COMMANDS.has(step.name) || CONTENT_WRITERS.has(step.name)
-        || (step.name === 'git' && CONTENT_WRITING_GIT.has(step.args[0] ?? '') && !step.args.some((arg) => arg.startsWith('--output')))
-        || (step.name === 'sed' && substitutesOnly(step.args)));
-}
-
 function targetsOf(args: Args): string[] {
     return PATH_KEYS.map((key) => args[key]).filter((value): value is string => typeof value === 'string' && value !== '');
 }
@@ -697,9 +644,8 @@ function decideShell(command: unknown, runsIn: string | undefined, roots: string
     if (typeof command !== 'string' || !command.trim()) return denied('no command line to check.');
     const inProtected = runsIn !== undefined && isProtectedTarget(runsIn, roots, scope);
     const anchors = runsIn !== undefined ? [physicalPath(runsIn, roots[0])] : roots;
-    const global = GLOBAL_CONFIG_TEXT.test(command);
-    const touches = global || inProtected || AGENTS_TEXT.test(command) || aliasesProtectedPath(command, anchors, scope);
-    if (touches && !readsOnly(command) && (global || inProtected || !editsOnlyWritableConfig(command, anchors, scope))) {
+    const touches = GLOBAL_CONFIG_TEXT.test(command) || AGENTS_TEXT.test(command) || inProtected || aliasesProtectedPath(command, anchors, scope);
+    if (touches && !readsOnly(command)) {
         return denied(`this command touches ${PROTECTED_LOCATIONS}, where hook configs live. Agents may not change them.`);
     }
     const workdir = runsIn !== undefined ? { workdir: runsIn } : {};

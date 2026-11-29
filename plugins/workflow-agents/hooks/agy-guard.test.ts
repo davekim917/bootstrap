@@ -826,22 +826,9 @@ describe('under a customization directory, only the files agy never loads are wr
     });
 
     test.each([
-        ["sed -i 's/1.0.0/1.0.1/' .agents/plugins/marketplace.json"],
-        ["sed -i -e 's|\"1.0.0\"|\"1.0.1\"|g' .agents/plugins/marketplace.json"],
         ['git add .agents/plugins/marketplace.json'],
-        ["git add .agents/plugins/marketplace.json && git commit -m 'bump the plugin version'"],
+        ["sed -i 's/1.0.0/1.0.1/' .agents/plugins/marketplace.json"],
         ["printf '{}' > .agents/plugins/marketplace.json"],
-        ["printf '{}' | tee \".agents/plugins/marketplace.json\""],
-    ])('the shell command %s in a worktree is allowed', (command) => {
-        expect(decideAgyCall(at(worktree(), 'run_command', { CommandLine: command }))).toEqual({ action: 'allow' });
-    });
-
-    test('a shell write to marketplace.json by its absolute path is allowed', () => {
-        const root = worktree();
-        expect(decideAgyCall(at(root, 'run_command', { CommandLine: `printf x > ${join(root, MARKETPLACE)}` }))).toEqual({ action: 'allow' });
-    });
-
-    test.each([
         ['cd .agents/plugins && sed -i s/a/b/ marketplace.json'],
         ['cd .agents && cd plugins && printf x > ../hooks.json'],
         ['pushd .agents/plugins && printf x > ../../.agents/hooks.json'],
@@ -861,8 +848,22 @@ describe('under a customization directory, only the files agy never loads are wr
         ['git checkout feature -- .agents/plugins/marketplace.json'],
         ['printf x > .agents/plugins/marketplace.json; printf y > .agents/notes.md'],
         ['D=.agents; printf x > $D/hooks.json'],
-    ])('the shell command %s keeps the refusal', (command) => {
+    ])('the shell command %s keeps main\'s refusal', (command) => {
         expect(reasonOf(at(worktree(), 'run_command', { CommandLine: command }))).toMatch(/hook configs live/);
+    });
+
+    test('a shell write reaches no writable file: not through a link, a root .agent, or an absolute path', () => {
+        const root = worktree();
+        mkdirSync(join(root, '.agent', 'plugins'), { recursive: true });
+        writeFileSync(join(root, '.agent', 'plugins', 'marketplace.json'), '{}');
+        symlinkSync(join(root, MARKETPLACE), join(root, 'mp-link'));
+        for (const command of [
+            'printf x > mp-link',
+            'rm .agent/plugins/marketplace.json && mkdir .agent/plugins/marketplace.json',
+            `printf x > ${join(root, MARKETPLACE)}`,
+        ]) {
+            expect(reasonOf(at(root, 'run_command', { CommandLine: command }))).toMatch(/hook configs live/);
+        }
     });
 
     test('a shell edit of marketplace.json run from inside .agents keeps the refusal', () => {
@@ -939,6 +940,11 @@ describe('under a customization directory, only the files agy never loads are wr
         const repo = repoWithConfig('{\n  // one folder per person\n  "personal_customization_dir": "team/me", /* shared */\n}\n');
         expect(reasonOf(at(repo, 'write_file', { Path: join(repo, 'team', 'me', '_agent', 'hooks.json'), Content: '{}' }))).toMatch(/hook-config location/);
         expect(decideAgyCall(at(repo, 'write_file', { Path: join(repo, 'docs', '_agent', 'README.md'), Content: 'x' }))).toEqual({ action: 'allow' });
+    });
+
+    test('a personal customization config key is matched without regard to case, as Go decodes it', () => {
+        const repo = repoWithConfig(JSON.stringify({ Personal_Customization_DIR: 'team/me' }));
+        expect(reasonOf(at(repo, 'write_file', { Path: join(repo, 'team', 'me', '_agents', 'hooks.json'), Content: '{}' }))).toMatch(/hook-config location/);
     });
 
     test('a personal customization config that cannot be parsed protects every .agent, _agent and _agents in the repository', () => {
