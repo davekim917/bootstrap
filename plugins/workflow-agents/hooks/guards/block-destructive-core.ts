@@ -6189,10 +6189,7 @@ export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand
         for (const st of [...destructive, ...writes]) {
             const target = destructive.includes(st) ? statementTarget(st.pattern, st.statement) : writeTarget(st.text);
             if (!target) return null;
-            const inDev = (t: { kind: string; parts: string[] }) => {
-                const needed = t.kind === 'schema' ? 2 : t.kind === 'database' ? 0 : 3;
-                return needed !== 0 && t.parts.length === needed && allowed.has(t.parts[0]);
-            };
+            const inDev = (t: { kind: string; parts: string[] }) => inDevDatabase(t, allowed);
             if (!inDev(target)) return null;
             // A load that purges deletes files from whatever stage it reads, which the table's name says nothing about.
             if (/\bPURGE\s*=\s*TRUE\b/i.test(st.skeleton) && !COPY_VALIDATION_ONLY.test(topLevelOf(st.skeleton))) return null;
@@ -8988,6 +8985,12 @@ function writeTarget(statement: string): { kind: string; parts: string[] } | nul
     return { kind, parts: parts as string[] };
 }
 
+/** True when a statement's target is a schema, or an object in a schema, named fully inside one of the `allowed` databases. */
+function inDevDatabase(target: { kind: string; parts: string[] }, allowed: Set<string>): boolean {
+    const needed = target.kind === 'schema' ? 2 : target.kind === 'database' ? 0 : 3;
+    return needed !== 0 && target.parts.length === needed && allowed.has(target.parts[0]);
+}
+
 type SnowToken = { kind: 'word' | 'quoted' | 'punct' | 'other'; value: string };
 
 /** A Snowflake statement as identifiers and punctuation, with strings, `$$` bodies and comments dropped. */
@@ -9073,10 +9076,11 @@ const SNOW_SOURCE_LIST_ENDS = new Set(['WHERE', 'GROUP', 'ORDER', 'HAVING', 'QUA
 /**
  * The objects a Snowflake statement reads outside the `allowed` databases, as written, in order. A name of three or more
  * parts reads its first part's database. A table, view or stage that a FROM, JOIN, USING or CLONE names with fewer parts
- * reads `defaultDatabase`, which null leaves unknown, so it counts unless it is one of the statement's own CTEs. A
+ * reads `defaultDatabase`, which null leaves unknown, so it counts unless it is one of the statement's own CTEs; a CLONE
+ * source is fully named in `cloneParts` parts (two for a schema). A
  * subquery, VALUES, a table function or a function call reads no object of its own, and a path after `:` is a field.
  */
-function nonDevReads(text: string, allowed: Set<string>, defaultDatabase: string | null): string[] {
+function nonDevReads(text: string, allowed: Set<string>, defaultDatabase: string | null, cloneParts = 3): string[] {
     const tokens = snowTokens(text);
     const isName = isSnowName;
     const isPunct = isSnowPunct;
@@ -9101,6 +9105,7 @@ function nonDevReads(text: string, allowed: Set<string>, defaultDatabase: string
     const groups: Array<{ selects: boolean; source: boolean; inList: boolean }> = [{ selects: true, source: false, inList: false }];
     let expectSource = false;
     let inList = false;
+    let afterClone = false;
     for (let i = 0; i < tokens.length; i++) {
         const t = tokens[i];
         const group = groups[groups.length - 1];
@@ -9120,6 +9125,7 @@ function nonDevReads(text: string, allowed: Set<string>, defaultDatabase: string
         const distinctFrom = t.value === 'FROM' && tokens[i - 1]?.kind === 'word' && tokens[i - 1].value === 'DISTINCT';
         if (t.kind === 'word' && SNOW_SOURCE_KEYWORDS.has(t.value) && !distinctFrom && (group.selects || groups.length === 1)) {
             expectSource = true;
+            afterClone = t.value === 'CLONE';
             inList = true;
             continue;
         }
@@ -9129,7 +9135,9 @@ function nonDevReads(text: string, allowed: Set<string>, defaultDatabase: string
         }
         if (t.kind === 'word' && SNOW_SOURCE_LIST_ENDS.has(t.value)) inList = false;
         const source = expectSource;
+        const width = source && afterClone ? cloneParts : 3;
         expectSource = false;
+        afterClone = false;
         if (source && t.kind === 'word' && ['TABLE', 'LATERAL'].includes(t.value)) continue;
         let start = i;
         let stage = false;
@@ -9143,7 +9151,7 @@ function nonDevReads(text: string, allowed: Set<string>, defaultDatabase: string
         i = end - 1;
         if (isPunct(tokens[end], '(')) continue;
         const written = (stage ? '@' : '') + parts.join('.');
-        if (parts.length >= 3) {
+        if (parts.length >= width) {
             if (!allowed.has(parts[0].toUpperCase())) note(written);
         } else if (source || stage) {
             if (!stage && parts.length === 1 && ctes.has(parts[0])) continue;
@@ -9159,11 +9167,17 @@ function nonDevReads(text: string, allowed: Set<string>, defaultDatabase: string
  * SCHEMA` moving the default database along the way; null when the step isn't on a listed connection.
  */
 function snowDevReads(cmd: ResolvedCommand, texts: string[], defaultDatabase: string | null): string[] | null {
+    const byStatement = snowDevReadsByStatement(cmd, texts, defaultDatabase);
+    return byStatement && [...new Set(byStatement.flatMap(s => s.reads))];
+}
+
+/** snowDevReads for each write into a dev database that reads outside them, with the statement's text. */
+function snowDevReadsByStatement(cmd: ResolvedCommand, texts: string[], defaultDatabase: string | null): Array<{ text: string; reads: string[] }> | null {
     const connection = snowStepConnection(cmd);
     const entry = connection === null ? undefined : currentDevScope()?.snowflake.find(e => e.connection === connection);
     if (!entry) return null;
     const allowed = new Set(entry.databases.map(d => d.toUpperCase()));
-    const found: string[] = [];
+    const found: Array<{ text: string; reads: string[] }> = [];
     for (const text of texts) {
         let current = defaultDatabase;
         for (const seg of sqlStatements(text)) {
@@ -9179,8 +9193,9 @@ function snowDevReads(cmd: ResolvedCommand, texts: string[], defaultDatabase: st
             if (!writeStatements(seg.text).length && !findDestructiveSqlStatement(seg.text)) continue;
             // Only a write into a dev database copies what it reads there; any other write is the target check's to judge.
             const target = bodyTarget(seg.text);
-            if (!target || target.parts.length !== 3 || !allowed.has(target.parts[0])) continue;
-            for (const name of nonDevReads(seg.text, allowed, current)) if (!found.includes(name)) found.push(name);
+            if (!target || !inDevDatabase(target, allowed)) continue;
+            const reads = nonDevReads(seg.text, allowed, current, target.kind === 'schema' ? 2 : 3);
+            if (reads.length) found.push({ text: seg.text, reads });
         }
     }
     return found;
@@ -9388,16 +9403,6 @@ function snowConnectionSection(name: string): Record<string, unknown> | null {
 function snowConnectionAccount(name: string): string | null {
     const account = snowConnectionSection(name)?.account;
     return typeof account === 'string' ? account : null;
-}
-
-/** The database a `snow sql` step's last `--database`/`--dbname` option names, or null. */
-function snowFlagDatabase(cmd: ResolvedCommand): string | null {
-    let database: string | null = null;
-    for (let i = 1; i < cmd.args.length; i++) {
-        const m = /^--(?:database|dbname)(?:=([\s\S]*))?$/.exec(cmd.args[i]);
-        if (m) database = m[1] ?? cmd.args[++i] ?? null;
-    }
-    return database;
 }
 
 const accountKey = (a: string) => a.trim().toUpperCase().replace(/\.SNOWFLAKECOMPUTING\.COM$/, '');
@@ -10056,7 +10061,6 @@ function databasePlace(cmd: ResolvedCommand, dialect: string): string {
 }
 
 function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
-    const devReadsOf = (text: string) => (cmd.name === 'snow' ? snowDevReads(cmd, [text], snowFlagDatabase(cmd)) ?? [] : []);
     // psql may read a backslash command as running to the end of its line, which the gate also checks; a statement
     // only that reading finds was guessed at, not parsed.
     const snowRead = (t: string) => {
@@ -10065,6 +10069,13 @@ function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
     };
     const readings = sqlInputOf(cmd).texts.flatMap(t => (cmd.name === 'psql' ? psqlStatementTexts(t) : [cmd.name === 'snow' ? snowRead(t) : t]).map((text, i) => ({ text, guessed: i > 0 })));
     const segments = readings.map(r => (SQL_PREFILTER.test(r.text) ? sqlStatements(r.text) : []));
+    // A verified dev login runs any SQL, so its card keeps main's wording; a login-less one names what a dev write reads.
+    const connection = cmd.name === 'snow' ? snowStepConnection(cmd) : null;
+    const entry = connection === null ? undefined : currentDevScope()?.snowflake.find(e => e.connection === connection);
+    const devReads = entry && !trustedDevLogin(entry.connection, entry.login)
+        ? snowDevReadsByStatement(cmd, readings.filter(r => !r.guessed).map(r => r.text), null) ?? []
+        : [];
+    const devReadsOf = (text: string) => devReads.find(r => oneLine(r.text) === oneLine(text))?.reads ?? [];
     // Per reading and target: the statements on that target, and how many of them come before each segment.
     const onTarget = new Map<string, { list: ReturnType<typeof sqlStatements>; before: number[] }>();
     const targetIn = (reading: number, verb: 'UPDATE' | 'DELETE', table: string) => {
