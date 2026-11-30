@@ -227,7 +227,7 @@ test('the orchestrate plugin registers only its spawn router, its revive guard a
 
   // And the composed session, resolved as the host would: enabling the plugin
   // adds no SessionStart output at all.
-  assert.equal(resolveSessionStartText(ENABLED).trim(), '');
+  assert.equal(resolveSessionStartText(ENABLED), resolveSessionStartText(DISABLED));
   assert.equal(resolveSessionStartText([ORCHESTRATE]).trim(), '');
 });
 
@@ -440,6 +440,30 @@ test('test-audit: the Codex SessionStart hook prints the standing directive when
   const canonical = fs.readFileSync(path.join(REPO, 'plugins/test-audit/always-on.md'), 'utf8').trim();
   assert.ok(canonical.length > 0, 'plugins/test-audit/always-on.md must not be empty');
   assert.equal(output, canonical, 'the Codex session must receive exactly the directive test-audit ships');
+});
+
+test('bootstrap-workflow: the Claude SessionStart hook prints the operating-model directive when run', () => {
+  const canonical = fs.readFileSync(path.join(REPO, 'plugins/workflow/always-on.md'), 'utf8').trim();
+  assert.ok(canonical.length > 0, 'plugins/workflow/always-on.md must not be empty');
+  assert.equal(
+    resolveSessionStartText([WORKFLOW]).trim(),
+    canonical,
+    'the Claude session must receive exactly the operating-model directive',
+  );
+});
+
+test('bootstrap-workflow-agents: the Codex SessionStart hook prints the operating-model directive when run', () => {
+  const commands = codexSessionStartCommands('bootstrap-workflow-agents');
+  assert.equal(commands.length, 1, 'the Codex workflow manifest must register one SessionStart command hook');
+  const result = runHookCommand(commands[0], '{}');
+  assert.equal(result.exitCode, 0, `${commands[0]} exited ${result.exitCode}: ${result.stderr}`);
+  const canonical = fs.readFileSync(path.join(REPO, 'plugins/workflow-agents/always-on.md'), 'utf8').trim();
+  assert.ok(canonical.length > 0, 'plugins/workflow-agents/always-on.md must not be empty');
+  assert.equal(
+    result.stdout.trim(),
+    canonical,
+    'the Codex session must receive exactly the operating-model directive',
+  );
 });
 
 test('no .nanoclaw-always-on.md anywhere: nothing host-specific lives in this repo', () => {

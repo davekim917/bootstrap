@@ -48,14 +48,17 @@ cannot survive as generated-tree residue.
 Generated from the Claude tree — regenerate, never hand-edit:
 
 - `skills/**`
+- `always-on.md` (mirrored byte-for-byte from `plugins/workflow/always-on.md` by `scripts/sync-agent-skills.mjs`)
 - `hooks/guards/*-core.ts` (vendored by `scripts/vendor-guards.mjs`)
 
 There is no `agents/` directory here any more. Codex reads named roles only from
 `<CODEX_HOME>/agents/<name>.toml`, so shipping a role meant generating a TOML and copying it into
 the user's home from a `SessionStart` hook. `/orchestrate` names a model and an effort per dispatch
-instead of naming a role, so the role, its generator, its installer, its `SessionStart` hook and the
+instead of naming a role, so the role, its generator, its role-installer hook, and the
 `worker-policy.json` that rendered its model all went together. `scripts/check-plugin-boundaries.mjs`
-asserts each of them stays gone, and that this plugin declares `PreToolUse` and nothing else.
+asserts each of them stays gone, and that `hooks/workflow-hooks.json` declares only `PreToolUse`
+(the guard wrapper) and a `SessionStart` hook that cats `${PLUGIN_ROOT}/always-on.md` (the
+standing operating-model directive).
 
 `dispatch-first-core.ts` is not vendored here. The guard it belonged to has been deleted outright:
 automatic delegation pressure is off, and a gate that blocks a coordinator from reading source

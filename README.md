@@ -13,8 +13,8 @@ receives security, rollback, and verification depth.
 
 | Runtime | Plugin | Version | What it provides |
 |---|---|---:|---|
-| Claude Code | `bootstrap-workflow` | 5.53.0 | The seven `team-*` skills and the safety gates |
-| Codex / OpenCode | `bootstrap-workflow-agents` | 2.56.1 | The same, runtime-neutral |
+| Claude Code | `bootstrap-workflow` | 5.54.0 | The seven `team-*` skills, the safety gates, and the always-on operating-model directive |
+| Codex / OpenCode | `bootstrap-workflow-agents` | 2.57.0 | The same, runtime-neutral |
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
 | Claude Code / Codex | `wwbd` | 1.6.0 | Boris Cherny-inspired engineering-judgment advisory skill, invoked by name or description |
 | Claude Code / Codex | `wwed` | 1.2.0 | Musk's five-step algorithm as a subtraction and cycle-time advisory skill, invoked by name or description; pairs with `wwbd` |
@@ -365,7 +365,7 @@ advisory skill a session loads by name or by its description, with no standing d
 installing one, start a new Codex session so its skill is available. Verify installation with
 `codex plugin list`.
 
-`analytics-verify` and `test-audit` are the plugins here that ship a standing directive, and they
+`bootstrap-workflow` / `bootstrap-workflow-agents`, `analytics-verify`, and `test-audit` are the plugins here that ship a standing directive, and they
 show how one is delivered: **the runtime's own plugin declares a `SessionStart` command hook that
 cats the `always-on.md` in its own plugin root**, and the hook's stdout is injected into the model's
 context. Claude's `hooks/test-audit-hooks.json` resolves `${CLAUDE_PLUGIN_ROOT}`; the Codex manifest

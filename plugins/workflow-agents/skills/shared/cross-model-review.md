@@ -45,6 +45,14 @@ When the artifact author is Codex, invoke Claude with:
 claude -p --model opus --effort high --safe-mode --no-session-persistence --tools "" --strict-mcp-config --output-format json
 ```
 
+When the artifact author is `agy`, review with either Codex (`codex exec`, using the exact command and
+Sol model resolution rules above) or Claude (`claude -p`, using the exact command above).
+
+**ToS rule — never invoke `agy` as a subprocess reviewer:** Claude and Codex MUST NEVER invoke `agy -p`
+(or any headless `agy` CLI subprocess) as an external reviewer. Google's consumer Terms of Service
+prohibit third-party harnesses from driving `agy` headlessly. `agy` participates in cross-model review
+as an artifact author reviewed by Codex or Claude, never as a headless subprocess target.
+
 Pass the review prompt and source bundle on stdin. Run each external reviewer in the foreground and
 set the invoking Bash or process timeout to `3600000` milliseconds (a 60-minute ceiling). Do not
 background or detach the child process: keeping it attached preserves lifecycle, cancellation, and
@@ -301,5 +309,7 @@ Do not retry automatically. An explicitly configured safe target from a differen
 substitute once, with its actual transport and model recorded. A same-family review may add
 coverage but never counts as diversity.
 
-When no other-family reviewer succeeds, label coverage `degraded`. A manual workflow asks the user
-whether to proceed. `/team-auto` records the evidence, removes its sentinel, and stops.
+When no other-family reviewer is available or succeeds (for example, a single-subscription environment
+or a quota outage), label coverage `degraded`. A same-family fresh-context review may still be recorded
+as degraded coverage, never as cross-model diversity. A manual workflow asks the user whether to
+proceed. `/team-auto` records the evidence, removes its sentinel, and stops.
