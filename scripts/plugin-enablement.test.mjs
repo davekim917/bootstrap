@@ -442,14 +442,34 @@ test('test-audit: the Codex SessionStart hook prints the standing directive when
   assert.equal(output, canonical, 'the Codex session must receive exactly the directive test-audit ships');
 });
 
-test('bootstrap-workflow: the Claude SessionStart hook prints the operating-model directive when run', () => {
-  const canonical = fs.readFileSync(path.join(REPO, 'plugins/workflow/always-on.md'), 'utf8').trim();
-  assert.ok(canonical.length > 0, 'plugins/workflow/always-on.md must not be empty');
-  assert.equal(
-    resolveSessionStartText([WORKFLOW]).trim(),
-    canonical,
-    'the Claude session must receive exactly the operating-model directive',
-  );
+test('bootstrap-workflow: the Claude SessionStart hook prints the operating-model directive across every session source', (t) => {
+  const canonical = fs.readFileSync(path.join(REPO, 'plugins/workflow/always-on.md'), 'utf8');
+  assert.ok(canonical.trim().length > 0, 'plugins/workflow/always-on.md must not be empty');
+  for (const source of ['startup', 'resume', 'clear', 'compact', 'fork']) {
+    const matched = hooksForTool([WORKFLOW], source, 'SessionStart');
+    assert.equal(matched.length, 1, `expected one Claude SessionStart hook for source=${source}`);
+    const result = runHookCommand(matched[0].command, '{}');
+    assert.equal(result.exitCode, 0, `${matched[0].command} exited ${result.exitCode}: ${result.stderr}`);
+    assert.equal(result.stderr, '', `unexpected stderr for source=${source}`);
+    assert.equal(
+      result.stdout,
+      canonical,
+      `the Claude session must receive exact operating-model stdout for source=${source}`,
+    );
+    assert.equal(resolveSessionStartText([WORKFLOW], source), canonical);
+  }
+  const mutant = orchestrateMutant(t, 'session-start-matcher');
+  fs.writeFileSync(path.join(mutant, 'always-on.md'), 'directive\n');
+  setManifestHooks(mutant, 'hooks/orchestrate-hooks.json', {
+    hooks: {
+      SessionStart: [{
+        matcher: 'startup|resume|clear|compact',
+        hooks: [{ type: 'command', command: 'cat "${CLAUDE_PLUGIN_ROOT}/always-on.md"' }],
+      }],
+    },
+  });
+  assert.equal(resolveSessionStartText([mutant], 'startup'), 'directive\n');
+  assert.equal(resolveSessionStartText([mutant], 'fork'), '');
 });
 
 test('bootstrap-workflow-agents: the Codex SessionStart hook prints the operating-model directive when run', () => {
@@ -457,12 +477,13 @@ test('bootstrap-workflow-agents: the Codex SessionStart hook prints the operatin
   assert.equal(commands.length, 1, 'the Codex workflow manifest must register one SessionStart command hook');
   const result = runHookCommand(commands[0], '{}');
   assert.equal(result.exitCode, 0, `${commands[0]} exited ${result.exitCode}: ${result.stderr}`);
-  const canonical = fs.readFileSync(path.join(REPO, 'plugins/workflow-agents/always-on.md'), 'utf8').trim();
-  assert.ok(canonical.length > 0, 'plugins/workflow-agents/always-on.md must not be empty');
+  assert.equal(result.stderr, '', 'unexpected stderr from Codex SessionStart hook');
+  const canonical = fs.readFileSync(path.join(REPO, 'plugins/workflow-agents/always-on.md'), 'utf8');
+  assert.ok(canonical.trim().length > 0, 'plugins/workflow-agents/always-on.md must not be empty');
   assert.equal(
-    result.stdout.trim(),
+    result.stdout,
     canonical,
-    'the Codex session must receive exactly the operating-model directive',
+    'the Codex session must receive exact operating-model stdout',
   );
 });
 

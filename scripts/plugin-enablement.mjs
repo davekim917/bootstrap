@@ -186,8 +186,11 @@ export function runHookCommand(command, payload, env = {}) {
 }
 
 /** The standing instructions a session receives at SessionStart. */
-export function resolveSessionStartText(pluginRoots) {
-  return resolveHookCommands(pluginRoots, 'SessionStart')
+export function resolveSessionStartText(pluginRoots, source) {
+  const hooks = source
+    ? hooksForTool(pluginRoots, source, 'SessionStart')
+    : resolveHookCommands(pluginRoots, 'SessionStart');
+  return hooks
     .map((hook) => runHookCommand(hook.command, '{}').stdout)
     .join('\n');
 }

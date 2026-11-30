@@ -503,11 +503,12 @@ Claude, Codex/NanoClaw, or OpenCode sessions after cleanup so cached definitions
 - Shared destructive and protected-file guards are authored once and vendored to the agent plugin.
 - Both plugins retain destructive-command, outbound-email, self-approval, managed-clone,
   Snowflake-connector, and protected-file safety checks.
-- `bootstrap-workflow-agents` declares exactly one hook event, `PreToolUse`, for those safety
-  checks. `check-plugin-boundaries` enforces that closed list — the `SessionStart` entry that used
-  to install a worker role into the user's Codex home went with the role. `analytics-verify` and
-  `test-audit` declare `SessionStart` only, for their standing directives; `bootstrap-orchestrate`
-  uses only its bounded spawn settling, context validation, and Codex model-reminder hooks.
+- `bootstrap-workflow-agents` declares only two hook events: `PreToolUse` for those safety
+  checks and `SessionStart` to cat `${PLUGIN_ROOT}/always-on.md`. `check-plugin-boundaries`
+  enforces that closed list — the `SessionStart` installer that used to write a worker role
+  into the user's Codex home stays gone. `analytics-verify` and `test-audit` declare
+  `SessionStart` only, for their standing directives; `bootstrap-orchestrate` uses only its
+  bounded spawn settling, context validation, and Codex model-reminder hooks.
 - Planning and review artifacts are workflow contracts, not filesystem safety boundaries.
 
 ## Repository structure
