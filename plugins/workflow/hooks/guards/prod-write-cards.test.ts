@@ -363,7 +363,7 @@ describe('snow SQL the shell fills in in -q', () => {
         ['such SQL after a step that takes a card', 'snow sql -c acme_prod -q "drop table prod_db.core.orders"; snow sql -c acme_prod -q "$SQL"'],
         ['such SQL piped out', 'snow sql -c acme_prod -q "$SQL" | head'],
     ])('%s is refused', (_name, command) => {
-        expect(evaluate(command)).toEqual({ action: 'block', reason: "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file and pass its literal path: snow sql -f <file>. Never write a secret value into either." });
+        expect(evaluate(command)).toEqual({ action: 'block', reason: "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file and pass its literal path: snow sql -f <file>. If the SQL needs a secret, stop and ask." });
     });
 
     test.each([
