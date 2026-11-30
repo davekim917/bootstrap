@@ -177,20 +177,22 @@ function isProtectedWithinDir(path: string, dir: string, fileTool: boolean): boo
     }
 }
 
-function isBrainScratch(path: string, runtime: RuntimeRoots): boolean {
+function isBrainScratch(path: string, runtime: RuntimeRoots, allowRoot = false): boolean {
     for (const root of runtime.brainRoots) {
         if (!path.startsWith(root + sep)) continue;
         const parts = path.slice(root.length + 1).split(sep);
-        if (parts.length >= 3 && parts[0] !== '' && parts[1] === 'scratch' && parts[2] !== '') return true;
+        if (parts.length >= 2 && parts[0] !== '' && parts[1] === 'scratch' && (allowRoot || (parts.length >= 3 && parts[2] !== ''))) {
+            return true;
+        }
     }
     return false;
 }
 
-function worktreeMatch(path: string, runtime: RuntimeRoots): { root: string; rel: string } | null {
+function worktreeMatch(path: string, runtime: RuntimeRoots, allowRoot = false): { root: string; rel: string } | null {
     for (const base of runtime.worktreeRoots) {
         if (!path.startsWith(base + sep)) continue;
         const parts = path.slice(base.length + 1).split(sep);
-        if (parts.length >= 3 && parts[0] !== '' && parts[1] !== '' && parts[2] !== '') {
+        if (parts.length >= 2 && parts[0] !== '' && parts[1] !== '' && (allowRoot || (parts.length >= 3 && parts[2] !== ''))) {
             return { root: join(base, parts[0], parts[1]), rel: parts.slice(2).join(sep) };
         }
     }
@@ -202,13 +204,19 @@ function worktreeMatch(path: string, runtime: RuntimeRoots): { root: string; rel
  * `scope`. A writable file is writable only by a file tool, which can make nothing but a regular file, and only while it
  * is one, since agy loads a plugin from any directory in `plugins/`. A shell command could swap it for a directory.
  */
-function isProtectedConfig(path: string, scope: CustomizationScope, fileTool: boolean, runtime: RuntimeRoots = NO_RUNTIME): boolean {
+function isProtectedConfig(
+    path: string,
+    scope: CustomizationScope,
+    fileTool: boolean,
+    runtime: RuntimeRoots = NO_RUNTIME,
+    allowRuntimeRoot = false,
+): boolean {
     if (path === '/etc/antigravity' || path.startsWith('/etc/antigravity/')) return true;
     const loaded = loadedCustomizationDirOf(path, scope);
     if (loaded !== null) return isProtectedWithinDir(path, loaded, fileTool);
     if (fileTool || !/[*?[\]]/.test(path)) {
-        if (isBrainScratch(path, runtime)) return false;
-        const wt = worktreeMatch(path, runtime);
+        if (isBrainScratch(path, runtime, allowRuntimeRoot)) return false;
+        const wt = worktreeMatch(path, runtime, allowRuntimeRoot);
         if (wt !== null) {
             if (wt.rel.split(sep).includes('.gemini')) return true;
             const wtScope = customizationScope([wt.root], wt.root);
@@ -384,10 +392,11 @@ export function isProtectedTarget(
     scope: CustomizationScope = NO_SCOPE,
     fileTool = false,
     runtime: RuntimeRoots = NO_RUNTIME,
+    allowRuntimeRoot = false,
 ): boolean {
     const bases = isAbsolute(target) ? [roots[0] ?? sep] : roots;
-    return bases.some((root) => isProtectedConfig(resolve(root, target), scope, fileTool, runtime)
-        || isProtectedConfig(physicalPath(target, root), scope, fileTool, runtime));
+    return bases.some((root) => isProtectedConfig(resolve(root, target), scope, fileTool, runtime, allowRuntimeRoot)
+        || isProtectedConfig(physicalPath(target, root), scope, fileTool, runtime, allowRuntimeRoot));
 }
 
 function normalizeKey(key: string): string {
@@ -848,7 +857,7 @@ function decideShell(
 ): Verdict {
     if (typeof command !== 'string' || !command.trim()) return denied('no command line to check.');
     const shellRuntime = disablesRuntimeExemption(command) ? NO_RUNTIME : runtime;
-    const inProtected = runsIn !== undefined && isProtectedTarget(runsIn, roots, scope, false, shellRuntime);
+    const inProtected = runsIn !== undefined && isProtectedTarget(runsIn, roots, scope, false, shellRuntime, true);
     const anchors = runsIn !== undefined ? [physicalPath(runsIn, roots[0])] : roots;
     const stripped = stripAgyRuntimeTokens(command, home, shellRuntime, scope);
     const touches = GLOBAL_CONFIG_TEXT.test(stripped) || AGENTS_TEXT.test(stripped) || inProtected || aliasesProtectedPath(command, anchors, scope, shellRuntime);
@@ -1559,7 +1568,7 @@ export function decideAgyCall(payload: unknown, options: { home?: string; stateD
 
     if (name === 'run_workflow') {
         const runsIn = typeof args.Cwd === 'string' && args.Cwd ? args.Cwd : typeof args.cwd === 'string' && args.cwd ? args.cwd : undefined;
-        if (runsIn !== undefined && isProtectedTarget(expandTilde(runsIn, home), roots, scope, false, runtime)) {
+        if (runsIn !== undefined && isProtectedTarget(expandTilde(runsIn, home), roots, scope, false, runtime, true)) {
             return denied(`'${runsIn}' is a hook-config location (${PROTECTED_LOCATIONS}). Agents may not change it.`);
         }
         if (typeof args.Script === 'string') {

@@ -1384,6 +1384,13 @@ describe('agy runtime brain and swarm worktree directories stay writable while c
         expect(decideAgyCall(atWt('write_file', { Path: 'shr.txt', Content: 'ok' }), { home })).toEqual({ action: 'allow' });
         expect(decideAgyCall(atWt('write_file', { Path: join(wt, 'src', 'app.ts'), Content: 'ok' }), { home })).toEqual({ action: 'allow' });
         expect(decideAgyCall(atWt('run_command', { CommandLine: `echo ok > ${join(wt, 'shr.txt')}` }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'mkdir -p build', Cwd: wt }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'git status', Cwd: wt }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'git add -A && git commit -m x', Cwd: wt }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'bun test', Cwd: wt }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'git mv old.ts new.ts', Cwd: wt }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'trash old.ts', Cwd: wt }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_workflow', { Description: 'd', Script: 'print(1)', Cwd: wt }), { home })).toEqual({ action: 'allow' });
         expect(decideAgyCall(atWt('run_command', { CommandLine: 'git mv old.ts new.ts', Cwd: join(wt, 'src') }), { home })).toEqual({ action: 'allow' });
         expect(decideAgyCall(atWt('run_command', { CommandLine: 'trash old.ts', Cwd: join(wt, 'src') }), { home })).toEqual({ action: 'allow' });
         expect(decideAgyCall(atWt('run_command', { CommandLine: 'echo "env -C team/me" && git mv old.ts new.ts', Cwd: join(wt, 'src') }), { home })).toEqual({ action: 'allow' });
@@ -1422,6 +1429,7 @@ describe('agy runtime brain and swarm worktree directories stay writable while c
             expect(decideAgyCall(callFrom('run_command', { CommandLine: `find ${wtSub} -exec mv {} ${dest} \\;` }), { home }).action).toBe('deny');
         }
         expect(decideAgyCall(atWt('run_command', { CommandLine: `mv . ${dest}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('run_command', { CommandLine: `mv ${wt} ${dest}`, Cwd: wt }), { home }).action).toBe('deny');
         expect(decideAgyCall(atCoord('run_command', { CommandLine: 'find -delete', Cwd: wtSub }), { home }).action).toBe('deny');
     });
 
@@ -1445,6 +1453,7 @@ describe('agy runtime brain and swarm worktree directories stay writable while c
         expect(decideAgyCall(atRoot('write_file', { Path: join(brainScratch, 'BRIEFING.md'), Content: '# Briefing' }), { home })).toEqual({ action: 'allow' });
         expect(decideAgyCall(atRoot('edit_file', { Path: join(brainScratch, 'BRIEFING.md'), Target: 'a', Replacement: 'b' }), { home })).toEqual({ action: 'allow' });
         expect(decideAgyCall(atRoot('run_command', { CommandLine: `mkdir -p ${brainScratch}` }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: 'echo ok > note.txt', Cwd: scratchRoot }), { home })).toEqual({ action: 'allow' });
         expect(decideAgyCall(atRoot('run_command', { CommandLine: `ls -la ${join(scratchRoot, '.agents', 'teamwork', '*')} 2>&1 || true` }), { home })).toEqual({ action: 'allow' });
 
         expect(decideAgyCall(atRoot('run_command', { CommandLine: `mv ${scratchRoot} ${dest}` }), { home }).action).toBe('deny');
