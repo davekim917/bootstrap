@@ -47,7 +47,7 @@ const STRUCTURAL_PATH_KEYS = new Set([
 const COMMAND_KEYS = new Set(['command', 'commandline', 'cmd', 'shell', 'shellcommand', 'exec', 'bash', 'sh', 'argv']);
 /** Natural-language fields on classified coordination tools; prose mentioning a path or command is not an invocation. */
 const PROSE_FIELDS_BY_TOOL = new Map<string, ReadonlySet<string>>([
-    ['swarm', new Set(['brief', 'title', 'topic'])],
+    ['swarm', new Set(['brief', 'title', 'topic', 'tasks'])],
     ['post_message', new Set(['text'])],
     ['update_steps', new Set(['title'])],
     ['schedule', new Set(['prompt'])],
@@ -202,17 +202,10 @@ function worktreeMatch(path: string, runtime: RuntimeRoots): { root: string; rel
  * `scope`. A writable file is writable only by a file tool, which can make nothing but a regular file, and only while it
  * is one, since agy loads a plugin from any directory in `plugins/`. A shell command could swap it for a directory.
  */
-function containsLoadedCustomizationDir(path: string, scope: CustomizationScope): boolean {
-    const prefix = path + sep;
-    return scope.dirs.some((dir) => dir.startsWith(prefix))
-        || scope.unreadableRepos.some((repo) => repo.startsWith(prefix));
-}
-
 function isProtectedConfig(path: string, scope: CustomizationScope, fileTool: boolean, runtime: RuntimeRoots = NO_RUNTIME): boolean {
     if (path === '/etc/antigravity' || path.startsWith('/etc/antigravity/')) return true;
     const loaded = loadedCustomizationDirOf(path, scope);
     if (loaded !== null) return isProtectedWithinDir(path, loaded, fileTool);
-    if (containsLoadedCustomizationDir(path, scope)) return true;
     if (fileTool || !/[*?[\]]/.test(path)) {
         if (isBrainScratch(path, runtime)) return false;
         const wt = worktreeMatch(path, runtime);
@@ -236,10 +229,7 @@ function stripAgyRuntimeTokens(command: string, home: string, runtime: RuntimeRo
         if (!isAbsolute(expanded)) return token;
         const resolved = resolve(sep, expanded);
         const physical = physicalPath(expanded, sep);
-        if (loadedCustomizationDirOf(resolved, scope) !== null
-            || loadedCustomizationDirOf(physical, scope) !== null
-            || containsLoadedCustomizationDir(resolved, scope)
-            || containsLoadedCustomizationDir(physical, scope)) {
+        if (loadedCustomizationDirOf(resolved, scope) !== null || loadedCustomizationDirOf(physical, scope) !== null) {
             return token;
         }
         if (isBrainScratch(resolved, runtime) && isBrainScratch(physical, runtime)) return ' ';
@@ -789,6 +779,18 @@ function splitAtLowerUpper(name: string): string {
     return name.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
 }
 
+const RUNTIME_MUTATING_COMMANDS = new Set(['mv', 'rm', 'rmdir', 'ln', 'unlink', 'rename']);
+
+function disablesRuntimeExemption(command: string): boolean {
+    const steps = stepsOf(command);
+    if (steps === null) return true;
+    return steps.some((step) =>
+        RUNTIME_MUTATING_COMMANDS.has(step.name)
+        || (step.name === 'cp' && step.args.some((arg) => arg === '--recursive' || arg === '--archive' || /^-[^-]*[rRa]/.test(arg)))
+        || (step.name === 'rsync' && step.args.some((arg) => arg === '--del' || arg === '--delete' || arg.startsWith('--delete-') || arg === '--remove-source-files'))
+        || (step.name === 'find' && step.args.includes('-delete')));
+}
+
 /** A shell command line, judged as `run_command` judges it. */
 function decideShell(
     command: unknown,
@@ -802,8 +804,9 @@ function decideShell(
     if (typeof command !== 'string' || !command.trim()) return denied('no command line to check.');
     const inProtected = runsIn !== undefined && isProtectedTarget(runsIn, roots, scope, false, runtime);
     const anchors = runsIn !== undefined ? [physicalPath(runsIn, roots[0])] : roots;
-    const stripped = stripAgyRuntimeTokens(command, home, runtime, scope);
-    const touches = GLOBAL_CONFIG_TEXT.test(stripped) || AGENTS_TEXT.test(stripped) || inProtected || aliasesProtectedPath(command, anchors, scope, runtime);
+    const shellRuntime = disablesRuntimeExemption(command) ? NO_RUNTIME : runtime;
+    const stripped = stripAgyRuntimeTokens(command, home, shellRuntime, scope);
+    const touches = GLOBAL_CONFIG_TEXT.test(stripped) || AGENTS_TEXT.test(stripped) || inProtected || aliasesProtectedPath(command, anchors, scope, shellRuntime);
     if (touches && !readsOnly(command)) {
         return denied(`this command touches ${PROTECTED_LOCATIONS}, where hook configs live. Agents may not change them.`);
     }
@@ -1070,6 +1073,12 @@ function inspectWorkflowScript(
         if (callee.value === 'call_tool') {
             const toolArg = parsePyLiteral(keyword.get('name') ?? positional[0]);
             if (!toolArg.known || typeof toolArg.value !== 'string' || !SUBAGENT_TOOLS.has(toolArg.value)) continue;
+        } else {
+            const posType = parsePyLiteral(positional[3]);
+            if (posType.known && typeof posType.value === 'string' && posType.value) {
+                const refusal = subagentRefusal(posType.value, roots, home);
+                if (refusal) return denied(refusal);
+            }
         }
         for (const [k, v] of keyword) {
             const field = INHERITANCE_FIELDS.get(normalizeKey(k));
@@ -1250,18 +1259,26 @@ function checkoutDirtyReason(checkout: string, mode: string, parentRoot: string)
     const status = runGit(checkout, ['status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=all'], filterFlags);
     if (!status.ok) return 'could not check working tree status';
     if (status.stdout.trim() !== '') return 'it has uncommitted or untracked changes';
-    if (!runGit(checkout, ['rev-parse', '--verify', 'HEAD']).ok) return 'could not read HEAD commit';
+    const headRev = runGit(checkout, ['rev-parse', '--verify', 'HEAD']);
+    if (!headRev.ok || !headRev.stdout.trim()) return 'could not read HEAD commit';
     const gitDir = runGit(checkout, ['rev-parse', '--git-dir']);
     const commonDir = runGit(checkout, ['rev-parse', '--git-common-dir']);
     if (!gitDir.ok || !commonDir.ok) return 'could not inspect git repository layout';
     const isolatedClone = mode === 'branch' || resolve(checkout, gitDir.stdout.trim()) === resolve(checkout, commonDir.stdout.trim());
     if (isolatedClone) {
-        const unpushed = runGit(checkout, ['rev-list', '--all', 'HEAD', '--not', '--remotes']);
-        if (!unpushed.ok) return 'could not check for checkout-only commits';
-        const commits = unpushed.stdout.trim().split('\n').filter(Boolean);
-        for (const sha of commits) {
-            const inParent = runGit(parentRoot, ['rev-list', '--count', sha, '--not', '--branches', '--tags', '--remotes']);
-            if (!inParent.ok || inParent.stdout.trim() !== '0') {
+        const refFmt = '%(if)%(*objectname)%(then)%(*objecttype) %(*objectname)%(else)%(objecttype) %(objectname)%(end)';
+        const refs = runGit(checkout, ['for-each-ref', `--format=${refFmt}`]);
+        if (!refs.ok) return 'could not list checkout refs';
+        const tips = new Set<string>([headRev.stdout.trim()]);
+        for (const line of refs.stdout.split('\n').map((entry) => entry.trim()).filter(Boolean)) {
+            if (!line.startsWith('commit ')) return 'checkout has a ref that does not resolve to a commit';
+            const sha = line.slice('commit '.length).trim();
+            if (!sha) return 'could not read checkout ref tip';
+            tips.add(sha);
+        }
+        for (const tip of tips) {
+            const reach = runGit(parentRoot, ['rev-list', '--max-count=1', tip, '--not', '--all']);
+            if (!reach.ok || reach.stdout.trim() !== '') {
                 return 'it has commits that exist only in that checkout';
             }
         }

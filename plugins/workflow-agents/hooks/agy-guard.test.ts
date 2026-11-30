@@ -999,6 +999,7 @@ describe('swarm, teamwork, boost and run_workflow are allowed and structurally i
         ['swarm add with share', call('swarm', { action: 'add', name: 'author', workspace: 'share', brief: 'Edit src/app.ts.' })],
         ['swarm add with branch', call('swarm', { action: 'add', name: 'iso', workspace: 'branch', brief: 'Experiment on src/app.ts.' })],
         ['swarm brief mentioning protected path or command in prose', call('swarm', { action: 'add', name: 'reviewer', brief: 'Verify .agents/hooks.json and terraform destroy tests pass.' })],
+        ['swarm tasks mentioning protected path or command in prose', call('swarm', { action: 'add', name: 'reviewer', brief: 'Review', tasks: ['review .agents/hooks.json', 'verify terraform destroy tests'] })],
         ['swarm status', call('swarm', { action: 'status' })],
         ['post_message with prose', call('post_message', { text: '@coordinator checked .agents/hooks.json and terraform destroy' })],
         ['read_board', call('read_board', { since: 0 })],
@@ -1103,12 +1104,14 @@ describe('swarm, teamwork, boost and run_workflow are allowed and structurally i
 
     test.each([
         ['agent(type_name=...)', "await agent('p', {'type': 'string'}, type_name='unhooked')"],
+        ['agent() 4th positional argument', "await agent('p', {'type': 'string'}, 'Worker', 'unhooked')"],
+        ['agent() 4th positional adjacent/escaped literal', "await agent('p', {'type': 'string'}, 'Worker', ('\\x75n' 'hooked'))"],
         ['agent(type_name=((...)))', "await agent('p', {'type': 'string'}, type_name=(('unhooked')))"],
         ['adjacent string literals in agent(type_name=...)', "await agent('p', {'type': 'string'}, type_name=('un' 'hooked'))"],
         ['hex and unicode escapes in agent(type_name=...)', "await agent('p', {'type': 'string'}, type_name='\\x75\\u006ehooked')"],
         ['call_tool(invoke_subagent, TypeName=...)', "await call_tool('invoke_subagent', TypeName='unhooked')"],
         ['adjacent literal tool name in call_tool', "await call_tool('invoke_' 'subagent', TypeName='\\x75nhooked')"],
-    ])('run_workflow applies subagentRefusal to literal launch keyword in %s', (_label, script) => {
+    ])('run_workflow applies subagentRefusal to literal launch argument in %s', (_label, script) => {
         const home = scratch();
         const root = scratch();
         mkdirSync(join(root, '.agents', 'agents'), { recursive: true });
@@ -1132,6 +1135,20 @@ describe('swarm, teamwork, boost and run_workflow are allowed and structurally i
         ].join('\n');
         expect(decideAgyCall(
             { ...(call('run_workflow', { Description: 'd', Script: script, Args: { workspace: 'billing' } }, root) as object), workspacePaths: [root] },
+            { home },
+        )).toEqual({ action: 'allow' });
+    });
+
+    test('run_command and run_workflow allow explicit Cwd at the workspace root even when .agents exists', () => {
+        const home = scratch();
+        const root = scratch();
+        mkdirSync(join(root, '.agents'), { recursive: true });
+        expect(decideAgyCall(
+            { ...(call('run_command', { CommandLine: 'mkdir -p build', Cwd: root }, root) as object), workspacePaths: [root] },
+            { home },
+        )).toEqual({ action: 'allow' });
+        expect(decideAgyCall(
+            { ...(call('run_workflow', { Description: 'd', Script: 'print(1)', Cwd: root }, root) as object), workspacePaths: [root] },
             { home },
         )).toEqual({ action: 'allow' });
     });
@@ -1380,11 +1397,18 @@ describe('agy runtime brain and swarm worktree directories stay writable while c
         expect(decideAgyCall(atWt('write_file', { Path: join(home, '.gemini', 'antigravity-cli', 'settings.json'), Content: '{}' }), { home }).action).toBe('deny');
 
         const dest = join(scratch(), 'relocated');
+        const wtSub = join(wt, 'subdir');
         for (const callFrom of [atWt, atCoord]) {
             expect(decideAgyCall(callFrom('run_command', { CommandLine: `mv ${wt} ${dest}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `mv ${wtSub} ${dest}` }), { home }).action).toBe('deny');
             expect(decideAgyCall(callFrom('run_command', { CommandLine: `cp -r ${wt} ${dest}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `cp -r ${wtSub} ${dest}` }), { home }).action).toBe('deny');
             expect(decideAgyCall(callFrom('run_command', { CommandLine: `rm -rf ${wt}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `rmdir ${wtSub}` }), { home }).action).toBe('deny');
             expect(decideAgyCall(callFrom('run_command', { CommandLine: `ln -s ${wt} ${dest}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `ln -s ${wtSub} ${dest}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `rsync --delete ${dest} ${wtSub}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `find ${wtSub} -delete` }), { home }).action).toBe('deny');
         }
         expect(decideAgyCall(atWt('run_command', { CommandLine: `mv . ${dest}` }), { home }).action).toBe('deny');
     });
@@ -1571,12 +1595,27 @@ describe('swarm kill checks worker checkout state before allowing workspace dele
         writeFileSync(join(stashClone, 'README.md'), 'stashed change\n');
         git(stashClone, ['stash', 'push', '-m', 'wip']);
 
+        git(repo, ['checkout', '-b', 'ephemeral']);
+        writeFileSync(join(repo, 'ephemeral.txt'), 'will be deleted in source\n');
+        git(repo, ['add', 'ephemeral.txt']);
+        git(repo, ['commit', '-m', 'ephemeral branch commit']);
+        git(repo, ['checkout', 'main']);
+        const staleRemoteClone = join(scratch(), 'clone-stale-remote');
+        git(repo, ['clone', repo, staleRemoteClone]);
+        git(repo, ['branch', '-D', 'ephemeral']);
+
         const artifactDir = writeMembers(home, 'conv-kill-branch', {
             br: { conversation_id: 'c-br', workspace_mode: 'branch', workspace: branchClone },
             tagged: { conversation_id: 'c-tag', workspace_mode: 'branch', workspace: tagClone },
             stashed: { conversation_id: 'c-stash', workspace_mode: 'branch', workspace: stashClone },
+            staleRemote: { conversation_id: 'c-stale', workspace_mode: 'branch', workspace: staleRemoteClone },
         });
-        for (const [name, checkout] of [['br', branchClone], ['tagged', tagClone], ['stashed', stashClone]] as const) {
+        for (const [name, checkout] of [
+            ['br', branchClone],
+            ['tagged', tagClone],
+            ['stashed', stashClone],
+            ['staleRemote', staleRemoteClone],
+        ] as const) {
             const verdict = decideAgyCall({
                 ...(call('swarm', { action: 'kill', name }, repo) as object),
                 workspacePaths: [repo],
