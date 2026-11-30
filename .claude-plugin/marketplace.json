@@ -66,9 +66,9 @@
       "version": "1.0.2"
     },
     {
-      "name": "ambitiously-delusional",
-      "source": "./plugins/ambitiously-delusional",
-      "description": "Ambitiously Delusional — raises the bar on a task or prompt before settling for an incremental tweak, combining order-of-magnitude escalation with practitioner depth from raw primary sources, locked to a hard invariant, external proof bar, and safety fences. Invoked by name or description.",
+      "name": "audacious",
+      "source": "./plugins/audacious",
+      "description": "Audacious — bold framing skills (starting with delulu) that raise the bar on a task before settling for an incremental tweak, combining order-of-magnitude escalation with practitioner depth from raw primary sources, locked to hard invariants and an external proof bar. Invoked by name or description.",
       "version": "1.0.0"
     }
   ]

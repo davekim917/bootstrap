@@ -145,12 +145,12 @@
       "category": "Productivity"
     },
     {
-      "name": "ambitiously-delusional",
+      "name": "audacious",
       "version": "1.0.0",
-      "description": "Ambitiously Delusional — raises the bar on a task or prompt before settling for an incremental tweak, combining order-of-magnitude escalation with practitioner depth from raw primary sources, locked to a hard invariant, external proof bar, and safety fences.",
+      "description": "Audacious — bold framing skills (starting with delulu) that raise the bar on a task before settling for an incremental tweak, combining order-of-magnitude escalation with practitioner depth from raw primary sources, locked to hard invariants and an external proof bar.",
       "source": {
         "source": "local",
-        "path": "./plugins/ambitiously-delusional"
+        "path": "./plugins/audacious"
       },
       "policy": {
         "installation": "AVAILABLE",

@@ -1,6 +1,6 @@
 # Notice
 
-The `ambitiously-delusional` skill in this plugin synthesizes ideas from three sources:
+The `delulu` skill in the `audacious` plugin synthesizes ideas from three sources:
 
 1. **Lauren Tan (`@poteto`)** — "your prompts should feel a little delusional" (X post,
    2026-11-28), which introduced the core framing and the four escalation shapes (100x
@@ -22,12 +22,14 @@ This is a freshly authored hybrid written for a multi-runtime agent fleet, not a
 copy of either upstream skill:
 
 - **Merged:** the same-scope anti-bloat discipline, grounding in raw primary sources and
-  real baselines, the four order-of-magnitude escalation levers plus practitioner-grade
-  depth for non-numeric tasks, and the combination of hard invariants, external pass/fail
-  verification, and honest-ceiling wall proofs.
+  real baselines, identifying the tame ceiling before escalating, the four
+  order-of-magnitude escalation levers plus decision-anchored practitioner depth for
+  non-numeric tasks, and the combination of hard invariants (code and analytical), external
+  pass/fail verification, and honest-ceiling wall proofs.
 - **Dropped:** `be-ambitious`'s "specific methods and tools" step (which prescribes how to
   implement rather than what to achieve), forced numeric multipliers on analytical tasks,
   rigid field-naming/input boilerplate, and runtime-specific slash-command assumptions.
-- **Added:** an explicit safety-gate fence explaining how elevated targets reinforce — and
-  never override — human approvals, safety guards, consequence boundaries, and verification
-  loops.
+- **Added:** an anti-Goodhart and target-coverage proof check (every target claim must be
+  exercised by the proof, and trivial or degenerate solutions must fail it), an evidence-first
+  rule against declaring a target impossible from intuition, and an explicit non-bypass rule
+  for existing checks and approval gates.

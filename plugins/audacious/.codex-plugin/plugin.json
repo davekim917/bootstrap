@@ -1,0 +1,34 @@
+{
+  "name": "audacious",
+  "version": "1.0.0",
+  "description": "Audacious — bold framing skills (starting with delulu) that raise the bar on a task before settling for an incremental tweak, combining order-of-magnitude escalation with practitioner depth from raw primary sources, locked to hard invariants and an external proof bar. Invoked by name or description.",
+  "author": {
+    "name": "David Kim"
+  },
+  "repository": "https://github.com/davekim917/bootstrap",
+  "license": "MIT",
+  "keywords": [
+    "prompting",
+    "ambition",
+    "escalation",
+    "advisory",
+    "verification"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Audacious",
+    "shortDescription": "Bold framing skills (delulu and friends)",
+    "longDescription": "Bold framing skills (starting with delulu) that raise the bar on a task before settling for an incremental tweak — pairing order-of-magnitude escalation or practitioner depth from raw primary sources with hard invariants, an external proof bar, and measured ceiling proofs.",
+    "developerName": "David Kim",
+    "category": "Coding",
+    "capabilities": [
+      "Interactive"
+    ],
+    "websiteURL": "https://github.com/davekim917/bootstrap",
+    "defaultPrompt": [
+      "Go delulu on this ask before we build.",
+      "Raise the bar on this task without expanding scope."
+    ],
+    "brandColor": "#1e3a8a"
+  }
+}
