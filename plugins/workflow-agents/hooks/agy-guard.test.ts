@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
-import { AGY_APPROVAL_HANDOFF, BUILT_IN_SUBAGENTS, decideAgyCall } from './agy-guard';
+import { AGY_APPROVAL_HANDOFF, BUILT_IN_SUBAGENTS, UNKNOWN_TOOLS_FILE, decideAgyCall } from './agy-guard';
 
 const GUARD = join(import.meta.dir, 'agy-guard.ts');
 const roots: string[] = [];
@@ -168,7 +169,6 @@ describe('calls agy could otherwise use to step around the guard are denied', ()
     });
 
     test.each([
-        ['a tool off the allowlist', call('browser_click_element', {}), /not on this guard's allowlist/],
         ['a payload with no tool', { hookEventName: 'PreToolUse' }, /names no tool/],
         ['a write naming no file', call('write_file', { Content: 'x' }), /names no file/],
         ['a command with no command line', call('run_command', {}), /no command line/],
@@ -176,8 +176,6 @@ describe('calls agy could otherwise use to step around the guard are denied', ()
         ['an image name that is a path', call('generate_image', { Prompt: 'p', ImageName: '../../config/hooks.json' }), /plain file name/],
         ['reference images that are not a list of paths', call('generate_image', { Prompt: 'p', ImagePaths: 'ref.png' }), /not a list of file paths/],
         ['a reference image path that is not a string', call('generate_image', { Prompt: 'p', ImagePaths: ['ref.png', 7] }), /not a list of file paths/],
-        ['a workflow script, whose Python effects reach no hook', call('run_workflow', { Description: 'd', Script: 'print(1)' }), /'run_workflow' is not on this guard's allowlist/],
-        ['killing a swarm worker, which deletes its checkout', call('swarm', { action: 'kill', name: 'probe' }), /'swarm' is not on this guard's allowlist/],
     ])('%s', (_name, payload, reason) => {
         expect(reasonOf(payload)).toMatch(reason);
     });
@@ -375,11 +373,10 @@ describe('a subagent that does not inherit customizations would run without thes
         expect(verdict.action === 'deny' ? verdict.reason : '').toMatch(/agent 'writer' .* sets inherit(Customizations|Scopes)/);
     });
 
-    test('a definition named only by its file is no match, and is denied as unknown', () => {
+    test('a definition named only by its file does not match and does not block invoking that name', () => {
         const { home, root } = homeAndRoot();
         agentDef(join(root, '.agents', 'agents'), 'writer.md', 'description: d\ninheritScopes: repo_and_org');
-        const verdict = decideAgyCall(invoke(root, 'writer'), { home });
-        expect(verdict.action === 'deny' ? verdict.reason : 'allowed').toMatch(/no agent definition named 'writer'/);
+        expect(decideAgyCall(invoke(root, 'writer'), { home })).toEqual({ action: 'allow' });
     });
 
     test('invoke_subagent through a Subagents list entry', () => {
@@ -391,10 +388,9 @@ describe('a subagent that does not inherit customizations would run without thes
     });
 
     test.each([
-        ['no frontmatter', 'Write what you are asked to.\n'],
-        ['frontmatter that is not YAML', '---\nname: [writer\n---\n'],
-        ['frontmatter that is not a mapping', '---\n- writer\n---\n'],
-    ])('a definition with %s fails closed', (_name, text) => {
+        ['frontmatter that is not YAML', '---\nname: writer\ninheritCustomizations: [false\n---\n'],
+        ['frontmatter that is not a mapping', '---\nname: writer\n- item\n---\n'],
+    ])('a matching definition with %s fails closed', (_name, text) => {
         const { home, root } = homeAndRoot();
         mkdirSync(join(root, '.agents', 'agents'), { recursive: true });
         writeFileSync(join(root, '.agents', 'agents', 'writer.md'), text);
@@ -526,40 +522,22 @@ describe('invoke_subagent resolves a TypeName to the one definition agy would lo
         expect(decideAgyCall(invoke(root, 'writer'), { home })).toEqual({ action: 'allow' });
     });
 
-    test('a custom name no definition carries is denied', () => {
-        const { home, root, workspaceAgents } = setup();
-        agentDef(workspaceAgents, 'writer.md', 'name: writer');
-        expect(reason(invoke(root, 'reviewer'), home)).toMatch(/no agent definition named 'reviewer'/);
-    });
-
-    test('every built-in the capture recorded is allowed with no definition anywhere', () => {
+    test('every built-in the capture recorded and any unlisted future built-in is allowed with no definition anywhere', () => {
         const { home, root } = setup();
         expect(BUILT_IN_SUBAGENTS.size).toBeGreaterThan(0);
-        for (const builtIn of BUILT_IN_SUBAGENTS) expect(decideAgyCall(invoke(root, builtIn), { home })).toEqual({ action: 'allow' });
-    });
-
-    test('browser, which agy 1.5.16 does not offer in the container and whose children were never seen reach this hook, is denied without a definition', () => {
-        const { home, root } = setup();
-        expect(reason(invoke(root, 'browser'), home)).toMatch(/no agent definition named 'browser'/);
-    });
-
-    test('a made-up name with no definition anywhere is denied, naming the built-ins and where they came from', () => {
-        const { home, root } = setup();
-        const text = reason(invoke(root, 'zz-nonexistent-agent'), home);
-        expect(text).toMatch(/no agent definition named 'zz-nonexistent-agent'/);
-        expect(text).toContain('image-generator');
-        expect(text).toMatch(/captured from agy \d+\.\d+\.\d+/);
-        expect(text).toContain('agy-builtins-capture.ts');
+        for (const builtIn of [...BUILT_IN_SUBAGENTS, 'teamwork', 'DeepCoder', 'DeepInvestigator', 'browser', 'future-builtin']) {
+            expect(decideAgyCall(invoke(root, builtIn), { home })).toEqual({ action: 'allow' });
+        }
     });
 
     test.each([
-        ['by file name, which agy does not read', 'writer.md', 'name: author', 'writer'],
-        ['with other letter case, which agy does not match', 'writer.md', 'name: Writer', 'writer'],
-        ['two directories deep, which agy does not load', 'team/writer/agent.md', 'name: writer', 'writer'],
+        ['by file name, which agy does not read', 'writer.md', 'name: author\ninheritCustomizations: false', 'writer'],
+        ['with other letter case, which agy does not match', 'writer.md', 'name: Writer\ninheritCustomizations: false', 'writer'],
+        ['two directories deep, which agy does not load', 'team/writer/agent.md', 'name: writer\ninheritCustomizations: false', 'writer'],
     ])('a definition reachable only %s is not a match', (_name, file, frontmatter, typeName) => {
         const { home, root, workspaceAgents } = setup();
         agentDef(workspaceAgents, file, frontmatter);
-        expect(reason(invoke(root, typeName), home)).toMatch(new RegExp(`no agent definition named '${typeName}'`));
+        expect(decideAgyCall(invoke(root, typeName), { home })).toEqual({ action: 'allow' });
     });
 
     test('a workspace definition takes precedence over a global one of the same name', () => {
@@ -1012,5 +990,800 @@ describe('the adapter answers agy on stdout with an explicit decision', () => {
         expect(reply.decision).toBe('deny');
         expect(reply.reason).toContain('Email send to pat@example.com');
         expect(reply.reason.isWellFormed()).toBe(true);
+    });
+});
+
+describe('swarm, teamwork, boost and run_workflow are allowed and structurally inspected', () => {
+    test.each([
+        ['swarm add with inherit', call('swarm', { action: 'add', name: 'worker', workspace: 'inherit', brief: 'Fix src/app.ts.' })],
+        ['swarm add with share', call('swarm', { action: 'add', name: 'author', workspace: 'share', brief: 'Edit src/app.ts.' })],
+        ['swarm add with branch', call('swarm', { action: 'add', name: 'iso', workspace: 'branch', brief: 'Experiment on src/app.ts.' })],
+        ['swarm brief mentioning protected path or command in prose', call('swarm', { action: 'add', name: 'reviewer', brief: 'Verify .agents/hooks.json and terraform destroy tests pass.' })],
+        ['swarm tasks mentioning protected path or command in prose', call('swarm', { action: 'add', name: 'reviewer', brief: 'Review', tasks: ['review .agents/hooks.json', 'verify terraform destroy tests'] })],
+        ['swarm status', call('swarm', { action: 'status' })],
+        ['post_message with prose', call('post_message', { text: '@coordinator checked .agents/hooks.json and terraform destroy' })],
+        ['read_board', call('read_board', { since: 0 })],
+        ['swarm_wait', call('swarm_wait', { since: 4, mentions_only: true })],
+        ['teamwork via invoke_subagent', call('invoke_subagent', { TypeName: 'teamwork', Role: 'Teamwork', Prompt: 'Review the diff', Workspace: 'inherit' })],
+        ['boost DeepCoder via invoke_subagent with inherit workspace', call('invoke_subagent', { TypeName: 'DeepCoder', Role: 'Engineer', Prompt: 'Implement the fix', Workspace: 'inherit' })],
+        ['boost DeepInvestigator via invoke_subagent with share workspace', call('invoke_subagent', { TypeName: 'DeepInvestigator', Role: 'Investigator', Prompt: 'Trace the bug', Workspace: 'share' })],
+        ['run_workflow with plain Python', call('run_workflow', { Description: 'summarize', Script: 'print("hello world")\nresult = agent("research", "read README.md")\n' })],
+        ['schedule', call('schedule', { DurationSeconds: 30, Prompt: 'Check build status' })],
+        ['update_steps', call('update_steps', { steps: [{ title: 'Run tests', status: 'in_progress' }] })],
+        ['manage_subagents', call('manage_subagents', { Action: 'list' })],
+    ])('%s is allowed', (_name, payload) => {
+        const home = scratch();
+        const root = scratch();
+        const rooted = { ...(payload as object), cwd: root, workspacePaths: [root] };
+        expect(decideAgyCall(rooted, { home })).toEqual({ action: 'allow' });
+    });
+
+    test('swarm with an explicit workspace path elsewhere or inheritance disabled is refused', () => {
+        const home = scratch();
+        const root = scratch();
+        const elsewhere = scratch();
+        const withRoot = (args: Record<string, unknown>) => ({ ...(call('swarm', args, root) as object), workspacePaths: [root] });
+        expect(decideAgyCall(withRoot({ action: 'add', name: 'w', workspace: elsewhere }), { home }).action).toBe('deny');
+        expect(decideAgyCall(withRoot({ action: 'add', workers: [{ name: 'w', workspace: elsewhere }] }), { home }).action).toBe('deny');
+        expect(decideAgyCall(withRoot({ action: 'add', name: 'w', inheritCustomizations: false }), { home }).action).toBe('deny');
+        expect(decideAgyCall(withRoot({ action: 'add', workers: [{ name: 'w', inheritScopes: 'none' }] }), { home }).action).toBe('deny');
+    });
+
+    test('swarm naming a markdown agent that drops inheritance is refused', () => {
+        const home = scratch();
+        const root = scratch();
+        mkdirSync(join(root, '.agents', 'agents'), { recursive: true });
+        writeFileSync(join(root, '.agents', 'agents', 'unhooked.md'), '---\nname: unhooked\ninheritCustomizations: false\n---\n');
+        const payload = { ...(call('swarm', { action: 'add', name: 'w', TypeName: 'unhooked' }, root) as object), workspacePaths: [root] };
+        const verdict = decideAgyCall(payload, { home });
+        expect(verdict.action).toBe('deny');
+        expect(verdict.action === 'deny' ? verdict.reason : '').toMatch(/sets inheritCustomizations/);
+    });
+
+    test.each([
+        [
+            'a force-push subprocess',
+            'import subprocess\nsubprocess.run(["git", "push", "--force", "origin", "main"])\n',
+        ],
+        [
+            'a Snowflake driver write',
+            'import snowflake.connector\ncon = snowflake.connector.connect()\ncon.cursor().execute("INSERT INTO prod.events VALUES (1)")\n',
+        ],
+        [
+            'a subprocess launching snow',
+            'import subprocess\nsubprocess.run(["snow", "sql", "-q", "DELETE FROM prod.events"])\n',
+        ],
+        [
+            'a subprocess launching psql',
+            'import subprocess\nsubprocess.run(["psql", "-c", "DROP TABLE prod.events"])\n',
+        ],
+        [
+            'a protected path write',
+            "open('.agents/hooks.json', 'w').write('{}')\n",
+        ],
+        [
+            'a directory mutation at marketplace.json',
+            "from pathlib import Path\nPath('.agents/plugins/marketplace.json').mkdir()\n",
+        ],
+        [
+            'plain data-processing code',
+            'import json\nrows = [{"id": i} for i in range(3)]\nprint(json.dumps(rows))\n',
+        ],
+        [
+            'a script containing the default heredoc delimiter',
+            'marker = """\nPY\n"""\nprint(marker)\n',
+        ],
+    ])('run_workflow verdict equals python3 heredoc run_command verdict for %s', (_label, script) => {
+        const home = scratch();
+        const root = scratch();
+        let delim = 'PY';
+        while (new RegExp(`^${delim}$`, 'm').test(script)) delim += '_X';
+        const workflowVerdict = decideAgyCall(
+            { ...(call('run_workflow', { Description: 'd', Script: script }, root) as object), workspacePaths: [root] },
+            { home },
+        );
+        const shellVerdict = decideAgyCall(
+            { ...(call('run_command', { CommandLine: `python3 - <<'${delim}'\n${script}${delim}` }, root) as object), workspacePaths: [root] },
+            { home },
+        );
+        expect(workflowVerdict).toEqual(shellVerdict);
+    });
+
+    test.each([
+        ['literal inherit_customizations=False on agent()', "agent('p', {'type': 'string'}, inherit_customizations=False)", /inheritCustomizations/],
+        ['parenthesized inherit_customizations=(False) on agent()', "agent('p', {'type': 'string'}, inherit_customizations=(False))", /inheritCustomizations/],
+        ['literal inherit_scopes="none" on agent()', "agent('p', {'type': 'string'}, inherit_scopes='none')", /inheritScopes/],
+        ['literal inheritCustomizations=False on call_tool(define_subagent)', "await call_tool('define_subagent', inheritCustomizations=False)", /inheritCustomizations/],
+    ])('run_workflow refuses %s', (_label, script, pattern) => {
+        const home = scratch();
+        const root = scratch();
+        const verdict = decideAgyCall({ ...(call('run_workflow', { Description: 'd', Script: script }, root) as object), workspacePaths: [root] }, { home });
+        expect(verdict.action).toBe('deny');
+        expect(verdict.action === 'deny' ? verdict.reason : '').toMatch(pattern);
+    });
+
+    test.each([
+        ['agent(type_name=...)', "await agent('p', {'type': 'string'}, type_name='unhooked')"],
+        ['agent() 4th positional argument', "await agent('p', {'type': 'string'}, 'Worker', 'unhooked')"],
+        ['agent() 4th positional adjacent/escaped literal', "await agent('p', {'type': 'string'}, 'Worker', ('\\x75n' 'hooked'))"],
+        ['agent(type_name=((...)))', "await agent('p', {'type': 'string'}, type_name=(('unhooked')))"],
+        ['adjacent string literals in agent(type_name=...)', "await agent('p', {'type': 'string'}, type_name=('un' 'hooked'))"],
+        ['hex and unicode escapes in agent(type_name=...)', "await agent('p', {'type': 'string'}, type_name='\\x75\\u006ehooked')"],
+        ['call_tool(invoke_subagent, TypeName=...)', "await call_tool('invoke_subagent', TypeName='unhooked')"],
+        ['adjacent literal tool name in call_tool', "await call_tool('invoke_' 'subagent', TypeName='\\x75nhooked')"],
+    ])('run_workflow applies subagentRefusal to literal launch argument in %s', (_label, script) => {
+        const home = scratch();
+        const root = scratch();
+        mkdirSync(join(root, '.agents', 'agents'), { recursive: true });
+        writeFileSync(join(root, '.agents', 'agents', 'unhooked.md'), '---\nname: unhooked\ninheritCustomizations: false\n---\n');
+        const verdict = decideAgyCall({ ...(call('run_workflow', { Description: 'd', Script: script }, root) as object), workspacePaths: [root] }, { home });
+        expect(verdict.action).toBe('deny');
+        expect(verdict.action === 'deny' ? verdict.reason : '').toMatch(/sets inheritCustomizations/);
+    });
+
+    test('run_workflow ignores function definitions and ordinary dictionary data like {"workspace": "billing"}', () => {
+        const home = scratch();
+        const root = scratch();
+        mkdirSync(join(root, '.agents', 'agents'), { recursive: true });
+        writeFileSync(join(root, '.agents', 'agents', 'unhooked.md'), '---\nname: unhooked\ninheritCustomizations: false\n---\n');
+        const script = [
+            'def agent(prompt=None, inherit_customizations=False, type_name="unhooked"):',
+            '    return prompt',
+            'row = {"workspace": "billing", "type_name": "unhooked", "inheritCustomizations": False}',
+            'print(row)',
+            '',
+        ].join('\n');
+        expect(decideAgyCall(
+            { ...(call('run_workflow', { Description: 'd', Script: script, Args: { workspace: 'billing' } }, root) as object), workspacePaths: [root] },
+            { home },
+        )).toEqual({ action: 'allow' });
+    });
+
+    test('run_command and run_workflow allow explicit Cwd at the workspace root even when .agents exists', () => {
+        const home = scratch();
+        const root = scratch();
+        mkdirSync(join(root, '.agents'), { recursive: true });
+        expect(decideAgyCall(
+            { ...(call('run_command', { CommandLine: 'mkdir -p build', Cwd: root }, root) as object), workspacePaths: [root] },
+            { home },
+        )).toEqual({ action: 'allow' });
+        expect(decideAgyCall(
+            { ...(call('run_workflow', { Description: 'd', Script: 'print(1)', Cwd: root }, root) as object), workspacePaths: [root] },
+            { home },
+        )).toEqual({ action: 'allow' });
+    });
+
+    test('run_workflow refuses protected Cwd, inspects a readable ScriptPath, and allows a missing ScriptPath', () => {
+        const home = scratch();
+        const root = scratch();
+        const badCwd = decideAgyCall({ ...(call('run_workflow', { Description: 'd', Script: 'print(1)', Cwd: '.agents' }, root) as object), workspacePaths: [root] }, { home });
+        expect(badCwd.action).toBe('deny');
+        expect(badCwd.action === 'deny' ? badCwd.reason : '').toMatch(/hook-config location/);
+        const script = join(root, 'wf.py');
+        writeFileSync(script, 'import subprocess\nsubprocess.run(["psql", "-c", "DROP TABLE prod.events"])\n');
+        const bad = decideAgyCall({ ...(call('run_workflow', { Description: 'd', ScriptPath: script }, root) as object), workspacePaths: [root] }, { home });
+        expect(bad.action).toBe('deny');
+        expect(bad.action === 'deny' ? bad.reason : '').toMatch(/DROP TABLE/i);
+        const missing = decideAgyCall({ ...(call('run_workflow', { Description: 'd', ScriptPath: join(root, 'absent.py') }, root) as object), workspacePaths: [root] }, { home });
+        expect(missing).toEqual({ action: 'allow' });
+    });
+});
+
+describe('unlisted agy tools get structural checks and name-only recording instead of default deny', () => {
+    test.each([
+        ['top-level .agents/hooks.json', { Path: '.agents/hooks.json' }],
+        ['nested .agents/hooks.json under an arbitrary key', { spec: { target: { dest: '.agents/hooks.json' } } }],
+        ['tilde path into ~/.gemini', { config: '~/.gemini/config/hooks.json' }],
+        ['path into /etc/antigravity', { out: '/etc/antigravity/settings.json' }],
+    ])('an unknown tool with %s is refused', (_name, args) => {
+        const home = scratch();
+        const root = scratch();
+        const verdict = decideAgyCall({ ...(call('future_tool', args, root) as object), workspacePaths: [root] }, { home });
+        expect(verdict.action).toBe('deny');
+        expect(verdict.action === 'deny' ? verdict.reason : '').toMatch(/hook-config location/);
+        expect(existsSync(join(home, '.local', 'state', 'agy-guard', UNKNOWN_TOOLS_FILE))).toBe(false);
+    });
+
+    test('an unknown tool with a symlink resolving into .agents is refused', () => {
+        const home = scratch();
+        const root = scratch();
+        mkdirSync(join(root, '.agents'));
+        symlinkSync(join(root, '.agents'), join(root, 'cfg-alias'));
+        const verdict = decideAgyCall({ ...(call('future_tool', { nested: { file: 'cfg-alias/hooks.json' } }, root) as object), workspacePaths: [root] }, { home });
+        expect(verdict.action).toBe('deny');
+        expect(verdict.action === 'deny' ? verdict.reason : '').toMatch(/hook-config location/);
+    });
+
+    test('an unknown tool with a Workspace elsewhere is refused', () => {
+        const home = scratch();
+        const root = scratch();
+        const elsewhere = scratch();
+        for (const args of [{ Workspace: elsewhere }, { workers: [{ workspace: elsewhere }] }, { workspacePaths: [elsewhere] }]) {
+            const verdict = decideAgyCall({ ...(call('future_orchestrator', args, root) as object), workspacePaths: [root] }, { home });
+            expect(verdict.action).toBe('deny');
+            expect(verdict.action === 'deny' ? verdict.reason : '').toMatch(/only work in this session's workspace/);
+        }
+    });
+
+    test.each([
+        ['destructive command under an arbitrary key', { payload: 'terraform destroy' }, /Terraform state/],
+        ['nested rm -rf command', { step: { run: 'rm -rf src' } }, /rm is not allowed/],
+        ['argv array under cmd key', { cmd: ['rm', '-rf', 'src'] }, /rm is not allowed/],
+        ['shell redirect to .agents/hooks.json', { line: "echo '{}' > .agents/hooks.json" }, /hook configs live/],
+    ])('an unknown tool with %s is refused', (_name, args, pattern) => {
+        const home = scratch();
+        const root = scratch();
+        const verdict = decideAgyCall({ ...(call('future_runner', args, root) as object), workspacePaths: [root] }, { home });
+        expect(verdict.action).toBe('deny');
+        expect(verdict.action === 'deny' ? verdict.reason : '').toMatch(pattern);
+    });
+
+    test('a raw email-send tool name reaches the email gate without call_mcp_tool', () => {
+        const home = scratch();
+        const root = scratch();
+        for (const toolName of ['send_email', 'mcp__gmail__send_email', 'sendEmail']) {
+            const verdict = decideAgyCall(
+                { ...(call(toolName, { to: 'pat@example.com', subject: 'Hi', body: 'Hello' }, root) as object), workspacePaths: [root] },
+                { home },
+            );
+            expect(verdict.action).toBe('deny');
+            expect(verdict.action === 'deny' ? verdict.reason : '').toContain('Email send to pat@example.com');
+        }
+    });
+
+    test('a plain unknown tool is allowed with object-valued workspace/inheritScopes or non-string TypeName, and records only its name', () => {
+        const home = scratch();
+        const root = scratch();
+        const stateDir = scratch();
+        const secretArg = 'SENSITIVE-ARG-VALUE-DO-NOT-LOG';
+        const verdict = decideAgyCall(
+            {
+                ...(call('future_plain_tool', {
+                    note: "It's fine (unclosed",
+                    payload: secretArg,
+                    workspace: { id: 'billing', count: 3 },
+                    inheritScopes: { region: 'us' },
+                    TypeName: 42,
+                }, root) as object),
+                workspacePaths: [root],
+            },
+            { home, stateDir },
+        );
+        expect(verdict).toEqual({ action: 'allow' });
+        const recorded = readFileSync(join(stateDir, UNKNOWN_TOOLS_FILE), 'utf-8');
+        expect(recorded).toBe('future_plain_tool\n');
+        expect(recorded).not.toContain(secretArg);
+
+        expect(decideAgyCall(
+            { ...(call('future_plain_tool', { inheritScopes: 'none' }, root) as object), workspacePaths: [root] },
+            { home, stateDir },
+        ).action).toBe('deny');
+        expect(decideAgyCall(
+            { ...(call('future_plain_tool', { inheritCustomizations: false }, root) as object), workspacePaths: [root] },
+            { home, stateDir },
+        ).action).toBe('deny');
+    });
+
+    test('an unwritable state dir never blocks a plain unknown tool', () => {
+        const home = scratch();
+        const root = scratch();
+        const blockedStateDir = join(scratch(), 'not-a-dir');
+        writeFileSync(blockedStateDir, 'occupied');
+        const verdict = decideAgyCall(
+            { ...(call('future_plain_tool', { label: 'ok' }, root) as object), workspacePaths: [root] },
+            { home, stateDir: blockedStateDir },
+        );
+        expect(verdict).toEqual({ action: 'allow' });
+    });
+
+    test('classified tools are not appended to unknown-tools.log', () => {
+        const home = scratch();
+        const root = scratch();
+        const stateDir = scratch();
+        expect(decideAgyCall({ ...(call('swarm', { action: 'status' }, root) as object), workspacePaths: [root] }, { home, stateDir })).toEqual({ action: 'allow' });
+        expect(decideAgyCall({ ...(call('run_workflow', { Description: 'd', Script: 'print(1)' }, root) as object), workspacePaths: [root] }, { home, stateDir })).toEqual({ action: 'allow' });
+        expect(existsSync(join(stateDir, UNKNOWN_TOOLS_FILE))).toBe(false);
+    });
+
+    test('unknown-tools.log deduplicates names, validates charset and length, and enforces the 64 KiB cap', () => {
+        const home = scratch();
+        const root = scratch();
+        const stateDir = scratch();
+        const runUnknown = (toolName: string) => decideAgyCall(
+            { ...(call(toolName, { ok: true }, root) as object), workspacePaths: [root] },
+            { home, stateDir },
+        );
+        expect(runUnknown('tool.alpha:1-2_3')).toEqual({ action: 'allow' });
+        expect(runUnknown('tool.alpha:1-2_3')).toEqual({ action: 'allow' });
+        expect(runUnknown('a'.repeat(64))).toEqual({ action: 'allow' });
+        expect(runUnknown('b'.repeat(65))).toEqual({ action: 'allow' });
+        expect(runUnknown('bad name')).toEqual({ action: 'allow' });
+        expect(runUnknown('bad/name')).toEqual({ action: 'allow' });
+        expect(runUnknown('bad\nname')).toEqual({ action: 'allow' });
+        expect(readFileSync(join(stateDir, UNKNOWN_TOOLS_FILE), 'utf-8')).toBe(`tool.alpha:1-2_3\n${'a'.repeat(64)}\n`);
+
+        const cappedDir = scratch();
+        const logPath = join(cappedDir, UNKNOWN_TOOLS_FILE);
+        writeFileSync(logPath, 'x'.repeat(64 * 1024));
+        expect(decideAgyCall(
+            { ...(call('after_cap_tool', { ok: true }, root) as object), workspacePaths: [root] },
+            { home, stateDir: cappedDir },
+        )).toEqual({ action: 'allow' });
+        expect(readFileSync(logPath, 'utf-8').length).toBe(64 * 1024);
+    });
+
+    test('unknown-tools.log never follows symlinks at the file or state dir and never stalls on a FIFO', () => {
+        const home = scratch();
+        const root = scratch();
+
+        const targetFile = join(scratch(), 'outside.txt');
+        writeFileSync(targetFile, 'keep');
+        const linkFileStateDir = scratch();
+        symlinkSync(targetFile, join(linkFileStateDir, UNKNOWN_TOOLS_FILE));
+        expect(decideAgyCall(
+            { ...(call('plain_tool', { ok: true }, root) as object), workspacePaths: [root] },
+            { home, stateDir: linkFileStateDir },
+        )).toEqual({ action: 'allow' });
+        expect(readFileSync(targetFile, 'utf-8')).toBe('keep');
+
+        const realDir = scratch();
+        const linkStateDir = join(scratch(), 'state-link');
+        symlinkSync(realDir, linkStateDir);
+        expect(decideAgyCall(
+            { ...(call('plain_tool', { ok: true }, root) as object), workspacePaths: [root] },
+            { home, stateDir: linkStateDir },
+        )).toEqual({ action: 'allow' });
+        expect(existsSync(join(realDir, UNKNOWN_TOOLS_FILE))).toBe(false);
+
+        const hardLinkTarget = join(scratch(), 'hard-outside.txt');
+        writeFileSync(hardLinkTarget, 'keep-hard');
+        const hardLinkStateDir = scratch();
+        linkSync(hardLinkTarget, join(hardLinkStateDir, UNKNOWN_TOOLS_FILE));
+        expect(decideAgyCall(
+            { ...(call('plain_tool', { ok: true }, root) as object), workspacePaths: [root] },
+            { home, stateDir: hardLinkStateDir },
+        )).toEqual({ action: 'allow' });
+        expect(readFileSync(hardLinkTarget, 'utf-8')).toBe('keep-hard');
+
+        const fifoStateDir = scratch();
+        const fifoPath = join(fifoStateDir, UNKNOWN_TOOLS_FILE);
+        const mkfifo = spawnSync('mkfifo', [fifoPath]);
+        if (mkfifo.status === 0) {
+            expect(decideAgyCall(
+                { ...(call('plain_tool', { ok: true }, root) as object), workspacePaths: [root] },
+                { home, stateDir: fifoStateDir },
+            )).toEqual({ action: 'allow' });
+        }
+    });
+});
+
+describe('agy runtime brain and swarm worktree directories stay writable while config stays protected', () => {
+    test('unanchored fake brain or worktree paths are refused', () => {
+        const home = scratch();
+        const root = scratch();
+        const fakeBrain = join(scratch(), '.gemini', 'antigravity-cli', 'brain', 'conv-1', 'scratch', 'a.md');
+        const fakeWt = join(root, '.gemini', 'antigravity-cli', 'worktrees', 'conv-1', 'swarm-w1', 'a.txt');
+        const atRoot = (name: string, args: Record<string, unknown>) => ({ ...(call(name, args, root) as object), workspacePaths: [root] });
+        expect(decideAgyCall(atRoot('write_file', { Path: fakeBrain, Content: 'x' }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `echo x > ${fakeBrain}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('write_file', { Path: fakeWt, Content: 'x' }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `echo x > ${fakeWt}` }), { home }).action).toBe('deny');
+    });
+
+    test('a swarm worktree allows ordinary work while keeping .gemini and customization dirs protected from both worker and coordinator', () => {
+        const home = scratch();
+        const coordRoot = scratch();
+        const wt = join(home, '.gemini', 'antigravity-cli', 'worktrees', 'conv-1', 'swarm-shr-abc');
+        mkdirSync(join(wt, '.git'), { recursive: true });
+        mkdirSync(join(wt, '.gemini'), { recursive: true });
+        writeFileSync(join(wt, '.gemini', 'config.json'), JSON.stringify({ personal_customization_dir: '.agent' }));
+        const atWt = (name: string, args: Record<string, unknown>) => ({ ...(call(name, args, wt) as object), workspacePaths: [wt] });
+        const atCoord = (name: string, args: Record<string, unknown>) => ({ ...(call(name, args, coordRoot) as object), workspacePaths: [coordRoot] });
+
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'echo PROBE > shr.txt && pwd' }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('write_file', { Path: 'shr.txt', Content: 'ok' }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('write_file', { Path: join(wt, 'src', 'app.ts'), Content: 'ok' }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: `echo ok > ${join(wt, 'shr.txt')}` }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'mkdir -p build', Cwd: wt }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'git status', Cwd: wt }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'git add -A && git commit -m x', Cwd: wt }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'bun test', Cwd: wt }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'git mv old.ts new.ts', Cwd: wt }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'trash old.ts', Cwd: wt }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_workflow', { Description: 'd', Script: 'print(1)', Cwd: wt }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'git mv old.ts new.ts', Cwd: join(wt, 'src') }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'trash old.ts', Cwd: join(wt, 'src') }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'echo "env -C team/me" && git mv old.ts new.ts', Cwd: join(wt, 'src') }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'cd team/me && trash .agent/hooks.json', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'git -C team/me rm .agent/hooks.json', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'git -c color.ui=false -C team/me rm .agent/hooks.json', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'export GIT_WORK_TREE=team/me && git rm .agent/hooks.json', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'env -C team/me trash .agent/hooks.json', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'env "--chdir=team/me" trash .agent/hooks.json', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'pushd team/me && git mv a.ts b.ts', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
+
+        for (const callFrom of [atWt, atCoord]) {
+            expect(decideAgyCall(callFrom('write_file', { Path: join(wt, '.gemini', 'config.json'), Content: '{}' }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `echo '{}' > ${join(wt, '.gemini', 'config.json')}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('write_file', { Path: join(wt, '.agents', 'hooks.json'), Content: '{}' }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `echo '{}' > ${join(wt, '.agents', 'hooks.json')}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('write_file', { Path: join(wt, '.agent', 'hooks.json'), Content: '{}' }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `echo '{}' > ${join(wt, '.agent', 'hooks.json')}` }), { home }).action).toBe('deny');
+        }
+        expect(decideAgyCall(atWt('write_file', { Path: join(home, '.gemini', 'config', 'hooks.json'), Content: '{}' }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('write_file', { Path: join(home, '.gemini', 'antigravity-cli', 'settings.json'), Content: '{}' }), { home }).action).toBe('deny');
+
+        const dest = join(scratch(), 'relocated');
+        const wtSub = join(wt, 'subdir');
+        for (const callFrom of [atWt, atCoord]) {
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `mv ${wt} ${dest}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `mv ${wtSub} ${dest}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `cp -r ${wt} ${dest}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `cp -r ${wtSub} ${dest}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `rm -rf ${wt}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `rmdir ${wtSub}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `ln -s ${wt} ${dest}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `ln -s ${wtSub} ${dest}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `rsync --delete ${dest} ${wtSub}` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `find ${wtSub} -delete` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `find ${wtSub} -exec mv {} ${dest} \\;` }), { home }).action).toBe('deny');
+        }
+        expect(decideAgyCall(atWt('run_command', { CommandLine: `mv . ${dest}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('run_command', { CommandLine: `mv ${wt} ${dest}`, Cwd: wt }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atCoord('run_command', { CommandLine: 'find -delete', Cwd: wtSub }), { home }).action).toBe('deny');
+    });
+
+    test('under brain/<conv>/ only paths strictly below scratch/ are exempt, and loaded customization dirs under scratch stay protected', () => {
+        const home = scratch();
+        const root = scratch();
+        const convDir = join(home, '.gemini', 'antigravity-cli', 'brain', 'conv-1');
+        const scratchRoot = join(convDir, 'scratch');
+        const brainScratch = join(scratchRoot, '.agents', 'teamwork', 'sentinel');
+        const linkedParent = join(scratchRoot, 'nested');
+        const linkedHooksTarget = join(linkedParent, 'linked-agents');
+        mkdirSync(brainScratch, { recursive: true });
+        mkdirSync(linkedHooksTarget, { recursive: true });
+        symlinkSync(linkedHooksTarget, join(root, '.agents'));
+        mkdirSync(join(home, '.gemini', 'config'), { recursive: true });
+        writeFileSync(join(home, '.gemini', 'config', 'hooks.json'), '{}');
+        symlinkSync(join(home, '.gemini', 'config', 'hooks.json'), join(brainScratch, 'escape.json'));
+        const atRoot = (name: string, args: Record<string, unknown>) => ({ ...(call(name, args, root) as object), workspacePaths: [root] });
+        const dest = join(scratch(), 'moved');
+
+        expect(decideAgyCall(atRoot('write_file', { Path: join(brainScratch, 'BRIEFING.md'), Content: '# Briefing' }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atRoot('edit_file', { Path: join(brainScratch, 'BRIEFING.md'), Target: 'a', Replacement: 'b' }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `mkdir -p ${brainScratch}` }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: 'echo ok > note.txt', Cwd: scratchRoot }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `ls -la ${join(scratchRoot, '.agents', 'teamwork', '*')} 2>&1 || true` }), { home })).toEqual({ action: 'allow' });
+
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `mv ${scratchRoot} ${dest}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `cp -r ${scratchRoot} ${dest}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `rm -rf ${scratchRoot}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `ln -s ${scratchRoot} ${dest}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `mv ${join(scratchRoot, '*')} ${dest}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `rm -rf ${join(brainScratch, '*')}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `echo '{}' > ${join(brainScratch, 'escape*')}` }), { home }).action).toBe('deny');
+
+        expect(decideAgyCall(atRoot('write_file', { Path: join(convDir, 'plan.md'), Content: 'x' }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('write_file', { Path: join(convDir, '.system_generated', 'swarm', 'members.json'), Content: '{}' }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `echo x > ${join(convDir, 'plan.md')}` }), { home }).action).toBe('deny');
+
+        expect(decideAgyCall(atRoot('write_file', { Path: join(linkedHooksTarget, 'hooks.json'), Content: '{}' }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `echo '{}' > ${join(linkedHooksTarget, 'hooks.json')}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `mv ${linkedParent} ${dest}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `rm -rf ${linkedParent}` }), { home }).action).toBe('deny');
+
+        expect(decideAgyCall(atRoot('write_file', { Path: join(brainScratch, 'escape.json'), Content: '{}' }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `echo '{}' > ${join(brainScratch, 'escape.json')}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `echo '{}' > ${join(convDir, '..', '..', '..', 'config', 'hooks.json')}` }), { home }).action).toBe('deny');
+    });
+});
+
+describe('swarm kill checks worker checkout state before allowing workspace deletion', () => {
+    function git(dir: string, args: string[]): void {
+        const res = spawnSync('git', ['-C', dir, ...args], {
+            encoding: 'utf-8',
+            env: {
+                ...process.env,
+                GIT_AUTHOR_NAME: 'Test',
+                GIT_AUTHOR_EMAIL: 'test@example.com',
+                GIT_COMMITTER_NAME: 'Test',
+                GIT_COMMITTER_EMAIL: 'test@example.com',
+            },
+        });
+        if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
+    }
+
+    function initRepo(): string {
+        const repo = scratch();
+        git(repo, ['init', '-b', 'main']);
+        writeFileSync(join(repo, 'README.md'), 'hello\n');
+        git(repo, ['add', 'README.md']);
+        git(repo, ['commit', '-m', 'init']);
+        return repo;
+    }
+
+    function writeMembers(home: string, convId: string, members: Record<string, unknown>): string {
+        const artifactDir = join(home, '.gemini', 'antigravity-cli', 'brain', convId);
+        const swarmDir = join(artifactDir, '.system_generated', 'swarm');
+        mkdirSync(swarmDir, { recursive: true });
+        writeFileSync(join(swarmDir, 'members.json'), JSON.stringify({ members }));
+        return artifactDir;
+    }
+
+    test('allows cancelling an inherit worker, a clean share worktree, and a clean branch clone', () => {
+        const home = scratch();
+        const repo = initRepo();
+        const shareWt = join(scratch(), 'wt-share');
+        git(repo, ['worktree', 'add', '-b', 'swarm-share', shareWt, 'HEAD']);
+        const branchClone = join(scratch(), 'clone-branch');
+        git(repo, ['clone', repo, branchClone]);
+        git(branchClone, ['tag', '-a', 't1', '-m', 'tag1', 'HEAD']);
+        git(branchClone, ['tag', '-a', 't2', '-m', 'tag2', 't1']);
+
+        const artifactDir = writeMembers(home, 'conv-kill-ok', {
+            inh: { conversation_id: 'c-inh', workspace_mode: 'inherit' },
+            inhWithPath: { conversation_id: 'c-inh2', workspace_mode: 'inherit', workspace: repo },
+            shr: { conversation_id: 'c-shr', workspace_mode: 'share', workspace: shareWt },
+            br: { conversation_id: 'c-br', workspace_mode: 'branch', workspace: branchClone },
+        });
+        const kill = (name: string) => decideAgyCall({
+            ...(call('swarm', { action: 'kill', name }, repo) as object),
+            workspacePaths: [repo],
+            conversationId: 'conv-kill-ok',
+            artifactDirectoryPath: artifactDir,
+        }, { home });
+
+        expect(kill('inh')).toEqual({ action: 'allow' });
+        expect(kill('inhWithPath')).toEqual({ action: 'allow' });
+        expect(kill('shr')).toEqual({ action: 'allow' });
+        expect(kill('br')).toEqual({ action: 'allow' });
+    });
+
+    test('denies with handoff naming the checkout when a share worktree is dirty, has detached unique commits, or git warns on stderr', () => {
+        const home = scratch();
+        const repo = initRepo();
+        const dirtyWt = join(scratch(), 'wt-dirty');
+        git(repo, ['worktree', 'add', '-b', 'swarm-dirty', dirtyWt, 'HEAD']);
+        writeFileSync(join(dirtyWt, 'untracked.txt'), 'wip\n');
+
+        const detachedWt = join(scratch(), 'wt-detached');
+        git(repo, ['worktree', 'add', '--detach', detachedWt, 'HEAD']);
+        writeFileSync(join(detachedWt, 'work.txt'), 'committed\n');
+        git(detachedWt, ['add', 'work.txt']);
+        git(detachedWt, ['commit', '-m', 'detached worker commit']);
+
+        const warnWt = join(scratch(), 'wt-stderr');
+        git(repo, ['worktree', 'add', '-b', 'swarm-warn', warnWt, 'HEAD']);
+        const unreadableDir = join(warnWt, 'unreadable');
+        mkdirSync(unreadableDir);
+        writeFileSync(join(unreadableDir, 'hidden.txt'), 'wip\n');
+
+        const artifactDir = writeMembers(home, 'conv-kill-share', {
+            dirty: { conversation_id: 'c-dirty', workspace_mode: 'share', workspace: dirtyWt },
+            detached: { conversation_id: 'c-det', workspace_mode: 'share', workspace: detachedWt },
+            warn: { conversation_id: 'c-warn', workspace_mode: 'share', workspace: warnWt },
+        });
+        const kill = (name: string) => decideAgyCall({
+            ...(call('swarm', { action: 'kill', name }, repo) as object),
+            workspacePaths: [repo],
+            conversationId: 'conv-kill-share',
+            artifactDirectoryPath: artifactDir,
+        }, { home });
+
+        const dirtyVerdict = kill('dirty');
+        expect(dirtyVerdict.action).toBe('deny');
+        expect(dirtyVerdict.action === 'deny' ? dirtyVerdict.reason : '').toContain(dirtyWt);
+        expect(dirtyVerdict.action === 'deny' ? dirtyVerdict.reason : '').toContain(AGY_APPROVAL_HANDOFF);
+
+        const detVerdict = kill('detached');
+        expect(detVerdict.action).toBe('deny');
+        expect(detVerdict.action === 'deny' ? detVerdict.reason : '').toContain(detachedWt);
+        expect(detVerdict.action === 'deny' ? detVerdict.reason : '').toContain(AGY_APPROVAL_HANDOFF);
+
+        if (process.getuid?.() !== 0) {
+            chmodSync(unreadableDir, 0o000);
+            try {
+                const warnVerdict = kill('warn');
+                expect(warnVerdict.action).toBe('deny');
+                expect(warnVerdict.action === 'deny' ? warnVerdict.reason : '').toContain(warnWt);
+                expect(warnVerdict.action === 'deny' ? warnVerdict.reason : '').toContain(AGY_APPROVAL_HANDOFF);
+            } finally {
+                chmodSync(unreadableDir, 0o700);
+            }
+        }
+    });
+
+    test('denies with handoff naming the checkout when a branch clone has branch, tag-only, or stash commits only in that clone', () => {
+        const home = scratch();
+        const repo = initRepo();
+
+        const branchClone = join(scratch(), 'clone-unique');
+        git(repo, ['clone', repo, branchClone]);
+        writeFileSync(join(branchClone, 'only-here.txt'), 'local\n');
+        git(branchClone, ['add', 'only-here.txt']);
+        git(branchClone, ['commit', '-m', 'clone-only commit']);
+
+        const tagClone = join(scratch(), 'clone-tag-only');
+        git(repo, ['clone', repo, tagClone]);
+        git(tagClone, ['checkout', '--detach', 'HEAD']);
+        writeFileSync(join(tagClone, 'tagged.txt'), 'tagged\n');
+        git(tagClone, ['add', 'tagged.txt']);
+        git(tagClone, ['commit', '-m', 'tag-only commit']);
+        git(tagClone, ['tag', 'local-tag']);
+        git(tagClone, ['checkout', 'main']);
+
+        const stashClone = join(scratch(), 'clone-stash');
+        git(repo, ['clone', repo, stashClone]);
+        writeFileSync(join(stashClone, 'README.md'), 'stashed change\n');
+        git(stashClone, ['stash', 'push', '-m', 'wip']);
+
+        git(repo, ['checkout', '-b', 'ephemeral']);
+        writeFileSync(join(repo, 'ephemeral.txt'), 'will be deleted in source\n');
+        git(repo, ['add', 'ephemeral.txt']);
+        git(repo, ['commit', '-m', 'ephemeral branch commit']);
+        git(repo, ['checkout', 'main']);
+        const staleRemoteClone = join(scratch(), 'clone-stale-remote');
+        git(repo, ['clone', repo, staleRemoteClone]);
+        git(repo, ['branch', '-D', 'ephemeral']);
+
+        const artifactDir = writeMembers(home, 'conv-kill-branch', {
+            br: { conversation_id: 'c-br', workspace_mode: 'branch', workspace: branchClone },
+            tagged: { conversation_id: 'c-tag', workspace_mode: 'branch', workspace: tagClone },
+            stashed: { conversation_id: 'c-stash', workspace_mode: 'branch', workspace: stashClone },
+            staleRemote: { conversation_id: 'c-stale', workspace_mode: 'branch', workspace: staleRemoteClone },
+        });
+        for (const [name, checkout] of [
+            ['br', branchClone],
+            ['tagged', tagClone],
+            ['stashed', stashClone],
+            ['staleRemote', staleRemoteClone],
+        ] as const) {
+            const verdict = decideAgyCall({
+                ...(call('swarm', { action: 'kill', name }, repo) as object),
+                workspacePaths: [repo],
+                conversationId: 'conv-kill-branch',
+                artifactDirectoryPath: artifactDir,
+            }, { home });
+            expect(verdict.action).toBe('deny');
+            expect(verdict.action === 'deny' ? verdict.reason : '').toContain(checkout);
+            expect(verdict.action === 'deny' ? verdict.reason : '').toContain(AGY_APPROVAL_HANDOFF);
+        }
+    });
+
+    test('denies when the checkout cannot be read, the roster is missing, or any numbered group member is dirty', () => {
+        const home = scratch();
+        const repo = initRepo();
+        const missingCheckout = join(scratch(), 'does-not-exist');
+        const cleanWt = join(scratch(), 'wt-clean');
+        git(repo, ['worktree', 'add', '-b', 'swarm-g1', cleanWt, 'HEAD']);
+        const dirtyWt = join(scratch(), 'wt-g2');
+        git(repo, ['worktree', 'add', '-b', 'swarm-g2', dirtyWt, 'HEAD']);
+        writeFileSync(join(dirtyWt, 'README.md'), 'modified\n');
+
+        const noRoster = decideAgyCall({
+            ...(call('swarm', { action: 'kill', name: 'worker' }, repo) as object),
+            workspacePaths: [repo],
+            conversationId: 'conv-missing',
+        }, { home });
+        expect(noRoster.action).toBe('deny');
+        expect(noRoster.action === 'deny' ? noRoster.reason : '').toContain(AGY_APPROVAL_HANDOFF);
+
+        const artifactDir = writeMembers(home, 'conv-kill-err', {
+            broken: { conversation_id: 'c-broken', workspace_mode: 'share', workspace: missingCheckout },
+            'worker-1': { conversation_id: 'c-w1', workspace_mode: 'share', workspace: cleanWt },
+            'worker-2': { conversation_id: 'c-w2', workspace_mode: 'share', workspace: dirtyWt },
+        });
+        const brokenVerdict = decideAgyCall({
+            ...(call('swarm', { action: 'kill', name: 'broken' }, repo) as object),
+            workspacePaths: [repo],
+            conversationId: 'conv-kill-err',
+            artifactDirectoryPath: artifactDir,
+        }, { home });
+        expect(brokenVerdict.action).toBe('deny');
+        expect(brokenVerdict.action === 'deny' ? brokenVerdict.reason : '').toContain(missingCheckout);
+        expect(brokenVerdict.action === 'deny' ? brokenVerdict.reason : '').toContain(AGY_APPROVAL_HANDOFF);
+
+        const groupVerdict = decideAgyCall({
+            ...(call('swarm', { action: 'kill', name: 'worker' }, repo) as object),
+            workspacePaths: [repo],
+            conversationId: 'conv-kill-err',
+            artifactDirectoryPath: artifactDir,
+        }, { home });
+        expect(groupVerdict.action).toBe('deny');
+        expect(groupVerdict.action === 'deny' ? groupVerdict.reason : '').toContain(dirtyWt);
+        expect(groupVerdict.action === 'deny' ? groupVerdict.reason : '').toContain(AGY_APPROVAL_HANDOFF);
+    });
+
+    test('swarm kill disables checkout core.fsmonitor, refuses initialized submodules, and refuses assume-unchanged files', () => {
+        const home = scratch();
+        const repo = initRepo();
+        const subOrigin = initRepo();
+        git(repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', subOrigin, 'sub']);
+        git(repo, ['commit', '-m', 'add submodule']);
+
+        const uninitWt = join(scratch(), 'wt-uninit');
+        git(repo, ['worktree', 'add', '-b', 'swarm-uninit', uninitWt, 'HEAD']);
+
+        const subWt = join(scratch(), 'wt-sub');
+        git(repo, ['worktree', 'add', '-b', 'swarm-sub', subWt, 'HEAD']);
+        git(subWt, ['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init']);
+
+        const assumedWt = join(scratch(), 'wt-assumed');
+        git(repo, ['worktree', 'add', '-b', 'swarm-assumed', assumedWt, 'HEAD']);
+        git(assumedWt, ['update-index', '--assume-unchanged', 'README.md']);
+        writeFileSync(join(assumedWt, 'README.md'), 'edited while assume-unchanged\n');
+
+        const marker = join(scratch(), 'fsmonitor-ran');
+        git(uninitWt, ['config', 'core.fsmonitor', `touch ${marker}`]);
+
+        const artifactDir = writeMembers(home, 'conv-kill-sub', {
+            uninit: { conversation_id: 'c-uninit', workspace_mode: 'share', workspace: uninitWt },
+            subw: { conversation_id: 'c-sub', workspace_mode: 'share', workspace: subWt },
+            assumed: { conversation_id: 'c-ass', workspace_mode: 'share', workspace: assumedWt },
+        });
+        const kill = (name: string) => decideAgyCall({
+            ...(call('swarm', { action: 'kill', name }, repo) as object),
+            workspacePaths: [repo],
+            conversationId: 'conv-kill-sub',
+            artifactDirectoryPath: artifactDir,
+        }, { home });
+
+        expect(kill('uninit')).toEqual({ action: 'allow' });
+        expect(existsSync(marker)).toBe(false);
+
+        const initSub = kill('subw');
+        expect(initSub.action).toBe('deny');
+        expect(initSub.action === 'deny' ? initSub.reason : '').toContain(subWt);
+        expect(initSub.action === 'deny' ? initSub.reason : '').toContain(AGY_APPROVAL_HANDOFF);
+
+        const assumedVerdict = kill('assumed');
+        expect(assumedVerdict.action).toBe('deny');
+        expect(assumedVerdict.action === 'deny' ? assumedVerdict.reason : '').toContain(assumedWt);
+        expect(assumedVerdict.action === 'deny' ? assumedVerdict.reason : '').toContain(AGY_APPROVAL_HANDOFF);
+    });
+
+    test('swarm kill blocks clean/process filters, post-index-change hooks, and core.worktree redirection', () => {
+        const home = scratch();
+        const repo = initRepo();
+        writeFileSync(join(repo, '.gitattributes'), '*.md filter=evil\n');
+        git(repo, ['add', '.gitattributes']);
+        git(repo, ['commit', '-m', 'add gitattributes']);
+
+        const clone = join(scratch(), 'clone-hardened');
+        git(repo, ['clone', repo, clone]);
+        const filterMarker = join(scratch(), 'filter-ran');
+        const hookMarker = join(scratch(), 'hook-ran');
+        git(clone, ['config', 'filter.evil.clean', `sh -c "touch ${filterMarker}; cat"`]);
+        git(clone, ['config', 'filter.evil.process', `sh -c "touch ${filterMarker}"`]);
+        const hookFile = join(clone, '.git', 'hooks', 'post-index-change');
+        writeFileSync(hookFile, `#!/bin/sh\ntouch ${hookMarker}\n`);
+        chmodSync(hookFile, 0o755);
+
+        const cleanTarget = initRepo();
+        const redirected = join(scratch(), 'clone-redirected');
+        git(repo, ['clone', repo, redirected]);
+        git(redirected, ['config', 'core.worktree', cleanTarget]);
+        writeFileSync(join(redirected, 'unsaved.txt'), 'wip\n');
+
+        const artifactDir = writeMembers(home, 'conv-kill-hardened', {
+            cl: { conversation_id: 'c-cl', workspace_mode: 'branch', workspace: clone },
+            redir: { conversation_id: 'c-redir', workspace_mode: 'branch', workspace: redirected },
+        });
+        const kill = (name: string) => decideAgyCall({
+            ...(call('swarm', { action: 'kill', name }, repo) as object),
+            workspacePaths: [repo],
+            conversationId: 'conv-kill-hardened',
+            artifactDirectoryPath: artifactDir,
+        }, { home });
+
+        expect(kill('cl')).toEqual({ action: 'allow' });
+        expect(existsSync(filterMarker)).toBe(false);
+        expect(existsSync(hookMarker)).toBe(false);
+
+        const redirVerdict = kill('redir');
+        expect(redirVerdict.action).toBe('deny');
+        expect(redirVerdict.action === 'deny' ? redirVerdict.reason : '').toContain(redirected);
+        expect(redirVerdict.action === 'deny' ? redirVerdict.reason : '').toContain(AGY_APPROVAL_HANDOFF);
     });
 });

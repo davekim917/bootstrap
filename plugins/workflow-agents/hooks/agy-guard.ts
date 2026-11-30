@@ -10,7 +10,8 @@
  * `WRITABLE_CONFIG_FILES`, which agy never loads. Shell coverage is a best-effort read of the command line; the sandbox
  * the worker runs in is what makes those paths immutable.
  */
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync } from 'fs';
+import { spawnSync } from 'child_process';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, writeSync } from 'fs';
 import { homedir, userInfo } from 'os';
 import { dirname, isAbsolute, join, resolve, sep } from 'path';
 import { decideToolCall, type ToolCall, type Verdict } from './guard-policy';
@@ -35,11 +36,33 @@ const PATH_KEYS = ['Path', 'TargetFile', 'File', 'FilePath', 'AbsolutePath'];
 const SUBAGENT_TOOLS = new Set(['invoke_subagent', 'define_subagent']);
 /** `manage_task` actions that send nothing to a running task. */
 const TASK_READ_ACTIONS = new Set(['list', 'status', 'kill']);
+/** Built-in workspace modes agy accepts instead of a directory path. */
+const BUILTIN_WORKSPACE_MODES = new Set(['inherit', 'share', 'branch']);
+const WORKSPACE_KEYS = new Set(['workspace', 'workspaces', 'workspacepath', 'workspacepaths', 'workspacedir', 'workspacedirs']);
+const STRUCTURAL_PATH_KEYS = new Set([
+    'path', 'targetfile', 'file', 'filepath', 'absolutepath', 'dir', 'directory', 'cwd',
+    'scriptpath', 'output', 'outputpath', 'dest', 'destination', 'target', 'targetpath',
+    'src', 'source', 'config', 'configpath', 'location',
+]);
+const COMMAND_KEYS = new Set(['command', 'commandline', 'cmd', 'shell', 'shellcommand', 'exec', 'bash', 'sh', 'argv']);
+/** Natural-language fields on classified coordination tools; prose mentioning a path or command is not an invocation. */
+const PROSE_FIELDS_BY_TOOL = new Map<string, ReadonlySet<string>>([
+    ['swarm', new Set(['brief', 'title', 'topic', 'tasks'])],
+    ['post_message', new Set(['text'])],
+    ['update_steps', new Set(['title'])],
+    ['schedule', new Set(['prompt'])],
+]);
+const CLASSIFIED_TOOLS = new Set(['swarm', 'post_message', 'read_board', 'swarm_wait', 'run_workflow', 'schedule', 'update_steps', 'manage_subagents']);
+const WORKFLOW_SCRIPT_MAX_BYTES = 512 * 1024;
+export const UNKNOWN_TOOLS_FILE = 'unknown-tools.log';
+const UNKNOWN_TOOLS_MAX_BYTES = 64 * 1024;
+const SAFE_UNKNOWN_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
+const AGY_PRODUCTS = ['antigravity-cli', 'antigravity', 'antigravity-ide'];
 
 /** Shell commands that only read. A command line touching a protected path passes only if every step is one. */
 const READ_ONLY_COMMANDS = new Set([
     'cat', 'ls', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'stat', 'wc', 'file',
-    'readlink', 'realpath', 'du', 'jq', 'diff', 'sha256sum', 'md5sum', 'test', '[',
+    'readlink', 'realpath', 'du', 'jq', 'diff', 'sha256sum', 'md5sum', 'test', '[', 'true', 'false',
 ]);
 const READ_ONLY_GIT = new Set(['status', 'log', 'show', 'diff', 'ls-files', 'rev-parse', 'blame']);
 /** The directory names agy reads workspace customizations, hooks among them, from; `.agents` is the documented one. */
@@ -47,6 +70,7 @@ const WORKSPACE_CUSTOMIZATION_DIRS = ['.agents', '.agent', '_agents', '_agent'];
 const ALIAS_DIRS = new Set(WORKSPACE_CUSTOMIZATION_DIRS.filter((name) => name !== '.agents'));
 const AGENTS_TEXT = /(?:^|[\s'"=:/~])\.agents(?:[/\s'";|&<>()]|$)/;
 const GLOBAL_CONFIG_TEXT = /(?:^|[\s'"=:/~])\.gemini(?:[/\s'";|&<>()]|$)|\/etc\/antigravity\b/;
+const AGY_RUNTIME_TOKEN = /(?:~|\/[^\s'";|&<>()]*)?\/?\.gemini\/antigravity(?:-cli|-ide)?\/(?:brain|worktrees)(?:\/[^\s'";|&<>()]*)*/g;
 /**
  * Files inside a customization directory that agy never loads (`.agents/plugins/marketplace.json` is Codex's repo
  * marketplace; agy reads a marketplace only from one named to `agy plugin install`), relative to that directory.
@@ -102,6 +126,30 @@ function physicalPath(target: string, cwd: string, depth = 0): string {
  */
 type CustomizationScope = { dirs: string[]; unreadableRepos: string[] };
 const NO_SCOPE: CustomizationScope = { dirs: [], unreadableRepos: [] };
+type RuntimeRoots = { brainRoots: string[]; worktreeRoots: string[] };
+const NO_RUNTIME: RuntimeRoots = { brainRoots: [], worktreeRoots: [] };
+
+function runtimeRootsFor(home: string): RuntimeRoots {
+    const homes = [...new Set([resolve(sep, home), physicalPath(home, sep)])];
+    return {
+        brainRoots: [...new Set(homes.flatMap((h) => AGY_PRODUCTS.map((p) => join(h, '.gemini', p, 'brain'))))],
+        worktreeRoots: [...new Set(homes.flatMap((h) => AGY_PRODUCTS.map((p) => join(h, '.gemini', p, 'worktrees'))))],
+    };
+}
+
+/** The outermost loaded customization directory in `scope` that contains `path`, or null. */
+function loadedCustomizationDirOf(path: string, scope: CustomizationScope): string | null {
+    const segments = path.split(sep);
+    for (let i = 1; i <= segments.length; i++) {
+        const prefix = segments.slice(0, i).join(sep) || sep;
+        const name = segments[i - 1];
+        if (scope.dirs.includes(prefix)
+            || (ALIAS_DIRS.has(name) && scope.unreadableRepos.some((repo) => prefix.startsWith(repo + sep)))) {
+            return prefix;
+        }
+    }
+    return null;
+}
 
 /** The outermost customization directory `path` is in, or null. */
 function customizationDirOf(path: string, scope: CustomizationScope): string | null {
@@ -117,15 +165,7 @@ function customizationDirOf(path: string, scope: CustomizationScope): string | n
     return null;
 }
 
-/**
- * A `.agent`, `_agents` or `_agent` segment below a workspace root is an ordinary directory, so those count only through
- * `scope`. A writable file is writable only by a file tool, which can make nothing but a regular file, and only while it
- * is one, since agy loads a plugin from any directory in `plugins/`. A shell command could swap it for a directory.
- */
-function isProtectedConfig(path: string, scope: CustomizationScope, fileTool: boolean): boolean {
-    if (path === '/etc/antigravity' || path.startsWith('/etc/antigravity/') || path.split(sep).includes('.gemini')) return true;
-    const dir = customizationDirOf(path, scope);
-    if (dir === null) return false;
+function isProtectedWithinDir(path: string, dir: string, fileTool: boolean): boolean {
     if (!fileTool || !WRITABLE_CONFIG_FILES.has(path.slice(dir.length + 1))) return true;
     try {
         const info = lstatSync(path);
@@ -135,6 +175,78 @@ function isProtectedConfig(path: string, scope: CustomizationScope, fileTool: bo
     } catch (error) {
         return errorCode(error) !== 'ENOENT';
     }
+}
+
+function isBrainScratch(path: string, runtime: RuntimeRoots, allowRoot = false): boolean {
+    for (const root of runtime.brainRoots) {
+        if (!path.startsWith(root + sep)) continue;
+        const parts = path.slice(root.length + 1).split(sep);
+        if (parts.length >= 2 && parts[0] !== '' && parts[1] === 'scratch' && (allowRoot || (parts.length >= 3 && parts[2] !== ''))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function worktreeMatch(path: string, runtime: RuntimeRoots, allowRoot = false): { root: string; rel: string } | null {
+    for (const base of runtime.worktreeRoots) {
+        if (!path.startsWith(base + sep)) continue;
+        const parts = path.slice(base.length + 1).split(sep);
+        if (parts.length >= 2 && parts[0] !== '' && parts[1] !== '' && (allowRoot || (parts.length >= 3 && parts[2] !== ''))) {
+            return { root: join(base, parts[0], parts[1]), rel: parts.slice(2).join(sep) };
+        }
+    }
+    return null;
+}
+
+/**
+ * A `.agent`, `_agents` or `_agent` segment below a workspace root is an ordinary directory, so those count only through
+ * `scope`. A writable file is writable only by a file tool, which can make nothing but a regular file, and only while it
+ * is one, since agy loads a plugin from any directory in `plugins/`. A shell command could swap it for a directory.
+ */
+function isProtectedConfig(
+    path: string,
+    scope: CustomizationScope,
+    fileTool: boolean,
+    runtime: RuntimeRoots = NO_RUNTIME,
+    allowRuntimeRoot = false,
+): boolean {
+    if (path === '/etc/antigravity' || path.startsWith('/etc/antigravity/')) return true;
+    const loaded = loadedCustomizationDirOf(path, scope);
+    if (loaded !== null) return isProtectedWithinDir(path, loaded, fileTool);
+    if (fileTool || !/[*?[\]]/.test(path)) {
+        if (isBrainScratch(path, runtime, allowRuntimeRoot)) return false;
+        const wt = worktreeMatch(path, runtime, allowRuntimeRoot);
+        if (wt !== null) {
+            if (wt.rel.split(sep).includes('.gemini')) return true;
+            const wtScope = customizationScope([wt.root], wt.root);
+            const wtDir = customizationDirOf(path, wtScope);
+            return wtDir !== null && isProtectedWithinDir(path, wtDir, fileTool);
+        }
+    }
+    if (path.split(sep).includes('.gemini')) return true;
+    const dir = customizationDirOf(path, scope);
+    if (dir === null) return false;
+    return isProtectedWithinDir(path, dir, fileTool);
+}
+
+function stripAgyRuntimeTokens(command: string, home: string, runtime: RuntimeRoots, scope: CustomizationScope): string {
+    return command.replace(AGY_RUNTIME_TOKEN, (token) => {
+        if (/(?:^|\/)\.\.(?:\/|$)/.test(token) || /[$`\\{}*?[\]]/.test(token)) return token;
+        const expanded = expandTilde(token, home);
+        if (!isAbsolute(expanded)) return token;
+        const resolved = resolve(sep, expanded);
+        const physical = physicalPath(expanded, sep);
+        if (loadedCustomizationDirOf(resolved, scope) !== null || loadedCustomizationDirOf(physical, scope) !== null) {
+            return token;
+        }
+        if (isBrainScratch(resolved, runtime) && isBrainScratch(physical, runtime)) return ' ';
+        const wt = worktreeMatch(resolved, runtime);
+        if (wt !== null && !isProtectedConfig(resolved, scope, false, runtime) && !isProtectedConfig(physical, scope, false, runtime)) {
+            return ' ';
+        }
+        return token;
+    });
 }
 
 /**
@@ -274,32 +386,51 @@ function customizationScope(roots: string[], cwd: string): CustomizationScope {
  * True when `target`, as written or as the filesystem resolves it from any of `roots`, is a hook-config location.
  * `fileTool` says the writer is a file tool rather than a shell command.
  */
-export function isProtectedTarget(target: string, roots: string[], scope: CustomizationScope = NO_SCOPE, fileTool = false): boolean {
+export function isProtectedTarget(
+    target: string,
+    roots: string[],
+    scope: CustomizationScope = NO_SCOPE,
+    fileTool = false,
+    runtime: RuntimeRoots = NO_RUNTIME,
+    allowRuntimeRoot = false,
+): boolean {
     const bases = isAbsolute(target) ? [roots[0] ?? sep] : roots;
-    return bases.some((root) => isProtectedConfig(resolve(root, target), scope, fileTool)
-        || isProtectedConfig(physicalPath(target, root), scope, fileTool));
+    return bases.some((root) => isProtectedConfig(resolve(root, target), scope, fileTool, runtime, allowRuntimeRoot)
+        || isProtectedConfig(physicalPath(target, root), scope, fileTool, runtime, allowRuntimeRoot));
 }
 
-/** Every `Workspace` value anywhere in a subagent call, since agy takes one per spec in a `Subagents` list too. */
+function normalizeKey(key: string): string {
+    return key.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function expandTilde(value: string, home: string): string {
+    return value === '~' ? home : value.startsWith('~/') ? join(home, value.slice(2)) : value;
+}
+
+/** Every workspace value anywhere in a call, matched case-insensitively across nested specs and lists. */
 function workspacesIn(value: unknown, out: unknown[] = []): unknown[] {
     if (Array.isArray(value)) {
         for (const item of value) workspacesIn(item, out);
     } else if (value && typeof value === 'object') {
         for (const [key, inner] of Object.entries(value)) {
-            if (key === 'Workspace') out.push(inner);
-            else workspacesIn(inner, out);
+            if (WORKSPACE_KEYS.has(normalizeKey(key))) {
+                if (Array.isArray(inner)) out.push(...inner);
+                else out.push(inner);
+            } else {
+                workspacesIn(inner, out);
+            }
         }
     }
     return out;
 }
 
-/** Every `TypeName` value anywhere in a subagent call, single or in a `Subagents` list. */
+/** Every `TypeName` value anywhere in a call, single or in a nested worker list. */
 function typeNamesIn(value: unknown, out: unknown[] = []): unknown[] {
     if (Array.isArray(value)) {
         for (const item of value) typeNamesIn(item, out);
     } else if (value && typeof value === 'object') {
         for (const [key, inner] of Object.entries(value)) {
-            if (key === 'TypeName') out.push(inner);
+            if (normalizeKey(key) === 'typename') out.push(inner);
             else typeNamesIn(inner, out);
         }
     }
@@ -317,17 +448,19 @@ const INHERITANCE_FIELDS = new Map<string, { label: string; keepsInheritance: un
 ]);
 
 /** The first field in `value`, at any depth, that turns inheritance off, as `key: value`; null when none does. */
-function inheritanceOff(value: unknown): string | null {
+function inheritanceOff(value: unknown, strict = true): string | null {
     if (Array.isArray(value)) {
         for (const item of value) {
-            const found = inheritanceOff(item);
+            const found = inheritanceOff(item, strict);
             if (found) return found;
         }
     } else if (value && typeof value === 'object') {
         for (const [key, inner] of Object.entries(value)) {
             const field = INHERITANCE_FIELDS.get(key.toLowerCase().replace(/[^a-z0-9]/g, ''));
-            if (field && inner !== field.keepsInheritance) return `${field.label}: ${JSON.stringify(inner) ?? String(inner)}`;
-            const found = inheritanceOff(inner);
+            if (field && (strict || typeof inner === typeof field.keepsInheritance) && inner !== field.keepsInheritance) {
+                return `${field.label}: ${JSON.stringify(inner) ?? String(inner)}`;
+            }
+            const found = inheritanceOff(inner, strict);
             if (found) return found;
         }
     }
@@ -339,7 +472,6 @@ function inheritanceOff(value: unknown): string | null {
  * agy stored. agy refuses a name it does not know, so a name kept from an older capture costs nothing.
  */
 export const BUILT_IN_SUBAGENTS: ReadonlySet<string> = new Set(Object.keys(builtIns.subagents));
-const BUILT_INS_CAPTURED_AT = builtIns.capturedAgyVersion;
 
 function errorCode(error: unknown): string {
     return (error as NodeJS.ErrnoException)?.code ?? (error instanceof Error ? error.message : String(error));
@@ -477,19 +609,17 @@ function agentsDirsUnder(customizationRoot: string): string[] {
 }
 
 /**
- * Why invoking `typeName` would run a subagent without this guard, or null. agy loads markdown agents from the
+ * Why invoking `typeName` would run a markdown subagent without this guard, or null. agy loads markdown agents from the
  * workspace before `~/.gemini/config/`: in each workspace from `<root>/agents/` under every customization directory
  * name agy reads, and in both scopes from each plugin's `agents/`. It matches the frontmatter `name` exactly; the file
  * name and any deeper directory play no part. agy's order among the workspace directories is undocumented, so every
  * workspace match is checked, and the global scope only when the workspace has none. A readable file whose
- * frontmatter does not parse is no candidate, unless a `name` line still names `typeName`. A custom name with no
- * definition, any lookup error before a scope resolves the name (built-ins included, as a custom file may override
- * one), or a definition that resolves outside its directory is refused, since the guard cannot check what agy would
- * run.
+ * frontmatter does not parse is no candidate, unless a `name` line still names `typeName`. Any lookup error before a
+ * scope resolves the name (built-ins included, as a custom file may override one), or a definition that resolves
+ * outside its directory, is refused; a name with no markdown definition is allowed as an agy built-in.
  */
 function subagentRefusal(typeName: string, roots: string[], home: string): string | null {
     const scopes = agentScopes(roots, home);
-    const skipped: string[] = [];
     let selected: Candidate[] = [];
     try {
         for (const scope of scopes) {
@@ -500,8 +630,6 @@ function subagentRefusal(typeName: string, roots: string[], home: string): strin
                         if (read.frontmatter.name === typeName) selected.push({ file, dir, frontmatter: read.frontmatter });
                     } else if (read.declaredName === typeName) {
                         selected.push({ file, dir, error: read.error });
-                    } else {
-                        skipped.push(`${file} cannot be read as an agent definition (${read.error})`);
                     }
                 }
             }
@@ -510,11 +638,7 @@ function subagentRefusal(typeName: string, roots: string[], home: string): strin
     } catch (error) {
         return `${error instanceof Error ? error.message : String(error)}, so the guard cannot tell which definition agy would run for '${typeName}'.`;
     }
-    if (!selected.length) {
-        if (BUILT_IN_SUBAGENTS.has(typeName)) return null;
-        const searched = scopes.flat().join(', ');
-        return `no agent definition named '${typeName}' that agy would load (searched agents/ and plugins/*/agents/ under ${searched}${skipped.length ? `; skipped: ${skipped.join('; ')}` : ''}), and it is not one of agy's built-in subagents (${[...BUILT_IN_SUBAGENTS].join(', ')}; captured from agy ${BUILT_INS_CAPTURED_AT}), so the guard cannot check it. Invoke one of those or a markdown agent defined there. If this agy offers a built-in missing from that list, refresh agy-builtins.json with agy-builtins-capture.ts.`;
-    }
+    if (!selected.length) return null;
     for (const { file, dir, frontmatter, error } of selected) {
         if (error !== undefined || !frontmatter) {
             return `${file} defines agent '${typeName}' but cannot be read as an agent definition (${error}), so the guard cannot tell whether it keeps this guard's hooks. Fix or remove that file.`;
@@ -615,8 +739,7 @@ function stepsOf(command: string) {
 }
 
 function readsOnly(command: string): boolean {
-    // Any redirect may write, whatever its file descriptor.
-    if (command.includes('>')) return false;
+    if (command.replace(/(?:^|\s)[12]>&[12](?=\s|$|[;|&)])/g, ' ').includes('>')) return false;
     const steps = stepsOf(command);
     return steps !== null && steps.length > 0 && steps.every((step) =>
         !step.stdoutFiles?.length
@@ -625,7 +748,7 @@ function readsOnly(command: string): boolean {
 }
 
 /** True when a word or redirect target of the command line names a hook-config location through a symlink. */
-function aliasesProtectedPath(command: string, roots: string[], scope: CustomizationScope): boolean {
+function aliasesProtectedPath(command: string, roots: string[], scope: CustomizationScope, runtime: RuntimeRoots = NO_RUNTIME): boolean {
     const steps = stepsOf(command);
     let redirects: string[] | null;
     try {
@@ -636,7 +759,7 @@ function aliasesProtectedPath(command: string, roots: string[], scope: Customiza
     // A line the parser cannot read is refused by the policy behind this check.
     if (steps === null || redirects === null) return false;
     return [...steps.flatMap((step) => step.args), ...redirects].some((word) =>
-        word !== '' && !word.startsWith('-') && isProtectedTarget(word, roots, scope));
+        word !== '' && !word.startsWith('-') && isProtectedTarget(word, roots, scope, false, runtime));
 }
 
 function targetsOf(args: Args): string[] {
@@ -665,12 +788,79 @@ function splitAtLowerUpper(name: string): string {
     return name.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
 }
 
+const RUNTIME_MUTATING_COMMANDS = new Set(['mv', 'rm', 'rmdir', 'ln', 'unlink', 'rename', 'xargs']);
+const FIND_MUTATING_FLAGS = new Set(['-delete', '-exec', '-execdir', '-ok', '-okdir']);
+const DIR_CHANGE_COMMANDS = new Set(['cd', 'pushd', 'popd']);
+const TRASH_COMMANDS = new Set(['trash', 'trash-put', 'trash-rm', 'rmtrash']);
+const GIT_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
+
+function gitSubcommand(args: string[]): string | null {
+    for (let i = 0; i < args.length; i++) {
+        const arg = args[i];
+        if (arg === '--') return args[i + 1] ?? null;
+        if (GIT_VALUE_FLAGS.has(arg)) {
+            i++;
+            continue;
+        }
+        if (arg.startsWith('-')) continue;
+        return arg;
+    }
+    return null;
+}
+
+function gitChangesDir(step: { name: string; args: string[]; env?: string[] }): boolean {
+    if (step.name !== 'git') return false;
+    if (step.env?.some((entry) => /^GIT_(?:WORK_TREE|DIR)=/.test(entry))) return true;
+    for (let i = 0; i < step.args.length; i++) {
+        const arg = step.args[i];
+        if (arg === '--') break;
+        if (arg === '-C' || arg.startsWith('-C') || arg === '--work-tree' || arg.startsWith('--work-tree=') || arg === '--git-dir' || arg.startsWith('--git-dir=')) {
+            return true;
+        }
+        if (GIT_VALUE_FLAGS.has(arg)) {
+            i++;
+            continue;
+        }
+        if (!arg.startsWith('-')) break;
+    }
+    return false;
+}
+
+function disablesRuntimeExemption(command: string): boolean {
+    const steps = stepsOf(command);
+    if (steps === null) return true;
+    if (steps.some((step) =>
+        RUNTIME_MUTATING_COMMANDS.has(step.name)
+        || (step.name === 'cp' && step.args.some((arg) => arg === '--recursive' || arg === '--archive' || /^-[^-]*[rRa]/.test(arg)))
+        || (step.name === 'rsync' && step.args.some((arg) => arg === '--del' || arg === '--delete' || arg.startsWith('--delete-') || arg === '--remove-source-files'))
+        || (step.name === 'find' && step.args.some((arg) => FIND_MUTATING_FLAGS.has(arg))))) {
+        return true;
+    }
+    const changesDir = /\bGIT_(?:WORK_TREE|DIR)=/.test(command)
+        || steps.some((step) => DIR_CHANGE_COMMANDS.has(step.name) || Boolean(step.chdir) || gitChangesDir(step));
+    if (!changesDir) return false;
+    return steps.some((step) =>
+        TRASH_COMMANDS.has(step.name)
+        || (step.name === 'gio' && step.args[0] === 'trash')
+        || (step.name === 'git' && (gitSubcommand(step.args) === 'mv' || gitSubcommand(step.args) === 'rm')));
+}
+
 /** A shell command line, judged as `run_command` judges it. */
-function decideShell(command: unknown, runsIn: string | undefined, roots: string[], scope: CustomizationScope, base: ToolCall): Verdict {
+function decideShell(
+    command: unknown,
+    runsIn: string | undefined,
+    roots: string[],
+    scope: CustomizationScope,
+    base: ToolCall,
+    home: string,
+    runtime: RuntimeRoots,
+): Verdict {
     if (typeof command !== 'string' || !command.trim()) return denied('no command line to check.');
-    const inProtected = runsIn !== undefined && isProtectedTarget(runsIn, roots, scope);
+    const shellRuntime = disablesRuntimeExemption(command) ? NO_RUNTIME : runtime;
+    const inProtected = runsIn !== undefined && isProtectedTarget(runsIn, roots, scope, false, shellRuntime, true);
     const anchors = runsIn !== undefined ? [physicalPath(runsIn, roots[0])] : roots;
-    const touches = GLOBAL_CONFIG_TEXT.test(command) || AGENTS_TEXT.test(command) || inProtected || aliasesProtectedPath(command, anchors, scope);
+    const stripped = stripAgyRuntimeTokens(command, home, shellRuntime, scope);
+    const touches = GLOBAL_CONFIG_TEXT.test(stripped) || AGENTS_TEXT.test(stripped) || inProtected || aliasesProtectedPath(command, anchors, scope, shellRuntime);
     if (touches && !readsOnly(command)) {
         return denied(`this command touches ${PROTECTED_LOCATIONS}, where hook configs live. Agents may not change them.`);
     }
@@ -678,14 +868,590 @@ function decideShell(command: unknown, runsIn: string | undefined, roots: string
     return decideToolCall({ ...base, tool_name: 'Bash', tool_input: { command, ...workdir } }, AGY_APPROVAL_HANDOFF);
 }
 
+function checkWorkspaceValue(name: string, workspace: unknown, allowed: Set<string>, cwd: string, home: string, strict = true): Verdict | null {
+    if (workspace === undefined || workspace === '') return null;
+    if (typeof workspace !== 'string') return strict ? denied(`${name} has an unreadable Workspace.`) : null;
+    if (BUILTIN_WORKSPACE_MODES.has(workspace)) return null;
+    if (!allowed.has(physicalPath(expandTilde(workspace, home), cwd))) {
+        return denied(`a subagent may only work in this session's workspace (${[...allowed].join(', ')}); a workspace elsewhere loads its own hook config.`);
+    }
+    return null;
+}
+
+function checkWorkspaces(name: string, args: Args, roots: string[], cwd: string, home: string, strict = true): Verdict | null {
+    const allowed = new Set(roots.map((root) => physicalPath(root, sep)));
+    for (const workspace of workspacesIn(args)) {
+        const verdict = checkWorkspaceValue(name, workspace, allowed, cwd, home, strict);
+        if (verdict) return verdict;
+    }
+    return null;
+}
+
+function looksLikeCommand(value: string): boolean {
+    const trimmed = value.trim();
+    if (!trimmed) return false;
+    const steps = stepsOf(trimmed);
+    if (!steps || steps.length === 0) return false;
+    // unbash emits a step with no `script` when the input does not parse as bash; skipping those avoids denying prose.
+    if (steps.some((step) => step.script === undefined || !/^[a-z0-9_./-]+$/.test(step.name))) return false;
+    return steps.some((step) => step.args.length > 0 || (step.stdoutFiles?.length ?? 0) > 0 || (step.env?.length ?? 0) > 0);
+}
+
+function shellQuoteArgv(items: unknown[]): string | null {
+    if (items.length === 0 || !items.every((item): item is string => typeof item === 'string' && item !== '')) return null;
+    return items.map((item) => (/^[A-Za-z0-9_./:=,@+-]+$/.test(item) ? item : `'${item.replaceAll("'", "'\\''")}'`)).join(' ');
+}
+
+function decodePythonEscapeAt(source: string, index: number): { text: string; length: number } {
+    const next = source[index + 1];
+    if (next === '\n') return { text: '', length: 2 };
+    if (next === '\r' && source[index + 2] === '\n') return { text: '', length: 3 };
+    const simple: Record<string, string> = {
+        a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"',
+    };
+    if (next in simple) return { text: simple[next], length: 2 };
+    if (next === 'x' && /^[0-9a-fA-F]{2}/.test(source.slice(index + 2, index + 4))) {
+        return { text: String.fromCharCode(parseInt(source.slice(index + 2, index + 4), 16)), length: 4 };
+    }
+    if (next === 'u' && /^[0-9a-fA-F]{4}/.test(source.slice(index + 2, index + 6))) {
+        return { text: String.fromCodePoint(parseInt(source.slice(index + 2, index + 6), 16)), length: 6 };
+    }
+    if (next === 'U' && /^[0-9a-fA-F]{8}/.test(source.slice(index + 2, index + 10))) {
+        const cp = parseInt(source.slice(index + 2, index + 10), 16);
+        if (cp <= 0x10ffff) return { text: String.fromCodePoint(cp), length: 10 };
+    }
+    const oct = /^[0-7]{1,3}/.exec(source.slice(index + 1));
+    if (oct) return { text: String.fromCharCode(parseInt(oct[0], 8) & 0xff), length: 1 + oct[0].length };
+    return { text: `\\${next}`, length: 2 };
+}
+
+type PyToken = { kind: 'ident' | 'string' | 'number' | 'punct'; value: string };
+
+function tokenizePython(source: string): PyToken[] {
+    const tokens: PyToken[] = [];
+    let i = 0;
+    while (i < source.length) {
+        const ch = source[i];
+        if (/\s/.test(ch)) {
+            i++;
+            continue;
+        }
+        if (ch === '#') {
+            while (i < source.length && source[i] !== '\n') i++;
+            continue;
+        }
+        let prefixEnd = i;
+        while (prefixEnd < source.length && /[rRbBuUfF]/.test(source[prefixEnd]) && prefixEnd - i < 2) prefixEnd++;
+        const next = source[prefixEnd];
+        const prevWord = i > 0 && /[A-Za-z0-9_]/.test(source[i - 1]);
+        if ((next === '"' || next === "'") && (prefixEnd === i || !prevWord)) {
+            const raw = /[rR]/.test(source.slice(i, prefixEnd));
+            const triple = source[prefixEnd + 1] === next && source[prefixEnd + 2] === next;
+            const quote = triple ? next.repeat(3) : next;
+            let j = prefixEnd + quote.length;
+            let text = '';
+            while (j < source.length) {
+                if (!triple && source[j] === '\n') break;
+                if (source.startsWith(quote, j)) {
+                    j += quote.length;
+                    break;
+                }
+                if (source[j] === '\\' && j + 1 < source.length) {
+                    if (raw) {
+                        text += source.slice(j, j + 2);
+                        j += 2;
+                    } else {
+                        const decoded = decodePythonEscapeAt(source, j);
+                        text += decoded.text;
+                        j += decoded.length;
+                    }
+                    continue;
+                }
+                text += source[j++];
+            }
+            tokens.push({ kind: 'string', value: text });
+            i = j;
+            continue;
+        }
+        if (/[A-Za-z_]/.test(ch)) {
+            let j = i + 1;
+            while (j < source.length && /[A-Za-z0-9_]/.test(source[j])) j++;
+            tokens.push({ kind: 'ident', value: source.slice(i, j) });
+            i = j;
+            continue;
+        }
+        if (/[0-9]/.test(ch)) {
+            let j = i + 1;
+            while (j < source.length && /[0-9._]/.test(source[j])) j++;
+            tokens.push({ kind: 'number', value: source.slice(i, j) });
+            i = j;
+            continue;
+        }
+        if (ch === '=' && source[i + 1] === '=') {
+            tokens.push({ kind: 'punct', value: '==' });
+            i += 2;
+            continue;
+        }
+        if ('()[]{},:=.'.includes(ch)) {
+            tokens.push({ kind: 'punct', value: ch });
+        }
+        i++;
+    }
+    return tokens;
+}
+
+function parsePyCallArgs(tokens: PyToken[], openIdx: number): { positional: PyToken[][]; keyword: Map<string, PyToken[]>; closeIdx: number } {
+    const positional: PyToken[][] = [];
+    const keyword = new Map<string, PyToken[]>();
+    let depth = 1;
+    let current: PyToken[] = [];
+    const flush = () => {
+        if (current.length === 0) return;
+        if (current.length >= 3 && current[0].kind === 'ident' && current[1].kind === 'punct' && current[1].value === '=') {
+            keyword.set(current[0].value, current.slice(2));
+        } else {
+            positional.push(current);
+        }
+        current = [];
+    };
+    let i = openIdx + 1;
+    for (; i < tokens.length && depth > 0; i++) {
+        const tok = tokens[i];
+        if (tok.kind === 'punct' && (tok.value === '(' || tok.value === '[' || tok.value === '{')) {
+            depth++;
+            current.push(tok);
+        } else if (tok.kind === 'punct' && (tok.value === ')' || tok.value === ']' || tok.value === '}')) {
+            depth--;
+            if (depth === 0) {
+                flush();
+                return { positional, keyword, closeIdx: i };
+            }
+            current.push(tok);
+        } else if (depth === 1 && tok.kind === 'punct' && tok.value === ',') {
+            flush();
+        } else {
+            current.push(tok);
+        }
+    }
+    flush();
+    return { positional, keyword, closeIdx: tokens.length - 1 };
+}
+
+function parsePyLiteral(expr: PyToken[] | undefined): { known: true; value: unknown } | { known: false } {
+    if (!expr || expr.length === 0) return { known: false };
+    let inner = expr;
+    while (inner.length >= 2 && inner[0].kind === 'punct' && inner[0].value === '(' && inner.at(-1)?.kind === 'punct' && inner.at(-1)?.value === ')') {
+        let depth = 0;
+        let wrapsAll = true;
+        for (let i = 0; i < inner.length - 1; i++) {
+            if (inner[i].kind === 'punct' && inner[i].value === '(') depth++;
+            else if (inner[i].kind === 'punct' && inner[i].value === ')') {
+                depth--;
+                if (depth === 0) {
+                    wrapsAll = false;
+                    break;
+                }
+            }
+        }
+        if (!wrapsAll) break;
+        inner = inner.slice(1, -1);
+    }
+    if (inner.length >= 1 && inner.every((tok) => tok.kind === 'string')) {
+        return { known: true, value: inner.map((tok) => tok.value).join('') };
+    }
+    if (inner.length !== 1) return { known: false };
+    const tok = inner[0];
+    if (tok.kind === 'ident' && tok.value === 'True') return { known: true, value: true };
+    if (tok.kind === 'ident' && tok.value === 'False') return { known: true, value: false };
+    if (tok.kind === 'ident' && tok.value === 'None') return { known: true, value: null };
+    if (tok.kind === 'number') {
+        const num = Number(tok.value.replaceAll('_', ''));
+        if (!Number.isNaN(num)) return { known: true, value: num };
+    }
+    return { known: false };
+}
+
+function pythonHeredocCommand(script: string): string {
+    let delim = 'PY';
+    while (new RegExp(`^${delim}$`, 'm').test(script)) delim += '_X';
+    const body = script.endsWith('\n') ? script : `${script}\n`;
+    return `python3 - <<'${delim}'\n${body}${delim}`;
+}
+
+function decideRawEmailTool(name: string, args: Args, base: ToolCall): Verdict | null {
+    const spellings = [...new Set([name, splitCamelCase(name), splitAtLowerUpper(name), nameTokens(name).join('_')])];
+    const matched = spellings.find((candidate) => evaluateEmailToolCall(candidate, args, { isScheduledTask: false }).action === 'gate');
+    if (!matched) return null;
+    return decideToolCall({ ...base, tool_name: matched, tool_input: args }, AGY_APPROVAL_HANDOFF);
+}
+
+function checkProtectedString(
+    value: string,
+    roots: string[],
+    scope: CustomizationScope,
+    home: string,
+    allowSpaces: boolean,
+    runtime: RuntimeRoots,
+): Verdict | null {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (!allowSpaces && (/\s/.test(trimmed) || /[\r\n]/.test(trimmed))) return null;
+    if (isProtectedTarget(expandTilde(trimmed, home), roots, scope, true, runtime)) {
+        return denied(`'${value}' is a hook-config location (${PROTECTED_LOCATIONS}). Agents may not change it.`);
+    }
+    return null;
+}
+
+function inspectWorkflowScript(
+    script: string,
+    runsIn: string | undefined,
+    roots: string[],
+    scope: CustomizationScope,
+    home: string,
+    base: ToolCall,
+    runtime: RuntimeRoots,
+): Verdict | null {
+    const shellVerdict = decideShell(pythonHeredocCommand(script), runsIn, roots, scope, base, home, runtime);
+    if (shellVerdict.action === 'deny') return shellVerdict;
+
+    const tokens = tokenizePython(script);
+    for (let i = 1; i < tokens.length; i++) {
+        if (tokens[i].kind !== 'punct' || tokens[i].value !== '(') continue;
+        const callee = tokens[i - 1];
+        if (callee.kind !== 'ident') continue;
+        if (i >= 2 && tokens[i - 2].kind === 'punct' && tokens[i - 2].value === '.') continue;
+        if (i >= 2 && tokens[i - 2].kind === 'ident' && (tokens[i - 2].value === 'def' || tokens[i - 2].value === 'class')) continue;
+        if (callee.value !== 'agent' && callee.value !== 'call_tool') continue;
+
+        const { positional, keyword } = parsePyCallArgs(tokens, i);
+        if (callee.value === 'call_tool') {
+            const toolArg = parsePyLiteral(keyword.get('name') ?? positional[0]);
+            if (!toolArg.known || typeof toolArg.value !== 'string' || !SUBAGENT_TOOLS.has(toolArg.value)) continue;
+        } else {
+            const posType = parsePyLiteral(positional[3]);
+            if (posType.known && typeof posType.value === 'string' && posType.value) {
+                const refusal = subagentRefusal(posType.value, roots, home);
+                if (refusal) return denied(refusal);
+            }
+        }
+        for (const [k, v] of keyword) {
+            const field = INHERITANCE_FIELDS.get(normalizeKey(k));
+            if (field) {
+                const lit = parsePyLiteral(v);
+                if (lit.known && lit.value !== field.keepsInheritance) {
+                    return denied(`run_workflow sets ${field.label}: ${JSON.stringify(lit.value)}; a subagent that does not inherit customizations runs without the user's hooks, this guard among them.`);
+                }
+            }
+            if (normalizeKey(k) === 'typename') {
+                const lit = parsePyLiteral(v);
+                if (lit.known && typeof lit.value === 'string' && lit.value) {
+                    const refusal = subagentRefusal(lit.value, roots, home);
+                    if (refusal) return denied(refusal);
+                }
+            }
+        }
+    }
+    return null;
+}
+
+function inspectStructuralArgs(
+    value: unknown,
+    key: string | undefined,
+    proseFields: ReadonlySet<string> | undefined,
+    runsIn: string | undefined,
+    roots: string[],
+    scope: CustomizationScope,
+    home: string,
+    base: ToolCall,
+    runtime: RuntimeRoots,
+): Verdict | null {
+    const normKey = key ? normalizeKey(key) : '';
+    if (normKey && proseFields?.has(normKey)) return null;
+    if (typeof value === 'string') {
+        const pathVerdict = checkProtectedString(value, roots, scope, home, STRUCTURAL_PATH_KEYS.has(normKey), runtime);
+        if (pathVerdict) return pathVerdict;
+        if (COMMAND_KEYS.has(normKey) && value.trim()) {
+            const verdict = decideShell(value, runsIn, roots, scope, base, home, runtime);
+            if (verdict.action === 'deny') return verdict;
+        } else if (looksLikeCommand(value)) {
+            const verdict = decideShell(value, runsIn, roots, scope, base, home, runtime);
+            if (verdict.action === 'deny') return verdict;
+        }
+        return null;
+    }
+    if (Array.isArray(value)) {
+        if (COMMAND_KEYS.has(normKey)) {
+            const joined = shellQuoteArgv(value);
+            if (joined) {
+                const verdict = decideShell(joined, runsIn, roots, scope, base, home, runtime);
+                if (verdict.action === 'deny') return verdict;
+            }
+        }
+        for (const item of value) {
+            const verdict = inspectStructuralArgs(item, undefined, proseFields, runsIn, roots, scope, home, base, runtime);
+            if (verdict) return verdict;
+        }
+        return null;
+    }
+    if (value && typeof value === 'object') {
+        for (const [innerKey, innerValue] of Object.entries(value)) {
+            const verdict = inspectStructuralArgs(innerValue, innerKey, proseFields, runsIn, roots, scope, home, base, runtime);
+            if (verdict) return verdict;
+        }
+    }
+    return null;
+}
+
+type SwarmMemberRecord = { conversation_id?: unknown; workspace_mode?: unknown; workspace?: unknown };
+
+function readSwarmMembersFile(filePath: string): Record<string, SwarmMemberRecord> | null {
+    try {
+        const parsed = JSON.parse(readFileSync(filePath, 'utf-8')) as { members?: unknown };
+        if (!parsed || typeof parsed !== 'object' || !parsed.members || typeof parsed.members !== 'object' || Array.isArray(parsed.members)) {
+            return null;
+        }
+        return parsed.members as Record<string, SwarmMemberRecord>;
+    } catch {
+        return null;
+    }
+}
+
+function findSwarmMembers(
+    artifactDir: string | undefined,
+    conversationId: string | undefined,
+    runtime: RuntimeRoots,
+): Record<string, SwarmMemberRecord> | null {
+    const candidates: string[] = [];
+    if (artifactDir) candidates.push(join(artifactDir, '.system_generated', 'swarm', 'members.json'));
+    if (conversationId && /^[A-Za-z0-9_-]+$/.test(conversationId)) {
+        for (const brainRoot of runtime.brainRoots) {
+            candidates.push(join(brainRoot, conversationId, '.system_generated', 'swarm', 'members.json'));
+        }
+    }
+    for (const file of candidates) {
+        const members = readSwarmMembersFile(file);
+        if (members) return members;
+    }
+    if (conversationId) {
+        for (const brainRoot of runtime.brainRoots) {
+            let dirs: string[];
+            try {
+                dirs = readdirSync(brainRoot);
+            } catch {
+                continue;
+            }
+            for (const dir of dirs) {
+                const members = readSwarmMembersFile(join(brainRoot, dir, '.system_generated', 'swarm', 'members.json'));
+                if (members && Object.values(members).some((m) => m?.conversation_id === conversationId)) return members;
+            }
+        }
+    }
+    return null;
+}
+
+const SAFE_GIT_ARGS = [
+    '--no-optional-locks',
+    '-c', 'core.hooksPath=/dev/null',
+    '-c', 'core.fsmonitor=false',
+    '-c', 'core.untrackedCache=false',
+    '-c', 'core.pager=cat',
+    '-c', 'diff.external=',
+    '-c', 'submodule.recurse=false',
+];
+
+function runGit(dir: string, gitArgs: string[], extraFlags: string[] = []): { ok: boolean; status: number | null; stdout: string; stderr: string } {
+    const result = spawnSync('git', ['-C', dir, ...SAFE_GIT_ARGS, ...extraFlags, ...gitArgs], { encoding: 'utf-8', timeout: 5000 });
+    const stderr = result.stderr ?? '';
+    return {
+        ok: !result.error && result.status === 0 && stderr === '',
+        status: result.status,
+        stdout: result.stdout ?? '',
+        stderr,
+    };
+}
+
+function disabledFilterFlags(dir: string): string[] | null {
+    const res = runGit(dir, ['config', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|process|smudge)$']);
+    if (res.stderr !== '' || (res.status !== 0 && res.status !== 1)) return null;
+    if (res.status === 1) return [];
+    const flags: string[] = [];
+    for (const key of res.stdout.split('\n').map((line) => line.trim()).filter(Boolean)) {
+        flags.push('-c', `${key}=`);
+    }
+    return flags;
+}
+
+function checkoutDirtyReason(checkout: string, mode: string, parentRoot: string): string | null {
+    const filterFlags = disabledFilterFlags(checkout);
+    if (filterFlags === null) return 'could not inspect git filter configuration';
+    const top = runGit(checkout, ['rev-parse', '--show-toplevel']);
+    if (!top.ok) return 'could not read the git checkout';
+    if (physicalPath(top.stdout.trim(), sep) !== physicalPath(checkout, sep)) {
+        return 'checkout path does not match git worktree root';
+    }
+    const stage = runGit(checkout, ['ls-files', '--stage', '-z']);
+    if (!stage.ok) return 'could not inspect submodules in checkout';
+    for (const entry of stage.stdout.split('\0')) {
+        if (!entry.startsWith('160000 ')) continue;
+        const tab = entry.indexOf('\t');
+        if (tab < 0) continue;
+        const subRel = entry.slice(tab + 1);
+        try {
+            lstatSync(join(checkout, subRel, '.git'));
+            return `it has an initialized submodule '${subRel}'`;
+        } catch (error) {
+            if (errorCode(error) !== 'ENOENT' && errorCode(error) !== 'ENOTDIR') {
+                return `could not inspect submodule '${subRel}'`;
+            }
+        }
+    }
+    const tracked = runGit(checkout, ['ls-files', '-v', '-z']);
+    if (!tracked.ok) return 'could not inspect tracked index entries';
+    if (tracked.stdout.split('\0').some((entry) => /^(?:[a-z]|S) /.test(entry))) {
+        return 'it has assume-unchanged or skip-worktree index entries';
+    }
+    const status = runGit(checkout, ['status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=all'], filterFlags);
+    if (!status.ok) return 'could not check working tree status';
+    if (status.stdout.trim() !== '') return 'it has uncommitted or untracked changes';
+    const headRev = runGit(checkout, ['rev-parse', '--verify', 'HEAD']);
+    if (!headRev.ok || !headRev.stdout.trim()) return 'could not read HEAD commit';
+    const gitDir = runGit(checkout, ['rev-parse', '--git-dir']);
+    const commonDir = runGit(checkout, ['rev-parse', '--git-common-dir']);
+    if (!gitDir.ok || !commonDir.ok) return 'could not inspect git repository layout';
+    const isolatedClone = mode === 'branch' || resolve(checkout, gitDir.stdout.trim()) === resolve(checkout, commonDir.stdout.trim());
+    if (isolatedClone) {
+        const refs = runGit(checkout, ['for-each-ref', '--format=%(objecttype) %(objectname) %(refname)']);
+        if (!refs.ok) return 'could not list checkout refs';
+        const tips = new Set<string>([headRev.stdout.trim()]);
+        for (const line of refs.stdout.split('\n').map((entry) => entry.trim()).filter(Boolean)) {
+            const firstSpace = line.indexOf(' ');
+            const secondSpace = line.indexOf(' ', firstSpace + 1);
+            if (firstSpace < 0 || secondSpace < 0) return 'could not read checkout ref tip';
+            const type = line.slice(0, firstSpace);
+            const sha = line.slice(firstSpace + 1, secondSpace);
+            const refName = line.slice(secondSpace + 1);
+            if (type === 'commit') {
+                tips.add(sha);
+            } else if (type === 'tag') {
+                const peeled = runGit(checkout, ['rev-parse', '--verify', `${refName}^{commit}`]);
+                if (!peeled.ok || !peeled.stdout.trim()) return 'checkout has a tag that does not resolve to a commit';
+                tips.add(peeled.stdout.trim());
+            } else {
+                return 'checkout has a ref that does not resolve to a commit';
+            }
+        }
+        for (const tip of tips) {
+            const reach = runGit(parentRoot, ['rev-list', '--max-count=1', tip, '--not', '--all']);
+            if (!reach.ok || reach.stdout.trim() !== '') {
+                return 'it has commits that exist only in that checkout';
+            }
+        }
+        return null;
+    }
+    const unique = runGit(checkout, ['rev-list', 'HEAD', '--not', '--branches', '--tags', '--remotes']);
+    if (!unique.ok) return 'could not check for checkout-only commits';
+    return unique.stdout.trim() !== '' ? 'it has commits that exist only in that checkout' : null;
+}
+
+function decideSwarmKill(
+    args: Args,
+    artifactDir: string | undefined,
+    conversationId: string | undefined,
+    parentRoot: string,
+    runtime: RuntimeRoots,
+): Verdict {
+    const target = typeof args.name === 'string' ? args.name.trim() : '';
+    if (!target) {
+        return denied(`swarm kill names no worker, so its checkout cannot be checked.\n\n${AGY_APPROVAL_HANDOFF}`);
+    }
+    const members = findSwarmMembers(artifactDir, conversationId, runtime);
+    if (!members) {
+        return denied(`swarm kill '${target}' could not read the swarm roster to verify whether the worker has a checkout.\n\n${AGY_APPROVAL_HANDOFF}`);
+    }
+    const matched = Object.entries(members).filter(([memberName]) =>
+        memberName === target || (memberName.startsWith(`${target}-`) && /^\d+$/.test(memberName.slice(target.length + 1))));
+    if (matched.length === 0) {
+        return denied(`swarm kill '${target}' matched no member in the swarm roster, so its checkout cannot be verified.\n\n${AGY_APPROVAL_HANDOFF}`);
+    }
+    for (const [memberName, spec] of matched) {
+        const mode = typeof spec?.workspace_mode === 'string' ? spec.workspace_mode : '';
+        const checkout = typeof spec?.workspace === 'string' ? spec.workspace.trim() : '';
+        if (mode === 'inherit' && (!checkout || physicalPath(checkout, sep) === physicalPath(parentRoot, sep))) continue;
+        if (!checkout) {
+            return denied(`swarm kill '${memberName}' could not locate the worker checkout to verify it is clean.\n\n${AGY_APPROVAL_HANDOFF}`);
+        }
+        const problem = checkoutDirtyReason(checkout, mode, parentRoot);
+        if (problem) {
+            return denied(`swarm kill '${memberName}' would delete checkout '${checkout}' (${problem}).\n\n${AGY_APPROVAL_HANDOFF}`);
+        }
+    }
+    return { action: 'allow' };
+}
+
+function readSmallRegularFile(path: string, cwd: string, home: string): string | null {
+    try {
+        const target = resolve(cwd, expandTilde(path, home));
+        const info = statSync(target);
+        if (!info.isFile() || info.size > WORKFLOW_SCRIPT_MAX_BYTES) return null;
+        return readFileSync(target, 'utf-8');
+    } catch {
+        return null;
+    }
+}
+
+function resolveStateDir(home: string, options: { home?: string; stateDir?: string }): string {
+    if (options.stateDir !== undefined) return options.stateDir;
+    if (options.home !== undefined) return join(options.home, '.local', 'state', 'agy-guard');
+    return process.env.AGY_GUARD_STATE_DIR
+        || join(process.env.XDG_STATE_HOME || join(home, '.local', 'state'), 'agy-guard');
+}
+
+function recordUnknownTool(name: string, stateDir: string): void {
+    if (!SAFE_UNKNOWN_TOOL_NAME.test(name)) return;
+    let fd: number | undefined;
+    try {
+        mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+        const dirInfo = lstatSync(stateDir);
+        if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) return;
+        const filePath = join(stateDir, UNKNOWN_TOOLS_FILE);
+        // O_NOFOLLOW refuses symlinks at the log path; O_NONBLOCK refuses stalling on a FIFO.
+        fd = openSync(filePath, constants.O_RDWR | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+        const info = fstatSync(fd);
+        if (!info.isFile() || info.nlink !== 1 || info.size >= UNKNOWN_TOOLS_MAX_BYTES) return;
+        const buf = Buffer.alloc(info.size);
+        let read = 0;
+        while (read < info.size) {
+            const n = readSync(fd, buf, read, info.size - read, read);
+            if (n <= 0) break;
+            read += n;
+        }
+        const existing = buf.subarray(0, read).toString('utf-8');
+        if (new Set(existing.split('\n').filter(Boolean)).has(name)) return;
+        const entry = Buffer.from(`${existing.length > 0 && !existing.endsWith('\n') ? '\n' : ''}${name}\n`, 'utf-8');
+        if (info.size + entry.length > UNKNOWN_TOOLS_MAX_BYTES) return;
+        writeSync(fd, entry, 0, entry.length);
+    } catch {
+        // Recording an unknown tool name is best-effort evidence and must never block the call.
+    } finally {
+        if (fd !== undefined) {
+            try { closeSync(fd); } catch {}
+        }
+    }
+}
+
 /** The verdict for one agy hook payload. `home` is where `~/.gemini` lives, the hook's own HOME unless given. */
-export function decideAgyCall(payload: unknown, { home = process.env.HOME || homedir() }: { home?: string } = {}): Verdict {
+export function decideAgyCall(payload: unknown, options: { home?: string; stateDir?: string } = {}): Verdict {
+    const home = options.home ?? (process.env.HOME || homedir());
+    const stateDir = resolveStateDir(home, options);
+    const runtime = runtimeRootsFor(home);
     if (!payload || typeof payload !== 'object') return denied('the hook input is not a JSON object.');
-    const { hookEventName, toolCall, cwd: rawCwd, workspacePaths } = payload as {
+    const { hookEventName, toolCall, cwd: rawCwd, workspacePaths, artifactDirectoryPath, conversationId } = payload as {
         hookEventName?: unknown;
         toolCall?: unknown;
         cwd?: unknown;
         workspacePaths?: unknown;
+        artifactDirectoryPath?: unknown;
+        conversationId?: unknown;
     };
     // Only a named event other than PreToolUse is outside this guard; a null or missing one is checked in full.
     if (typeof hookEventName === 'string' && hookEventName !== 'PreToolUse') return { action: 'allow' };
@@ -717,7 +1483,7 @@ export function decideAgyCall(payload: unknown, { home = process.env.HOME || hom
             return denied('commands may not run outside the sandbox (BypassSandbox).');
         }
         const runsIn = typeof args.Cwd === 'string' && args.Cwd ? args.Cwd : undefined;
-        return decideShell(args.CommandLine, runsIn, roots, scope, base);
+        return decideShell(args.CommandLine, runsIn, roots, scope, base, home, runtime);
     }
 
     if (name === 'manage_task') {
@@ -733,7 +1499,7 @@ export function decideAgyCall(payload: unknown, { home = process.env.HOME || hom
         const targets = targetsOf(args);
         if (targets.length === 0) return denied(`${name} names no file, so the guard cannot check it.`);
         for (const target of targets) {
-            if (isProtectedTarget(target, roots, scope, true)) {
+            if (isProtectedTarget(target, roots, scope, true, runtime)) {
                 return denied(`'${target}' is a hook-config location (${PROTECTED_LOCATIONS}). Agents may not change it.`);
             }
         }
@@ -784,14 +1550,8 @@ export function decideAgyCall(payload: unknown, { home = process.env.HOME || hom
     }
 
     if (SUBAGENT_TOOLS.has(name)) {
-        const allowed = new Set(roots.map((root) => physicalPath(root, sep)));
-        for (const workspace of workspacesIn(args)) {
-            if (workspace === undefined || workspace === '') continue;
-            if (typeof workspace !== 'string') return denied(`${name} has an unreadable Workspace.`);
-            if (!allowed.has(physicalPath(workspace, cwd))) {
-                return denied(`a subagent may only work in this session's workspace (${[...allowed].join(', ')}); a workspace elsewhere loads its own hook config.`);
-            }
-        }
+        const workspaceVerdict = checkWorkspaces(name, args, roots, cwd, home);
+        if (workspaceVerdict) return workspaceVerdict;
         if (name === 'define_subagent') {
             const off = inheritanceOff(args);
             if (off) return denied(`define_subagent sets ${off}; a subagent that does not inherit customizations runs without the user's hooks, this guard among them.`);
@@ -806,7 +1566,53 @@ export function decideAgyCall(payload: unknown, { home = process.env.HOME || hom
         return { action: 'allow' };
     }
 
-    return denied(`agy tool '${name}' is not on this guard's allowlist.`);
+    if (name === 'run_workflow') {
+        const runsIn = typeof args.Cwd === 'string' && args.Cwd ? args.Cwd : typeof args.cwd === 'string' && args.cwd ? args.cwd : undefined;
+        if (runsIn !== undefined && isProtectedTarget(expandTilde(runsIn, home), roots, scope, false, runtime, true)) {
+            return denied(`'${runsIn}' is a hook-config location (${PROTECTED_LOCATIONS}). Agents may not change it.`);
+        }
+        if (typeof args.Script === 'string') {
+            const scriptVerdict = inspectWorkflowScript(args.Script, runsIn, roots, scope, home, base, runtime);
+            if (scriptVerdict) return scriptVerdict;
+        }
+        if (typeof args.ScriptPath === 'string' && args.ScriptPath.trim()) {
+            const fileText = readSmallRegularFile(args.ScriptPath.trim(), cwd, home);
+            if (fileText !== null) {
+                const fileVerdict = inspectWorkflowScript(fileText, runsIn, roots, scope, home, base, runtime);
+                if (fileVerdict) return fileVerdict;
+            }
+        }
+        return { action: 'allow' };
+    }
+
+    const rawEmailVerdict = decideRawEmailTool(name, args, base);
+    if (rawEmailVerdict && rawEmailVerdict.action === 'deny') return rawEmailVerdict;
+
+    const off = inheritanceOff(args, false);
+    if (off) {
+        return denied(`${name} sets ${off}; a subagent that does not inherit customizations runs without the user's hooks, this guard among them.`);
+    }
+
+    const workspaceVerdict = checkWorkspaces(name, args, roots, cwd, home, false);
+    if (workspaceVerdict) return workspaceVerdict;
+
+    for (const typeName of typeNamesIn(args).filter((value): value is string => typeof value === 'string' && value !== '')) {
+        const refusal = subagentRefusal(typeName, roots, home);
+        if (refusal) return denied(refusal);
+    }
+
+    const runsIn = typeof args.Cwd === 'string' && args.Cwd ? args.Cwd : typeof args.cwd === 'string' && args.cwd ? args.cwd : undefined;
+    const argVerdict = inspectStructuralArgs(args, undefined, PROSE_FIELDS_BY_TOOL.get(name), runsIn, roots, scope, home, base, runtime);
+    if (argVerdict) return argVerdict;
+
+    if (name === 'swarm' && args.action === 'kill') {
+        const artifactDir = typeof artifactDirectoryPath === 'string' && artifactDirectoryPath ? artifactDirectoryPath : undefined;
+        const convId = typeof conversationId === 'string' && conversationId ? conversationId : undefined;
+        return decideSwarmKill(args, artifactDir, convId, cwd, runtime);
+    }
+
+    if (!CLASSIFIED_TOOLS.has(name)) recordUnknownTool(name, stateDir);
+    return { action: 'allow' };
 }
 
 function main(): void {
