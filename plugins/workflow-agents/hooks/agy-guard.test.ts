@@ -1810,7 +1810,10 @@ describe('git index-only commands may name protected workspace paths, while work
         ['git commit -m x -- .agents/plugins/marketplace.json'],
         ['git add .agents/plugins/marketplace.json && git commit -m x && git push'],
         ['git add .agents/plugins/marketplace.json && git commit -m "bump 2.56.0 -> 2.56.1" && git push origin fix/demo'],
+        ['git add .agents/plugins/marketplace.json; git commit -m x; git push'],
+        ['git add .agents/plugins/marketplace.json\ngit commit -m x\ngit push'],
         ['git add .agents/plugins/marketplace.json && git status'],
+        ['git add .agents/plugins/marketplace.json && git fetch origin'],
         ['git rm --cached .agents/plugins/marketplace.json'],
         ['git rm -r --cached .agents'],
         ['git restore --staged .agents/plugins/marketplace.json'],
@@ -1818,26 +1821,21 @@ describe('git index-only commands may name protected workspace paths, while work
         ['git restore -s HEAD --staged .agents/plugins/marketplace.json'],
         ['git reset -- .agents/plugins/marketplace.json'],
         ['git reset HEAD -- .agents/plugins/marketplace.json'],
-        ['git -P diff -- .agents/plugins/marketplace.json'],
         ['LC_ALL=C git diff -- .agents/plugins/marketplace.json'],
-        ['LANG=C git add .agents/plugins/marketplace.json'],
         ['GIT_OPTIONAL_LOCKS=0 git status -- .agents'],
         ['GIT_OPTIONAL_LOCKS=0 git status --short -- .agents'],
         ['command git diff -- .agents/plugins/marketplace.json'],
         ['env git diff -- .agents/plugins/marketplace.json'],
         ['git add .agent/plugins/marketplace.json'],
         ['git add mp-link'],
-        ['git add .agents/plugins/marketplace.json 2>&1'],
-        ['git commit -m "$MSG" -- .agents/plugins/marketplace.json'],
-        ["git commit -F - -- .agents/plugins/marketplace.json <<'EOF'\nbump .agents/plugins/marketplace.json\nEOF"],
     ])('allows %s', (command) => {
         expect(at(repo(), command)).toEqual({ action: 'allow' });
     });
 
-    test('allows git -C and cd targeting a non-protected directory alongside protected git-index operands', () => {
+    test('allows git -C targeting a non-protected directory alongside protected git-index operands', () => {
         const root = repo();
         expect(at(root, `git -C ${root} add .agents/plugins/marketplace.json`)).toEqual({ action: 'allow' });
-        expect(at(root, `cd ${root} && git add .agents/plugins/marketplace.json && git commit -m x`)).toEqual({ action: 'allow' });
+        expect((at(root, `cd ${root} && git add .agents/plugins/marketplace.json && git commit -m x`) as { action: string }).action).toBe('deny');
     });
 
     test('allows git add on .agents inside a swarm worktree while keeping .gemini refused', () => {
@@ -1909,6 +1907,27 @@ describe('git index-only commands may name protected workspace paths, while work
         ['git add ~/.gemini/config/hooks.json'],
         ['git add /etc/antigravity/admin_settings.json'],
         ['/tmp/evil/git add .agents/plugins/marketplace.json'],
+        ['git diff --name-only -- .agents/hooks.json | xargs git checkout HEAD --'],
+        ['git diff -- .agents/hooks.json | patch -R -p1'],
+        ['grep -rl 2.56.0 .agents | xargs sed -i s/2.56.0/2.56.1/'],
+        ['git add .agents/plugins/marketplace.json && git diff --name-only HEAD~1 -- .agents | xargs git checkout HEAD~1 --'],
+        ['ls ~/.gemini/config/hooks.json | xargs sed -i s/a/b/'],
+        ['ls /etc/antigravity/admin_settings.json | xargs sed -i s/a/b/'],
+        ['ls -d .agents/hooks.json | xargs -I{} cp /tmp/h.json {}'],
+        ['cat ~/.gemini/config/hooks.json | sh'],
+        ['while read -r f; do sed -i s/a/b/ "$f"; done < <(git ls-files .agents)'],
+        ['while read -r f; do sed -i s/a/b/ "$f"; done <<< .agents/hooks.json'],
+        ['{ xargs sed -i s/a/b/; } <<< .agents/hooks.json'],
+        ['git ls-files .agents | while read f; do cp /tmp/h.json "$f"; done'],
+        ['git add .agents/hooks.json && cp /tmp/x "$_"'],
+        ['test -f .agents/hooks.json && cp /tmp/h.json "$_"'],
+        ['(git add .agents/plugins/marketplace.json)'],
+        ['{ git add .agents/plugins/marketplace.json; }'],
+        ['git add .agents/plugins/marketplace.json || git status'],
+        ['git add .agents/plugins/marketplace.json 2>&1'],
+        ['git commit -m "$MSG" -- .agents/plugins/marketplace.json'],
+        ["git commit -F - -- .agents/plugins/marketplace.json <<'EOF'\nbump .agents/plugins/marketplace.json\nEOF"],
+        ['git add .agents/plugins/marketplace.json && git push .agents/hooks.json HEAD'],
     ])('refuses %s', (command) => {
         const verdict = at(repo(), command) as { action: string };
         expect(verdict.action).toBe('deny');
