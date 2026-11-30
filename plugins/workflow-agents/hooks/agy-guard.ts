@@ -794,25 +794,58 @@ const GIT_RESTORE_BOOL_FLAGS = new Set([
 const GIT_RESTORE_VALUE_FLAGS = new Set(['--source', '--pathspec-from-file']);
 const GIT_RESET_BOOL_FLAGS = new Set([
     '--quiet', '--no-quiet', '--refresh', '--no-refresh', '--intent-to-add', '--no-intent-to-add',
-    '--mixed', '--pathspec-file-nul', '--no-pathspec-file-nul',
+    '--mixed', '--soft', '--pathspec-file-nul', '--no-pathspec-file-nul',
 ]);
 const GIT_RESET_VALUE_FLAGS = new Set(['--pathspec-from-file']);
-const EXPANSION_NODE_TYPES = new Set([
-    'CommandExpansion', 'CommandSubstitution', 'ProcessSubstitution', 'Backtick',
-    'SimpleExpansion', 'ParameterExpansion', 'ArithmeticExpansion',
-]);
 const GIT_COMPANION_SUBCOMMANDS = new Set(['push', 'fetch']);
+const GIT_COMPANION_BOOL_FLAGS = new Set(['-u', '--set-upstream', '-q', '--quiet', '--tags']);
 
 type AstNode = Record<string, unknown>;
 
-function wordHasExpansion(word: unknown): boolean {
+function isPlainFlatGitWord(word: unknown): boolean {
     if (!word || typeof word !== 'object') return false;
     const node = word as AstNode;
-    const type = typeof node.type === 'string' ? node.type : '';
-    if (type === 'SingleQuoted') return false;
-    if (EXPANSION_NODE_TYPES.has(type)) return true;
+    const raw = typeof node.text === 'string' ? node.text : '';
+    if (/^[*?[]/.test(raw)) return false;
     const parts = Array.isArray(node.parts) ? node.parts : [];
-    return parts.some(wordHasExpansion);
+    if (parts.length === 0) {
+        return !/[$`]/.test(raw) && !/[$`]/.test(astWordText(node));
+    }
+    let seenNonEmpty = false;
+    for (const rawPart of parts) {
+        if (!rawPart || typeof rawPart !== 'object') return false;
+        const part = rawPart as AstNode;
+        const type = typeof part.type === 'string' ? part.type : '';
+        if (type === 'SingleQuoted') {
+            if (astWordText(part) !== '') seenNonEmpty = true;
+            continue;
+        }
+        if (type === 'DoubleQuoted') {
+            const text = typeof part.text === 'string' ? part.text : '';
+            if (/[$`]/.test(text)) return false;
+            const inner = Array.isArray(part.parts) ? part.parts : [];
+            if (!inner.every((child) => {
+                if (!child || typeof child !== 'object') return false;
+                const c = child as AstNode;
+                return c.type === 'Literal' && !/[$`]/.test(astWordText(c)) && !/[$`]/.test(typeof c.text === 'string' ? c.text : '');
+            })) {
+                return false;
+            }
+            if (inner.some((child) => astWordText(child) !== '')) seenNonEmpty = true;
+            continue;
+        }
+        if (type === 'Literal') {
+            const text = typeof part.text === 'string' ? part.text : astWordText(part);
+            if (/[$`]/.test(text)) return false;
+            if (!seenNonEmpty && text !== '') {
+                if (/^[*?[]/.test(text)) return false;
+                seenNonEmpty = true;
+            }
+            continue;
+        }
+        return false;
+    }
+    return true;
 }
 
 function astWordText(word: unknown): string {
@@ -878,7 +911,7 @@ function splitLongFlag(arg: string): [string, string | null] {
     return eq >= 0 ? [arg.slice(0, eq), arg.slice(eq + 1)] : [arg, null];
 }
 
-function checkGitIndexSubcommand(subcommand: string, subArgs: string[]): boolean {
+function checkGitIndexSubcommand(subcommand: string, subArgs: string[]): string[] | null {
     if (subcommand === 'add') {
         for (let i = 0; i < subArgs.length; i++) {
             const arg = subArgs[i];
@@ -888,50 +921,83 @@ function checkGitIndexSubcommand(subcommand: string, subArgs: string[]): boolean
                 const [flag, val] = splitLongFlag(arg);
                 if (flag === '--chmod') {
                     const mode = val ?? subArgs[++i];
-                    if (mode !== '+x' && mode !== '-x') return false;
+                    if (mode !== '+x' && mode !== '-x') return null;
                     continue;
                 }
                 if (GIT_ADD_VALUE_FLAGS.has(flag)) {
-                    if (val === null && ++i >= subArgs.length) return false;
+                    if (val === null && ++i >= subArgs.length) return null;
                     continue;
                 }
                 if (val === null && GIT_ADD_BOOL_FLAGS.has(flag)) continue;
-                return false;
+                return null;
             }
-            if (!/^-[nvfuAN]+$/.test(arg)) return false;
+            if (!/^-[nvfuAN]+$/.test(arg)) return null;
         }
-        return true;
+        return subArgs;
     }
 
     if (subcommand === 'commit') {
+        const checkedArgs: string[] = [];
         for (let i = 0; i < subArgs.length; i++) {
             const arg = subArgs[i];
-            if (arg === '--') break;
-            if (arg.length <= 1 || !arg.startsWith('-')) continue;
+            if (arg === '--') {
+                checkedArgs.push(...subArgs.slice(i + 1));
+                break;
+            }
+            if (arg.length <= 1 || !arg.startsWith('-')) {
+                checkedArgs.push(arg);
+                continue;
+            }
             if (arg.startsWith('--')) {
                 const [flag, val] = splitLongFlag(arg);
+                if (flag === '--message' || flag === '--trailer') {
+                    if (val === null && ++i >= subArgs.length) return null;
+                    continue;
+                }
                 if (GIT_COMMIT_VALUE_FLAGS.has(flag)) {
-                    if (val === null && ++i >= subArgs.length) return false;
+                    if (val === null) {
+                        if (++i >= subArgs.length) return null;
+                        checkedArgs.push(subArgs[i]);
+                    } else {
+                        checkedArgs.push(arg);
+                    }
                     continue;
                 }
                 if (val !== null && GIT_COMMIT_OPT_VALUE_FLAGS.has(flag)) continue;
                 if (val === null && GIT_COMMIT_BOOL_FLAGS.has(flag)) continue;
-                return false;
+                return null;
             }
+            let needSeparateMessage = false;
             let needSeparateValue = false;
+            let hasAttachedValue = false;
+            let isMessageCluster = false;
             for (let j = 1; j < arg.length; j++) {
                 const ch = arg[j];
                 if ('aqvsnioz'.includes(ch)) continue;
-                if ('mFCt'.includes(ch)) {
+                if (ch === 'm') {
+                    isMessageCluster = true;
+                    if (j === arg.length - 1) needSeparateMessage = true;
+                    else hasAttachedValue = true;
+                    break;
+                }
+                if ('FCt'.includes(ch)) {
                     if (j === arg.length - 1) needSeparateValue = true;
+                    else hasAttachedValue = true;
                     break;
                 }
                 if ('uS'.includes(ch)) break;
-                return false;
+                return null;
             }
-            if (needSeparateValue && ++i >= subArgs.length) return false;
+            if (needSeparateMessage) {
+                if (++i >= subArgs.length) return null;
+            } else if (needSeparateValue) {
+                if (++i >= subArgs.length) return null;
+                checkedArgs.push(subArgs[i]);
+            } else if (hasAttachedValue && !isMessageCluster) {
+                checkedArgs.push(arg);
+            }
         }
-        return true;
+        return checkedArgs;
     }
 
     if (subcommand === 'rm') {
@@ -947,15 +1013,15 @@ function checkGitIndexSubcommand(subcommand: string, subArgs: string[]): boolean
             if (arg.startsWith('--')) {
                 const [flag, val] = splitLongFlag(arg);
                 if (GIT_RM_VALUE_FLAGS.has(flag)) {
-                    if (val === null && ++i >= subArgs.length) return false;
+                    if (val === null && ++i >= subArgs.length) return null;
                     continue;
                 }
                 if (val === null && GIT_RM_BOOL_FLAGS.has(flag)) continue;
-                return false;
+                return null;
             }
-            if (!/^-[nqfr]+$/.test(arg)) return false;
+            if (!/^-[nqfr]+$/.test(arg)) return null;
         }
-        return hasCached;
+        return hasCached ? subArgs : null;
     }
 
     if (subcommand === 'restore') {
@@ -971,11 +1037,11 @@ function checkGitIndexSubcommand(subcommand: string, subArgs: string[]): boolean
             if (arg.startsWith('--')) {
                 const [flag, val] = splitLongFlag(arg);
                 if (GIT_RESTORE_VALUE_FLAGS.has(flag)) {
-                    if (val === null && ++i >= subArgs.length) return false;
+                    if (val === null && ++i >= subArgs.length) return null;
                     continue;
                 }
                 if (val === null && GIT_RESTORE_BOOL_FLAGS.has(flag)) continue;
-                return false;
+                return null;
             }
             for (let j = 1; j < arg.length; j++) {
                 const ch = arg[j];
@@ -985,13 +1051,13 @@ function checkGitIndexSubcommand(subcommand: string, subArgs: string[]): boolean
                 }
                 if (ch === 'q') continue;
                 if (ch === 's') {
-                    if (j === arg.length - 1 && ++i >= subArgs.length) return false;
+                    if (j === arg.length - 1 && ++i >= subArgs.length) return null;
                     break;
                 }
-                return false;
+                return null;
             }
         }
-        return hasStaged;
+        return hasStaged ? subArgs : null;
     }
 
     if (subcommand === 'reset') {
@@ -1002,18 +1068,29 @@ function checkGitIndexSubcommand(subcommand: string, subArgs: string[]): boolean
             if (arg.startsWith('--')) {
                 const [flag, val] = splitLongFlag(arg);
                 if (GIT_RESET_VALUE_FLAGS.has(flag)) {
-                    if (val === null && ++i >= subArgs.length) return false;
+                    if (val === null && ++i >= subArgs.length) return null;
                     continue;
                 }
                 if (val === null && GIT_RESET_BOOL_FLAGS.has(flag)) continue;
-                return false;
+                return null;
             }
-            if (!/^-[qN]+$/.test(arg)) return false;
+            if (!/^-[qN]+$/.test(arg)) return null;
         }
-        return true;
+        return subArgs;
     }
 
-    return false;
+    return null;
+}
+
+function checkGitCompanionSubcommand(subArgs: string[]): boolean {
+    for (let i = 0; i < subArgs.length; i++) {
+        const arg = subArgs[i];
+        if (arg === '--') break;
+        if (arg.length <= 1 || !arg.startsWith('-')) continue;
+        if (GIT_COMPANION_BOOL_FLAGS.has(arg) || /^-[uq]+$/.test(arg)) continue;
+        return false;
+    }
+    return true;
 }
 
 function classifySafeGitStep(
@@ -1027,7 +1104,7 @@ function classifySafeGitStep(
     if (Array.isArray(node.prefix) && node.prefix.length > 0) return null;
     if (Array.isArray(node.redirects) && node.redirects.length > 0) return null;
     const suffix = Array.isArray(node.suffix) ? node.suffix : [];
-    if (wordHasExpansion(node.name) || suffix.some(wordHasExpansion)) return null;
+    if (!isPlainFlatGitWord(node.name) || !suffix.every(isPlainFlatGitWord)) return null;
     const rawCmd = astWordText(node.name).replace(/\\\n/g, '').replace(/\\(.)/gs, '$1');
     if (!SAFE_GIT_INVOCATION.test(rawCmd)) return null;
 
@@ -1062,11 +1139,13 @@ function classifySafeGitStep(
         if (subArgs.some((arg) => arg.startsWith('--output'))) return null;
         return 'read-only';
     }
-    if (checkGitIndexSubcommand(subcommand, subArgs)) {
-        if (subArgs.some((arg) => wordTouchesGlobalConfig(arg, gitAnchors, home, runtime))) return null;
+    const indexOperands = checkGitIndexSubcommand(subcommand, subArgs);
+    if (indexOperands !== null) {
+        if (indexOperands.some((arg) => wordTouchesGlobalConfig(arg, gitAnchors, home, runtime))) return null;
         return 'git-index';
     }
     if (GIT_COMPANION_SUBCOMMANDS.has(subcommand)) {
+        if (!checkGitCompanionSubcommand(subArgs)) return null;
         if (subArgs.some((arg) => wordTouchesProtected(arg, gitAnchors, scope, home, runtime))) return null;
         return 'companion';
     }
@@ -1237,7 +1316,7 @@ function isGitRmIndexOnly(step: ResolvedCommand): boolean {
         }
         return false;
     }
-    return step.args[i] === 'rm' && checkGitIndexSubcommand('rm', step.args.slice(i + 1));
+    return step.args[i] === 'rm' && checkGitIndexSubcommand('rm', step.args.slice(i + 1)) !== null;
 }
 
 function disablesRuntimeExemption(command: string): boolean {
