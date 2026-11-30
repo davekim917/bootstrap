@@ -14325,7 +14325,7 @@ export function evaluateSlackPost(
     if (posts.some(p => p.method === 'unknown') && !/hook/i.test(command)) {
         return {
             action: 'gate', label,
-            deny: "Slack call refused: the guard can't read which Slack API method this calls. Write the method in the URL, as in https://slack.com/api/conversations.history, with no -K/--config file, and pass search text with -G --data-urlencode. Write the curl flags out and keep variables only inside quoted data. Never write a secret or a proxy password into the line: the gateway adds the Authorization header. If the URL is a webhook or anything else secret, stop and ask.",
+            deny: "Refused: the guard can't read whether this calls the Slack API, or which method. If it does, write the method in the URL, as in https://slack.com/api/conversations.history; if not, write its URL out. Either way: no -K/--config file, curl flags written out, variables only inside quoted data, search text with -G --data-urlencode. Never write a secret or a proxy password into the line: the gateway adds the Authorization header. If the URL is a webhook or anything else secret, stop and ask.",
         };
     }
     let summary: string;
