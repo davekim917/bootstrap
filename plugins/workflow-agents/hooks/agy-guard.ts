@@ -784,7 +784,6 @@ const FIND_MUTATING_FLAGS = new Set(['-delete', '-exec', '-execdir', '-ok', '-ok
 const DIR_CHANGE_COMMANDS = new Set(['cd', 'pushd', 'popd']);
 const TRASH_COMMANDS = new Set(['trash', 'trash-put', 'trash-rm', 'rmtrash']);
 const GIT_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
-const ENV_CHDIR_PATTERN = /(?:^|[\s;|&(])(?:\S*\/)?env\s+(?:[^\n;|&]*\s)?(?:-C|--chdir(?:=|\s|$))/;
 
 function gitSubcommand(args: string[]): string | null {
     for (let i = 0; i < args.length; i++) {
@@ -803,10 +802,15 @@ function gitSubcommand(args: string[]): string | null {
 function gitChangesDir(step: { name: string; args: string[]; env?: string[] }): boolean {
     if (step.name !== 'git') return false;
     if (step.env?.some((entry) => /^GIT_(?:WORK_TREE|DIR)=/.test(entry))) return true;
-    for (const arg of step.args) {
+    for (let i = 0; i < step.args.length; i++) {
+        const arg = step.args[i];
         if (arg === '--') break;
         if (arg === '-C' || arg.startsWith('-C') || arg === '--work-tree' || arg.startsWith('--work-tree=') || arg === '--git-dir' || arg.startsWith('--git-dir=')) {
             return true;
+        }
+        if (GIT_VALUE_FLAGS.has(arg)) {
+            i++;
+            continue;
         }
         if (!arg.startsWith('-')) break;
     }
@@ -823,10 +827,8 @@ function disablesRuntimeExemption(command: string): boolean {
         || (step.name === 'find' && step.args.some((arg) => FIND_MUTATING_FLAGS.has(arg))))) {
         return true;
     }
-    const changesDir = steps.some((step) =>
-        DIR_CHANGE_COMMANDS.has(step.name)
-        || gitChangesDir(step)
-        || (typeof step.raw === 'string' && ENV_CHDIR_PATTERN.test(step.raw)));
+    const changesDir = /\bGIT_(?:WORK_TREE|DIR)=/.test(command)
+        || steps.some((step) => DIR_CHANGE_COMMANDS.has(step.name) || Boolean(step.chdir) || gitChangesDir(step));
     if (!changesDir) return false;
     return steps.some((step) =>
         TRASH_COMMANDS.has(step.name)

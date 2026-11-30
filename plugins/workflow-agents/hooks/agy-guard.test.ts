@@ -1386,9 +1386,13 @@ describe('agy runtime brain and swarm worktree directories stay writable while c
         expect(decideAgyCall(atWt('run_command', { CommandLine: `echo ok > ${join(wt, 'shr.txt')}` }), { home })).toEqual({ action: 'allow' });
         expect(decideAgyCall(atWt('run_command', { CommandLine: 'git mv old.ts new.ts', Cwd: join(wt, 'src') }), { home })).toEqual({ action: 'allow' });
         expect(decideAgyCall(atWt('run_command', { CommandLine: 'trash old.ts', Cwd: join(wt, 'src') }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'echo "env -C team/me" && git mv old.ts new.ts', Cwd: join(wt, 'src') }), { home })).toEqual({ action: 'allow' });
         expect(decideAgyCall(atWt('run_command', { CommandLine: 'cd team/me && trash .agent/hooks.json', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
         expect(decideAgyCall(atWt('run_command', { CommandLine: 'git -C team/me rm .agent/hooks.json', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'git -c color.ui=false -C team/me rm .agent/hooks.json', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'export GIT_WORK_TREE=team/me && git rm .agent/hooks.json', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
         expect(decideAgyCall(atWt('run_command', { CommandLine: 'env -C team/me trash .agent/hooks.json', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'env "--chdir=team/me" trash .agent/hooks.json', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
         expect(decideAgyCall(atWt('run_command', { CommandLine: 'pushd team/me && git mv a.ts b.ts', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
 
         for (const callFrom of [atWt, atCoord]) {
