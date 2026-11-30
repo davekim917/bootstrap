@@ -11,7 +11,7 @@
  * the worker runs in is what makes those paths immutable.
  */
 import { spawnSync } from 'child_process';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, writeSync } from 'fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, unlinkSync, writeSync } from 'fs';
 import { homedir, userInfo } from 'os';
 import { dirname, isAbsolute, join, resolve, sep } from 'path';
 import { decideToolCall, type ToolCall, type Verdict } from './guard-policy';
@@ -52,7 +52,6 @@ const PROSE_FIELDS_BY_TOOL = new Map<string, ReadonlySet<string>>([
     ['update_steps', new Set(['title'])],
     ['schedule', new Set(['prompt'])],
 ]);
-/** Non-primitive agy tools already classified by this adapter, so they are not recorded as unknown. */
 const CLASSIFIED_TOOLS = new Set(['swarm', 'post_message', 'read_board', 'swarm_wait', 'run_workflow', 'schedule', 'update_steps', 'manage_subagents']);
 const WORKFLOW_SCRIPT_MAX_BYTES = 512 * 1024;
 export const UNKNOWN_TOOLS_FILE = 'unknown-tools.log';
@@ -63,7 +62,7 @@ const AGY_PRODUCTS = ['antigravity-cli', 'antigravity', 'antigravity-ide'];
 /** Shell commands that only read. A command line touching a protected path passes only if every step is one. */
 const READ_ONLY_COMMANDS = new Set([
     'cat', 'ls', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'stat', 'wc', 'file',
-    'readlink', 'realpath', 'du', 'jq', 'diff', 'sha256sum', 'md5sum', 'test', '[',
+    'readlink', 'realpath', 'du', 'jq', 'diff', 'sha256sum', 'md5sum', 'test', '[', 'true', 'false',
 ]);
 const READ_ONLY_GIT = new Set(['status', 'log', 'show', 'diff', 'ls-files', 'rev-parse', 'blame']);
 /** The directory names agy reads workspace customizations, hooks among them, from; `.agents` is the documented one. */
@@ -207,13 +206,15 @@ function isProtectedConfig(path: string, scope: CustomizationScope, fileTool: bo
     if (path === '/etc/antigravity' || path.startsWith('/etc/antigravity/')) return true;
     const loaded = loadedCustomizationDirOf(path, scope);
     if (loaded !== null) return isProtectedWithinDir(path, loaded, fileTool);
-    if (isBrainScratch(path, runtime)) return false;
-    const wt = worktreeMatch(path, runtime);
-    if (wt !== null) {
-        if (wt.rel.split(sep).includes('.gemini')) return true;
-        const wtScope = customizationScope([wt.root], wt.root);
-        const wtDir = customizationDirOf(path, wtScope);
-        return wtDir !== null && isProtectedWithinDir(path, wtDir, fileTool);
+    if (fileTool || !/[*?[\]]/.test(path)) {
+        if (isBrainScratch(path, runtime)) return false;
+        const wt = worktreeMatch(path, runtime);
+        if (wt !== null) {
+            if (wt.rel.split(sep).includes('.gemini')) return true;
+            const wtScope = customizationScope([wt.root], wt.root);
+            const wtDir = customizationDirOf(path, wtScope);
+            return wtDir !== null && isProtectedWithinDir(path, wtDir, fileTool);
+        }
     }
     if (path.split(sep).includes('.gemini')) return true;
     const dir = customizationDirOf(path, scope);
@@ -223,7 +224,7 @@ function isProtectedConfig(path: string, scope: CustomizationScope, fileTool: bo
 
 function stripAgyRuntimeTokens(command: string, home: string, runtime: RuntimeRoots, scope: CustomizationScope): string {
     return command.replace(AGY_RUNTIME_TOKEN, (token) => {
-        if (/(?:^|\/)\.\.(?:\/|$)/.test(token) || /[$`\\{}]/.test(token)) return token;
+        if (/(?:^|\/)\.\.(?:\/|$)/.test(token) || /[$`\\{}*?[\]]/.test(token)) return token;
         const expanded = expandTilde(token, home);
         if (!isAbsolute(expanded)) return token;
         const resolved = resolve(sep, expanded);
@@ -233,7 +234,7 @@ function stripAgyRuntimeTokens(command: string, home: string, runtime: RuntimeRo
         }
         if (isBrainScratch(resolved, runtime) && isBrainScratch(physical, runtime)) return ' ';
         const wt = worktreeMatch(resolved, runtime);
-        if (wt !== null && !/[*?[\]]/.test(token) && !isProtectedConfig(resolved, scope, false, runtime) && !isProtectedConfig(physical, scope, false, runtime)) {
+        if (wt !== null && !isProtectedConfig(resolved, scope, false, runtime) && !isProtectedConfig(physical, scope, false, runtime)) {
             return ' ';
         }
         return token;
@@ -727,8 +728,7 @@ function stepsOf(command: string) {
 }
 
 function readsOnly(command: string): boolean {
-    // Any redirect may write, whatever its file descriptor.
-    if (command.includes('>')) return false;
+    if (command.replace(/(?:^|\s)[12]>&[12](?=\s|$|[;|&)])/g, ' ').includes('>')) return false;
     const steps = stepsOf(command);
     return steps !== null && steps.length > 0 && steps.every((step) =>
         !step.stdoutFiles?.length
@@ -947,8 +947,26 @@ function parsePyCallArgs(tokens: PyToken[], openIdx: number): { positional: PyTo
 }
 
 function parsePyLiteral(expr: PyToken[] | undefined): { known: true; value: unknown } | { known: false } {
-    if (!expr || expr.length !== 1) return { known: false };
-    const tok = expr[0];
+    if (!expr || expr.length === 0) return { known: false };
+    let inner = expr;
+    while (inner.length >= 2 && inner[0].kind === 'punct' && inner[0].value === '(' && inner.at(-1)?.kind === 'punct' && inner.at(-1)?.value === ')') {
+        let depth = 0;
+        let wrapsAll = true;
+        for (let i = 0; i < inner.length - 1; i++) {
+            if (inner[i].kind === 'punct' && inner[i].value === '(') depth++;
+            else if (inner[i].kind === 'punct' && inner[i].value === ')') {
+                depth--;
+                if (depth === 0) {
+                    wrapsAll = false;
+                    break;
+                }
+            }
+        }
+        if (!wrapsAll) break;
+        inner = inner.slice(1, -1);
+    }
+    if (inner.length !== 1) return { known: false };
+    const tok = inner[0];
     if (tok.kind === 'string') return { known: true, value: tok.value };
     if (tok.kind === 'ident' && tok.value === 'True') return { known: true, value: true };
     if (tok.kind === 'ident' && tok.value === 'False') return { known: true, value: false };
@@ -1009,6 +1027,7 @@ function inspectWorkflowScript(
         const callee = tokens[i - 1];
         if (callee.kind !== 'ident') continue;
         if (i >= 2 && tokens[i - 2].kind === 'punct' && tokens[i - 2].value === '.') continue;
+        if (i >= 2 && tokens[i - 2].kind === 'ident' && (tokens[i - 2].value === 'def' || tokens[i - 2].value === 'class')) continue;
         if (callee.value !== 'agent' && callee.value !== 'call_tool') continue;
 
         const { positional, keyword } = parsePyCallArgs(tokens, i);
@@ -1132,7 +1151,11 @@ function findSwarmMembers(
 }
 
 function runGit(dir: string, gitArgs: string[]): { ok: boolean; status: number | null; stdout: string } {
-    const result = spawnSync('git', ['-C', dir, ...gitArgs], { encoding: 'utf-8', timeout: 5000 });
+    const result = spawnSync(
+        'git',
+        ['-C', dir, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.pager=cat', '-c', 'diff.external=', '-c', 'submodule.recurse=false', ...gitArgs],
+        { encoding: 'utf-8', timeout: 5000 },
+    );
     return {
         ok: !result.error && result.status === 0 && (result.stderr ?? '') === '',
         status: result.status,
@@ -1142,7 +1165,7 @@ function runGit(dir: string, gitArgs: string[]): { ok: boolean; status: number |
 
 function checkoutDirtyReason(checkout: string, mode: string, parentRoot: string): string | null {
     if (!runGit(checkout, ['rev-parse', '--show-toplevel']).ok) return 'could not read the git checkout';
-    const status = runGit(checkout, ['status', '--porcelain=v1', '--untracked-files=all']);
+    const status = runGit(checkout, ['status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none']);
     if (!status.ok) return 'could not check working tree status';
     if (status.stdout.trim() !== '') return 'it has uncommitted or untracked changes';
     if (!runGit(checkout, ['rev-parse', '--verify', 'HEAD']).ok) return 'could not read HEAD commit';
@@ -1221,13 +1244,35 @@ function resolveStateDir(home: string, options: { home?: string; stateDir?: stri
         || join(process.env.XDG_STATE_HOME || join(home, '.local', 'state'), 'agy-guard');
 }
 
+function acquireLogLock(lockPath: string): number | null {
+    const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+    for (let attempt = 0; attempt < 6; attempt++) {
+        try {
+            return openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+        } catch (error) {
+            if (errorCode(error) !== 'EEXIST') return null;
+            try {
+                const info = lstatSync(lockPath);
+                if (info.isFile() && Date.now() - info.mtimeMs > 5000) unlinkSync(lockPath);
+            } catch {}
+            if (attempt < 5) Atomics.wait(sleepBuf, 0, 0, 5);
+        }
+    }
+    return null;
+}
+
 function recordUnknownTool(name: string, stateDir: string): void {
     if (!SAFE_UNKNOWN_TOOL_NAME.test(name)) return;
+    let lockFd: number | null = null;
+    let lockPath: string | undefined;
     let fd: number | undefined;
     try {
         mkdirSync(stateDir, { recursive: true, mode: 0o700 });
         const dirInfo = lstatSync(stateDir);
         if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) return;
+        lockPath = join(stateDir, `${UNKNOWN_TOOLS_FILE}.lock`);
+        lockFd = acquireLogLock(lockPath);
+        if (lockFd === null) return;
         const filePath = join(stateDir, UNKNOWN_TOOLS_FILE);
         // O_NOFOLLOW refuses symlinks at the log path; O_NONBLOCK refuses stalling on a FIFO.
         fd = openSync(filePath, constants.O_RDWR | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
@@ -1249,10 +1294,12 @@ function recordUnknownTool(name: string, stateDir: string): void {
         // Recording an unknown tool name is best-effort evidence and must never block the call.
     } finally {
         if (fd !== undefined) {
-            try {
-                closeSync(fd);
-            } catch {
-                // Ignore close failures on best-effort logging.
+            try { closeSync(fd); } catch {}
+        }
+        if (lockFd !== null) {
+            try { closeSync(lockFd); } catch {}
+            if (lockPath) {
+                try { unlinkSync(lockPath); } catch {}
             }
         }
     }
