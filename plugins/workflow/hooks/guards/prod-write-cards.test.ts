@@ -384,6 +384,38 @@ describe('snow SQL the shell fills in in -q', () => {
     });
 });
 
+describe('SQL wholly from a parameter expansion with an operator is read as SQL wholly from a variable is', () => {
+    const FORMS = ['${SQL:-select 1}', '${SQL-select 1}', '${SQL:=select 1}', '${SQL=select 1}', '${SQL:+select 1}', '${SQL+select 1}', '${SQL:?unset}', '${SQL?unset}',
+        '${SQL#x}', '${SQL##x}', '${SQL%x}', '${SQL%%x}', '${SQL/x/y}', '${SQL//x/y}', '${SQL^}', '${SQL^^}', '${SQL,}', '${SQL,,}', '${SQL@E}', '${SQL:0:9}', '${SQL: -9}',
+        '${SQL:-${OTHER:-select 1}}', '${SQL:-$(cat q.sql)}', '${1:-select 1}', '${@:1}', '${SQLS[0]:-select 1}', '${!SQL:-select 1}'];
+    for (const form of FORMS) {
+        test(form, () => {
+            expect(evaluate(`snow sql -c acme_prod -q "${form}"`)).toEqual(evaluate('snow sql -c acme_prod -q "$SQL"'));
+            expect(evaluate(`snow sql -c acme_prod --query="${form}"`).action).toBe('block');
+            expect(evaluate(`snow sql -c acme_prod -i <<<"${form}"`).action).toBe('gate');
+            expect(evaluate(`${PG} -c "${form}"`).action).toBe('gate');
+            expect(evaluate(`${PG} <<<"${form}"`).action).toBe('gate');
+            expect(evaluate(`echo "${form}" | ${PG}`).action).toBe('gate');
+            // The dev-only login's check trusts no line with such an expansion, so it does not cover this one.
+            expect(evaluate(`snow sql -c acme_dev -q "${form}"`).action).toBe('block');
+        });
+    }
+
+    test.each([
+        ['unquoted', 'snow sql -c acme_prod -q ${SQL:-x}', 'block'],
+        ['a default with quotes of its own', 'snow sql -c acme_prod -q "${SQL:-"select 1"}"', 'block'],
+        ['a variable the line sets, which the operator leaves unresolved', 'SQL="select 1"; snow sql -c acme_prod -q "${SQL:-select 2}"', 'block'],
+        ['an expansion spliced into SQL that is written out', 'snow sql -c acme_prod -q "select * from t where d = ${DAY:-1}"', 'allow'],
+        ['SQL between two expansions', 'snow sql -c acme_prod -q "${A:-select 1} from ${B:-t}"', 'allow'],
+        ['the length of a variable', 'snow sql -c acme_prod -q "${#SQL}"', 'allow'],
+        ['a default in single quotes, which nothing expands', "snow sql -c acme_prod -q '${SQL:-select 1}'", 'allow'],
+        ['a default on a connection option', 'snow sql -c acme_prod --role "${ROLE:-reader}" -q "select 1"', 'allow'],
+        ['a client this rule does not read', 'mysql -e "${SQL:-select 1}"', 'allow'],
+    ])('%s', (_name, command, action) => {
+        expect(evaluate(command).action).toBe(action);
+    });
+});
+
 test('a snow connection from a variable is a connection, not SQL: a read runs and a write is refused with the fix', () => {
     expect(evaluate('snow sql -c "$CONN" -q "select 1"').action).toBe('allow');
     const write = evaluate('snow sql -c "$CONN" -q "insert into t values (1)"');

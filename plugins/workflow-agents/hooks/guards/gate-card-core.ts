@@ -680,7 +680,7 @@ function doubleQuoteEnd(src: string, open: number, blanks: Array<[number, number
  * it whole; -1 when it can't be read. Bash reads no comment or reserved word there, and a `${…}` ends at its first
  * `}` outside a nested `${`, so `${v:-{x}}` is `{x` and a literal `}`.
  */
-function bracketEnd(src: string, open: number, blanks: Array<[number, number]>, depth: number): number {
+export function bracketEnd(src: string, open: number, blanks: Array<[number, number]>, depth: number): number {
     const [opener, closer] = src[open] === '{' ? ['{', '}'] : ['[', ']'];
     let level = 1;
     for (let k = open + 1; k < src.length; k++) {

@@ -44,7 +44,7 @@ import { parse } from 'unbash';
 import { fileURLToPath } from 'url';
 import { accountChangedSince, draftChangedSince, type AccountBinding, type DraftBinding, type EmailCard } from './email-gate-core';
 import { filePathsFromPatch, firstProtectedPath } from './file-protection-core';
-import { CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, evalWord, fitLines, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
+import { bracketEnd, CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, evalWord, fitLines, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
 
 // ── NanoClaw detection ──────────────────────────────────────────────────────
 // When running inside a NanoClaw v2 container, gated commands request approval
@@ -8802,6 +8802,9 @@ function unreadSqlReason(dialect: string, unread: string): string {
     return `${dialect} ${SQL_WRITE}: its SQL comes from ${unread}, which the guard can't read before the line runs, so it can't rule out a write.`;
 }
 
+// A parameter expansion with an operator (a default, a substring, an edit), as it opens.
+const OPERATOR_EXPANSION = /^\$\{!?(?:[A-Za-z_]\w*|\d+|[@*#?$!-])(?:\[[^\]]*\])?[:=+?#%/^,~@-]/;
+
 function unreadSqlExpansion(cmd: ResolvedCommand): string | null {
     if (cmd.name !== 'psql' && !(cmd.name === 'snow' && cmd.args[0] === 'sql')) return null;
     const script = cmd.script;
@@ -8811,7 +8814,9 @@ function unreadSqlExpansion(cmd: ResolvedCommand): string | null {
     // A value spliced into SQL that is otherwise written out leaves its statements readable; SQL that is wholly an
     // expansion, or built by a command, is not.
     const hidden = (word: string, pos: number): string | null => {
-        const whole = /^"?\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"?$/.test(word.trim());
+        const bare = word.trim().replace(/^"/, '').replace(/"$/, '');
+        const close = OPERATOR_EXPANSION.test(bare) ? bracketEnd(bare, 1, [], 0) : null;
+        const whole = /^\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})$/.test(bare) || close === -1 || close === bare.length - 1;
         // Unquoted, a known value still splits into words; the value is what is asked about.
         const unresolved = evalWord(whole && !word.trim().startsWith('"') ? `"${word.trim()}"` : word, view, pos).unresolved;
         const built = unresolved.find(u => u.startsWith('$(') || u.startsWith('`'));
