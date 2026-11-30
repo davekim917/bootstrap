@@ -13121,6 +13121,16 @@ function currentSendScope(): SendScope | null | 'unreadable' {
     return text === null || text === 'unreadable' ? text : parseSendScope(text) ?? 'unreadable';
 }
 
+/** A word holding a Slack variable that an HTTP client may send to. */
+interface SlackTarget { at: number; variable: string; word: string }
+
+/** Whether such a word hides no Web API method: a webhook variable, a URL on another host, or a URL with its method written out. */
+function slackTargetAsks({ variable, word }: SlackTarget): boolean {
+    if (SLACK_WEBHOOK_NAME.test(/^\$\{?(\w+)/.exec(variable)?.[1] ?? '') || NOT_SLACK_API_URL.test(word)) return true;
+    const [base] = word.matchAll(SLACK_API_BASE);
+    return base !== undefined && SLACK_METHOD_AFTER.test(word.slice(base.index! + base[0].length));
+}
+
 export interface SlackPost {
     /** The Slack method the line names, or 'unknown' when it leaves the method to the shell. */
     method: string;
@@ -13128,8 +13138,8 @@ export interface SlackPost {
     onecliAgent: string | null;
     /** True when the line fixes that agent itself: a literal `--agent`, or one a literal assignment on the line fills in. */
     literal: boolean;
-    /** True when the call may go to a Slack webhook or another host's URL, which names no Web API method. */
-    webhook?: boolean;
+    /** True for a call the guard can't read that still asks: `slackTargetAsks`. */
+    asks?: boolean;
     /** True when the call runs under a Slack user token on the line rather than a OneCLI identity or the session's own. */
     userToken?: boolean;
     why: string;
@@ -13390,16 +13400,17 @@ export function gatedSlackPosts(command: string, workgroupId: string | undefined
             }
         }
         const variable = /^\$\{?(\w+)/.exec(m[0])?.[1];
-        const webhook = method === undefined && variable !== undefined && SLACK_WEBHOOK_NAME.test(variable);
+        const asks = method === undefined && variable !== undefined
+            && (SLACK_WEBHOOK_NAME.test(variable) || NOT_SLACK_API_URL.test(line.slice(0, m.index).split(/\s/).pop()!));
         for (const { agent, literal, userToken: token } of identities) {
             posts.push({
                 method: method ?? 'unknown',
                 onecliAgent: agent,
                 literal,
                 ...(token ? { userToken: true } : {}),
-                ...(webhook ? { webhook } : {}),
+                ...(asks ? { asks } : {}),
                 why: method !== undefined ? `the line calls Slack's ${code(method)}`
-                    : webhook ? `the line names ${code(clip(m[0], 40))} with a method the shell fills in` : `it names ${code(variable ? `$${clip(variable, 40)}` : 'slack.com/api')} with no whole method written after it`,
+                    : asks ? `the line names ${code(clip(m[0], 40))} with a method the shell fills in` : `it names ${code(variable ? `$${clip(variable, 40)}` : 'slack.com/api')} with no whole method written after it`,
             });
         }
     }
@@ -13409,14 +13420,19 @@ export function gatedSlackPosts(command: string, workgroupId: string | undefined
         const name = /^\$\{?([A-Za-z_]\w*)/.exec(target.variable)?.[1];
         if (name !== undefined && assignments.some(a => a.name === name && holdsBase(a))) continue;
         named = true;
-        const webhook = (name !== undefined && SLACK_WEBHOOK_NAME.test(name)) || NOT_SLACK_API_URL.test(target.word);
+        const asks = slackTargetAsks(target);
         for (const { agent, literal, userToken: token } of identitiesFor(target.at)) {
-            posts.push({ method: 'unknown', onecliAgent: agent, literal, ...(token ? { userToken: true } : {}), ...(webhook ? { webhook } : {}), why: webhook ? `the line sends to ${code(clip(target.variable, 40))} in ${code(clip(target.word, 60))}` : `it may send to ${code(name === undefined ? 'a variable' : `$${clip(name, 40)}`)}, whose value the line doesn't show` });
+            posts.push({ method: 'unknown', onecliAgent: agent, literal, ...(token ? { userToken: true } : {}), ...(asks ? { asks } : {}), why: asks ? `the line sends to ${code(clip(target.variable, 40))} in ${code(clip(target.word, 60))}` : `it may send to ${code(name === undefined ? 'a variable' : `$${clip(name, 40)}`)}, whose value the line doesn't show` });
         }
     }
     // A request target the call sends in place of its URL's path: curl's --request-target, or a word that is an API path.
-    for (const word of named ? words : []) {
+    for (const [i, word] of (named ? words : []).entries()) {
         if (inData(word.start)) continue;
+        // On a line that already asks, a request target the shell fills in hides which method its call runs.
+        if (posts.length && /[$`]/.test(word.value) && (word.value.startsWith('--request-target=') || words[i - 1]?.value === '--request-target')) {
+            posts.push({ ...posts[0], method: 'unknown', asks: undefined, why: 'the shell fills in its request target' });
+            continue;
+        }
         const method = SLACK_API_PATH.exec(word.value)?.[1];
         if (method === undefined || SLACK_READ_METHOD.test(method)) continue;
         for (const { agent, literal, userToken: token } of identitiesFor(word.start)) posts.push({ method, onecliAgent: agent, literal, ...(token ? { userToken: true } : {}), why: `the line names Slack's ${code(method)}` });
@@ -13631,9 +13647,9 @@ const COMMAND_BREAK = /[;|()\n]|(?<![<>])&(?!>)/;
  * when `line` is itself such text. `spans` collects the spans of the values a client's options take, and HTTPie's and xh's
  * request items, on `line` itself.
  */
-function clientSlackTargets(line: string, base?: number, depth = 0, spans?: Array<[number, number]>): Array<{ at: number; variable: string; word: string }> {
+function clientSlackTargets(line: string, base?: number, depth = 0, spans?: Array<[number, number]>): SlackTarget[] {
     type Arg = { value: string; raw: string; at: number };
-    const found: Array<{ at: number; variable: string; word: string }> = [];
+    const found: SlackTarget[] = [];
     const inner = (script: string, at: number) => {
         if (depth < 3 && HTTP_CLIENT_WORD_RE.test(script)) found.push(...clientSlackTargets(script, base ?? at, depth + 1));
     };
@@ -13701,13 +13717,13 @@ function clientSlackTargets(line: string, base?: number, depth = 0, spans?: Arra
     const read = (client: string, args: Arg[]) => {
         let variants: Arg[][] = [[]];
         for (const a of args) variants = variants.flatMap(v => expand(a, 0).map(x => [...v, ...x])).slice(0, 16);
-        for (const variant of variants) {
+        const hits = variants.flatMap((variant): SlackTarget[] => {
             const slots = new Set(clientUrlSlots(client, variant.map(a => a.value)));
             const blind = variant.findIndex(a => splitsIntoWords(a.raw));
-            const hit = variant.find((a, i) => (slots.has(i) || (blind >= 0 && i > blind)) && slackVariable(a.value) !== undefined);
-            if (hit) return { at: base ?? hit.at, variable: slackVariable(hit.value)!, word: hit.value };
-        }
-        return undefined;
+            return variant.filter((a, i) => (slots.has(i) || (blind >= 0 && i > blind)) && slackVariable(a.value) !== undefined)
+                .map(hit => ({ at: base ?? hit.at, variable: slackVariable(hit.value)!, word: hit.value }));
+        });
+        return hits.find(hit => !slackTargetAsks(hit)) ?? hits[0];
     };
     let command: Array<(typeof words)[number] & { target: boolean; writes: boolean }> = [];
     const flush = () => {
@@ -14312,7 +14328,7 @@ export function evaluateSlackPost(
     const nanoclaw = opts.nanoclaw ?? IS_NANOCLAW;
     const [first] = posts;
     const method = posts.find(p => p.method !== 'unknown')?.method;
-    const unread = posts.find(p => p.method === 'unknown' && !p.webhook);
+    const unread = posts.find(p => p.method === 'unknown' && !p.asks);
     const label = method ? `Slack post in your name (${method})` : 'Slack call in your name';
     if (carriesCredential(command, opts.cwd ?? currentWorkingDir())) return { action: 'gate', label, deny: LITERAL_CREDENTIAL_REASON };
     // Every write is judged on its own identity, and the strictest outcome stands.

@@ -131,6 +131,10 @@ describe('which lines wait for the person whose Slack token they use', () => {
         ['a webhook variable', 'acme', `curl -X POST "$SLACK_WEBHOOK_URL" -d @payload.json`],
         ['a webhook variable followed by a path', 'acme', `curl "$SLACK_WEBHOOK/$M" -d @payload.json`],
         ['a path on the webhook host', 'acme', `curl "https://hooks.slack.com/services/$SLACK_PATH" -d @payload.json`],
+        ['a path variable and more on the webhook host', 'acme', `curl "https://hooks.slack.com/services/\${SLACK_PATH}/$SUFFIX" -d @payload.json`],
+        ['a readable send with a Slack variable in its query', 'acme', `curl -X POST "https://slack.com/api/chat.postMessage?channel=$SLACK_CHANNEL" -d text=hi`],
+        ['a readable read with a Slack variable in its query', 'acme', `curl "https://slack.com/api/conversations.history?channel=$SLACK_CHANNEL"`],
+        ['a readable send on a base variable with a Slack variable in its query', 'acme', `curl -X POST "$SLACK_API/chat.postMessage?channel=$SLACK_CHANNEL" -d text=hi`],
         ['a webhook variable beside a readable send', 'acme', `curl "$SLACK_WEBHOOK" -d @payload.json; ${POST}`],
     ] as Array<[string, string | undefined, string]>)('%s gates', (_label, workgroup, command) => {
         const v = evaluateSlackPost(command, workgroup, { nanoclaw: false });
@@ -174,6 +178,10 @@ describe('which lines wait for the person whose Slack token they use', () => {
         ['a readable send beside curl reading a config file', 'acme', `${POST}; curl -s -K request.cfg`],
         ['a readable read, then a method held in a variable', 'acme', `curl -s https://slack.com/api/conversations.list; curl "https://slack.com/api/$M"`],
         ['a read method chosen in a loop', 'acme', `for m in conversations.list users.list; do curl -s "https://slack.com/api/$m"; done`],
+        ['a webhook variable and an API variable in the same curl', 'acme', `curl "$SLACK_WEBHOOK" "$SLACK_API_URL"`],
+        ['an API variable and a webhook variable in the same curl', 'acme', `curl "$SLACK_API_URL" "$SLACK_WEBHOOK"`],
+        ['a readable send whose request target the shell fills in', 'acme', `curl https://slack.com/api/chat.postMessage --request-target "/api/$M" -d text=hi`],
+        ['a readable send with such a request target after =', 'acme', `curl https://slack.com/api/chat.postMessage --request-target="$TARGET" -d text=hi`],
         ['a webhook variable beside a method held in a variable', 'acme', `curl "$SLACK_WEBHOOK" -d @payload.json; curl "https://slack.com/api/$M"`],
         ['a method held in a variable beside a webhook variable', 'acme', `curl "https://slack.com/api/$M"; curl "$SLACK_WEBHOOK" -d @payload.json`],
         ['a webhook variable beside curl reading a config file', 'acme', `curl "$SLACK_WEBHOOK" -d @payload.json; curl -K request.cfg`],
