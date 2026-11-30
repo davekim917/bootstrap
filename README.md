@@ -373,11 +373,14 @@ declares a second file, `hooks/test-audit-codex-hooks.json`, resolving `${PLUGIN
 expand the Claude token. Nothing outside a plugin delivers a directive, so disabling the plugin
 removes it on every runtime at once. Codex fingerprints each plugin's hook bundle, so adding a
 hook or changing an existing plugin's hook manifest on upgrade invalidates the prior trust
-approval: until the operator re-trusts the updated bundle on the next interactive `codex` session
-start (or refreshes managed container hook trust on the next snapshot/spawn), Codex skips all hooks
-in that plugin bundle — including both the new `SessionStart` directive and any existing
-`PreToolUse` guard. (In Codex, `SessionStart` runs for top-level sessions; `spawn_agent` workers
-dispatch `SubagentStart`, not `SessionStart`.)
+approval and marks the bundle's hooks `modified`: until re-trusted, Codex skips all hooks in that
+plugin bundle — including both the new `SessionStart` directive and any existing `PreToolUse`
+guard. In an interactive `codex` session, select **Review hooks** at startup (or run `/hooks`) and
+trust both workflow entries; reused managed homes whose trust writer refreshes only per-hook
+declaration hashes (without updating Codex's saved plugin bundle fingerprint) likewise require an
+explicit re-trust or a verified bundle-fingerprint refresh before relying on the upgraded hooks.
+(In Codex, `SessionStart` runs for top-level sessions; `spawn_agent` workers dispatch
+`SubagentStart`, not `SessionStart`.)
 
 ### Comment rule
 
