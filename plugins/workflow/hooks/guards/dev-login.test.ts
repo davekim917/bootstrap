@@ -183,7 +183,6 @@ describe('anything that could point the command at another login keeps the card'
         ['arithmetic in a substring offset', 'echo ${x:HOME=1}; snow sql -c acme_dev -q "drop table t"'],
         ['a [[ ]] test', '[[ HOME -eq 1 ]]; snow sql -c acme_dev -q "drop table t"'],
         ['an indexed assignment', 'a[HOME=1]=x; snow sql -c acme_dev -q "drop table t"'],
-        ['arithmetic in the step itself', 'snow sql -c acme_dev -q "drop table t$((HOME=1))"'],
         ['printf -v', `printf -v X '%s' 1; snow sql -c acme_dev -q "drop table t"`],
         ['a builtin outside the neutral set before the step', `hash -p /tmp/bin/snow snow; snow sql -c acme_dev -q "drop table t"`],
         ['echo writing a file', `echo x > /tmp/h/.snowflake/connections.toml; snow sql -c acme_dev -q "drop table t"`],
@@ -277,6 +276,10 @@ describe('anything that could point the command at another login keeps the card'
         ['a function named snow', 'snow() { command snow sql -c acme_admin -q "$5"; }; snow sql -c acme_dev -q "drop table t"'],
     ])('%s', (_name, command) => {
         expect(verdict(command)).toBe('gate');
+    });
+
+    test('arithmetic in the SQL itself is a value the guard cannot read, so it blocks', () => {
+        expect(verdict('snow sql -c acme_dev -q "drop table t$((HOME=1))"')).toBe('block');
     });
 
     test('a subscript split from its $ by a line continuation is unreadable, so it blocks', () => {

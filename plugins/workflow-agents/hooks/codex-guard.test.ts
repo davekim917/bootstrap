@@ -129,6 +129,20 @@ describe('Codex local approval transport', () => {
       'deny',
       /Slack post in your name \(chat\.postMessage\)[\s\S]*Numbers are in\./,
     );
+    const unread = await runGuard(
+      shell(`${post}; curl "https://slack.com/api/$M"`),
+      { BOOTSTRAP_SEND_SCOPE_FILE: join(root, 'send-scope.json'), NANOCLAW_WORKGROUP_ID: 'acme' },
+    );
+    expectDecision(unread, 'deny', /^BLOCKED: Slack call refused: the guard can't read which Slack API method/);
+    expect(JSON.stringify(unread.output)).not.toContain('Numbers are in.');
+  });
+
+  test('denies snow SQL the shell fills in, with the fix and no hand-off', async () => {
+    expectDecision(
+      await runGuard(shell('snow sql -c acme_prod -q "$SQL"')),
+      'deny',
+      /^BLOCKED: Snowflake SQL refused: [\s\S]*snow sql -f <file>\.$/,
+    );
   });
 
   test.each([

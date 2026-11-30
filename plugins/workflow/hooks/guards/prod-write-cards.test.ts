@@ -59,6 +59,7 @@ beforeAll(() => {
     writeFileSync(join(dir, 'project', 'render-escape.sql'), 'insert into orders values (1);\n\\! ls\n');
     writeFileSync(join(dir, 'project', 'unload.sql'), "copy into 's3://example-bucket/x/' from dev_db.core.orders;\n");
     writeFileSync(join(dir, 'project', 'huge.sql'), 'select 1;\n'.repeat(120_000));
+    writeFileSync(join(dir, 'project', 'count.sql'), 'select count(*) from orders;\n');
     writeFileSync(join(dir, 'project', 'migration.sql'), 'insert into orders values (1);\n');
     mkdirSync(join(dir, 'blockproj', 'ops'), { recursive: true });
     writeFileSync(join(dir, 'blockproj', 'dbt_project.yml'), "name: acme\nprofile: 'acme'\nmacro-paths:\n  - ops\n");
@@ -346,10 +347,45 @@ describe('SQL the guard cannot read is not a silent allow', () => {
         ['SQL wholly from a variable the line does not set', PG + ' -c "$SQL"'],
         ['a here-string from such a variable', PG + ' <<<"$SQL"'],
         ['the output of a program piped into psql', 'python3 gen.py | ' + PG],
-        ['the output of a program piped into snow off dev', 'some-program | snow sql -c acme_prod -i'],
         ['a $ inside a name that hides a statement from the scanner', "snow sql -c acme_prod -q 'select a$$b; insert into prod_db.core.orders values (1)'"],
     ])('%s', (_name, command) => {
         expect(evaluate(command).action).toBe('gate');
+    });
+});
+
+describe('snow SQL the shell fills in is refused, with no card', () => {
+    const refusal = (source: string) => `Snowflake SQL refused: the guard can't read SQL that comes from ${source}. Write the SQL out in -q, or put it in a file first and pass its literal path: snow sql -f <file>.`;
+    test.each([
+        ['SQL a command substitution builds', 'snow sql -c acme_prod -q "$(cat q.sql)"', 'a shell substitution'],
+        ['SQL a quoted heredoc feeds a substitution', "snow sql -c acme_prod -q \"$(cat <<'EOF'\nselect 'private-body'\nEOF\n)\"", 'a shell substitution'],
+        ['SQL in --query=', 'snow sql -c acme_prod --query="$(cat q.sql)"', 'a shell substitution'],
+        ['SQL wholly from a variable the line does not set', 'snow sql -c acme_prod -q "$SQL"', 'the variable `$SQL`'],
+        ['a here-string from such a variable', 'snow sql -c acme_prod -i <<<"$SQL"', 'the variable `$SQL`'],
+        ['the output of a program piped into snow off dev', 'some-program | snow sql -c acme_prod -i', "another program's output"],
+        ['such SQL in a loop', 'for f in a b; do snow sql -c acme_prod -q "$(cat $f)"; done', 'a shell substitution'],
+        ['such SQL with no connection named', 'snow sql -q "$SQL"', 'the variable `$SQL`'],
+        ['a listed connection without a dev-only login', 'snow sql -c acme_shared -q "$SQL"', 'the variable `$SQL`'],
+        // Beside SQL the guard can read, the refusal wins over that SQL's card.
+        ['a destructive statement beside such SQL', 'snow sql -c acme_prod -q "drop table prod_db.core.orders; $(cat q.sql)"', 'a shell substitution'],
+        ['a write beside such SQL', 'snow sql -c acme_prod -q "insert into prod_db.core.orders values (1)" -q "$SQL"', 'the variable `$SQL`'],
+        ['an unload beside such SQL', "snow sql -c acme_prod -q \"copy into 's3://example-bucket/x/' from prod_db.core.orders; $(cat q.sql)\"", 'a shell substitution'],
+        ['a step that takes a card before such SQL', 'snow sql -c acme_prod -q "drop table prod_db.core.orders"; snow sql -c acme_prod -q "$SQL"', 'the variable `$SQL`'],
+        ['a step that takes a card after such SQL', 'snow sql -c acme_prod -q "$SQL"; snow sql -c acme_prod -q "drop table prod_db.core.orders"', 'the variable `$SQL`'],
+    ])('%s', (_name, command, source) => {
+        expect(evaluate(command)).toEqual({ action: 'block', reason: refusal(source) });
+    });
+
+    test.each([
+        ['a file named by its path that only reads', 'snow sql -c acme_prod -f PROJECT/count.sql', 'allow'],
+        ['a file named by its path that writes', 'snow sql -c acme_prod -f PROJECT/migration.sql', 'gate'],
+        ['a variable the line sets to a read', 'Q="select 1"; snow sql -c acme_prod -q "$Q"', 'allow'],
+        ['a variable the line sets to a write', 'Q="drop table prod_db.core.orders"; snow sql -c acme_prod -q "$Q"', 'gate'],
+        ['a value spliced into a read', 'snow sql -c acme_prod -q "select * from prod_db.core.orders where id = $ID"', 'allow'],
+        ['a value spliced into a write', 'snow sql -c acme_prod -q "delete from prod_db.core.orders where id = $ID"', 'gate'],
+        ['a dev-only login, which runs any SQL', 'snow sql -c acme_dev -q "$SQL"', 'allow'],
+        ['the same SQL through psql', PG + ' -c "$SQL"', 'gate'],
+    ])('%s keeps its verdict', (_name, command, action) => {
+        expect(evaluate(command).action).toBe(action);
     });
 });
 
