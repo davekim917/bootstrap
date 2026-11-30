@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
-import { NOT_FOR_AGY, frontmatterProblems, planAgyPlugins, staleFiles } from './sync-agy-plugins.mjs';
+import { NOT_FOR_AGY, frontmatterProblems, planAgyPlugins, staleFiles, writeFiles } from './sync-agy-plugins.mjs';
 
 let repo;
 const put = (relative, content = '{}') => {
@@ -49,7 +49,36 @@ test('a missing, edited or linked generated file is stale', () => {
   put('plugins/one/.antigravity-plugin/plugin.json', '{"name":"other"}');
   fs.rmSync(path.join(repo, 'plugins/one/rules/AGENTS.md'));
   fs.symlinkSync('../always-on.md', path.join(repo, 'plugins/one/rules/AGENTS.md'));
-  assert.deepEqual(staleFiles(repo, files), [...files.keys()]);
+  const stale = staleFiles(repo, files);
+  assert.deepEqual(stale, [...files.keys()]);
+
+  put('plugins/one/always-on.md', 'kept\n');
+  writeFiles(repo, files, stale);
+  assert.deepEqual(staleFiles(repo, files), []);
+  assert.equal(fs.readFileSync(path.join(repo, 'plugins/one/always-on.md'), 'utf8'), 'kept\n');
+});
+
+test('a linked generated directory is reported and never written through', () => {
+  fs.mkdirSync(path.join(repo, 'elsewhere'));
+  fs.symlinkSync('../../elsewhere', path.join(repo, 'plugins/one/rules'));
+  const { files, problems } = planAgyPlugins(repo);
+  assert.match(problems.join('\n'), /plugins\/one\/rules is a link/);
+  writeFiles(repo, files, staleFiles(repo, files));
+  assert.deepEqual(fs.readdirSync(path.join(repo, 'elsewhere')), []);
+});
+
+for (const link of ['plugins/linked', 'plugins/one/skills/linked']) {
+  test(`fails on a linked ${link}`, () => {
+    fs.symlinkSync(path.join(repo, 'plugins/two'), path.join(repo, link));
+    assert.match(planAgyPlugins(repo).problems.join('\n'), /linked is a link/);
+  });
+}
+
+test('fails when a plugin declares skills and ships none', () => {
+  fs.rmSync(path.join(repo, 'plugins/two/skills'), { recursive: true });
+  const problems = planAgyPlugins(repo).problems.join('\n');
+  assert.match(problems, /plugins\/two\/skills has no skill/);
+  assert.match(problems, /two has no skill or rule/);
 });
 
 for (const [label, relative, content, expected] of [
@@ -91,6 +120,9 @@ for (const [label, frontmatter, expected] of [
   ['plain description with a colon and space', 'name: alpha\ndescription: Use it: now', /plain YAML scalar/],
   ['colon on a continued plain line', 'name: alpha\ndescription: Use\n  it: now', /plain YAML scalar/],
   ['comment inside a plain description', 'name: alpha\ndescription: Use #1', /plain YAML scalar/],
+  ['text after a quoted description', 'name: alpha\ndescription: "Use it."\n  stray', /after its quoted string/],
+  ['boolean description', 'name: alpha\ndescription: true', /not a string/],
+  ['repeated field', 'name: alpha\ndescription: a\ndescription: b', /repeats description/],
   ['no description', 'name: alpha', /has no description/],
   ['empty description', 'name: alpha\ndescription:', /is empty/],
   ['name that is not the directory', 'name: other\ndescription: x', /is not its directory name/],

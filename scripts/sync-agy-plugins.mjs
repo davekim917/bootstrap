@@ -46,6 +46,7 @@ const AGY_LOADED = [
 /** The other places agy reads a manifest from; a second one could disagree with the generated one. */
 const OTHER_MANIFESTS = ['plugin.json', '.gemini-plugin'];
 
+const isLink = (file) => fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
 const present = (file) => fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined;
 const listDirs = (dir) =>
   fs
@@ -59,10 +60,14 @@ function renderManifest(codexManifest) {
   return `${JSON.stringify({ name, displayName: codexManifest.interface?.displayName, description, author, repository }, null, 2)}\n`;
 }
 
+/** Plain scalars YAML reads as something other than a string. */
+const NON_STRING = /^(?:true|false|yes|no|on|off|null|~|[-+.]?\d[\w.:+-]*)$/i;
+
 /** The problem with one frontmatter value under a strict YAML parser, or null. Only the forms skills use are accepted. */
 function scalarProblem(raw, block) {
   if (/^[>|][+-]?$/.test(raw)) return block.trim() ? null : 'is empty';
   if (raw === '') return 'is empty';
+  if (/^["']/.test(raw) && block.trim()) return 'has text after its quoted string';
   if (raw.startsWith('"')) {
     try {
       return JSON.parse(raw).trim() ? null : 'is empty';
@@ -73,6 +78,7 @@ function scalarProblem(raw, block) {
   if (raw.startsWith("'")) return /^'(?:[^']|'')+'$/.test(raw) ? null : 'is not a valid single-quoted string';
   const plain = `${raw}\n${block}`.trimEnd();
   if (/^[\[\]{}&*!|>%@`,#?-]/.test(plain) || /:(?:\s|$)|\s#/.test(plain)) return 'is not a valid plain YAML scalar; quote it';
+  if (NON_STRING.test(plain)) return 'is not a string; quote it';
   return null;
 }
 
@@ -86,6 +92,7 @@ export function frontmatterProblems(text, skillName) {
     const field = /^([A-Za-z][\w-]*):[ \t]*(.*?)[ \t]*$/.exec(line);
     if (field) {
       key = field[1];
+      if (values.has(key)) return [`frontmatter repeats ${key}`];
       values.set(key, { raw: field[2], block: '' });
     } else if (key && (/^\s/.test(line) || line === '')) {
       values.get(key).block += `${line}\n`;
@@ -121,8 +128,17 @@ export function planAgyPlugins(repo) {
     }
   }
 
+  const rejectLinks = (dir) => {
+    for (const entry of fs.readdirSync(dir)) {
+      const file = path.join(dir, entry);
+      if (isLink(file)) problems.push(`${path.relative(repo, file)} is a link; agy may load what it points to`);
+    }
+  };
+  rejectLinks(root);
+
   for (const plugin of listDirs(root)) {
     const dir = path.join(root, plugin);
+    rejectLinks(dir);
     const at = (relative) => `plugins/${plugin}/${relative}`;
     const codexManifest = path.join(dir, '.codex-plugin/plugin.json');
     const portable = present(codexManifest) && !Object.hasOwn(NOT_FOR_AGY, plugin);
@@ -163,16 +179,19 @@ export function planAgyPlugins(repo) {
       [path.join(dir, '.antigravity-plugin'), 'plugin.json'],
       [rulesDir, present(alwaysOn) ? 'AGENTS.md' : null],
     ]) {
-      if (!present(generatedDir)) continue;
+      if (!present(generatedDir) || isLink(generatedDir)) continue;
       for (const entry of fs.readdirSync(generatedDir)) {
         if (entry !== expected) problems.push(`${path.relative(repo, path.join(generatedDir, entry))} is not generated; agy would load it`);
       }
     }
 
     const skillsDir = path.join(dir, 'skills');
+    if (present(skillsDir)) rejectLinks(skillsDir);
+    let skills = 0;
     for (const skill of present(skillsDir) ? listDirs(skillsDir) : []) {
       const skillFile = path.join(skillsDir, skill, 'SKILL.md');
       if (!present(skillFile)) continue;
+      skills += 1;
       const owner = skillOwner.get(skill);
       if (owner) problems.push(`skill ${skill} is in both plugins/${owner} and plugins/${plugin}; agy loads one`);
       skillOwner.set(skill, plugin);
@@ -180,6 +199,8 @@ export function planAgyPlugins(repo) {
         problems.push(`${at(`skills/${skill}/SKILL.md`)} ${problem}`);
       }
     }
+    if (manifest.skills !== undefined && skills === 0) problems.push(`${at('skills')} has no skill, though the Codex manifest declares skills`);
+    if (skills === 0 && !present(alwaysOn)) problems.push(`${plugin} has no skill or rule for agy; list it in NOT_FOR_AGY`);
   }
 
   if (ruleBytes > RULES_TOTAL_MAX_BYTES) {
@@ -196,6 +217,18 @@ export function staleFiles(repo, files) {
   }).map(([relative]) => relative);
 }
 
+/** Write the stale files, replacing a link rather than writing through it; a file under a linked directory is left alone. */
+export function writeFiles(repo, files, stale) {
+  return stale.filter((relative) => {
+    const file = path.join(repo, relative);
+    if (isLink(path.dirname(file))) return false;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.rmSync(file, { force: true });
+    fs.writeFileSync(file, files.get(relative));
+    return true;
+  });
+}
+
 function main() {
   const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const { files, problems } = planAgyPlugins(repo);
@@ -203,11 +236,7 @@ function main() {
   if (process.argv.includes('--check')) {
     problems.push(...stale.map((relative) => `${relative} is stale or missing; run node scripts/sync-agy-plugins.mjs`));
   } else {
-    for (const relative of stale) {
-      fs.mkdirSync(path.dirname(path.join(repo, relative)), { recursive: true });
-      fs.writeFileSync(path.join(repo, relative), files.get(relative));
-      console.log(`wrote ${relative}`);
-    }
+    for (const relative of writeFiles(repo, files, stale)) console.log(`wrote ${relative}`);
   }
   for (const problem of problems) console.error(`✗ ${problem}`);
   if (problems.length > 0) process.exit(1);

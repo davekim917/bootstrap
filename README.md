@@ -400,7 +400,7 @@ installing one, start a new Codex session so its skill is available. Verify inst
 `codex plugin list`.
 
 `bootstrap-workflow` / `bootstrap-workflow-agents`, `analytics-verify`, and `test-audit` are the plugins here that ship a standing directive, and they
-show how one is delivered: **the runtime's own plugin declares a `SessionStart` command hook that
+show how one is delivered to Claude Code and Codex (agy reads the plugin's `rules/AGENTS.md` instead): **the runtime's own plugin declares a `SessionStart` command hook that
 cats the `always-on.md` in its own plugin root**, and the hook's stdout is injected into the model's
 context. Claude's `hooks/test-audit-hooks.json` resolves `${CLAUDE_PLUGIN_ROOT}`; the Codex manifest
 declares a second file, `hooks/test-audit-codex-hooks.json`, resolving `${PLUGIN_ROOT}` — Codex does not
