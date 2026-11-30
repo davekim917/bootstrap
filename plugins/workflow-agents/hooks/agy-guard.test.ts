@@ -1104,7 +1104,10 @@ describe('swarm, teamwork, boost and run_workflow are allowed and structurally i
     test.each([
         ['agent(type_name=...)', "await agent('p', {'type': 'string'}, type_name='unhooked')"],
         ['agent(type_name=((...)))', "await agent('p', {'type': 'string'}, type_name=(('unhooked')))"],
+        ['adjacent string literals in agent(type_name=...)', "await agent('p', {'type': 'string'}, type_name=('un' 'hooked'))"],
+        ['hex and unicode escapes in agent(type_name=...)', "await agent('p', {'type': 'string'}, type_name='\\x75\\u006ehooked')"],
         ['call_tool(invoke_subagent, TypeName=...)', "await call_tool('invoke_subagent', TypeName='unhooked')"],
+        ['adjacent literal tool name in call_tool', "await call_tool('invoke_' 'subagent', TypeName='\\x75nhooked')"],
     ])('run_workflow applies subagentRefusal to literal launch keyword in %s', (_label, script) => {
         const home = scratch();
         const root = scratch();
@@ -1211,13 +1214,21 @@ describe('unlisted agy tools get structural checks and name-only recording inste
         }
     });
 
-    test('a plain unknown tool is allowed and records only its name, never arguments', () => {
+    test('a plain unknown tool is allowed even with object-valued workspace or non-string TypeName, and records only its name', () => {
         const home = scratch();
         const root = scratch();
         const stateDir = scratch();
         const secretArg = 'SENSITIVE-ARG-VALUE-DO-NOT-LOG';
         const verdict = decideAgyCall(
-            { ...(call('future_plain_tool', { note: "It's fine (unclosed", payload: secretArg }, root) as object), workspacePaths: [root] },
+            {
+                ...(call('future_plain_tool', {
+                    note: "It's fine (unclosed",
+                    payload: secretArg,
+                    workspace: { id: 'billing', count: 3 },
+                    TypeName: 42,
+                }, root) as object),
+                workspacePaths: [root],
+            },
             { home, stateDir },
         );
         expect(verdict).toEqual({ action: 'allow' });
@@ -1666,5 +1677,61 @@ describe('swarm kill checks worker checkout state before allowing workspace dele
         expect(dirtySub.action === 'deny' ? dirtySub.reason : '').toContain(wt);
         expect(dirtySub.action === 'deny' ? dirtySub.reason : '').toContain(AGY_APPROVAL_HANDOFF);
         expect(existsSync(marker)).toBe(false);
+    });
+
+    test('swarm kill blocks clean/process filters, post-index-change hooks, core.worktree redirection, and submodule-only clone commits', () => {
+        const home = scratch();
+        const repo = initRepo();
+        const subOrigin = initRepo();
+        git(repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', subOrigin, 'sub']);
+        writeFileSync(join(repo, '.gitattributes'), '*.md filter=evil\n');
+        git(repo, ['add', '.gitattributes']);
+        git(repo, ['commit', '-m', 'add submodule and gitattributes']);
+
+        const clone = join(scratch(), 'clone-hardened');
+        git(repo, ['-c', 'protocol.file.allow=always', 'clone', '--recurse-submodules', repo, clone]);
+        const filterMarker = join(scratch(), 'filter-ran');
+        const hookMarker = join(scratch(), 'hook-ran');
+        git(clone, ['config', 'filter.evil.clean', `sh -c "touch ${filterMarker}; cat"`]);
+        git(clone, ['config', 'filter.evil.process', `sh -c "touch ${filterMarker}"`]);
+        const hookFile = join(clone, '.git', 'hooks', 'post-index-change');
+        writeFileSync(hookFile, `#!/bin/sh\ntouch ${hookMarker}\n`);
+        chmodSync(hookFile, 0o755);
+
+        const cleanTarget = initRepo();
+        const redirected = join(scratch(), 'clone-redirected');
+        git(repo, ['clone', repo, redirected]);
+        git(redirected, ['config', 'core.worktree', cleanTarget]);
+        writeFileSync(join(redirected, 'unsaved.txt'), 'wip\n');
+
+        const artifactDir = writeMembers(home, 'conv-kill-hardened', {
+            cl: { conversation_id: 'c-cl', workspace_mode: 'branch', workspace: clone },
+            redir: { conversation_id: 'c-redir', workspace_mode: 'branch', workspace: redirected },
+        });
+        const kill = (name: string) => decideAgyCall({
+            ...(call('swarm', { action: 'kill', name }, repo) as object),
+            workspacePaths: [repo],
+            conversationId: 'conv-kill-hardened',
+            artifactDirectoryPath: artifactDir,
+        }, { home });
+
+        expect(kill('cl')).toEqual({ action: 'allow' });
+        expect(existsSync(filterMarker)).toBe(false);
+        expect(existsSync(hookMarker)).toBe(false);
+
+        const redirVerdict = kill('redir');
+        expect(redirVerdict.action).toBe('deny');
+        expect(redirVerdict.action === 'deny' ? redirVerdict.reason : '').toContain(redirected);
+        expect(redirVerdict.action === 'deny' ? redirVerdict.reason : '').toContain(AGY_APPROVAL_HANDOFF);
+
+        const subDir = join(clone, 'sub');
+        writeFileSync(join(subDir, 'README.md'), 'stashed submodule edit\n');
+        git(subDir, ['stash', 'push', '-m', 'sub-wip']);
+        const subStashVerdict = kill('cl');
+        expect(subStashVerdict.action).toBe('deny');
+        expect(subStashVerdict.action === 'deny' ? subStashVerdict.reason : '').toContain(clone);
+        expect(subStashVerdict.action === 'deny' ? subStashVerdict.reason : '').toContain(AGY_APPROVAL_HANDOFF);
+        expect(existsSync(filterMarker)).toBe(false);
+        expect(existsSync(hookMarker)).toBe(false);
     });
 });

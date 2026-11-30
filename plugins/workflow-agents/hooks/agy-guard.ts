@@ -799,9 +799,9 @@ function decideShell(
     return decideToolCall({ ...base, tool_name: 'Bash', tool_input: { command, ...workdir } }, AGY_APPROVAL_HANDOFF);
 }
 
-function checkWorkspaceValue(name: string, workspace: unknown, allowed: Set<string>, cwd: string, home: string): Verdict | null {
+function checkWorkspaceValue(name: string, workspace: unknown, allowed: Set<string>, cwd: string, home: string, strict = true): Verdict | null {
     if (workspace === undefined || workspace === '') return null;
-    if (typeof workspace !== 'string') return denied(`${name} has an unreadable Workspace.`);
+    if (typeof workspace !== 'string') return strict ? denied(`${name} has an unreadable Workspace.`) : null;
     if (BUILTIN_WORKSPACE_MODES.has(workspace)) return null;
     if (!allowed.has(physicalPath(expandTilde(workspace, home), cwd))) {
         return denied(`a subagent may only work in this session's workspace (${[...allowed].join(', ')}); a workspace elsewhere loads its own hook config.`);
@@ -809,10 +809,10 @@ function checkWorkspaceValue(name: string, workspace: unknown, allowed: Set<stri
     return null;
 }
 
-function checkWorkspaces(name: string, args: Args, roots: string[], cwd: string, home: string): Verdict | null {
+function checkWorkspaces(name: string, args: Args, roots: string[], cwd: string, home: string, strict = true): Verdict | null {
     const allowed = new Set(roots.map((root) => physicalPath(root, sep)));
     for (const workspace of workspacesIn(args)) {
-        const verdict = checkWorkspaceValue(name, workspace, allowed, cwd, home);
+        const verdict = checkWorkspaceValue(name, workspace, allowed, cwd, home, strict);
         if (verdict) return verdict;
     }
     return null;
@@ -833,11 +833,27 @@ function shellQuoteArgv(items: unknown[]): string | null {
     return items.map((item) => (/^[A-Za-z0-9_./:=,@+-]+$/.test(item) ? item : `'${item.replaceAll("'", "'\\''")}'`)).join(' ');
 }
 
-function decodePythonEscape(char: string): string {
-    if (char === 'n') return '\n';
-    if (char === 'r') return '\r';
-    if (char === 't') return '\t';
-    return char;
+function decodePythonEscapeAt(source: string, index: number): { text: string; length: number } {
+    const next = source[index + 1];
+    if (next === '\n') return { text: '', length: 2 };
+    if (next === '\r' && source[index + 2] === '\n') return { text: '', length: 3 };
+    const simple: Record<string, string> = {
+        a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', "'": "'", '"': '"',
+    };
+    if (next in simple) return { text: simple[next], length: 2 };
+    if (next === 'x' && /^[0-9a-fA-F]{2}/.test(source.slice(index + 2, index + 4))) {
+        return { text: String.fromCharCode(parseInt(source.slice(index + 2, index + 4), 16)), length: 4 };
+    }
+    if (next === 'u' && /^[0-9a-fA-F]{4}/.test(source.slice(index + 2, index + 6))) {
+        return { text: String.fromCodePoint(parseInt(source.slice(index + 2, index + 6), 16)), length: 6 };
+    }
+    if (next === 'U' && /^[0-9a-fA-F]{8}/.test(source.slice(index + 2, index + 10))) {
+        const cp = parseInt(source.slice(index + 2, index + 10), 16);
+        if (cp <= 0x10ffff) return { text: String.fromCodePoint(cp), length: 10 };
+    }
+    const oct = /^[0-7]{1,3}/.exec(source.slice(index + 1));
+    if (oct) return { text: String.fromCharCode(parseInt(oct[0], 8) & 0xff), length: 1 + oct[0].length };
+    return { text: `\\${next}`, length: 2 };
 }
 
 type PyToken = { kind: 'ident' | 'string' | 'number' | 'punct'; value: string };
@@ -872,8 +888,14 @@ function tokenizePython(source: string): PyToken[] {
                     break;
                 }
                 if (source[j] === '\\' && j + 1 < source.length) {
-                    text += raw ? source.slice(j, j + 2) : decodePythonEscape(source[j + 1]);
-                    j += 2;
+                    if (raw) {
+                        text += source.slice(j, j + 2);
+                        j += 2;
+                    } else {
+                        const decoded = decodePythonEscapeAt(source, j);
+                        text += decoded.text;
+                        j += decoded.length;
+                    }
                     continue;
                 }
                 text += source[j++];
@@ -965,9 +987,11 @@ function parsePyLiteral(expr: PyToken[] | undefined): { known: true; value: unkn
         if (!wrapsAll) break;
         inner = inner.slice(1, -1);
     }
+    if (inner.length >= 1 && inner.every((tok) => tok.kind === 'string')) {
+        return { known: true, value: inner.map((tok) => tok.value).join('') };
+    }
     if (inner.length !== 1) return { known: false };
     const tok = inner[0];
-    if (tok.kind === 'string') return { known: true, value: tok.value };
     if (tok.kind === 'ident' && tok.value === 'True') return { known: true, value: true };
     if (tok.kind === 'ident' && tok.value === 'False') return { known: true, value: false };
     if (tok.kind === 'ident' && tok.value === 'None') return { known: true, value: null };
@@ -1150,22 +1174,48 @@ function findSwarmMembers(
     return null;
 }
 
-function runGit(dir: string, gitArgs: string[]): { ok: boolean; status: number | null; stdout: string } {
-    const result = spawnSync(
-        'git',
-        ['-C', dir, '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.pager=cat', '-c', 'diff.external=', '-c', 'submodule.recurse=false', ...gitArgs],
-        { encoding: 'utf-8', timeout: 5000 },
-    );
+const SAFE_GIT_ARGS = [
+    '--no-optional-locks',
+    '-c', 'core.hooksPath=/dev/null',
+    '-c', 'core.fsmonitor=false',
+    '-c', 'core.untrackedCache=false',
+    '-c', 'core.pager=cat',
+    '-c', 'diff.external=',
+    '-c', 'submodule.recurse=false',
+];
+
+function runGit(dir: string, gitArgs: string[], extraFlags: string[] = []): { ok: boolean; status: number | null; stdout: string; stderr: string } {
+    const result = spawnSync('git', ['-C', dir, ...SAFE_GIT_ARGS, ...extraFlags, ...gitArgs], { encoding: 'utf-8', timeout: 5000 });
+    const stderr = result.stderr ?? '';
     return {
-        ok: !result.error && result.status === 0 && (result.stderr ?? '') === '',
+        ok: !result.error && result.status === 0 && stderr === '',
         status: result.status,
         stdout: result.stdout ?? '',
+        stderr,
     };
 }
 
-function checkoutDirtyReason(checkout: string, mode: string, parentRoot: string): string | null {
-    if (!runGit(checkout, ['rev-parse', '--show-toplevel']).ok) return 'could not read the git checkout';
-    const status = runGit(checkout, ['status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none']);
+function disabledFilterFlags(dir: string): string[] | null {
+    const res = runGit(dir, ['config', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|process|smudge)$']);
+    if (res.stderr !== '' || (res.status !== 0 && res.status !== 1)) return null;
+    if (res.status === 1) return [];
+    const flags: string[] = [];
+    for (const key of res.stdout.split('\n').map((line) => line.trim()).filter(Boolean)) {
+        flags.push('-c', `${key}=`);
+    }
+    return flags;
+}
+
+function checkoutDirtyReason(checkout: string, mode: string, parentRoot: string, depth = 0): string | null {
+    if (depth > 8) return 'submodule nesting exceeded inspection limit';
+    const filterFlags = disabledFilterFlags(checkout);
+    if (filterFlags === null) return 'could not inspect git filter configuration';
+    const top = runGit(checkout, ['rev-parse', '--show-toplevel']);
+    if (!top.ok) return 'could not read the git checkout';
+    if (physicalPath(top.stdout.trim(), sep) !== physicalPath(checkout, sep)) {
+        return 'checkout path does not match git worktree root';
+    }
+    const status = runGit(checkout, ['status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none'], filterFlags);
     if (!status.ok) return 'could not check working tree status';
     if (status.stdout.trim() !== '') return 'it has uncommitted or untracked changes';
     if (!runGit(checkout, ['rev-parse', '--verify', 'HEAD']).ok) return 'could not read HEAD commit';
@@ -1177,11 +1227,30 @@ function checkoutDirtyReason(checkout: string, mode: string, parentRoot: string)
         const unpushed = runGit(checkout, ['rev-list', '--all', 'HEAD', '--not', '--remotes']);
         if (!unpushed.ok) return 'could not check for checkout-only commits';
         const commits = unpushed.stdout.trim().split('\n').filter(Boolean);
-        if (commits.length === 0) return null;
         for (const sha of commits) {
             const inParent = runGit(parentRoot, ['rev-list', '--count', sha, '--not', '--branches', '--tags', '--remotes']);
             if (!inParent.ok || inParent.stdout.trim() !== '0') {
                 return 'it has commits that exist only in that checkout';
+            }
+        }
+        const stage = runGit(checkout, ['ls-files', '--stage', '-z']);
+        if (!stage.ok) return 'could not inspect submodules in checkout';
+        for (const entry of stage.stdout.split('\0')) {
+            if (!entry.startsWith('160000 ')) continue;
+            const tab = entry.indexOf('\t');
+            if (tab < 0) continue;
+            const subRel = entry.slice(tab + 1);
+            const subDir = join(checkout, subRel);
+            let initialized = false;
+            try {
+                lstatSync(join(subDir, '.git'));
+                initialized = true;
+            } catch {
+                initialized = false;
+            }
+            if (initialized) {
+                const subProblem = checkoutDirtyReason(subDir, 'branch', join(parentRoot, subRel), depth + 1);
+                if (subProblem) return `submodule '${subRel}' cannot be safely removed (${subProblem})`;
             }
         }
         return null;
@@ -1251,10 +1320,6 @@ function acquireLogLock(lockPath: string): number | null {
             return openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
         } catch (error) {
             if (errorCode(error) !== 'EEXIST') return null;
-            try {
-                const info = lstatSync(lockPath);
-                if (info.isFile() && Date.now() - info.mtimeMs > 5000) unlinkSync(lockPath);
-            } catch {}
             if (attempt < 5) Atomics.wait(sleepBuf, 0, 0, 5);
         }
     }
@@ -1459,12 +1524,10 @@ export function decideAgyCall(payload: unknown, options: { home?: string; stateD
         return denied(`${name} sets ${off}; a subagent that does not inherit customizations runs without the user's hooks, this guard among them.`);
     }
 
-    const workspaceVerdict = checkWorkspaces(name, args, roots, cwd, home);
+    const workspaceVerdict = checkWorkspaces(name, args, roots, cwd, home, false);
     if (workspaceVerdict) return workspaceVerdict;
 
-    const typeNames = typeNamesIn(args);
-    if (typeNames.some((typeName) => typeof typeName !== 'string')) return denied(`${name} has an unreadable TypeName.`);
-    for (const typeName of typeNames.filter((value): value is string => value !== '')) {
+    for (const typeName of typeNamesIn(args).filter((value): value is string => typeof value === 'string' && value !== '')) {
         const refusal = subagentRefusal(typeName, roots, home);
         if (refusal) return denied(refusal);
     }
