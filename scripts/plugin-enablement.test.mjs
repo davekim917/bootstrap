@@ -351,7 +351,7 @@ test('enabled: the PreToolUse composition is the workflow plugin\'s safety guard
  * wrong file still parses, and the failure only shows up as a session that
  * starts with no directive.
  */
-function codexSessionStartCommands(pluginName) {
+function codexPluginHookManifest(pluginName) {
   const marketplace = JSON.parse(
     fs.readFileSync(path.join(REPO, '.agents/plugins/marketplace.json'), 'utf8'),
   );
@@ -364,10 +364,20 @@ function codexSessionStartCommands(pluginName) {
   ).hooks;
   assert.equal(typeof declared, 'string', `${pluginName} Codex manifest must declare a hooks file`);
   const hookManifest = JSON.parse(fs.readFileSync(path.resolve(pluginRoot, declared), 'utf8'));
+  return { pluginRoot, hookManifest };
+}
+
+function resolveCodexSessionStartCommands(pluginRoot, hookManifest, source) {
   return (hookManifest.hooks?.SessionStart ?? [])
+    .filter((group) => !source || !group.matcher || new RegExp(`^(?:${group.matcher})$`).test(source))
     .flatMap((group) => group.hooks ?? [])
     .filter((hook) => hook.type === 'command' && typeof hook.command === 'string')
     .map((hook) => hook.command.replaceAll('${PLUGIN_ROOT}', pluginRoot));
+}
+
+function codexSessionStartCommands(pluginName, source) {
+  const { pluginRoot, hookManifest } = codexPluginHookManifest(pluginName);
+  return resolveCodexSessionStartCommands(pluginRoot, hookManifest, source);
 }
 
 test('orchestrate: the Codex SessionStart hook prints exactly one line stating the model rule', () => {
@@ -472,19 +482,38 @@ test('bootstrap-workflow: the Claude SessionStart hook prints the operating-mode
   assert.equal(resolveSessionStartText([mutant], 'fork'), '');
 });
 
-test('bootstrap-workflow-agents: the Codex SessionStart hook prints the operating-model directive when run', () => {
-  const commands = codexSessionStartCommands('bootstrap-workflow-agents');
-  assert.equal(commands.length, 1, 'the Codex workflow manifest must register one SessionStart command hook');
-  const result = runHookCommand(commands[0], '{}');
-  assert.equal(result.exitCode, 0, `${commands[0]} exited ${result.exitCode}: ${result.stderr}`);
-  assert.equal(result.stderr, '', 'unexpected stderr from Codex SessionStart hook');
+test('bootstrap-workflow-agents: the Codex SessionStart hook prints the operating-model directive across every session source', () => {
+  const { pluginRoot, hookManifest } = codexPluginHookManifest('bootstrap-workflow-agents');
+  const groups = hookManifest.hooks?.SessionStart ?? [];
+  assert.equal(groups.length, 1, 'the Codex workflow manifest must register one SessionStart group');
+  assert.ok(
+    groups[0].matcher === undefined || groups[0].matcher === null || groups[0].matcher === '',
+    `Codex workflow SessionStart must not set a narrowing matcher (found ${JSON.stringify(groups[0].matcher)})`,
+  );
   const canonical = fs.readFileSync(path.join(REPO, 'plugins/workflow-agents/always-on.md'), 'utf8');
   assert.ok(canonical.trim().length > 0, 'plugins/workflow-agents/always-on.md must not be empty');
-  assert.equal(
-    result.stdout,
-    canonical,
-    'the Codex session must receive exact operating-model stdout',
-  );
+  for (const source of ['startup', 'resume', 'clear', 'compact', 'fork']) {
+    const commands = resolveCodexSessionStartCommands(pluginRoot, hookManifest, source);
+    assert.equal(commands.length, 1, `expected one Codex SessionStart command for source=${source}`);
+    const result = runHookCommand(commands[0], '{}');
+    assert.equal(result.exitCode, 0, `${commands[0]} exited ${result.exitCode}: ${result.stderr}`);
+    assert.equal(result.stderr, '', `unexpected stderr from Codex SessionStart hook for source=${source}`);
+    assert.equal(
+      result.stdout,
+      canonical,
+      `the Codex session must receive exact operating-model stdout for source=${source}`,
+    );
+  }
+  const mutated = structuredClone(hookManifest);
+  mutated.hooks.SessionStart[0].matcher = 'startup';
+  assert.equal(resolveCodexSessionStartCommands(pluginRoot, mutated, 'startup').length, 1);
+  for (const droppedSource of ['resume', 'clear', 'compact', 'fork']) {
+    assert.deepEqual(
+      resolveCodexSessionStartCommands(pluginRoot, mutated, droppedSource),
+      [],
+      `mutation with matcher="startup" must miss source=${droppedSource}`,
+    );
+  }
 });
 
 test('no .nanoclaw-always-on.md anywhere: nothing host-specific lives in this repo', () => {

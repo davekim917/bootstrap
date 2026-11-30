@@ -777,13 +777,20 @@ if (!(agyWatchdog > GATE_WAIT_SECONDS && agyWatchdog < AGY_HOOK_TIMEOUT_SECONDS)
   fail(`agy-supervisor.ts needs a WATCHDOG_SECONDS above the ${GATE_WAIT_SECONDS}s approval wait and below agy's ${AGY_HOOK_TIMEOUT_SECONDS}s hook timeout`);
 }
 
+const codexWorkflowSessionStartGroups = Array.isArray(codexHookManifest?.hooks?.SessionStart)
+  ? codexHookManifest.hooks.SessionStart
+  : [];
 const codexWorkflowSessionStart = sessionStartCommands('plugins/workflow-agents/hooks/workflow-hooks.json');
 if (
-  codexWorkflowSessionStart.length !== 1
+  codexWorkflowSessionStartGroups.length !== 1
+  || (codexWorkflowSessionStartGroups[0]?.matcher !== undefined
+    && codexWorkflowSessionStartGroups[0]?.matcher !== null
+    && codexWorkflowSessionStartGroups[0]?.matcher !== '')
+  || codexWorkflowSessionStart.length !== 1
   || codexWorkflowSessionStart[0] !== 'cat "${PLUGIN_ROOT}/always-on.md"'
 ) {
   fail(
-    'plugins/workflow-agents/hooks/workflow-hooks.json SessionStart must only cat "${PLUGIN_ROOT}/always-on.md"',
+    'plugins/workflow-agents/hooks/workflow-hooks.json SessionStart must have one unconditional entry (no narrowing matcher) that only cats "${PLUGIN_ROOT}/always-on.md"',
   );
 }
 
@@ -1262,13 +1269,21 @@ for (const filePath of activeContractFiles) {
   if (workflowAlwaysOn !== undefined && /\borchestrate\b/i.test(workflowAlwaysOn)) {
     fail('plugins/workflow/always-on.md must not reintroduce an orchestrate delegation directive');
   }
+  const claudeWorkflowHookManifest = readJson('plugins/workflow/hooks/workflow-hooks.json');
+  const claudeWorkflowSessionStartGroups = Array.isArray(claudeWorkflowHookManifest?.hooks?.SessionStart)
+    ? claudeWorkflowHookManifest.hooks.SessionStart
+    : [];
   const claudeWorkflowSessionStart = sessionStartCommands('plugins/workflow/hooks/workflow-hooks.json');
   if (
-    claudeWorkflowSessionStart.length !== 1
+    claudeWorkflowSessionStartGroups.length !== 1
+    || (claudeWorkflowSessionStartGroups[0]?.matcher !== undefined
+      && claudeWorkflowSessionStartGroups[0]?.matcher !== null
+      && claudeWorkflowSessionStartGroups[0]?.matcher !== '')
+    || claudeWorkflowSessionStart.length !== 1
     || claudeWorkflowSessionStart[0] !== 'cat "${CLAUDE_PLUGIN_ROOT}/always-on.md"'
   ) {
     fail(
-      'plugins/workflow/hooks/workflow-hooks.json SessionStart must only cat "${CLAUDE_PLUGIN_ROOT}/always-on.md"',
+      'plugins/workflow/hooks/workflow-hooks.json SessionStart must have one unconditional entry (no narrowing matcher) that only cats "${CLAUDE_PLUGIN_ROOT}/always-on.md"',
     );
   }
 

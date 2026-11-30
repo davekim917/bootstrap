@@ -47,11 +47,13 @@ claude -p --model opus --effort high --safe-mode --no-session-persistence --tool
 
 When the artifact author runs on `agy` (Antigravity CLI), identify and record the actual author model
 family before selecting a reviewer, because `agy` can run different model families (for example Gemini
-or Claude). Choose a reviewer from a different model family using the exact commands above: if the
-author model family is Gemini, review with Codex (`codex exec`, using the Sol model resolution rules
-above) or Claude (`claude -p`); if the author model family is Claude, review with Codex (`codex exec`).
-If the actual author model family cannot be determined or no other-family reviewer is available, do not
-claim cross-model independence — label coverage `degraded`.
+or Claude). Choose a reviewer from a different model family using the Codex or Claude transport in this
+section (adding the structured-output flags from "Prompt and verdict" below — `--output-schema` and
+`--output-last-message` for Codex, or `--json-schema` for Claude): if the author model family is Gemini,
+review with Codex (`codex exec`, using the Sol model resolution rules above) or Claude (`claude -p`); if
+the author model family is Claude, review with Codex (`codex exec`). If the actual author model family
+cannot be determined or no other-family reviewer is available, do not claim cross-model independence —
+label coverage `degraded`.
 
 **ToS rule — never invoke `agy` as a subprocess reviewer:** Claude and Codex MUST NEVER invoke `agy -p`
 (or any headless `agy` CLI subprocess) as an external reviewer. Google's consumer Terms of Service
@@ -96,12 +98,14 @@ break the byte-identical mirror `references/CODEX-SOURCES.md` exists to protect.
 external reviewer" below, unchanged.
 
 Send the vendored prompt at `references/codex-adversarial-prompt.md` verbatim, filling only its
-four substitution markers (below), and enforce its schema at the CLI boundary rather than in prose:
+four substitution markers (below), and enforce its schema at the CLI boundary rather than in prose
+(resolve `SCHEMA` to `skills/shared/references/codex-review-output.schema.json` under the workflow
+plugin root, and `OUT` to the path where Codex should write the final JSON response):
 
 ```sh
 codex exec --ignore-user-config -m sol -c 'model_reasoning_effort="high"' -s read-only \
-  --output-schema references/codex-review-output.schema.json \
-  --output-last-message <path-to-write-the-final-JSON-response>
+  --output-schema "$SCHEMA" \
+  --output-last-message "$OUT"
 ```
 
 `--output-schema` and `--output-last-message` (`-o`) are native `codex exec` flags (confirmed
