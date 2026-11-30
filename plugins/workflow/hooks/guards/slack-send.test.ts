@@ -245,7 +245,7 @@ const issued = (prefix: string) => prefix.startsWith('xoxe') ? `${prefix}1-${ran
     : prefix === 'github_pat_' ? `${prefix}${random(22)}_${random(59)}` : prefix === 'glpat-' ? prefix + random(20) : prefix + random(36);
 
 describe('a call whose Slack API method the guard cannot read', () => {
-    const REFUSAL = "Slack call refused: the guard can't read which Slack API method this calls. Write the whole URL and the curl options literally, with no variables or substitutions in them (the gateway adds the Authorization header), and run it again.";
+    const REFUSAL = "Slack call refused: the guard can't read which Slack API method this calls. Write the method in the URL, as in https://slack.com/api/conversations.history, with no -K/--config file, and pass search text with -G --data-urlencode. Never write a secret or a proxy password into the line: the gateway adds the Authorization header.";
     test.each([
         ['a method held in a variable', 'acme', `curl -s "https://slack.com/api/$M" -H "X-Note: private" -d text=private`],
         ['a function called with a method the shell fills in', undefined, `${FN}; S "$M" --data-urlencode channel=C1`],
