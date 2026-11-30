@@ -51,7 +51,6 @@ const PROSE_FIELDS_BY_TOOL = new Map<string, ReadonlySet<string>>([
     ['post_message', new Set(['text'])],
     ['update_steps', new Set(['title'])],
     ['schedule', new Set(['prompt'])],
-    ['run_workflow', new Set(['description', 'script'])],
 ]);
 /** Non-primitive agy tools already classified by this adapter, so they are not recorded as unknown. */
 const CLASSIFIED_TOOLS = new Set(['swarm', 'post_message', 'read_board', 'swarm_wait', 'run_workflow', 'schedule', 'update_steps', 'manage_subagents']);
@@ -60,16 +59,6 @@ export const UNKNOWN_TOOLS_FILE = 'unknown-tools.log';
 const UNKNOWN_TOOLS_MAX_BYTES = 64 * 1024;
 const SAFE_UNKNOWN_TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/;
 const AGY_PRODUCTS = ['antigravity-cli', 'antigravity', 'antigravity-ide'];
-const PY_PATH_WRITE_METHODS = new Set([
-    'write_text', 'write_bytes', 'unlink', 'rmdir', 'mkdir', 'touch', 'chmod',
-    'symlink_to', 'hardlink_to', 'rename', 'replace',
-]);
-const PY_COPY_CALLS = new Set(['shutil.copy', 'shutil.copy2', 'shutil.copyfile', 'shutil.copytree']);
-const PY_MOVE_CALLS = new Set(['shutil.move', 'os.replace', 'os.rename', 'os.renames']);
-const PY_MUTATE_CALLS = new Set([
-    'shutil.rmtree', 'os.remove', 'os.unlink', 'os.rmdir', 'os.removedirs',
-    'os.mkdir', 'os.makedirs', 'os.chmod', 'os.truncate', 'os.symlink', 'os.link',
-]);
 
 /** Shell commands that only read. A command line touching a protected path passes only if every step is one. */
 const READ_ONLY_COMMANDS = new Set([
@@ -193,7 +182,7 @@ function isBrainScratch(path: string, runtime: RuntimeRoots): boolean {
     for (const root of runtime.brainRoots) {
         if (!path.startsWith(root + sep)) continue;
         const parts = path.slice(root.length + 1).split(sep);
-        if (parts.length >= 2 && parts[0] !== '' && parts[1] === 'scratch') return true;
+        if (parts.length >= 3 && parts[0] !== '' && parts[1] === 'scratch' && parts[2] !== '') return true;
     }
     return false;
 }
@@ -202,7 +191,7 @@ function worktreeMatch(path: string, runtime: RuntimeRoots): { root: string; rel
     for (const base of runtime.worktreeRoots) {
         if (!path.startsWith(base + sep)) continue;
         const parts = path.slice(base.length + 1).split(sep);
-        if (parts.length >= 2 && parts[0] !== '' && parts[1] !== '') {
+        if (parts.length >= 3 && parts[0] !== '' && parts[1] !== '' && parts[2] !== '') {
             return { root: join(base, parts[0], parts[1]), rel: parts.slice(2).join(sep) };
         }
     }
@@ -971,56 +960,8 @@ function parsePyLiteral(expr: PyToken[] | undefined): { known: true; value: unkn
     return { known: false };
 }
 
-function resolvePyString(expr: PyToken[] | undefined, vars: Map<string, string>): string | null {
-    if (!expr || expr.length === 0) return null;
-    if (expr.length === 1) {
-        if (expr[0].kind === 'string') return expr[0].value;
-        if (expr[0].kind === 'ident') return vars.get(expr[0].value) ?? null;
-        return null;
-    }
-    const openIdx = expr.findIndex((tok) => tok.kind === 'punct' && tok.value === '(');
-    if (openIdx > 0 && expr.at(-1)?.kind === 'punct' && expr.at(-1)?.value === ')') {
-        const callee = expr.slice(0, openIdx).map((tok) => tok.value).join('');
-        if (callee === 'Path' || callee === 'pathlib.Path' || callee === 'PurePath' || callee === 'os.path.join') {
-            const parsed = parsePyCallArgs(expr, openIdx);
-            const parts = parsed.positional.map((arg) => resolvePyString(arg, vars));
-            if (parts.length > 0 && parts.every((p): p is string => p !== null && p !== '')) return join(...parts);
-        }
-    }
-    return null;
-}
-
-function dottedChainBefore(tokens: PyToken[], openIdx: number): { name: string; receiverStart: number } {
-    let start = openIdx - 1;
-    if (start < 0 || tokens[start].kind !== 'ident') return { name: '', receiverStart: openIdx };
-    while (start >= 2 && tokens[start - 1].kind === 'punct' && tokens[start - 1].value === '.' && tokens[start - 2].kind === 'ident') {
-        start -= 2;
-    }
-    return { name: tokens.slice(start, openIdx).map((tok) => tok.value).join(''), receiverStart: start };
-}
-
-function receiverBeforeMethod(tokens: PyToken[], dotIdx: number): PyToken[] | null {
-    if (dotIdx <= 0) return null;
-    const prev = tokens[dotIdx - 1];
-    if (prev.kind === 'ident') return [prev];
-    if (prev.kind === 'punct' && prev.value === ')') {
-        let depth = 1;
-        let i = dotIdx - 2;
-        for (; i >= 0 && depth > 0; i--) {
-            if (tokens[i].kind === 'punct' && tokens[i].value === ')') depth++;
-            else if (tokens[i].kind === 'punct' && tokens[i].value === '(') depth--;
-        }
-        const openIdx = i + 1;
-        if (depth === 0 && openIdx > 0) {
-            const { receiverStart } = dottedChainBefore(tokens, openIdx);
-            return tokens.slice(receiverStart, dotIdx);
-        }
-    }
-    return null;
-}
-
 function pythonHeredocCommand(script: string): string {
-    let delim = 'EOF';
+    let delim = 'PY';
     while (new RegExp(`^${delim}$`, 'm').test(script)) delim += '_X';
     const body = script.endsWith('\n') ? script : `${script}\n`;
     return `python3 - <<'${delim}'\n${body}${delim}`;
@@ -1050,171 +991,48 @@ function checkProtectedString(
     return null;
 }
 
-function inspectScriptText(
+function inspectWorkflowScript(
     script: string,
     runsIn: string | undefined,
     roots: string[],
-    cwd: string,
     scope: CustomizationScope,
     home: string,
     base: ToolCall,
     runtime: RuntimeRoots,
 ): Verdict | null {
-    const workdir = runsIn !== undefined ? { workdir: runsIn } : {};
-    const interpreterVerdict = decideToolCall(
-        { ...base, tool_name: 'Bash', tool_input: { command: pythonHeredocCommand(script), ...workdir } },
-        AGY_APPROVAL_HANDOFF,
-    );
-    if (interpreterVerdict.action === 'deny') return interpreterVerdict;
+    const shellVerdict = decideShell(pythonHeredocCommand(script), runsIn, roots, scope, base, home, runtime);
+    if (shellVerdict.action === 'deny') return shellVerdict;
 
     const tokens = tokenizePython(script);
-    const vars = new Map<string, string>();
-    const allowedWorkspaces = new Set(roots.map((root) => physicalPath(root, sep)));
+    for (let i = 1; i < tokens.length; i++) {
+        if (tokens[i].kind !== 'punct' || tokens[i].value !== '(') continue;
+        const callee = tokens[i - 1];
+        if (callee.kind !== 'ident') continue;
+        if (i >= 2 && tokens[i - 2].kind === 'punct' && tokens[i - 2].value === '.') continue;
+        if (callee.value !== 'agent' && callee.value !== 'call_tool') continue;
 
-    for (let i = 0; i + 2 < tokens.length; i++) {
-        if (tokens[i].kind === 'ident' && tokens[i + 1].kind === 'punct' && tokens[i + 1].value === '=') {
-            const rhs = tokens[i + 2];
-            if (rhs.kind === 'string') {
-                vars.set(tokens[i].value, rhs.value);
-            } else if (rhs.kind === 'ident' && i + 3 < tokens.length) {
-                let end = i + 2;
-                while (end + 2 < tokens.length && tokens[end + 1].kind === 'punct' && tokens[end + 1].value === '.' && tokens[end + 2].kind === 'ident') {
-                    end += 2;
-                }
-                if (end + 1 < tokens.length && tokens[end + 1].kind === 'punct' && tokens[end + 1].value === '(') {
-                    const { closeIdx } = parsePyCallArgs(tokens, end + 1);
-                    const resolved = resolvePyString(tokens.slice(i + 2, closeIdx + 1), vars);
-                    if (resolved !== null) vars.set(tokens[i].value, resolved);
-                }
-            }
-        }
-    }
-
-    const checkWritePath = (expr: PyToken[] | undefined): Verdict | null => {
-        const target = resolvePyString(expr, vars);
-        return target !== null ? checkProtectedString(target, roots, scope, home, true, runtime) : null;
-    };
-    const checkTypeNameExpr = (expr: PyToken[] | undefined): Verdict | null => {
-        const typeName = resolvePyString(expr, vars);
-        if (!typeName) return null;
-        const refusal = subagentRefusal(typeName, roots, home);
-        return refusal ? denied(refusal) : null;
-    };
-    const checkInheritanceEntry = (rawKey: string, valExpr: PyToken[] | undefined): Verdict | null => {
-        const field = INHERITANCE_FIELDS.get(normalizeKey(rawKey));
-        if (!field) return null;
-        const lit = parsePyLiteral(valExpr);
-        if (lit.known && lit.value !== field.keepsInheritance) {
-            return denied(`run_workflow sets ${field.label}: ${JSON.stringify(lit.value)}; a subagent that does not inherit customizations runs without the user's hooks, this guard among them.`);
-        }
-        return null;
-    };
-
-    const isScriptAgentKey = (rawKey: string): boolean => {
-        const k = normalizeKey(rawKey);
-        return k === 'typename' || k === 'agent' || k === 'agentname' || k === 'subagenttype';
-    };
-
-    for (let i = 0; i < tokens.length; i++) {
-        const tok = tokens[i];
-        // Dict entries like {'type_name': 'writer', 'inheritCustomizations': False}.
-        if (tok.kind === 'string' && i + 2 < tokens.length && tokens[i + 1].kind === 'punct' && tokens[i + 1].value === ':') {
-            const valTokens = [tokens[i + 2]];
-            const inhVerdict = checkInheritanceEntry(tok.value, valTokens);
-            if (inhVerdict) return inhVerdict;
-            if (isScriptAgentKey(tok.value)) {
-                const tv = checkTypeNameExpr(valTokens);
-                if (tv) return tv;
-            }
-            if (WORKSPACE_KEYS.has(normalizeKey(tok.value))) {
-                const ws = resolvePyString(valTokens, vars);
-                if (ws !== null) {
-                    const wv = checkWorkspaceValue('run_workflow', ws, allowedWorkspaces, cwd, home);
-                    if (wv) return wv;
-                }
-            }
-        }
-
-        if (tok.kind !== 'punct' || tok.value !== '(') continue;
         const { positional, keyword } = parsePyCallArgs(tokens, i);
-        for (const [k, v] of keyword) {
-            const inhVerdict = checkInheritanceEntry(k, v);
-            if (inhVerdict) return inhVerdict;
-            if (isScriptAgentKey(k)) {
-                const tv = checkTypeNameExpr(v);
-                if (tv) return tv;
-            }
-            if (WORKSPACE_KEYS.has(normalizeKey(k))) {
-                const ws = resolvePyString(v, vars);
-                if (ws !== null) {
-                    const wv = checkWorkspaceValue('run_workflow', ws, allowedWorkspaces, cwd, home);
-                    if (wv) return wv;
-                }
-            }
+        if (callee.value === 'call_tool') {
+            const toolArg = parsePyLiteral(keyword.get('name') ?? positional[0]);
+            if (!toolArg.known || typeof toolArg.value !== 'string' || !SUBAGENT_TOOLS.has(toolArg.value)) continue;
         }
-
-        const { name: callee } = dottedChainBefore(tokens, i);
-        const methodDot = i >= 2 && tokens[i - 1].kind === 'ident' && tokens[i - 2].kind === 'punct' && tokens[i - 2].value === '.' ? i - 2 : -1;
-        const methodName = methodDot >= 0 ? tokens[i - 1].value : '';
-        const receiver = methodDot >= 0 ? receiverBeforeMethod(tokens, methodDot) : null;
-
-        if (callee === 'agent') {
-            const tv = checkTypeNameExpr(positional[3]);
-            if (tv) return tv;
-            const ws = resolvePyString(positional[4], vars);
-            if (ws !== null) {
-                const wv = checkWorkspaceValue('run_workflow', ws, allowedWorkspaces, cwd, home);
-                if (wv) return wv;
-            }
-        } else if (callee === 'open' || callee === 'io.open' || callee === 'codecs.open') {
-            const mode = resolvePyString(keyword.get('mode') ?? positional[1], vars);
-            if (mode !== null && /[wax+]/.test(mode)) {
-                const pv = checkWritePath(keyword.get('file') ?? positional[0]);
-                if (pv) return pv;
-            }
-        } else if (PY_COPY_CALLS.has(callee)) {
-            const dv = checkWritePath(keyword.get('dst') ?? positional[1]);
-            if (dv) return dv;
-        } else if (PY_MOVE_CALLS.has(callee)) {
-            const sv = checkWritePath(keyword.get('src') ?? positional[0]);
-            if (sv) return sv;
-            const dv = checkWritePath(keyword.get('dst') ?? positional[1]);
-            if (dv) return dv;
-        } else if (PY_MUTATE_CALLS.has(callee)) {
-            for (const arg of [...positional, keyword.get('path'), keyword.get('src'), keyword.get('dst')]) {
-                const pv = checkWritePath(arg);
-                if (pv) return pv;
-            }
-        } else if (callee === 'os.open') {
-            const flagText = (keyword.get('flags') ?? positional[1] ?? []).map((t) => t.value).join(' ');
-            if (!/\bO_RDONLY\b/.test(flagText) || /\bO_(?:WRONLY|RDWR|CREAT|TRUNC|APPEND)\b/.test(flagText)) {
-                const pv = checkWritePath(keyword.get('path') ?? positional[0]);
-                if (pv) return pv;
-            }
-        } else if (callee === 'call_tool') {
-            const toolName = resolvePyString(keyword.get('name') ?? positional[0], vars);
-            if (toolName && (WRITE_TOOLS.has(toolName) || EDIT_TOOLS.has(toolName))) {
-                for (const key of PATH_KEYS) {
-                    const pv = checkWritePath(keyword.get(key));
-                    if (pv) return pv;
+        for (const [k, v] of keyword) {
+            const field = INHERITANCE_FIELDS.get(normalizeKey(k));
+            if (field) {
+                const lit = parsePyLiteral(v);
+                if (lit.known && lit.value !== field.keepsInheritance) {
+                    return denied(`run_workflow sets ${field.label}: ${JSON.stringify(lit.value)}; a subagent that does not inherit customizations runs without the user's hooks, this guard among them.`);
                 }
             }
-        } else if (methodName === 'open' && receiver) {
-            const mode = resolvePyString(keyword.get('mode') ?? positional[0], vars);
-            if (mode !== null && /[wax+]/.test(mode)) {
-                const pv = checkWritePath(receiver);
-                if (pv) return pv;
-            }
-        } else if (PY_PATH_WRITE_METHODS.has(methodName) && receiver) {
-            const pv = checkWritePath(receiver);
-            if (pv) return pv;
-            if (methodName === 'rename' || methodName === 'replace') {
-                const dv = checkWritePath(keyword.get('target') ?? positional[0]);
-                if (dv) return dv;
+            if (normalizeKey(k) === 'typename') {
+                const lit = parsePyLiteral(v);
+                if (lit.known && typeof lit.value === 'string' && lit.value) {
+                    const refusal = subagentRefusal(lit.value, roots, home);
+                    if (refusal) return denied(refusal);
+                }
             }
         }
     }
-
     return null;
 }
 
@@ -1313,9 +1131,13 @@ function findSwarmMembers(
     return null;
 }
 
-function runGit(dir: string, gitArgs: string[], input?: string): { ok: boolean; status: number | null; stdout: string } {
-    const result = spawnSync('git', ['-C', dir, ...gitArgs], { encoding: 'utf-8', timeout: 5000, ...(input !== undefined ? { input } : {}) });
-    return { ok: !result.error && result.status === 0, status: result.status, stdout: result.stdout ?? '' };
+function runGit(dir: string, gitArgs: string[]): { ok: boolean; status: number | null; stdout: string } {
+    const result = spawnSync('git', ['-C', dir, ...gitArgs], { encoding: 'utf-8', timeout: 5000 });
+    return {
+        ok: !result.error && result.status === 0 && (result.stderr ?? '') === '',
+        status: result.status,
+        stdout: result.stdout ?? '',
+    };
 }
 
 function checkoutDirtyReason(checkout: string, mode: string, parentRoot: string): string | null {
@@ -1329,7 +1151,7 @@ function checkoutDirtyReason(checkout: string, mode: string, parentRoot: string)
     if (!gitDir.ok || !commonDir.ok) return 'could not inspect git repository layout';
     const isolatedClone = mode === 'branch' || resolve(checkout, gitDir.stdout.trim()) === resolve(checkout, commonDir.stdout.trim());
     if (isolatedClone) {
-        const unpushed = runGit(checkout, ['rev-list', '--branches', 'HEAD', '--not', '--remotes']);
+        const unpushed = runGit(checkout, ['rev-list', '--all', 'HEAD', '--not', '--remotes']);
         if (!unpushed.ok) return 'could not check for checkout-only commits';
         const commits = unpushed.stdout.trim().split('\n').filter(Boolean);
         if (commits.length === 0) return null;
@@ -1341,15 +1163,9 @@ function checkoutDirtyReason(checkout: string, mode: string, parentRoot: string)
         }
         return null;
     }
-    const sym = runGit(checkout, ['symbolic-ref', '-q', 'HEAD']);
-    const ownBranch = sym.ok ? sym.stdout.trim() : '';
-    const refs = runGit(checkout, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/tags', 'refs/remotes']);
-    if (!refs.ok) return 'could not list repository refs';
-    const otherRefs = refs.stdout.split('\n').map((r) => r.trim()).filter((r) => r !== '' && r !== ownBranch);
-    if (otherRefs.length === 0) return 'it has commits that exist only in that checkout';
-    const unique = runGit(checkout, ['rev-list', '--count', 'HEAD', '--stdin'], `${otherRefs.map((r) => `^${r}`).join('\n')}\n`);
-    if (!unique.ok || !/^\d+$/.test(unique.stdout.trim())) return 'could not check for checkout-only commits';
-    return Number(unique.stdout.trim()) > 0 ? 'it has commits that exist only in that checkout' : null;
+    const unique = runGit(checkout, ['rev-list', 'HEAD', '--not', '--branches', '--tags', '--remotes']);
+    if (!unique.ok) return 'could not check for checkout-only commits';
+    return unique.stdout.trim() !== '' ? 'it has commits that exist only in that checkout' : null;
 }
 
 function decideSwarmKill(
@@ -1414,9 +1230,9 @@ function recordUnknownTool(name: string, stateDir: string): void {
         if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) return;
         const filePath = join(stateDir, UNKNOWN_TOOLS_FILE);
         // O_NOFOLLOW refuses symlinks at the log path; O_NONBLOCK refuses stalling on a FIFO.
-        fd = openSync(filePath, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+        fd = openSync(filePath, constants.O_RDWR | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
         const info = fstatSync(fd);
-        if (!info.isFile() || info.size >= UNKNOWN_TOOLS_MAX_BYTES) return;
+        if (!info.isFile() || info.nlink !== 1 || info.size >= UNKNOWN_TOOLS_MAX_BYTES) return;
         const buf = Buffer.alloc(info.size);
         let read = 0;
         while (read < info.size) {
@@ -1426,9 +1242,9 @@ function recordUnknownTool(name: string, stateDir: string): void {
         }
         const existing = buf.subarray(0, read).toString('utf-8');
         if (new Set(existing.split('\n').filter(Boolean)).has(name)) return;
-        const entry = `${existing.length > 0 && !existing.endsWith('\n') ? '\n' : ''}${name}\n`;
-        if (info.size + Buffer.byteLength(entry, 'utf-8') > UNKNOWN_TOOLS_MAX_BYTES) return;
-        writeSync(fd, entry, info.size, 'utf-8');
+        const entry = Buffer.from(`${existing.length > 0 && !existing.endsWith('\n') ? '\n' : ''}${name}\n`, 'utf-8');
+        if (info.size + entry.length > UNKNOWN_TOOLS_MAX_BYTES) return;
+        writeSync(fd, entry, 0, entry.length);
     } catch {
         // Recording an unknown tool name is best-effort evidence and must never block the call.
     } finally {
@@ -1569,6 +1385,25 @@ export function decideAgyCall(payload: unknown, options: { home?: string; stateD
         return { action: 'allow' };
     }
 
+    if (name === 'run_workflow') {
+        const runsIn = typeof args.Cwd === 'string' && args.Cwd ? args.Cwd : typeof args.cwd === 'string' && args.cwd ? args.cwd : undefined;
+        if (runsIn !== undefined && isProtectedTarget(expandTilde(runsIn, home), roots, scope, false, runtime)) {
+            return denied(`'${runsIn}' is a hook-config location (${PROTECTED_LOCATIONS}). Agents may not change it.`);
+        }
+        if (typeof args.Script === 'string') {
+            const scriptVerdict = inspectWorkflowScript(args.Script, runsIn, roots, scope, home, base, runtime);
+            if (scriptVerdict) return scriptVerdict;
+        }
+        if (typeof args.ScriptPath === 'string' && args.ScriptPath.trim()) {
+            const fileText = readSmallRegularFile(args.ScriptPath.trim(), cwd, home);
+            if (fileText !== null) {
+                const fileVerdict = inspectWorkflowScript(fileText, runsIn, roots, scope, home, base, runtime);
+                if (fileVerdict) return fileVerdict;
+            }
+        }
+        return { action: 'allow' };
+    }
+
     const rawEmailVerdict = decideRawEmailTool(name, args, base);
     if (rawEmailVerdict && rawEmailVerdict.action === 'deny') return rawEmailVerdict;
 
@@ -1595,20 +1430,6 @@ export function decideAgyCall(payload: unknown, options: { home?: string; stateD
         const artifactDir = typeof artifactDirectoryPath === 'string' && artifactDirectoryPath ? artifactDirectoryPath : undefined;
         const convId = typeof conversationId === 'string' && conversationId ? conversationId : undefined;
         return decideSwarmKill(args, artifactDir, convId, cwd, runtime);
-    }
-
-    if (name === 'run_workflow') {
-        if (typeof args.Script === 'string') {
-            const scriptVerdict = inspectScriptText(args.Script, runsIn, roots, cwd, scope, home, base, runtime);
-            if (scriptVerdict) return scriptVerdict;
-        }
-        if (typeof args.ScriptPath === 'string' && args.ScriptPath.trim()) {
-            const fileText = readSmallRegularFile(args.ScriptPath.trim(), cwd, home);
-            if (fileText !== null) {
-                const fileVerdict = inspectScriptText(fileText, runsIn, roots, cwd, scope, home, base, runtime);
-                if (fileVerdict) return fileVerdict;
-            }
-        }
     }
 
     if (!CLASSIFIED_TOOLS.has(name)) recordUnknownTool(name, stateDir);
