@@ -779,7 +779,8 @@ function splitAtLowerUpper(name: string): string {
     return name.replace(/([a-z0-9])([A-Z])/g, '$1_$2');
 }
 
-const RUNTIME_MUTATING_COMMANDS = new Set(['mv', 'rm', 'rmdir', 'ln', 'unlink', 'rename']);
+const RUNTIME_MUTATING_COMMANDS = new Set(['mv', 'rm', 'rmdir', 'ln', 'unlink', 'rename', 'xargs']);
+const FIND_MUTATING_FLAGS = new Set(['-delete', '-exec', '-execdir', '-ok', '-okdir']);
 
 function disablesRuntimeExemption(command: string): boolean {
     const steps = stepsOf(command);
@@ -788,7 +789,7 @@ function disablesRuntimeExemption(command: string): boolean {
         RUNTIME_MUTATING_COMMANDS.has(step.name)
         || (step.name === 'cp' && step.args.some((arg) => arg === '--recursive' || arg === '--archive' || /^-[^-]*[rRa]/.test(arg)))
         || (step.name === 'rsync' && step.args.some((arg) => arg === '--del' || arg === '--delete' || arg.startsWith('--delete-') || arg === '--remove-source-files'))
-        || (step.name === 'find' && step.args.includes('-delete')));
+        || (step.name === 'find' && step.args.some((arg) => FIND_MUTATING_FLAGS.has(arg))));
 }
 
 /** A shell command line, judged as `run_command` judges it. */
@@ -802,9 +803,9 @@ function decideShell(
     runtime: RuntimeRoots,
 ): Verdict {
     if (typeof command !== 'string' || !command.trim()) return denied('no command line to check.');
-    const inProtected = runsIn !== undefined && isProtectedTarget(runsIn, roots, scope, false, runtime);
-    const anchors = runsIn !== undefined ? [physicalPath(runsIn, roots[0])] : roots;
     const shellRuntime = disablesRuntimeExemption(command) ? NO_RUNTIME : runtime;
+    const inProtected = runsIn !== undefined && isProtectedTarget(runsIn, roots, scope, false, shellRuntime);
+    const anchors = runsIn !== undefined ? [physicalPath(runsIn, roots[0])] : roots;
     const stripped = stripAgyRuntimeTokens(command, home, shellRuntime, scope);
     const touches = GLOBAL_CONFIG_TEXT.test(stripped) || AGENTS_TEXT.test(stripped) || inProtected || aliasesProtectedPath(command, anchors, scope, shellRuntime);
     if (touches && !readsOnly(command)) {
@@ -1266,15 +1267,25 @@ function checkoutDirtyReason(checkout: string, mode: string, parentRoot: string)
     if (!gitDir.ok || !commonDir.ok) return 'could not inspect git repository layout';
     const isolatedClone = mode === 'branch' || resolve(checkout, gitDir.stdout.trim()) === resolve(checkout, commonDir.stdout.trim());
     if (isolatedClone) {
-        const refFmt = '%(if)%(*objectname)%(then)%(*objecttype) %(*objectname)%(else)%(objecttype) %(objectname)%(end)';
-        const refs = runGit(checkout, ['for-each-ref', `--format=${refFmt}`]);
+        const refs = runGit(checkout, ['for-each-ref', '--format=%(objecttype) %(objectname) %(refname)']);
         if (!refs.ok) return 'could not list checkout refs';
         const tips = new Set<string>([headRev.stdout.trim()]);
         for (const line of refs.stdout.split('\n').map((entry) => entry.trim()).filter(Boolean)) {
-            if (!line.startsWith('commit ')) return 'checkout has a ref that does not resolve to a commit';
-            const sha = line.slice('commit '.length).trim();
-            if (!sha) return 'could not read checkout ref tip';
-            tips.add(sha);
+            const firstSpace = line.indexOf(' ');
+            const secondSpace = line.indexOf(' ', firstSpace + 1);
+            if (firstSpace < 0 || secondSpace < 0) return 'could not read checkout ref tip';
+            const type = line.slice(0, firstSpace);
+            const sha = line.slice(firstSpace + 1, secondSpace);
+            const refName = line.slice(secondSpace + 1);
+            if (type === 'commit') {
+                tips.add(sha);
+            } else if (type === 'tag') {
+                const peeled = runGit(checkout, ['rev-parse', '--verify', `${refName}^{commit}`]);
+                if (!peeled.ok || !peeled.stdout.trim()) return 'checkout has a tag that does not resolve to a commit';
+                tips.add(peeled.stdout.trim());
+            } else {
+                return 'checkout has a ref that does not resolve to a commit';
+            }
         }
         for (const tip of tips) {
             const reach = runGit(parentRoot, ['rev-list', '--max-count=1', tip, '--not', '--all']);

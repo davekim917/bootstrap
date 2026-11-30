@@ -1409,8 +1409,10 @@ describe('agy runtime brain and swarm worktree directories stay writable while c
             expect(decideAgyCall(callFrom('run_command', { CommandLine: `ln -s ${wtSub} ${dest}` }), { home }).action).toBe('deny');
             expect(decideAgyCall(callFrom('run_command', { CommandLine: `rsync --delete ${dest} ${wtSub}` }), { home }).action).toBe('deny');
             expect(decideAgyCall(callFrom('run_command', { CommandLine: `find ${wtSub} -delete` }), { home }).action).toBe('deny');
+            expect(decideAgyCall(callFrom('run_command', { CommandLine: `find ${wtSub} -exec mv {} ${dest} \\;` }), { home }).action).toBe('deny');
         }
         expect(decideAgyCall(atWt('run_command', { CommandLine: `mv . ${dest}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atCoord('run_command', { CommandLine: 'find -delete', Cwd: wtSub }), { home }).action).toBe('deny');
     });
 
     test('under brain/<conv>/ only paths strictly below scratch/ are exempt, and loaded customization dirs under scratch stay protected', () => {
@@ -1497,6 +1499,8 @@ describe('swarm kill checks worker checkout state before allowing workspace dele
         git(repo, ['worktree', 'add', '-b', 'swarm-share', shareWt, 'HEAD']);
         const branchClone = join(scratch(), 'clone-branch');
         git(repo, ['clone', repo, branchClone]);
+        git(branchClone, ['tag', '-a', 't1', '-m', 'tag1', 'HEAD']);
+        git(branchClone, ['tag', '-a', 't2', '-m', 'tag2', 't1']);
 
         const artifactDir = writeMembers(home, 'conv-kill-ok', {
             inh: { conversation_id: 'c-inh', workspace_mode: 'inherit' },
