@@ -375,12 +375,16 @@ removes it on every runtime at once. Codex fingerprints each plugin's hook bundl
 hook or changing an existing plugin's hook manifest on upgrade invalidates the prior trust
 approval and marks the bundle's hooks `modified`: until re-trusted, Codex skips all hooks in that
 plugin bundle — including both the new `SessionStart` directive and any existing `PreToolUse`
-guard. In an interactive `codex` session, select **Review hooks** at startup (or run `/hooks`) and
-trust both workflow entries; reused managed homes whose trust writer refreshes only per-hook
-declaration hashes (without updating Codex's saved plugin bundle fingerprint) likewise require an
-explicit re-trust or a verified bundle-fingerprint refresh before relying on the upgraded hooks.
-(In Codex, `SessionStart` runs for top-level sessions; `spawn_agent` workers dispatch
-`SubagentStart`, not `SessionStart`.)
+guard. For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with
+`codex plugin marketplace upgrade davekim917-bootstrap` before reinstalling the plugin and
+verifying the installed version (local-path marketplace installs read the local checkout directly
+and do not need `codex plugin marketplace upgrade davekim917-bootstrap`). Then, in an interactive
+`codex` session, select **Review hooks** at startup (or run `/hooks`) and trust both workflow
+entries; reused managed homes whose trust writer refreshes only per-hook declaration hashes
+(without updating Codex's saved plugin bundle fingerprint) likewise require an explicit re-trust
+or a verified bundle-fingerprint refresh before relying on the upgraded hooks. (In Codex,
+`SessionStart` runs for top-level sessions; `spawn_agent` workers dispatch `SubagentStart`, not
+`SessionStart`.)
 
 ### Comment rule
 
