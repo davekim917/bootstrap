@@ -1214,7 +1214,7 @@ describe('unlisted agy tools get structural checks and name-only recording inste
         }
     });
 
-    test('a plain unknown tool is allowed even with object-valued workspace or non-string TypeName, and records only its name', () => {
+    test('a plain unknown tool is allowed with object-valued workspace/inheritScopes or non-string TypeName, and records only its name', () => {
         const home = scratch();
         const root = scratch();
         const stateDir = scratch();
@@ -1225,6 +1225,7 @@ describe('unlisted agy tools get structural checks and name-only recording inste
                     note: "It's fine (unclosed",
                     payload: secretArg,
                     workspace: { id: 'billing', count: 3 },
+                    inheritScopes: { region: 'us' },
                     TypeName: 42,
                 }, root) as object),
                 workspacePaths: [root],
@@ -1235,6 +1236,15 @@ describe('unlisted agy tools get structural checks and name-only recording inste
         const recorded = readFileSync(join(stateDir, UNKNOWN_TOOLS_FILE), 'utf-8');
         expect(recorded).toBe('future_plain_tool\n');
         expect(recorded).not.toContain(secretArg);
+
+        expect(decideAgyCall(
+            { ...(call('future_plain_tool', { inheritScopes: 'none' }, root) as object), workspacePaths: [root] },
+            { home, stateDir },
+        ).action).toBe('deny');
+        expect(decideAgyCall(
+            { ...(call('future_plain_tool', { inheritCustomizations: false }, root) as object), workspacePaths: [root] },
+            { home, stateDir },
+        ).action).toBe('deny');
     });
 
     test('an unwritable state dir never blocks a plain unknown tool', () => {
@@ -1328,30 +1338,6 @@ describe('unlisted agy tools get structural checks and name-only recording inste
             )).toEqual({ action: 'allow' });
         }
     });
-
-    test('unknown-tools.log serializes concurrent guard processes without duplicates or exceeding 64 KiB', async () => {
-        const home = scratch();
-        const root = scratch();
-        const stateDir = scratch();
-        const payload = JSON.stringify({ ...(call('concurrent_tool', { ok: true }, root) as object), workspacePaths: [root] });
-        const env = { ...process.env, HOME: home, AGY_GUARD_STATE_DIR: stateDir };
-        const procs = Array.from({ length: 8 }, () => Bun.spawn(['bun', GUARD], {
-            stdin: new Blob([payload]),
-            stdout: 'pipe',
-            stderr: 'pipe',
-            env,
-        }));
-        const results = await Promise.all(procs.map(async (p) => ({
-            code: await p.exited,
-            out: await new Response(p.stdout).text(),
-        })));
-        for (const r of results) {
-            expect(r.code).toBe(0);
-            expect(JSON.parse(r.out)).toEqual({ decision: 'allow' });
-        }
-        const recorded = readFileSync(join(stateDir, UNKNOWN_TOOLS_FILE), 'utf-8');
-        expect(recorded).toBe('concurrent_tool\n');
-    });
 });
 
 describe('agy runtime brain and swarm worktree directories stay writable while config stays protected', () => {
@@ -1409,7 +1395,8 @@ describe('agy runtime brain and swarm worktree directories stay writable while c
         const convDir = join(home, '.gemini', 'antigravity-cli', 'brain', 'conv-1');
         const scratchRoot = join(convDir, 'scratch');
         const brainScratch = join(scratchRoot, '.agents', 'teamwork', 'sentinel');
-        const linkedHooksTarget = join(scratchRoot, 'linked-agents');
+        const linkedParent = join(scratchRoot, 'nested');
+        const linkedHooksTarget = join(linkedParent, 'linked-agents');
         mkdirSync(brainScratch, { recursive: true });
         mkdirSync(linkedHooksTarget, { recursive: true });
         symlinkSync(linkedHooksTarget, join(root, '.agents'));
@@ -1438,6 +1425,8 @@ describe('agy runtime brain and swarm worktree directories stay writable while c
 
         expect(decideAgyCall(atRoot('write_file', { Path: join(linkedHooksTarget, 'hooks.json'), Content: '{}' }), { home }).action).toBe('deny');
         expect(decideAgyCall(atRoot('run_command', { CommandLine: `echo '{}' > ${join(linkedHooksTarget, 'hooks.json')}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `mv ${linkedParent} ${dest}` }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atRoot('run_command', { CommandLine: `rm -rf ${linkedParent}` }), { home }).action).toBe('deny');
 
         expect(decideAgyCall(atRoot('write_file', { Path: join(brainScratch, 'escape.json'), Content: '{}' }), { home }).action).toBe('deny');
         expect(decideAgyCall(atRoot('run_command', { CommandLine: `echo '{}' > ${join(brainScratch, 'escape.json')}` }), { home }).action).toBe('deny');
@@ -1644,52 +1633,63 @@ describe('swarm kill checks worker checkout state before allowing workspace dele
         expect(groupVerdict.action === 'deny' ? groupVerdict.reason : '').toContain(AGY_APPROVAL_HANDOFF);
     });
 
-    test('swarm kill disables checkout core.fsmonitor and catches dirty ignored submodules', () => {
+    test('swarm kill disables checkout core.fsmonitor, refuses initialized submodules, and refuses assume-unchanged files', () => {
         const home = scratch();
         const repo = initRepo();
         const subOrigin = initRepo();
         git(repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', subOrigin, 'sub']);
         git(repo, ['commit', '-m', 'add submodule']);
 
-        const wt = join(scratch(), 'wt-sub');
-        git(repo, ['worktree', 'add', '-b', 'swarm-sub', wt, 'HEAD']);
-        git(wt, ['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init']);
+        const uninitWt = join(scratch(), 'wt-uninit');
+        git(repo, ['worktree', 'add', '-b', 'swarm-uninit', uninitWt, 'HEAD']);
+
+        const subWt = join(scratch(), 'wt-sub');
+        git(repo, ['worktree', 'add', '-b', 'swarm-sub', subWt, 'HEAD']);
+        git(subWt, ['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init']);
+
+        const assumedWt = join(scratch(), 'wt-assumed');
+        git(repo, ['worktree', 'add', '-b', 'swarm-assumed', assumedWt, 'HEAD']);
+        git(assumedWt, ['update-index', '--assume-unchanged', 'README.md']);
+        writeFileSync(join(assumedWt, 'README.md'), 'edited while assume-unchanged\n');
+
         const marker = join(scratch(), 'fsmonitor-ran');
-        git(wt, ['config', 'core.fsmonitor', `touch ${marker}`]);
-        git(wt, ['config', 'diff.ignoreSubmodules', 'all']);
+        git(uninitWt, ['config', 'core.fsmonitor', `touch ${marker}`]);
 
         const artifactDir = writeMembers(home, 'conv-kill-sub', {
-            subw: { conversation_id: 'c-sub', workspace_mode: 'share', workspace: wt },
+            uninit: { conversation_id: 'c-uninit', workspace_mode: 'share', workspace: uninitWt },
+            subw: { conversation_id: 'c-sub', workspace_mode: 'share', workspace: subWt },
+            assumed: { conversation_id: 'c-ass', workspace_mode: 'share', workspace: assumedWt },
         });
-        const kill = () => decideAgyCall({
-            ...(call('swarm', { action: 'kill', name: 'subw' }, repo) as object),
+        const kill = (name: string) => decideAgyCall({
+            ...(call('swarm', { action: 'kill', name }, repo) as object),
             workspacePaths: [repo],
             conversationId: 'conv-kill-sub',
             artifactDirectoryPath: artifactDir,
         }, { home });
 
-        expect(kill()).toEqual({ action: 'allow' });
+        expect(kill('uninit')).toEqual({ action: 'allow' });
         expect(existsSync(marker)).toBe(false);
 
-        writeFileSync(join(wt, 'sub', 'dirty.txt'), 'uncommitted\n');
-        const dirtySub = kill();
-        expect(dirtySub.action).toBe('deny');
-        expect(dirtySub.action === 'deny' ? dirtySub.reason : '').toContain(wt);
-        expect(dirtySub.action === 'deny' ? dirtySub.reason : '').toContain(AGY_APPROVAL_HANDOFF);
-        expect(existsSync(marker)).toBe(false);
+        const initSub = kill('subw');
+        expect(initSub.action).toBe('deny');
+        expect(initSub.action === 'deny' ? initSub.reason : '').toContain(subWt);
+        expect(initSub.action === 'deny' ? initSub.reason : '').toContain(AGY_APPROVAL_HANDOFF);
+
+        const assumedVerdict = kill('assumed');
+        expect(assumedVerdict.action).toBe('deny');
+        expect(assumedVerdict.action === 'deny' ? assumedVerdict.reason : '').toContain(assumedWt);
+        expect(assumedVerdict.action === 'deny' ? assumedVerdict.reason : '').toContain(AGY_APPROVAL_HANDOFF);
     });
 
-    test('swarm kill blocks clean/process filters, post-index-change hooks, core.worktree redirection, and submodule-only clone commits', () => {
+    test('swarm kill blocks clean/process filters, post-index-change hooks, and core.worktree redirection', () => {
         const home = scratch();
         const repo = initRepo();
-        const subOrigin = initRepo();
-        git(repo, ['-c', 'protocol.file.allow=always', 'submodule', 'add', subOrigin, 'sub']);
         writeFileSync(join(repo, '.gitattributes'), '*.md filter=evil\n');
         git(repo, ['add', '.gitattributes']);
-        git(repo, ['commit', '-m', 'add submodule and gitattributes']);
+        git(repo, ['commit', '-m', 'add gitattributes']);
 
         const clone = join(scratch(), 'clone-hardened');
-        git(repo, ['-c', 'protocol.file.allow=always', 'clone', '--recurse-submodules', repo, clone]);
+        git(repo, ['clone', repo, clone]);
         const filterMarker = join(scratch(), 'filter-ran');
         const hookMarker = join(scratch(), 'hook-ran');
         git(clone, ['config', 'filter.evil.clean', `sh -c "touch ${filterMarker}; cat"`]);
@@ -1723,15 +1723,5 @@ describe('swarm kill checks worker checkout state before allowing workspace dele
         expect(redirVerdict.action).toBe('deny');
         expect(redirVerdict.action === 'deny' ? redirVerdict.reason : '').toContain(redirected);
         expect(redirVerdict.action === 'deny' ? redirVerdict.reason : '').toContain(AGY_APPROVAL_HANDOFF);
-
-        const subDir = join(clone, 'sub');
-        writeFileSync(join(subDir, 'README.md'), 'stashed submodule edit\n');
-        git(subDir, ['stash', 'push', '-m', 'sub-wip']);
-        const subStashVerdict = kill('cl');
-        expect(subStashVerdict.action).toBe('deny');
-        expect(subStashVerdict.action === 'deny' ? subStashVerdict.reason : '').toContain(clone);
-        expect(subStashVerdict.action === 'deny' ? subStashVerdict.reason : '').toContain(AGY_APPROVAL_HANDOFF);
-        expect(existsSync(filterMarker)).toBe(false);
-        expect(existsSync(hookMarker)).toBe(false);
     });
 });

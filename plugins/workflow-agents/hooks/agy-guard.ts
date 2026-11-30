@@ -11,7 +11,7 @@
  * the worker runs in is what makes those paths immutable.
  */
 import { spawnSync } from 'child_process';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, unlinkSync, writeSync } from 'fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, writeSync } from 'fs';
 import { homedir, userInfo } from 'os';
 import { dirname, isAbsolute, join, resolve, sep } from 'path';
 import { decideToolCall, type ToolCall, type Verdict } from './guard-policy';
@@ -202,10 +202,17 @@ function worktreeMatch(path: string, runtime: RuntimeRoots): { root: string; rel
  * `scope`. A writable file is writable only by a file tool, which can make nothing but a regular file, and only while it
  * is one, since agy loads a plugin from any directory in `plugins/`. A shell command could swap it for a directory.
  */
+function containsLoadedCustomizationDir(path: string, scope: CustomizationScope): boolean {
+    const prefix = path + sep;
+    return scope.dirs.some((dir) => dir.startsWith(prefix))
+        || scope.unreadableRepos.some((repo) => repo.startsWith(prefix));
+}
+
 function isProtectedConfig(path: string, scope: CustomizationScope, fileTool: boolean, runtime: RuntimeRoots = NO_RUNTIME): boolean {
     if (path === '/etc/antigravity' || path.startsWith('/etc/antigravity/')) return true;
     const loaded = loadedCustomizationDirOf(path, scope);
     if (loaded !== null) return isProtectedWithinDir(path, loaded, fileTool);
+    if (containsLoadedCustomizationDir(path, scope)) return true;
     if (fileTool || !/[*?[\]]/.test(path)) {
         if (isBrainScratch(path, runtime)) return false;
         const wt = worktreeMatch(path, runtime);
@@ -229,7 +236,10 @@ function stripAgyRuntimeTokens(command: string, home: string, runtime: RuntimeRo
         if (!isAbsolute(expanded)) return token;
         const resolved = resolve(sep, expanded);
         const physical = physicalPath(expanded, sep);
-        if (loadedCustomizationDirOf(resolved, scope) !== null || loadedCustomizationDirOf(physical, scope) !== null) {
+        if (loadedCustomizationDirOf(resolved, scope) !== null
+            || loadedCustomizationDirOf(physical, scope) !== null
+            || containsLoadedCustomizationDir(resolved, scope)
+            || containsLoadedCustomizationDir(physical, scope)) {
             return token;
         }
         if (isBrainScratch(resolved, runtime) && isBrainScratch(physical, runtime)) return ' ';
@@ -439,17 +449,19 @@ const INHERITANCE_FIELDS = new Map<string, { label: string; keepsInheritance: un
 ]);
 
 /** The first field in `value`, at any depth, that turns inheritance off, as `key: value`; null when none does. */
-function inheritanceOff(value: unknown): string | null {
+function inheritanceOff(value: unknown, strict = true): string | null {
     if (Array.isArray(value)) {
         for (const item of value) {
-            const found = inheritanceOff(item);
+            const found = inheritanceOff(item, strict);
             if (found) return found;
         }
     } else if (value && typeof value === 'object') {
         for (const [key, inner] of Object.entries(value)) {
             const field = INHERITANCE_FIELDS.get(key.toLowerCase().replace(/[^a-z0-9]/g, ''));
-            if (field && inner !== field.keepsInheritance) return `${field.label}: ${JSON.stringify(inner) ?? String(inner)}`;
-            const found = inheritanceOff(inner);
+            if (field && (strict || typeof inner === typeof field.keepsInheritance) && inner !== field.keepsInheritance) {
+                return `${field.label}: ${JSON.stringify(inner) ?? String(inner)}`;
+            }
+            const found = inheritanceOff(inner, strict);
             if (found) return found;
         }
     }
@@ -1206,8 +1218,7 @@ function disabledFilterFlags(dir: string): string[] | null {
     return flags;
 }
 
-function checkoutDirtyReason(checkout: string, mode: string, parentRoot: string, depth = 0): string | null {
-    if (depth > 8) return 'submodule nesting exceeded inspection limit';
+function checkoutDirtyReason(checkout: string, mode: string, parentRoot: string): string | null {
     const filterFlags = disabledFilterFlags(checkout);
     if (filterFlags === null) return 'could not inspect git filter configuration';
     const top = runGit(checkout, ['rev-parse', '--show-toplevel']);
@@ -1215,7 +1226,28 @@ function checkoutDirtyReason(checkout: string, mode: string, parentRoot: string,
     if (physicalPath(top.stdout.trim(), sep) !== physicalPath(checkout, sep)) {
         return 'checkout path does not match git worktree root';
     }
-    const status = runGit(checkout, ['status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none'], filterFlags);
+    const stage = runGit(checkout, ['ls-files', '--stage', '-z']);
+    if (!stage.ok) return 'could not inspect submodules in checkout';
+    for (const entry of stage.stdout.split('\0')) {
+        if (!entry.startsWith('160000 ')) continue;
+        const tab = entry.indexOf('\t');
+        if (tab < 0) continue;
+        const subRel = entry.slice(tab + 1);
+        try {
+            lstatSync(join(checkout, subRel, '.git'));
+            return `it has an initialized submodule '${subRel}'`;
+        } catch (error) {
+            if (errorCode(error) !== 'ENOENT' && errorCode(error) !== 'ENOTDIR') {
+                return `could not inspect submodule '${subRel}'`;
+            }
+        }
+    }
+    const tracked = runGit(checkout, ['ls-files', '-v', '-z']);
+    if (!tracked.ok) return 'could not inspect tracked index entries';
+    if (tracked.stdout.split('\0').some((entry) => /^(?:[a-z]|S) /.test(entry))) {
+        return 'it has assume-unchanged or skip-worktree index entries';
+    }
+    const status = runGit(checkout, ['status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=all'], filterFlags);
     if (!status.ok) return 'could not check working tree status';
     if (status.stdout.trim() !== '') return 'it has uncommitted or untracked changes';
     if (!runGit(checkout, ['rev-parse', '--verify', 'HEAD']).ok) return 'could not read HEAD commit';
@@ -1231,26 +1263,6 @@ function checkoutDirtyReason(checkout: string, mode: string, parentRoot: string,
             const inParent = runGit(parentRoot, ['rev-list', '--count', sha, '--not', '--branches', '--tags', '--remotes']);
             if (!inParent.ok || inParent.stdout.trim() !== '0') {
                 return 'it has commits that exist only in that checkout';
-            }
-        }
-        const stage = runGit(checkout, ['ls-files', '--stage', '-z']);
-        if (!stage.ok) return 'could not inspect submodules in checkout';
-        for (const entry of stage.stdout.split('\0')) {
-            if (!entry.startsWith('160000 ')) continue;
-            const tab = entry.indexOf('\t');
-            if (tab < 0) continue;
-            const subRel = entry.slice(tab + 1);
-            const subDir = join(checkout, subRel);
-            let initialized = false;
-            try {
-                lstatSync(join(subDir, '.git'));
-                initialized = true;
-            } catch {
-                initialized = false;
-            }
-            if (initialized) {
-                const subProblem = checkoutDirtyReason(subDir, 'branch', join(parentRoot, subRel), depth + 1);
-                if (subProblem) return `submodule '${subRel}' cannot be safely removed (${subProblem})`;
             }
         }
         return null;
@@ -1313,31 +1325,13 @@ function resolveStateDir(home: string, options: { home?: string; stateDir?: stri
         || join(process.env.XDG_STATE_HOME || join(home, '.local', 'state'), 'agy-guard');
 }
 
-function acquireLogLock(lockPath: string): number | null {
-    const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
-    for (let attempt = 0; attempt < 6; attempt++) {
-        try {
-            return openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
-        } catch (error) {
-            if (errorCode(error) !== 'EEXIST') return null;
-            if (attempt < 5) Atomics.wait(sleepBuf, 0, 0, 5);
-        }
-    }
-    return null;
-}
-
 function recordUnknownTool(name: string, stateDir: string): void {
     if (!SAFE_UNKNOWN_TOOL_NAME.test(name)) return;
-    let lockFd: number | null = null;
-    let lockPath: string | undefined;
     let fd: number | undefined;
     try {
         mkdirSync(stateDir, { recursive: true, mode: 0o700 });
         const dirInfo = lstatSync(stateDir);
         if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) return;
-        lockPath = join(stateDir, `${UNKNOWN_TOOLS_FILE}.lock`);
-        lockFd = acquireLogLock(lockPath);
-        if (lockFd === null) return;
         const filePath = join(stateDir, UNKNOWN_TOOLS_FILE);
         // O_NOFOLLOW refuses symlinks at the log path; O_NONBLOCK refuses stalling on a FIFO.
         fd = openSync(filePath, constants.O_RDWR | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
@@ -1360,12 +1354,6 @@ function recordUnknownTool(name: string, stateDir: string): void {
     } finally {
         if (fd !== undefined) {
             try { closeSync(fd); } catch {}
-        }
-        if (lockFd !== null) {
-            try { closeSync(lockFd); } catch {}
-            if (lockPath) {
-                try { unlinkSync(lockPath); } catch {}
-            }
         }
     }
 }
@@ -1519,7 +1507,7 @@ export function decideAgyCall(payload: unknown, options: { home?: string; stateD
     const rawEmailVerdict = decideRawEmailTool(name, args, base);
     if (rawEmailVerdict && rawEmailVerdict.action === 'deny') return rawEmailVerdict;
 
-    const off = inheritanceOff(args);
+    const off = inheritanceOff(args, false);
     if (off) {
         return denied(`${name} sets ${off}; a subagent that does not inherit customizations runs without the user's hooks, this guard among them.`);
     }
