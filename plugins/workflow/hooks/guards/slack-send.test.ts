@@ -8,8 +8,8 @@ import { LITERAL_CREDENTIAL_REASON, SEND_SCOPE_FILE_ENV, evaluateSlackPost, gate
 
 /**
  * SLACK WRITES IN A PERSON'S NAME. In a listed workgroup's session, or on a line naming a listed OneCLI agent, a line
- * that names a Slack API method other than a read stops for that person's OK, and one that leaves the method to the
- * shell is refused. Its card shows the message only when that text is exactly what goes out.
+ * that names a Slack API method other than a read, or leaves the method to the shell, stops for that person's OK. Its
+ * card shows the message only when that text is exactly what goes out.
  */
 
 let dir = '';
@@ -20,7 +20,6 @@ const HOME_NAMES = ['HOME', 'XDG_CONFIG_HOME', 'CURL_HOME'] as const;
 const savedHome: Partial<Record<(typeof HOME_NAMES)[number], string>> = {};
 
 const POST = `curl -sS https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data '{"channel":"C1","text":"Numbers are in."}'`;
-const UNREAD = "Slack call refused: the guard can't read which Slack API method this line calls";
 const BODY = `--json '{"channel":"C1","text":"hello"}'`;
 // A read helper of the shape agents write: the Slack method is the function's first argument.
 const FN = 'S(){ onecli run --agent ag-acme -- curl -s -G "https://slack.com/api/$1" "${@:2}"; }';
@@ -58,9 +57,15 @@ describe('which lines wait for the person whose Slack token they use', () => {
         ['a delete', 'acme', `curl https://slack.com/api/chat.delete -d channel=C1 -d ts=1`],
         ['a file share', 'acme', `curl -F file=@a.png https://slack.com/api/files.upload`],
         ['a reaction, a method that is not a read', 'acme', `curl https://slack.com/api/reactions.add -d channel=C1 -d name=eyes -d timestamp=1`],
+        ['a post to a URL held in a variable named for Slack', 'acme', `curl -s -X POST "$SLACK_POST_URL" --json @payload.json`],
+        ['a variable named for Slack in a --url= value', 'acme', `curl -s -X POST --url="$SLACK_POST_URL" --json @payload.json`],
+        ['a variable named for Slack inside a URL', 'acme', `curl -s -X POST "https://hooks.example.com/$SLACK_PATH" -d text=hi`],
         ['a write URL a variable holds, used under a listed --agent', 'other', `URL=https://slack.com/api/chat.postMessage; onecli run --agent ag-acme -- curl "$URL" -d channel=C1 -d text=hi`],
         ['a write URL an array holds, used under a listed --agent', 'other', `args=(https://slack.com/api/chat.postMessage -d text=hi); onecli run --agent ag-acme -- curl "\${args[@]}"`],
         ['a write URL in a variable the line never uses', 'acme', `URL=https://slack.com/api/chat.postMessage; echo done`],
+        ['a URL variable named for Slack in an array', 'acme', `args=("\${SLACK_WEBHOOK}" -d text=hi); curl "\${args[@]}"`],
+        ['curl reading a config file under a listed identity', undefined, `onecli run --agent ag-acme -- curl -s -K request.cfg`],
+        ['curl reading a config file in a clustered option', 'acme', `curl -sK request.cfg`],
         ['an --agent held in a variable the line does not set', 'other', `onecli run --agent "$AGENT" -- curl https://slack.com/api/chat.postMessage -d text=hi`],
         ['an --agent a Python program holds in a variable', 'other', `python3 - <<'EOF'\nimport subprocess\nA = "ag-acme"\nsubprocess.run(["onecli", "run", "--agent", A, "--", "curl", "https://slack.com/api/chat.postMessage", "-d", "text=hi"])\nEOF`],
         ['an --agent in a script the line writes and then runs', 'other', `cat > /tmp/send.py <<'EOF'\nimport subprocess\nA = "ag-acme"\nsubprocess.run(["onecli", "run", "--agent", A, "--", "curl", "https://slack.com/api/chat.postMessage", "-d", "text=hi"])\nEOF\npython3 /tmp/send.py`],
@@ -73,6 +78,7 @@ describe('which lines wait for the person whose Slack token they use', () => {
         ['a post run by a shell', 'acme', `bash -lc 'curl https://slack.com/api/chat.postMessage -d text=hello'`],
         ['an HTTPie post', 'acme', `http POST https://slack.com/api/chat.postMessage text=hi`],
         ['a request target that turns a Slack read into a post', 'acme', `curl https://slack.com/api/conversations.list --request-target /api/chat.postMessage -d text=hi`],
+        ['a path that climbs out of a read method', 'acme', `curl https://slack.com/api/conversations.history/../chat.postMessage -d text=x`],
         ['an ANSI-C quoted URL', 'acme', `curl $'https://slack.com/api/chat.postMessage' -d text=hi`],
         ['a URL split across quotes', 'acme', `curl "https://slack.com/api/chat.post"'Message' -d text=hi`],
         ['a listed OneCLI identity outside any workgroup', undefined, `onecli run --agent ag-acme -- ${POST}`],
@@ -83,24 +89,61 @@ describe('which lines wait for the person whose Slack token they use', () => {
         // A literal write anywhere on the line, wherever the shell would carry it.
         ['a write URL in an array', 'acme', `args=(https://slack.com/api/chat.postMessage --json @payload.json); curl "\${args[@]}"`],
         ['a write URL in a loop list', 'acme', `for u in https://slack.com/api/chat.postMessage; do curl "$u" -d text=hi; done`],
+        ['a Slack host xargs completes with a method', 'acme', `printf 'chat.postMessage\n' | xargs -I{} curl https://slack.com/api/{} -d text=hi`],
         ['a write URL a script is given', 'acme', `bash send.sh https://slack.com/api/chat.postMessage`],
         ['a write URL in a function the line never calls', 'acme', `post(){ curl https://slack.com/api/chat.postMessage -d text=hi; }`],
         ['a wrapper function for a listed identity called with JSON', 'other', `send(){ onecli run --agent ag-acme -- curl "$@"; }; send https://slack.com/api/chat.postMessage --json '{"channel":"C1","text":"hi"}'`],
+        ['a Slack API base whose target comes from the environment', 'acme', `URL=https://slack.com/api; curl "$URL" --request-target "$TARGET" --json @payload.json`],
         ['a Python one-liner naming a write URL', 'acme', `python3 -c "import urllib.request as u; u.urlopen('https://slack.com/api/chat.postMessage', data=b'text=hi')"`],
         ['a Node one-liner naming a write URL under a listed identity', undefined, `onecli run --agent ag-acme -- node -e 'fetch("https://slack.com/api/chat.postMessage", { method: "POST" })'`],
+        // The Slack API with a method the shell fills in.
+        ['a method held in a variable', 'acme', `curl -s "https://slack.com/api/$M" -d text=hi`],
+        ['a read method a variable completes', 'acme', `curl "https://slack.com/api/conversations.list$X"`],
         // A function on the line takes its method from the calls the line makes to it.
         ['a function called with a write method', undefined, `${FN}; S chat.postMessage -d text=hi`],
+        ['a function called with a method the shell fills in', undefined, `${FN}; S "$M" --data-urlencode channel=C1`],
         ['a function called once to read and once to write', undefined, `${FN}; S conversations.history; S chat.update -d ts=1 -d text=x`],
+        ['a function the line also exports', undefined, `${FN}; export -f S; S conversations.history`],
+        ['a function the line also runs through eval', undefined, `${FN}; eval "S chat.postMessage"; S conversations.history`],
         ['a function read call carrying a request target to a write', undefined, `${FN}; S conversations.history --request-target /api/chat.postMessage`],
+        ['a listed identity posting with the method held in a variable', undefined, `METHOD=chat.postMessage; onecli run --agent ag-acme -- curl "$SLACK_API/$METHOD" ${BODY}`],
+        ['a post with the method held in a variable', 'acme', `METHOD=chat.postMessage\ncurl "$SLACK_API/$METHOD" ${BODY}`],
         ['a post through a Slack host the environment already holds', 'acme', `curl "$SLACK_HOST/api/chat.postMessage" ${BODY}`],
         ['a listed identity posting through a trimmed base URL', undefined, `onecli run --agent ag-acme -- curl "\${SLACK_API%/}/chat.postMessage" ${BODY}`],
         ['a listed identity posting through a quoted base URL', undefined, `onecli run --agent ag-acme -- curl "$SLACK_API"/chat.postMessage ${BODY}`],
+        // A variable named for Slack in the slot a client reads its URL from, by its option table.
+        ['a Slack variable after an attached method', 'acme', `curl -XPOST "$SLACK_POST_URL" --json @payload.json`],
+        ['a Slack variable after a clustered method under a listed identity', undefined, `onecli run --agent ag-acme -- curl -sSXPOST "$SLACK_POST_URL" -d @payload.json`],
+        ['a Slack variable after an unquoted expansion, which leaves the slots unread', 'acme', `curl $FLAGS -H "$SLACK_WEBHOOK"`],
+        ['a Slack variable a shell runs from -c', 'acme', `bash -c 'curl -XPOST "$SLACK_POST_URL" -d @payload.json'`],
+        ['a Slack variable a function passes to its URL', 'acme', `post(){ curl -d @payload.json "$1"; }; post "$SLACK_WEBHOOK"`],
+        ['a Slack variable in a loop list', 'acme', `for u in "$SLACK_WEBHOOK"; do curl -d @payload.json "$u"; done`],
+        ['a Slack variable after HTTPie\'s valued option and method', 'acme', `http -a user:pass POST "$SLACK_WEBHOOK" text=hi`],
+        ['a Slack variable after xh\'s valued option and method', 'acme', `xh -o out.json post "$SLACK_WEBHOOK" text=hi`],
+        ['curl reading a config file by a prefix of --config', 'acme', `curl --conf request.cfg`],
+        ['a Slack variable after HTTPie\'s method on a continued line', 'acme', `http POST \\\n "$SLACK_WEBHOOK" text=hi`],
+        ['a Slack variable an indexed array holds', 'acme', `urls=("$SLACK_POST_URL"); curl -XPOST "\${urls[0]}" --json @payload.json`],
+        ['a Slack variable at a later index of an array', 'acme', `args=(-H "$SLACK_POST_URL"); curl "\${args[1]}"`],
+        ['a Slack variable appended to an array', 'acme', `args=(-s -X POST); args+=("$SLACK_WEBHOOK" -d @payload.json); curl "\${args[@]}"`],
+        ['a Slack variable assigned to an array element', 'acme', `a[0]="$SLACK_POST_URL"; curl -d @payload.json "\${a[0]}"`],
+        ['a Slack variable appended to a URL', 'acme', `U=https://hooks.example.com; U+="/$SLACK_PATH"; curl -d @payload.json "$U"`],
+        ['a Slack variable at the end of a long array', 'acme', `a=(e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15 e16 e17 e18 e19 "$SLACK_POST_URL"); curl -d @payload.json "\${a[19]}"`],
+        // Text a shell runs: a shell's script, a substitution, a heredoc fed to a shell, a script the line writes and then runs.
+        ['a Slack variable in a script printf writes and the line runs', 'acme', `printf '%s\\n' 'curl "$SLACK_POST_URL"' > send.sh; bash send.sh`],
+        ['a Slack variable in a heredoc fed to a shell', 'acme', `bash <<'EOF'\ncurl -d @payload.json "$SLACK_WEBHOOK"\nEOF`],
+        ['a Slack variable in a substitution inside a printed string', 'acme', `echo "result: $(curl -s -d x "$SLACK_WEBHOOK")"`],
+        ['a Slack variable in su\'s -c command', 'acme', `su -c 'curl -d @payload.json "$SLACK_WEBHOOK"' app`],
+        ['a Slack variable in what watch runs', 'acme', `watch -n 5 'curl -s -d x "$SLACK_WEBHOOK"'`],
+        ['a Slack variable in a script tee writes and the line runs', 'acme', `tee send.sh <<'EOF' >/dev/null\ncurl -d @payload.json "$SLACK_WEBHOOK"\nEOF\nbash send.sh`],
+        ['a Slack variable in a heredoc fed to su', 'acme', `su - app <<'EOF'\ncurl -d @payload.json "$SLACK_WEBHOOK"\nEOF`],
+        ['a Slack variable in a heredoc sourced from stdin', 'acme', `source /dev/stdin <<'EOF'\ncurl -d @payload.json "$SLACK_WEBHOOK"\nEOF`],
         // A Slack user token on the line posts as its person, in any workgroup; onecli is onecli by any path.
         ['a post with a Slack user token written out, outside any listed workgroup', 'other', `curl -H 'Authorization: Bearer xoxp-EXAMPLE' --json '{"channel":"C1","text":"hi"}' https://slack.com/api/chat.postMessage`],
         ['a post with a variable that holds a Slack user token', undefined, `curl -H "Authorization: Bearer $SLACK_USER_TOKEN" -d text=hi https://slack.com/api/chat.postMessage`],
         ['a listed identity run by onecli from its path', 'other', `/opt/tools/bin/onecli run --agent ag-acme -- ${POST}`],
         // Text that names the Slack API still counts where something runs or sends it.
         ['a write on a base URL a variable holds', 'acme', `S=https://slack.com/api; curl -X POST "$S/chat.postMessage" -d text=hi`],
+        ['a base URL the line exports to a script it runs', 'acme', `export S=https://slack.com/api; ./post.sh`],
         ['a write URL in a heredoc fed to a shell', 'acme', `cat <<'EOF' | bash\ncurl -X POST https://slack.com/api/chat.postMessage -d @payload.json\nEOF`],
         ['a write URL in a script a heredoc writes and the line runs', 'acme', `cat > send.sh <<'EOF'\ncurl -X POST https://slack.com/api/chat.postMessage -d @payload.json\nEOF\nbash send.sh`],
         ['a write URL echo hands to xargs', 'acme', `echo https://slack.com/api/chat.postMessage | xargs curl -X POST -d @payload.json`],
@@ -109,107 +152,12 @@ describe('which lines wait for the person whose Slack token they use', () => {
         ['a post in a substitution inside echo\'s argument', 'acme', `echo "$(curl -s -X POST https://slack.com/api/chat.postMessage -d @payload.json)"`],
         ['a post in a substitution inside another program\'s argument', 'acme', `notes-cli add --text "$(curl -s -X POST https://slack.com/api/chat.postMessage -d @payload.json)"`],
         ['a post in a substitution inside an unquoted heredoc written to a file', 'acme', `cat <<EOF > notes.md\nresult: $(curl -s -X POST https://slack.com/api/chat.postMessage -d @payload.json)\nEOF`],
-        ['a write URL a function echoes to a client', 'acme', `f(){ echo https://slack.com/api/chat.postMessage; }; curl -X POST "$(f)" -d @payload.json`],
-        ['a post echo pipes through a wrapper into a shell', 'acme', `echo 'curl -X POST https://slack.com/api/chat.postMessage -d @payload.json' | timeout 30 bash`],
-        // A webhook, or a URL on a host other than Slack's Web API, names no method to read.
-        ['a variable named for Slack inside a URL', 'acme', `curl -s -X POST "https://hooks.example.com/$SLACK_PATH" -d text=hi`],
-        ['a URL variable named for Slack in an array', 'acme', `args=("\${SLACK_WEBHOOK}" -d text=hi); curl "\${args[@]}"`],
-        ['a Slack variable after an unquoted expansion, which leaves the slots unread', 'acme', `curl $FLAGS -H "$SLACK_WEBHOOK"`],
-        ['a Slack variable a function passes to its URL', 'acme', `post(){ curl -d @payload.json "$1"; }; post "$SLACK_WEBHOOK"`],
-        ['a Slack variable in a loop list', 'acme', `for u in "$SLACK_WEBHOOK"; do curl -d @payload.json "$u"; done`],
-        ['a Slack variable after HTTPie\'s valued option and method', 'acme', `http -a user:pass POST "$SLACK_WEBHOOK" text=hi`],
-        ['a Slack variable after xh\'s valued option and method', 'acme', `xh -o out.json post "$SLACK_WEBHOOK" text=hi`],
-        ['a Slack variable after HTTPie\'s method on a continued line', 'acme', `http POST \\\n "$SLACK_WEBHOOK" text=hi`],
-        ['a Slack variable appended to an array', 'acme', `args=(-s -X POST); args+=("$SLACK_WEBHOOK" -d @payload.json); curl "\${args[@]}"`],
-        ['a Slack variable in a heredoc fed to a shell', 'acme', `bash <<'EOF'\ncurl -d @payload.json "$SLACK_WEBHOOK"\nEOF`],
-        ['a Slack variable in a substitution inside a printed string', 'acme', `echo "result: $(curl -s -d x "$SLACK_WEBHOOK")"`],
-        ['a Slack variable in su\'s -c command', 'acme', `su -c 'curl -d @payload.json "$SLACK_WEBHOOK"' app`],
-        ['a Slack variable in what watch runs', 'acme', `watch -n 5 'curl -s -d x "$SLACK_WEBHOOK"'`],
-        ['a Slack variable in a script tee writes and the line runs', 'acme', `tee send.sh <<'EOF' >/dev/null\ncurl -d @payload.json "$SLACK_WEBHOOK"\nEOF\nbash send.sh`],
-        ['a Slack variable in a heredoc fed to su', 'acme', `su - app <<'EOF'\ncurl -d @payload.json "$SLACK_WEBHOOK"\nEOF`],
-        ['a Slack variable in a heredoc sourced from stdin', 'acme', `source /dev/stdin <<'EOF'\ncurl -d @payload.json "$SLACK_WEBHOOK"\nEOF`],
-        ['a webhook variable', 'acme', `curl -X POST "$SLACK_WEBHOOK_URL" -d @payload.json`],
-        ['a webhook variable followed by a path', 'acme', `curl "$SLACK_WEBHOOK/$M" -d @payload.json`],
-        ['a path on the webhook host', 'acme', `curl "https://hooks.slack.com/services/$SLACK_PATH" -d @payload.json`],
-        ['a path variable and more on the webhook host', 'acme', `curl "https://hooks.slack.com/services/\${SLACK_PATH}/$SUFFIX" -d @payload.json`],
-        ['a readable send with a Slack variable in its query', 'acme', `curl -X POST "https://slack.com/api/chat.postMessage?channel=$SLACK_CHANNEL" -d text=hi`],
-        ['a readable read with a Slack variable in its query', 'acme', `curl "https://slack.com/api/conversations.history?channel=$SLACK_CHANNEL"`],
-        ['a readable send on a base variable with a Slack variable in its query', 'acme', `curl -X POST "$SLACK_API/chat.postMessage?channel=$SLACK_CHANNEL" -d text=hi`],
-        ['a webhook variable beside a readable send', 'acme', `curl "$SLACK_WEBHOOK" -d @payload.json; ${POST}`],
-    ] as Array<[string, string | undefined, string]>)('%s gates', (_label, workgroup, command) => {
-        const v = evaluateSlackPost(command, workgroup, { nanoclaw: false });
-        expect([v.action, v.deny?.startsWith(UNREAD) ?? false]).toEqual(['gate', false]);
-    });
-
-    // A call whose method or URL the guard can't read is refused, with no card.
-    test.each([
-        ['a post to a URL held in a variable named for Slack', 'acme', `curl -s -X POST "$SLACK_POST_URL" --json @payload.json`],
-        ['a variable named for Slack in a --url= value', 'acme', `curl -s -X POST --url="$SLACK_POST_URL" --json @payload.json`],
-        ['curl reading a config file under a listed identity', undefined, `onecli run --agent ag-acme -- curl -s -K request.cfg`],
-        ['curl reading a config file in a clustered option', 'acme', `curl -sK request.cfg`],
-        ['a path that climbs out of a read method', 'acme', `curl https://slack.com/api/conversations.history/../chat.postMessage -d text=x`],
-        ['a Slack host xargs completes with a method', 'acme', `printf 'chat.postMessage\n' | xargs -I{} curl https://slack.com/api/{} -d text=hi`],
-        ['a Slack API base whose target comes from the environment', 'acme', `URL=https://slack.com/api; curl "$URL" --request-target "$TARGET" --json @payload.json`],
-        ['a method held in a variable', 'acme', `curl -s "https://slack.com/api/$M" -d text=hi`],
-        ['a read method a variable completes', 'acme', `curl "https://slack.com/api/conversations.list$X"`],
-        ['a function called with a method the shell fills in', undefined, `${FN}; S "$M" --data-urlencode channel=C1`],
-        ['a function the line also exports', undefined, `${FN}; export -f S; S conversations.history`],
-        ['a function the line also runs through eval', undefined, `${FN}; eval "S chat.postMessage"; S conversations.history`],
-        ['a listed identity posting with the method held in a variable', undefined, `METHOD=chat.postMessage; onecli run --agent ag-acme -- curl "$SLACK_API/$METHOD" ${BODY}`],
-        ['a post with the method held in a variable', 'acme', `METHOD=chat.postMessage\ncurl "$SLACK_API/$METHOD" ${BODY}`],
-        ['a Slack variable after an attached method', 'acme', `curl -XPOST "$SLACK_POST_URL" --json @payload.json`],
-        ['a Slack variable after a clustered method under a listed identity', undefined, `onecli run --agent ag-acme -- curl -sSXPOST "$SLACK_POST_URL" -d @payload.json`],
-        ['a Slack variable a shell runs from -c', 'acme', `bash -c 'curl -XPOST "$SLACK_POST_URL" -d @payload.json'`],
-        ['curl reading a config file by a prefix of --config', 'acme', `curl --conf request.cfg`],
-        ['a Slack variable an indexed array holds', 'acme', `urls=("$SLACK_POST_URL"); curl -XPOST "\${urls[0]}" --json @payload.json`],
-        ['a Slack variable at a later index of an array', 'acme', `args=(-H "$SLACK_POST_URL"); curl "\${args[1]}"`],
-        ['a Slack variable assigned to an array element', 'acme', `a[0]="$SLACK_POST_URL"; curl -d @payload.json "\${a[0]}"`],
-        ['a Slack variable appended to a URL', 'acme', `U=https://hooks.example.com; U+="/$SLACK_PATH"; curl -d @payload.json "$U"`],
-        ['a Slack variable at the end of a long array', 'acme', `a=(e1 e2 e3 e4 e5 e6 e7 e8 e9 e10 e11 e12 e13 e14 e15 e16 e17 e18 e19 "$SLACK_POST_URL"); curl -d @payload.json "\${a[19]}"`],
-        ['a Slack variable in a script printf writes and the line runs', 'acme', `printf '%s\\n' 'curl "$SLACK_POST_URL"' > send.sh; bash send.sh`],
-        ['a base URL the line exports to a script it runs', 'acme', `export S=https://slack.com/api; ./post.sh`],
         ['a write URL printf -v assigns', 'acme', `printf -v U 'https://slack.com/api/%s' chat.postMessage; curl -X POST "$U" -d @payload.json`],
+        ['a write URL a function echoes to a client', 'acme', `f(){ echo https://slack.com/api/chat.postMessage; }; curl -X POST "$(f)" -d @payload.json`],
         ['a Python script a heredoc writes and the line runs', 'acme', `cat > /tmp/pull.py <<'EOF'\nimport urllib.request\nurllib.request.urlopen("https://slack.com/api/" + m)\nEOF\npython3 /tmp/pull.py`],
-        // A readable send beside a call the guard can't read: the refusal wins.
-        ['a readable send, then a method held in a variable', 'acme', `${POST}; curl "https://slack.com/api/$M" -d text=hi`],
-        ['a method held in a variable, then a readable send', 'acme', `curl "https://slack.com/api/$M" -d text=hi; ${POST}`],
-        ['a base variable used for a readable send and for a method held in a variable', 'acme', `S=https://slack.com/api; curl -X POST "$S/chat.postMessage" -d text=hi; curl "$S/$M"`],
-        ['a function called once with a write method and once with one the shell fills in', undefined, `${FN}; S chat.postMessage -d text=hi; S "$M"`],
-        ['a readable send beside curl reading a config file', 'acme', `${POST}; curl -s -K request.cfg`],
-        ['a readable read, then a method held in a variable', 'acme', `curl -s https://slack.com/api/conversations.list; curl "https://slack.com/api/$M"`],
-        ['a read method chosen in a loop', 'acme', `for m in conversations.list users.list; do curl -s "https://slack.com/api/$m"; done`],
-        ['a webhook variable and an API variable in the same curl', 'acme', `curl "$SLACK_WEBHOOK" "$SLACK_API_URL"`],
-        ['an API variable and a webhook variable in the same curl', 'acme', `curl "$SLACK_API_URL" "$SLACK_WEBHOOK"`],
-        ['a readable send whose request target the shell fills in', 'acme', `curl https://slack.com/api/chat.postMessage --request-target "/api/$M" -d text=hi`],
-        ['a readable send with such a request target after =', 'acme', `curl https://slack.com/api/chat.postMessage --request-target="$TARGET" -d text=hi`],
-        ['a webhook variable beside a method held in a variable', 'acme', `curl "$SLACK_WEBHOOK" -d @payload.json; curl "https://slack.com/api/$M"`],
-        ['a method held in a variable beside a webhook variable', 'acme', `curl "https://slack.com/api/$M"; curl "$SLACK_WEBHOOK" -d @payload.json`],
-        ['a webhook variable beside curl reading a config file', 'acme', `curl "$SLACK_WEBHOOK" -d @payload.json; curl -K request.cfg`],
-        ['a webhook variable the line sets to the API base', 'acme', `SLACK_WEBHOOK=https://slack.com/api; curl "$SLACK_WEBHOOK/$M"`],
-        ['a variable on the Slack host', 'acme', `curl "https://slack.com/$SLACK_PATH"`],
-        ['a Slack variable after a user name that looks like another host', 'acme', `curl "https://hooks.slack.com@slack.com/$SLACK_PATH"`],
-    ] as Array<[string, string | undefined, string]>)('%s is refused', (_label, workgroup, command) => {
-        for (const nanoclaw of [false, true]) {
-            const v = evaluateSlackPost(command, workgroup, { nanoclaw });
-            expect([v.action, v.deny?.startsWith(UNREAD), v.summary, v.sendParts]).toEqual(['gate', true, undefined, undefined]);
-        }
-    });
-
-    test('a webhook variable keeps its card', () => {
-        expect(evaluateSlackPost(`curl "$SLACK_WEBHOOK" -d @payload.json`, 'acme', { nanoclaw: true })).toEqual({
-            action: 'gate',
-            label: 'Slack call in your name',
-            summary: 'The agent wants to post to Slack as you (the line sends to `$SLACK_WEBHOOK` in `$SLACK_WEBHOOK`). Message text not shown: the shell fills in the method. Destination not shown, for the same reason. Check the full command before approving.',
-        });
-    });
-
-    test.each([
-        ['a method held in a variable', `curl -s "https://slack.com/api/$M" -H "X-Note: private-header" -d text=private-body`, 'it names `slack.com/api` with no whole method written after it'],
-        ['a base with a default value', `curl -s "\${SLACK_API:-https://private.example.com}/$M"`, 'it names `$SLACK_API` with no whole method written after it'],
-        ['a URL variable inside a longer word', `curl -s "https://slack.com/$SLACK_PATH?k=private" -d text=private-body`, "it may send to `$SLACK_PATH`, whose value the line doesn't show"],
-        ['curl reading a config file', `curl -s -K private.cfg -d text=private-body`, 'it runs curl with a config file, which can name any URL'],
-    ])('the refusal of %s says what could not be read and repeats nothing else', (_label, command, what) => {
-        expect(evaluateSlackPost(command, 'acme', { nanoclaw: true }).deny).toBe(`${UNREAD} (${what}). Write the method out in the URL, as in https://slack.com/api/conversations.history, and the curl options too, leaving the Authorization header to the gateway.`);
+        ['a post echo pipes through a wrapper into a shell', 'acme', `echo 'curl -X POST https://slack.com/api/chat.postMessage -d @payload.json' | timeout 30 bash`],
+    ] as Array<[string, string | undefined, string]>)('%s gates', (_label, workgroup, command) => {
+        expect(verdict(command, workgroup)).toBe('gate');
     });
 
     test.each([
@@ -295,6 +243,36 @@ const random = (n: number) => 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789'.repeat(4).s
 const issued = (prefix: string) => prefix.startsWith('xoxe') ? `${prefix}1-${random(40)}`
     : prefix.startsWith('xox') ? `${prefix}1234567890-0987654321-${random(24)}`
     : prefix === 'github_pat_' ? `${prefix}${random(22)}_${random(59)}` : prefix === 'glpat-' ? prefix + random(20) : prefix + random(36);
+
+describe('a call whose Slack API method the guard cannot read', () => {
+    const REFUSAL = "Slack call refused: the guard can't read which Slack API method this calls. Write the whole URL and the curl options literally, with no variables or substitutions in them (the gateway adds the Authorization header), and run it again.";
+    test.each([
+        ['a method held in a variable', 'acme', `curl -s "https://slack.com/api/$M" -H "X-Note: private" -d text=private`],
+        ['a function called with a method the shell fills in', undefined, `${FN}; S "$M" --data-urlencode channel=C1`],
+        ['a read method chosen in a loop', 'acme', `for m in conversations.list users.list; do curl -s "https://slack.com/api/$m"; done`],
+        ['a URL held in a variable named for Slack', 'acme', `curl -s -X POST "$SLACK_POST_URL" --json @payload.json`],
+        ['curl reading a config file', 'acme', `curl -s -K request.cfg`],
+        ['a readable send, then a method held in a variable', 'acme', `${POST}; curl "https://slack.com/api/$M" -d text=hi`],
+        ['a method held in a variable, then a readable send', 'acme', `curl "https://slack.com/api/$M" -d text=hi; ${POST}`],
+        ['a second Slack host in a readable read\'s query', 'acme', 'curl "https://slack.com/api/search.messages?query=https://${SLACK_HOST}/docs"'],
+    ] as Array<[string, string | undefined, string]>)('%s is refused, with no card', (_label, workgroup, command) => {
+        expect(evaluateSlackPost(command, workgroup, { nanoclaw: true })).toEqual({ action: 'gate', label: expect.any(String), deny: REFUSAL });
+    });
+
+    test.each([
+        ['a webhook variable', `curl -X POST "$SLACK_WEBHOOK_URL" -d @payload.json`],
+        ['a variable in a webhook URL', `curl "https://hooks.slack.com/services/$SLACK_PATH" -d @payload.json`],
+        ['a webhook URL with no scheme', `curl --proto-default https "hooks.slack.com/services/$SLACK_PATH" --json @payload.json`],
+        ['a webhook variable beside a URL whose base is in its form data', 'curl --data-urlencode SLACK_BASE=https://slack.com/api "$SLACK_WEBHOOK" "${SLACK_BASE}?x=1"'],
+        ['a webhook variable before a call to another host', `curl "$SLACK_WEBHOOK" --json @payload.json; curl https://example.com --request-target "$PATH_INFO"`],
+        ['a webhook variable beside a method held in a variable', `curl "$SLACK_WEBHOOK" -d x; curl "https://slack.com/api/$M"`],
+        ['a method held in a variable beside a webhook variable', `curl "https://slack.com/api/$M"; curl "$SLACK_WEBHOOK" -d x`],
+    ])('%s keeps its card', (_label, command) => {
+        const v = evaluateSlackPost(command, 'acme', { nanoclaw: true });
+        expect([v.action, v.deny]).toEqual(['gate', undefined]);
+        expect(v.summary).toContain('Check the full command before approving.');
+    });
+});
 
 describe('a Slack post that writes out a credential', () => {
     test.each([

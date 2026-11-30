@@ -8851,13 +8851,12 @@ function unreadSqlExpansion(cmd: ResolvedCommand): string | null {
     return null;
 }
 
-/** The refusal for a snow sql step whose SQL the shell fills in, whatever SQL is written beside it; undefined for any other step. */
-function unreadSnowSqlFix(cmd: ResolvedCommand): string | undefined {
+/** Whether a snow step is held only for SQL the shell fills in, with no input but -q for it to come from. */
+function unreadSnowQuery(cmd: ResolvedCommand, reason: string): boolean {
     const unread = cmd.name === 'snow' ? unreadSqlExpansion(cmd) : null;
-    if (unread === null) return undefined;
-    const source = unread.startsWith('the output of ') ? "another program's output"
-        : /^\$\{?\w+\}?$/.test(unread) ? `the variable ${code(clip(unread, 40))}` : 'a shell substitution';
-    return `Snowflake SQL refused: the guard can't read SQL that comes from ${source}. Write the SQL out in -q, or put it in a file first and pass its literal path: snow sql -f <file>.`;
+    return unread !== null && reason === unreadSqlReason('Snowflake', unread)
+        && !cmd.hasInputRedirect && !cmd.stdinFiles?.length && !cmd.pipedInput && !(cmd.pos !== undefined && cmd.script?.pipedInto.get(cmd.pos))
+        && !cmd.args.some(a => /^(?:-[fi]|--(?:filename|stdin)(?:=|$))/.test(a));
 }
 
 /** The values psql variables hold, set by -v/--set or `\set`: a `:name` in the input runs one as SQL. */
@@ -10826,9 +10825,8 @@ function* gatedSteps(
                 yield { cmd, reason, outer, moves };
                 continue;
             }
-            const unreadSnow = unreadSnowSqlFix(cmd);
             if (clientProgramGate(cmd) !== null) {
-                yield { cmd, reason, outer, moves, fix: unreadSnow };
+                yield { cmd, reason, outer, moves };
                 continue;
             }
             const standing = cmd === outer ? standingGrantOf(cmd, commands, command) : null;
@@ -10840,8 +10838,8 @@ function* gatedSteps(
             if (egress?.definite && (cmd !== outer || localPgTargetOf(cmd, commands, command, localPg) === null)) {
                 // A target the guard can't name is refused with the fix to write it out, as a write through it is.
                 const unnamedPg = cmd === outer ? unresolvedPgTargetFix(cmd) : null;
-                const fix = unreadSnow ?? (cmd !== outer ? null
-                    : unnamedPg !== null ? `${egress.reason}: ${unnamedPg}` : unresolvedSnowConnectionFix(cmd, egress.reason));
+                const fix = cmd !== outer ? null
+                    : unnamedPg !== null ? `${egress.reason}: ${unnamedPg}` : unresolvedSnowConnectionFix(cmd, egress.reason);
                 yield fix ? { cmd, reason: egress.reason, outer, moves, fix } : { cmd, reason: egress.reason, outer, moves };
                 continue;
             }
@@ -10938,10 +10936,6 @@ function* gatedSteps(
                 yield { cmd, reason, outer, moves, fix: `${reason} ${restore}` };
                 continue;
             }
-            if (unreadSnow) {
-                yield { cmd, reason, outer, moves, fix: unreadSnow };
-                continue;
-            }
             const snowConnection = cmd === outer ? unresolvedSnowConnectionFix(cmd, reason) : null;
             if (snowConnection !== null) {
                 yield { cmd, reason, outer, moves, fix: snowConnection };
@@ -10959,7 +10953,10 @@ function* gatedSteps(
                 yield { cmd, reason, outer, moves, fix: `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` };
                 continue;
             }
-            yield { cmd, reason: cmd === outer ? renderDevHoldReason(cmd, reason) : reason, outer, moves };
+            const fix = unreadSnowQuery(cmd, reason)
+                ? "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL out in -q, or put it in a file first and pass its literal path: snow sql -f <file>."
+                : undefined;
+            yield { cmd, reason: cmd === outer ? renderDevHoldReason(cmd, reason) : reason, outer, moves, fix };
         }
     }
 }
@@ -13036,8 +13033,8 @@ function responseSecretsReason(commands: ResolvedCommand[], line: string): strin
 // A listed workgroup's sessions run under such an identity; a listed agent is the one an `onecli run --agent` selects.
 // No file lists none; a file that can't be read or parsed lists every identity.
 // The rule reads the line as written, not as the shell would expand it: a call in a listed workgroup's session, or run
-// as a listed agent, on a line that names a Slack API method other than a read waits for the person's OK, and one that
-// leaves the method to the shell is refused. Like the database guard, this catches mistakes and ordinary injected
+// as a listed agent, on a line that names a Slack API method other than a read waits for the person's OK; one that names
+// the Slack API with a method left to the shell is refused, or waits too when it mentions a webhook. Like the database guard, this catches mistakes and ordinary injected
 // commands: a program that reads the token itself, a URL built entirely at run time, or a redirect from a URL on
 // another host reaches Slack unseen; only the token's scope closes that.
 
@@ -13058,9 +13055,6 @@ const SLACK_API_PATH = /^(?:--request-target=)?\/api\/([A-Za-z]+(?:\.[A-Za-z]+)+
 // A Slack user token: one written out, or a variable whose name says it holds one. An app configuration token
 // (`xoxe.xoxp-…`) manages apps and can't post, and prose that names the prefix is no token.
 const SLACK_USER_TOKEN = /(?<![\w.])xoxp-[A-Za-z0-9][A-Za-z0-9-]*|\$\{?[A-Za-z0-9_]*user[A-Za-z0-9_]*token/i;
-// A variable named for a Slack webhook, and a URL written out on a host other than Slack's Web API.
-const SLACK_WEBHOOK_NAME = /hook/i;
-const NOT_SLACK_API_URL = /^["']?https?:\/\/(?:hooks\.slack\.com|(?!(?:[a-z0-9-]+\.)*slack\.com\.?[:/])[a-z0-9.-]+)(?::\d+)?\//i;
 // A reference to a variable named for Slack.
 const SLACK_VARIABLE = /\$\{?[A-Za-z0-9_]*slack[A-Za-z0-9_]*(?:[:%#^,][^}]*\})?\}?/gi;
 // The programs whose own text can start onecli: an --agent in that text is theirs.
@@ -13121,16 +13115,6 @@ function currentSendScope(): SendScope | null | 'unreadable' {
     return text === null || text === 'unreadable' ? text : parseSendScope(text) ?? 'unreadable';
 }
 
-/** A word holding a Slack variable that an HTTP client may send to. */
-interface SlackTarget { at: number; variable: string; word: string }
-
-/** Whether such a word hides no Web API method: a webhook variable, a URL on another host, or a URL with its method written out. */
-function slackTargetAsks({ variable, word }: SlackTarget): boolean {
-    if (SLACK_WEBHOOK_NAME.test(/^\$\{?(\w+)/.exec(variable)?.[1] ?? '') || NOT_SLACK_API_URL.test(word)) return true;
-    const [base] = word.matchAll(SLACK_API_BASE);
-    return base !== undefined && SLACK_METHOD_AFTER.test(word.slice(base.index! + base[0].length));
-}
-
 export interface SlackPost {
     /** The Slack method the line names, or 'unknown' when it leaves the method to the shell. */
     method: string;
@@ -13138,8 +13122,6 @@ export interface SlackPost {
     onecliAgent: string | null;
     /** True when the line fixes that agent itself: a literal `--agent`, or one a literal assignment on the line fills in. */
     literal: boolean;
-    /** True for a call the guard can't read that still asks: `slackTargetAsks`. */
-    asks?: boolean;
     /** True when the call runs under a Slack user token on the line rather than a OneCLI identity or the session's own. */
     userToken?: boolean;
     why: string;
@@ -13382,8 +13364,7 @@ export function gatedSlackPosts(command: string, workgroupId: string | undefined
         const after = SLACK_METHOD_AFTER.exec(line.slice(end));
         const resolved = after ? undefined : useSiteMethods(at[m.index!], at[end - 1] + 1);
         if (resolved?.every(r => r !== undefined && SLACK_READ_METHOD.test(r))) continue;
-        // A use whose method can't be read leaves the call unread, whatever the variable's other uses call.
-        const method = after?.[1] ?? (resolved?.includes(undefined) ? undefined : resolved?.find(r => r !== undefined && !SLACK_READ_METHOD.test(r)));
+        const method = after?.[1] ?? resolved?.find(r => r !== undefined && !SLACK_READ_METHOD.test(r));
         if (method !== undefined && SLACK_READ_METHOD.test(method)) continue;
         const identities = identitiesFor(at[m.index!]);
         if (!identities.length) continue;
@@ -13399,18 +13380,13 @@ export function gatedSlackPosts(command: string, workgroupId: string | undefined
                 continue;
             }
         }
-        const variable = /^\$\{?(\w+)/.exec(m[0])?.[1];
-        const asks = method === undefined && variable !== undefined
-            && (SLACK_WEBHOOK_NAME.test(variable) || NOT_SLACK_API_URL.test(line.slice(0, m.index).split(/\s/).pop()!));
         for (const { agent, literal, userToken: token } of identities) {
             posts.push({
                 method: method ?? 'unknown',
                 onecliAgent: agent,
                 literal,
                 ...(token ? { userToken: true } : {}),
-                ...(asks ? { asks } : {}),
-                why: method !== undefined ? `the line calls Slack's ${code(method)}`
-                    : asks ? `the line names ${code(clip(m[0], 40))} with a method the shell fills in` : `it names ${code(variable ? `$${clip(variable, 40)}` : 'slack.com/api')} with no whole method written after it`,
+                why: method !== undefined ? `the line calls Slack's ${code(method)}` : `the line names ${code(clip(m[0], 40))} with a method the shell fills in`,
             });
         }
     }
@@ -13420,19 +13396,13 @@ export function gatedSlackPosts(command: string, workgroupId: string | undefined
         const name = /^\$\{?([A-Za-z_]\w*)/.exec(target.variable)?.[1];
         if (name !== undefined && assignments.some(a => a.name === name && holdsBase(a))) continue;
         named = true;
-        const asks = slackTargetAsks(target);
         for (const { agent, literal, userToken: token } of identitiesFor(target.at)) {
-            posts.push({ method: 'unknown', onecliAgent: agent, literal, ...(token ? { userToken: true } : {}), ...(asks ? { asks } : {}), why: asks ? `the line sends to ${code(clip(target.variable, 40))} in ${code(clip(target.word, 60))}` : `it may send to ${code(name === undefined ? 'a variable' : `$${clip(name, 40)}`)}, whose value the line doesn't show` });
+            posts.push({ method: 'unknown', onecliAgent: agent, literal, ...(token ? { userToken: true } : {}), why: `the line sends to ${code(clip(target.variable, 40))} in ${code(clip(target.word, 60))}` });
         }
     }
     // A request target the call sends in place of its URL's path: curl's --request-target, or a word that is an API path.
-    for (const [i, word] of (named ? words : []).entries()) {
+    for (const word of named ? words : []) {
         if (inData(word.start)) continue;
-        // On a line that already asks, a request target the shell fills in hides which method its call runs.
-        if (posts.length && /[$`]/.test(word.value) && (word.value.startsWith('--request-target=') || words[i - 1]?.value === '--request-target')) {
-            posts.push({ ...posts[0], method: 'unknown', asks: undefined, why: 'the shell fills in its request target' });
-            continue;
-        }
         const method = SLACK_API_PATH.exec(word.value)?.[1];
         if (method === undefined || SLACK_READ_METHOD.test(method)) continue;
         for (const { agent, literal, userToken: token } of identitiesFor(word.start)) posts.push({ method, onecliAgent: agent, literal, ...(token ? { userToken: true } : {}), why: `the line names Slack's ${code(method)}` });
@@ -13440,7 +13410,7 @@ export function gatedSlackPosts(command: string, workgroupId: string | undefined
     for (const cmd of configured ? commands.filter(c => c.name === 'curl') : []) {
         if (!parseOptions(cmd.args, CURL_OPTIONS).options.some(([name]) => name === 'config')) continue;
         const offset = cmd.pos ?? (offsetsOf(command, cmd.raw).length === 1 ? offsetsOf(command, cmd.raw)[0] : undefined);
-        for (const { agent, literal, userToken: token } of identitiesFor(offset)) posts.push({ method: 'unknown', onecliAgent: agent, literal, ...(token ? { userToken: true } : {}), why: 'it runs curl with a config file, which can name any URL' });
+        for (const { agent, literal, userToken: token } of identitiesFor(offset)) posts.push({ method: 'unknown', onecliAgent: agent, literal, ...(token ? { userToken: true } : {}), why: 'the line runs curl with a config file the guard does not read' });
     }
     return posts;
 }
@@ -13647,9 +13617,9 @@ const COMMAND_BREAK = /[;|()\n]|(?<![<>])&(?!>)/;
  * when `line` is itself such text. `spans` collects the spans of the values a client's options take, and HTTPie's and xh's
  * request items, on `line` itself.
  */
-function clientSlackTargets(line: string, base?: number, depth = 0, spans?: Array<[number, number]>): SlackTarget[] {
+function clientSlackTargets(line: string, base?: number, depth = 0, spans?: Array<[number, number]>): Array<{ at: number; variable: string; word: string }> {
     type Arg = { value: string; raw: string; at: number };
-    const found: SlackTarget[] = [];
+    const found: Array<{ at: number; variable: string; word: string }> = [];
     const inner = (script: string, at: number) => {
         if (depth < 3 && HTTP_CLIENT_WORD_RE.test(script)) found.push(...clientSlackTargets(script, base ?? at, depth + 1));
     };
@@ -13717,13 +13687,13 @@ function clientSlackTargets(line: string, base?: number, depth = 0, spans?: Arra
     const read = (client: string, args: Arg[]) => {
         let variants: Arg[][] = [[]];
         for (const a of args) variants = variants.flatMap(v => expand(a, 0).map(x => [...v, ...x])).slice(0, 16);
-        const hits = variants.flatMap((variant): SlackTarget[] => {
+        for (const variant of variants) {
             const slots = new Set(clientUrlSlots(client, variant.map(a => a.value)));
             const blind = variant.findIndex(a => splitsIntoWords(a.raw));
-            return variant.filter((a, i) => (slots.has(i) || (blind >= 0 && i > blind)) && slackVariable(a.value) !== undefined)
-                .map(hit => ({ at: base ?? hit.at, variable: slackVariable(hit.value)!, word: hit.value }));
-        });
-        return hits.find(hit => !slackTargetAsks(hit)) ?? hits[0];
+            const hit = variant.find((a, i) => (slots.has(i) || (blind >= 0 && i > blind)) && slackVariable(a.value) !== undefined);
+            if (hit) return { at: base ?? hit.at, variable: slackVariable(hit.value)!, word: hit.value };
+        }
+        return undefined;
     };
     let command: Array<(typeof words)[number] & { target: boolean; writes: boolean }> = [];
     const flush = () => {
@@ -14328,7 +14298,6 @@ export function evaluateSlackPost(
     const nanoclaw = opts.nanoclaw ?? IS_NANOCLAW;
     const [first] = posts;
     const method = posts.find(p => p.method !== 'unknown')?.method;
-    const unread = posts.find(p => p.method === 'unknown' && !p.asks);
     const label = method ? `Slack post in your name (${method})` : 'Slack call in your name';
     if (carriesCredential(command, opts.cwd ?? currentWorkingDir())) return { action: 'gate', label, deny: LITERAL_CREDENTIAL_REASON };
     // Every write is judged on its own identity, and the strictest outcome stands.
@@ -14344,13 +14313,6 @@ export function evaluateSlackPost(
             deny: `Slack post refused: it posts as ${who(other)}, which the send scope maps to someone other than ${approver}, who would approve it. Post it from a session of that person's group.`,
         };
     }
-    // An approver can't judge a call the guard can't read, so it is refused, whatever else the line posts.
-    if (unread) {
-        return {
-            action: 'gate', label,
-            deny: `Slack call refused: the guard can't read which Slack API method this line calls (${unread.why}). Write the method out in the URL, as in https://slack.com/api/conversations.history, and the curl options too, leaving the Authorization header to the gateway.`,
-        };
-    }
     const token = posts.some(p => p.userToken) ? ', with a Slack user token the line sends' : '';
     const as = (agents.length ? ` as you, through ${agents.map(who).join(' and ')}` : ' as you') + token;
     const message = posts.length > 1 ? { notShown: 'the line makes more than one Slack call' }
@@ -14358,6 +14320,13 @@ export function evaluateSlackPost(
     // The text the card would show, and the payload it comes from, are prose: no shell option or SQL is read in them.
     if (!('notShown' in message) && [message.text, message.notification, message.body].some(t => t !== undefined && proseHoldsCredential(t))) {
         return { action: 'gate', label, deny: LITERAL_CREDENTIAL_REASON };
+    }
+    // A webhook has no method to read and its URL is a credential, so a line that mentions one still asks.
+    if (posts.some(p => p.method === 'unknown') && !/hook/i.test(command)) {
+        return {
+            action: 'gate', label,
+            deny: "Slack call refused: the guard can't read which Slack API method this calls. Write the whole URL and the curl options literally, with no variables or substitutions in them (the gateway adds the Authorization header), and run it again.",
+        };
     }
     let summary: string;
     if ('notShown' in message) {
