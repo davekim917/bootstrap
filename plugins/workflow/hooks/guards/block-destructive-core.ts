@@ -8851,6 +8851,14 @@ function unreadSqlExpansion(cmd: ResolvedCommand): string | null {
     return null;
 }
 
+/** Whether a snow step is held only for SQL the shell fills in, with no input but -q for it to come from. */
+function unreadSnowQuery(cmd: ResolvedCommand, reason: string): boolean {
+    const unread = cmd.name === 'snow' ? unreadSqlExpansion(cmd) : null;
+    return unread !== null && reason === unreadSqlReason('Snowflake', unread)
+        && !cmd.hasInputRedirect && !cmd.stdinFiles?.length && !cmd.pipedInput && !(cmd.pos !== undefined && cmd.script?.pipedInto.get(cmd.pos))
+        && !cmd.args.some(a => /^(?:-[fi]|--(?:filename|stdin)(?:=|$))/.test(a));
+}
+
 /** The values psql variables hold, set by -v/--set or `\set`: a `:name` in the input runs one as SQL. */
 function psqlVariableValues(cmd: ResolvedCommand, texts: string[]): string[] {
     const values = psqlArgAssignments(cmd.args).map(v => v.slice(v.indexOf('=') + 1)).filter(Boolean);
@@ -10945,7 +10953,10 @@ function* gatedSteps(
                 yield { cmd, reason, outer, moves, fix: `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` };
                 continue;
             }
-            yield { cmd, reason: cmd === outer ? renderDevHoldReason(cmd, reason) : reason, outer, moves };
+            const fix = unreadSnowQuery(cmd, reason)
+                ? "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file and pass its literal path: snow sql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask."
+                : undefined;
+            yield { cmd, reason: cmd === outer ? renderDevHoldReason(cmd, reason) : reason, outer, moves, fix };
         }
     }
 }
@@ -13022,8 +13033,8 @@ function responseSecretsReason(commands: ResolvedCommand[], line: string): strin
 // A listed workgroup's sessions run under such an identity; a listed agent is the one an `onecli run --agent` selects.
 // No file lists none; a file that can't be read or parsed lists every identity.
 // The rule reads the line as written, not as the shell would expand it: a call in a listed workgroup's session, or run
-// as a listed agent, on a line that names a Slack API method other than a read, or names the Slack API with a method
-// left to the shell, waits for the person's OK. Like the database guard, this catches mistakes and ordinary injected
+// as a listed agent, on a line that names a Slack API method other than a read waits for the person's OK; one that names
+// the Slack API with a method left to the shell is refused, or waits too when it mentions a webhook. Like the database guard, this catches mistakes and ordinary injected
 // commands: a program that reads the token itself, a URL built entirely at run time, or a redirect from a URL on
 // another host reaches Slack unseen; only the token's scope closes that.
 
@@ -14309,6 +14320,13 @@ export function evaluateSlackPost(
     // The text the card would show, and the payload it comes from, are prose: no shell option or SQL is read in them.
     if (!('notShown' in message) && [message.text, message.notification, message.body].some(t => t !== undefined && proseHoldsCredential(t))) {
         return { action: 'gate', label, deny: LITERAL_CREDENTIAL_REASON };
+    }
+    // A webhook has no method to read and its URL is a credential, so a line that mentions one still asks.
+    if (posts.some(p => p.method === 'unknown') && !/hook/i.test(command)) {
+        return {
+            action: 'gate', label,
+            deny: "Refused: the guard can't read whether this calls the Slack API, or which method. If it does, write the method in the URL, as in https://slack.com/api/conversations.history; if not, write its URL out. Either way: no -K/--config file, curl flags written out, variables only inside quoted data, search text with -G --data-urlencode. Never write a secret or a proxy password into the line: the gateway adds the Authorization header. If the URL is a webhook or anything else secret, or the line already does all this, stop and ask.",
+        };
     }
     let summary: string;
     if ('notShown' in message) {
