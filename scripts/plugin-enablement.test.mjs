@@ -554,3 +554,13 @@ test('the marketplace map holds only plugins shipped in this repository, not one
   assert.deepEqual([...claudeMarketplacePlugins(repo)], [['local', path.join(repo, 'plugins', 'local')]]);
   assert.equal(PLUGINS.has('anderton'), false);
 });
+
+test('ambitiously-delusional offers its skill with no standing directive and no hooks', () => {
+  const root = PLUGINS.get('ambitiously-delusional');
+  assert.ok(root, 'ambitiously-delusional must be registered in .claude-plugin/marketplace.json');
+  assert.deepEqual(resolveSkills([root]), ['ambitiously-delusional']);
+  assert.deepEqual(resolveAgents([root]), []);
+  assert.equal(resolveSessionStartText([root]), '');
+  assert.deepEqual(hooksForTool([root], 'Read'), []);
+  assert.deepEqual(hooksForTool([root], 'Bash'), []);
+});
