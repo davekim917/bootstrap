@@ -1,0 +1,9 @@
+{
+  "name": "concise",
+  "displayName": "Concise",
+  "description": "Session-only concise chat with proper grammar and complete technical artifacts.",
+  "author": {
+    "name": "David Kim"
+  },
+  "repository": "https://github.com/davekim917/bootstrap"
+}

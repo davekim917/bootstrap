@@ -1,0 +1,9 @@
+{
+  "name": "bootstrap-workflow-agents",
+  "displayName": "Bootstrap Agent Workflow",
+  "description": "Seven team delivery skills, proportional independent review, and bounded safe publication.",
+  "author": {
+    "name": "David Kim"
+  },
+  "repository": "https://github.com/davekim917/bootstrap"
+}

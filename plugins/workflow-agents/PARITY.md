@@ -1,7 +1,7 @@
 # workflow-agents source-of-truth contract
 
 `plugins/workflow/skills/` is the canonical workflow source.
-`plugins/workflow-agents/skills/` is the generated Codex/OpenCode distribution.
+`plugins/workflow-agents/skills/` is the generated Codex/OpenCode/agy distribution.
 
 `orchestrate` is NOT in this inventory. It ships in its own plugin (`plugins/orchestrate`, one
 directory with both manifests) so the operator can disable delegation while these seven skills keep
@@ -51,6 +51,12 @@ Generated from the Claude tree — regenerate, never hand-edit:
 - `always-on.md` (mirrored byte-for-byte from `plugins/workflow/always-on.md` by `scripts/sync-agent-skills.mjs`)
 - `hooks/guards/*-core.ts` (vendored by `scripts/vendor-guards.mjs`)
 
+Generated inside this plugin, and every other plugin agy loads, by the repository's `scripts/sync-agy-plugins.mjs` (run it
+after `sync-agent-skills.mjs`; `--check` runs in `check-parity`):
+
+- `.antigravity-plugin/plugin.json`, from `.codex-plugin/plugin.json`. It carries no version: agy loads the checkout in place
+- `rules/AGENTS.md`, a copy of `always-on.md`
+
 There is no `agents/` directory here any more. Codex reads named roles only from
 `<CODEX_HOME>/agents/<name>.toml`, so shipping a role meant generating a TOML and copying it into
 the user's home from a `SessionStart` hook. `/orchestrate` names a model and an effort per dispatch
@@ -74,7 +80,8 @@ Hand-maintained, because the Claude plugin has no counterpart to generate them f
   Every deny reason it returns is made well-formed UTF-16, since a lone surrogate would make the
   host's JSON parser reject the whole reply.
 - `hooks/agy-guard.ts`, `hooks/agy-guard.sh` and `hooks/agy-supervisor.ts` — the adapter for agy
-  (Antigravity CLI). It is not wired in `workflow-hooks.json`: agy reads hooks from its own
+  (Antigravity CLI). It is not wired in `workflow-hooks.json`, nor in a `hooks.json` at this plugin's root, which agy would
+  load and drop again when the plugin is disabled: agy reads hooks from its own
   `hooks.json`, and the host install registers `agy-guard.sh` there with `timeout: 3660`. The shell
   file only clears shell startup variables and execs bun with `--no-env-file --config=/dev/null` on
   the supervisor, printing a fixed deny if that exec fails. The supervisor refuses a bun that is not a
