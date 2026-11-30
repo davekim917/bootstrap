@@ -777,22 +777,24 @@ if (!(agyWatchdog > GATE_WAIT_SECONDS && agyWatchdog < AGY_HOOK_TIMEOUT_SECONDS)
   fail(`agy-supervisor.ts needs a WATCHDOG_SECONDS above the ${GATE_WAIT_SECONDS}s approval wait and below agy's ${AGY_HOOK_TIMEOUT_SECONDS}s hook timeout`);
 }
 
-// SessionStart is GONE, and the allowlist is now a single event. It existed to
-// copy a generated `worker-frontier` role TOML into `<CODEX_HOME>/agents/`,
-// because Codex reads named roles only from there and a plugin cannot ship one.
-// There is no role to install any more: `/orchestrate` names a model and an
-// effort per dispatch instead of naming a role, so the installer, the role and
-// the hook that ran it all went together. A SessionStart entry reappearing here
-// would run a script into the user's Codex home on every session start, which is
-// exactly the surface that was removed — so the closed list is the assertion.
-if (codexHookManifest?.hooks?.SessionStart) {
+const codexWorkflowSessionStartGroups = Array.isArray(codexHookManifest?.hooks?.SessionStart)
+  ? codexHookManifest.hooks.SessionStart
+  : [];
+const codexWorkflowSessionStart = sessionStartCommands('plugins/workflow-agents/hooks/workflow-hooks.json');
+if (
+  codexWorkflowSessionStartGroups.length !== 1
+  || (codexWorkflowSessionStartGroups[0]?.matcher !== undefined
+    && codexWorkflowSessionStartGroups[0]?.matcher !== null
+    && codexWorkflowSessionStartGroups[0]?.matcher !== '')
+  || codexWorkflowSessionStart.length !== 1
+  || codexWorkflowSessionStart[0] !== 'cat "${PLUGIN_ROOT}/always-on.md"'
+) {
   fail(
-    'plugins/workflow-agents/hooks/workflow-hooks.json must not wire SessionStart; its only job was '
-      + 'installing the retired worker role into the user\'s Codex home',
+    'plugins/workflow-agents/hooks/workflow-hooks.json SessionStart must have one unconditional entry (no narrowing matcher) that only cats "${PLUGIN_ROOT}/always-on.md"',
   );
 }
 
-const ALLOWED_CODEX_HOOK_EVENTS = ['PreToolUse'];
+const ALLOWED_CODEX_HOOK_EVENTS = ['PreToolUse', 'SessionStart'];
 const codexHookEvents = Object.keys(codexHookManifest?.hooks ?? {});
 const unexpectedHookEvents = codexHookEvents.filter(
   (event) => !ALLOWED_CODEX_HOOK_EVENTS.includes(event),
@@ -821,11 +823,11 @@ for (const retiredScript of [
 if (claudeManifest?.name !== 'bootstrap-workflow') {
   fail('plugins/workflow/.claude-plugin/plugin.json name must be bootstrap-workflow');
 }
-if (claudeManifest?.version !== '5.53.0') {
-  fail(`bootstrap-workflow release must be version 5.53.0 (found ${claudeManifest?.version})`);
+if (claudeManifest?.version !== '5.54.0') {
+  fail(`bootstrap-workflow release must be version 5.54.0 (found ${claudeManifest?.version})`);
 }
-if (codexManifest?.version !== '2.56.1') {
-  fail(`bootstrap-workflow-agents release must be version 2.56.1 (found ${codexManifest?.version})`);
+if (codexManifest?.version !== '2.57.0') {
+  fail(`bootstrap-workflow-agents release must be version 2.57.0 (found ${codexManifest?.version})`);
 }
 // One directory, two manifests: the version is pinned on both and they must agree.
 if (orchestrateClaudeManifest?.version !== '3.8.3') {
@@ -1044,6 +1046,9 @@ const crossModelTokens = [
   '--tools ""',
   '--strict-mcp-config',
   '--output-format json',
+  'When the artifact author runs on `agy`',
+  'actual author model',
+  'MUST NEVER invoke `agy -p`',
   'run.md',
   'degraded',
 ];
@@ -1178,7 +1183,6 @@ for (const filePath of activeContractFiles) {
 // both directions: the skill present here and absent from the workflow pair, the
 // activation surface absent everywhere.
 {
-  const workflowHookManifest = readJson('plugins/workflow/hooks/workflow-hooks.json');
   const workflowHookText = readText('plugins/workflow/hooks/workflow-hooks.json') ?? '';
 
   // 1. THE SKILL — one copy, in the orchestrate plugin, gone from the workflow
@@ -1254,11 +1258,33 @@ for (const filePath of activeContractFiles) {
       !cmds[0].command.includes('always-on');
     if (!okCodex) fail('plugins/orchestrate/hooks/orchestrate-codex-hooks.json must register the SessionStart model rule and exact native Codex context guard');
   }
-  if (exists('plugins/workflow/always-on.md')) {
-    fail('plugins/workflow/always-on.md must not exist; the orchestrate directive was removed, not relocated');
+  const workflowAlwaysOn = readText('plugins/workflow/always-on.md');
+  const workflowAgentsAlwaysOn = readText('plugins/workflow-agents/always-on.md');
+  if (workflowAlwaysOn !== undefined && workflowAgentsAlwaysOn !== undefined && workflowAlwaysOn !== workflowAgentsAlwaysOn) {
+    fail(
+      'plugins/workflow-agents/always-on.md has drifted from plugins/workflow/always-on.md — '
+        + 'regenerate: node plugins/workflow-agents/scripts/sync-agent-skills.mjs',
+    );
   }
-  if (workflowHookManifest?.hooks?.SessionStart) {
-    fail('plugins/workflow/hooks/workflow-hooks.json must not wire SessionStart; its only job was catting the orchestrate directive, which is gone');
+  if (workflowAlwaysOn !== undefined && /\borchestrate\b/i.test(workflowAlwaysOn)) {
+    fail('plugins/workflow/always-on.md must not reintroduce an orchestrate delegation directive');
+  }
+  const claudeWorkflowHookManifest = readJson('plugins/workflow/hooks/workflow-hooks.json');
+  const claudeWorkflowSessionStartGroups = Array.isArray(claudeWorkflowHookManifest?.hooks?.SessionStart)
+    ? claudeWorkflowHookManifest.hooks.SessionStart
+    : [];
+  const claudeWorkflowSessionStart = sessionStartCommands('plugins/workflow/hooks/workflow-hooks.json');
+  if (
+    claudeWorkflowSessionStartGroups.length !== 1
+    || (claudeWorkflowSessionStartGroups[0]?.matcher !== undefined
+      && claudeWorkflowSessionStartGroups[0]?.matcher !== null
+      && claudeWorkflowSessionStartGroups[0]?.matcher !== '')
+    || claudeWorkflowSessionStart.length !== 1
+    || claudeWorkflowSessionStart[0] !== 'cat "${CLAUDE_PLUGIN_ROOT}/always-on.md"'
+  ) {
+    fail(
+      'plugins/workflow/hooks/workflow-hooks.json SessionStart must have one unconditional entry (no narrowing matcher) that only cats "${CLAUDE_PLUGIN_ROOT}/always-on.md"',
+    );
   }
 
   // 3. THE DISPATCH-FIRST GUARD IS GONE — from every tree. It BLOCKED a

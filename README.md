@@ -13,8 +13,8 @@ receives security, rollback, and verification depth.
 
 | Runtime | Plugin | Version | What it provides |
 |---|---|---:|---|
-| Claude Code | `bootstrap-workflow` | 5.53.0 | The seven `team-*` skills and the safety gates |
-| Codex / OpenCode | `bootstrap-workflow-agents` | 2.56.1 | The same, runtime-neutral |
+| Claude Code | `bootstrap-workflow` | 5.54.0 | The seven `team-*` skills, the safety gates, and the always-on operating-model directive |
+| Codex / OpenCode | `bootstrap-workflow-agents` | 2.57.0 | The same, runtime-neutral |
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
 | Claude Code / Codex | `wwbd` | 1.6.0 | Boris Cherny-inspired engineering-judgment advisory skill, invoked by name or description |
 | Claude Code / Codex | `wwed` | 1.2.0 | Musk's five-step algorithm as a subtraction and cycle-time advisory skill, invoked by name or description; pairs with `wwbd` |
@@ -365,14 +365,26 @@ advisory skill a session loads by name or by its description, with no standing d
 installing one, start a new Codex session so its skill is available. Verify installation with
 `codex plugin list`.
 
-`analytics-verify` and `test-audit` are the plugins here that ship a standing directive, and they
+`bootstrap-workflow` / `bootstrap-workflow-agents`, `analytics-verify`, and `test-audit` are the plugins here that ship a standing directive, and they
 show how one is delivered: **the runtime's own plugin declares a `SessionStart` command hook that
 cats the `always-on.md` in its own plugin root**, and the hook's stdout is injected into the model's
 context. Claude's `hooks/test-audit-hooks.json` resolves `${CLAUDE_PLUGIN_ROOT}`; the Codex manifest
 declares a second file, `hooks/test-audit-codex-hooks.json`, resolving `${PLUGIN_ROOT}` — Codex does not
 expand the Claude token. Nothing outside a plugin delivers a directive, so disabling the plugin
-removes it on every runtime at once. Adding a hook to a plugin that had none means Codex asks once
-to trust that plugin's hooks on the next session start.
+removes it on every runtime at once. Codex fingerprints each plugin's hook bundle, so adding a
+hook or changing an existing plugin's hook manifest on upgrade invalidates the prior trust
+approval and marks the bundle's hooks `modified`: until re-trusted, Codex skips all hooks in that
+plugin bundle — including both the new `SessionStart` directive and any existing `PreToolUse`
+guard. For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with
+`codex plugin marketplace upgrade davekim917-bootstrap` before reinstalling the plugin and
+verifying the installed version (local-path marketplace installs read the local checkout directly
+and do not need `codex plugin marketplace upgrade davekim917-bootstrap`). Then, in an interactive
+`codex` session, select **Review hooks** at startup (or run `/hooks`) and trust both workflow
+entries; reused managed homes whose trust writer refreshes only per-hook declaration hashes
+(without updating Codex's saved plugin bundle fingerprint) likewise require an explicit re-trust
+or a verified bundle-fingerprint refresh before relying on the upgraded hooks. (In Codex,
+`SessionStart` runs for top-level sessions; `spawn_agent` workers dispatch `SubagentStart`, not
+`SessionStart`.)
 
 ### Comment rule
 
@@ -503,11 +515,12 @@ Claude, Codex/NanoClaw, or OpenCode sessions after cleanup so cached definitions
 - Shared destructive and protected-file guards are authored once and vendored to the agent plugin.
 - Both plugins retain destructive-command, outbound-email, self-approval, managed-clone,
   Snowflake-connector, and protected-file safety checks.
-- `bootstrap-workflow-agents` declares exactly one hook event, `PreToolUse`, for those safety
-  checks. `check-plugin-boundaries` enforces that closed list — the `SessionStart` entry that used
-  to install a worker role into the user's Codex home went with the role. `analytics-verify` and
-  `test-audit` declare `SessionStart` only, for their standing directives; `bootstrap-orchestrate`
-  uses only its bounded spawn settling, context validation, and Codex model-reminder hooks.
+- `bootstrap-workflow-agents` declares only two hook events: `PreToolUse` for those safety
+  checks and `SessionStart` to cat `${PLUGIN_ROOT}/always-on.md`. `check-plugin-boundaries`
+  enforces that closed list — the `SessionStart` installer that used to write a worker role
+  into the user's Codex home stays gone. `analytics-verify` and `test-audit` declare
+  `SessionStart` only, for their standing directives; `bootstrap-orchestrate` uses only its
+  bounded spawn settling, context validation, and Codex model-reminder hooks.
 - Planning and review artifacts are workflow contracts, not filesystem safety boundaries.
 
 ## Repository structure

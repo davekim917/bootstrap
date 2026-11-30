@@ -1,5 +1,15 @@
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat \"${CLAUDE_PLUGIN_ROOT}/always-on.md\""
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "hooks": [

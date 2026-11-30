@@ -47,6 +47,8 @@ const SHARED = [
 
 export const CLAUDE_SKILLS = path.join(REPO, 'plugins/workflow/skills');
 export const AGENT_SKILLS = path.join(REPO, 'plugins/workflow-agents/skills');
+export const CLAUDE_ALWAYS_ON = path.join(REPO, 'plugins/workflow/always-on.md');
+export const AGENT_ALWAYS_ON = path.join(REPO, 'plugins/workflow-agents/always-on.md');
 
 /** Mechanical substitutions for schema/path differences only. */
 export function transformSkill(text) {
@@ -179,15 +181,33 @@ function reconcile({ label, root, expected, expectedTopLevel, check }) {
   return problems;
 }
 
+function reconcileAlwaysOn(check) {
+  if (!fs.existsSync(CLAUDE_ALWAYS_ON)) {
+    throw new Error(`missing canonical always-on directive: ${CLAUDE_ALWAYS_ON}`);
+  }
+  const canonical = fs.readFileSync(CLAUDE_ALWAYS_ON, 'utf8');
+  if (fs.existsSync(AGENT_ALWAYS_ON) && fs.readFileSync(AGENT_ALWAYS_ON, 'utf8') === canonical) {
+    return [];
+  }
+  if (check) {
+    return ['sync-agent-skills[workflow-agents]: stale or missing:\n  always-on.md'];
+  }
+  fs.writeFileSync(AGENT_ALWAYS_ON, canonical);
+  return [];
+}
+
 function main() {
   const check = process.argv.includes('--check');
-  const problems = reconcile({
-    label: 'sync-agent-skills[workflow-agents]',
-    root: AGENT_SKILLS,
-    expected: expectedFiles(),
-    expectedTopLevel: new Set([...TEAM_SKILLS, 'shared']),
-    check,
-  });
+  const problems = [
+    ...reconcile({
+      label: 'sync-agent-skills[workflow-agents]',
+      root: AGENT_SKILLS,
+      expected: expectedFiles(),
+      expectedTopLevel: new Set([...TEAM_SKILLS, 'shared']),
+      check,
+    }),
+    ...reconcileAlwaysOn(check),
+  ];
 
   if (problems.length > 0) {
     for (const problem of problems) console.error(problem);
@@ -196,8 +216,8 @@ function main() {
 
   const action = check ? 'verified' : 'generated';
   console.log(
-    `sync-agent-skills: ${action} ${TEAM_SKILLS.length} skills and ${SHARED.length} shared contracts `
-    + 'in plugins/workflow-agents',
+    `sync-agent-skills: ${action} ${TEAM_SKILLS.length} skills, ${SHARED.length} shared contracts, `
+    + 'and always-on.md in plugins/workflow-agents',
   );
 }
 
