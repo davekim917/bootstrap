@@ -1,14 +1,6 @@
 ---
 name: ambitiously-delusional
-description: >
-  Raise the bar on a task or prompt before settling for an incremental tweak — combining
-  order-of-magnitude escalation (10x–100x leap, radical subtraction, total systematization,
-  or exhaustive proof/counterexample) with practitioner-grade depth from raw primary
-  sources, locked to a hard invariant and an external proof bar. Load when the user invokes
-  ambitiously-delusional or asks to "be delusional", "be ambitious", "10x/100x this",
-  "push this harder", "raise the bar on this task", "make this deeper", or wants a bolder,
-  concrete version of an ask before building. Not for routine mechanical edits, scope
-  expansion / unrelated features, or minimal hotfixes where conservative change is required.
+description: Raise a task's bar without widening scope. Use when asked to push a target 10x-100x harder, be delusional, or go deeper.
 ---
 
 # Ambitiously Delusional
@@ -37,42 +29,36 @@ Pick the lever (or pair of levers) that fits the task without adding unrelated d
   time, token usage) far past what local tuning can reach.
 - **Radical subtraction** — Cut a large share (e.g., 50%+) of the code, config,
   dependencies, or workflow steps while keeping every required behavior intact.
-- **Total systematization** — Instead of patching or testing one case, sweep the whole
-  surface or history (every past bug in git log, every endpoint, every config flag) into
-  permanent automated checks or property tests.
+- **Total systematization** — Instead of patching or checking one case, cover the whole
+  surface or history (every past bug in git log, every endpoint, every config flag) so the
+  entire class of failure is ruled out going forward.
 - **Exhaustive proof or counterexample** — Instead of spot-checking edge cases, surface
-  the implicit invariants and verify them systematically, fuzz them, or produce concrete
+  the implicit invariants and either verify they hold across the domain or produce concrete
   counterexamples.
 - **Practitioner depth** — For investigative, analytical, or judgment tasks where a numeric
-  multiplier is fake, ask for the moves a top expert would make that weren't asked for:
-  working from raw primary sources, checking base rates or counter-hypotheses, and ruling
-  out failure modes before concluding.
+  multiplier is fake, demand what a top expert would verify from raw primary sources,
+  checking base rates or counter-hypotheses and ruling out failure modes before concluding.
 
 Ban vague escalation ("make it world-class", "dramatically better"). State concrete numbers,
 universal quantifiers (`every`, `all`), or falsifiable criteria.
 
 ## What to output
 
-Name four things concisely — **what** to achieve, not **how** to implement it:
+Write **one short ask** ready to run — no separate preamble repeating it. State **what** to
+achieve, not **how** to implement it, covering four things:
 
-1. **Tame ceiling replaced** — the modest tweak or shallow output the original ask settles
-   for.
-2. **Raised target & raw baseline** — the concrete, falsifiable outcome and the primary
-   source or current measurement to start from.
-3. **Hard invariant** — what must stay strictly true so the push cannot cheat by dropping
-   edge cases, silently narrowing behavior, or breaking callers.
-4. **External proof bar & honest ceiling** — an external pass/fail check outside the
-   agent's own say-so (benchmark, test suite, diff metric, ground-truth dataset,
-   reproduction, or counterexample search), plus the evidence required to prove the real
-   physical or architectural wall if the full target is impossible — stop with a verified
-   win rather than faking it.
+- **Higher target** — the concrete, falsifiable outcome replacing the tame ask.
+- **Real baseline** — the current measurement or primary source to start from.
+- **Invariant that must not break** — what stays strictly true so the push cannot cheat by
+  dropping edge cases, narrowing behavior, or breaking callers.
+- **Evidence that shows success** — an external pass/fail check outside the agent's own
+  say-so, plus the evidence required to prove a real physical or architectural wall if the
+  full target is impossible (stop with a verified win rather than faking it).
 
-Then give the tightened ask in a single short block ready to run (outcome, baseline,
-invariant, proof bar — no prescribed tools, libraries, or step-by-step build instructions).
+Leave the method, tools, and libraries open.
 
 **Confirm before executing** unless the user explicitly asked you to run with the raised bar
-immediately. If they did ask to run immediately, state the four items briefly up front and
-execute.
+immediately. If they did, state the tightened ask briefly up front and execute.
 
 ## Ambition and safety gates
 

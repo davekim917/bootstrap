@@ -533,17 +533,17 @@ for (const [label, manifest] of [
 }
 for (const file of [
   'skills/ambitiously-delusional/SKILL.md',
-  'NOTICE.md',
-  'LICENSE-MCATEER',
+  'skills/ambitiously-delusional/NOTICE.md',
+  'skills/ambitiously-delusional/LICENSE-MCATEER',
 ]) {
   if (!exists(`plugins/ambitiously-delusional/${file}`)) {
     fail(`plugins/ambitiously-delusional must ship ${file}`);
   }
 }
 const MCATEER_LICENSE_SHA256 = 'd9f4854c51a32298db4da8b686983d004e8542bfabbb2e434b23bb1f5a5e2e21';
-const mcAteerLicense = readText('plugins/ambitiously-delusional/LICENSE-MCATEER');
+const mcAteerLicense = readText('plugins/ambitiously-delusional/skills/ambitiously-delusional/LICENSE-MCATEER');
 if (mcAteerLicense !== undefined && createHash('sha256').update(mcAteerLicense).digest('hex') !== MCATEER_LICENSE_SHA256) {
-  fail('plugins/ambitiously-delusional/LICENSE-MCATEER must be upstream DannyMac180/skills LICENSE verbatim');
+  fail('plugins/ambitiously-delusional/skills/ambitiously-delusional/LICENSE-MCATEER must be upstream DannyMac180/skills LICENSE verbatim');
 }
 // wwbd, wwed and ambitiously-delusional are advisory skills loaded by name or description, never a standing nudge.
 for (const [plugin, claudeM, codexM] of [
