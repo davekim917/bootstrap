@@ -10954,7 +10954,7 @@ function* gatedSteps(
                 continue;
             }
             const fix = unreadSnowQuery(cmd, reason)
-                ? "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file and pass its literal path: snow sql -f <file>. If the SQL needs a secret, stop and ask."
+                ? "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file and pass its literal path: snow sql -f <file>. Never write a secret value into the SQL; if it needs one, stop and ask."
                 : undefined;
             yield { cmd, reason: cmd === outer ? renderDevHoldReason(cmd, reason) : reason, outer, moves, fix };
         }
@@ -14325,7 +14325,7 @@ export function evaluateSlackPost(
     if (posts.some(p => p.method === 'unknown') && !/hook/i.test(command)) {
         return {
             action: 'gate', label,
-            deny: "Slack call refused: the guard can't read which Slack API method this calls. Write the method in the URL, as in https://slack.com/api/conversations.history, with no -K/--config file, and pass search text with -G --data-urlencode. Write the curl flags out and keep variables only inside quoted data. Never write a secret or a proxy password into the line: the gateway adds the Authorization header.",
+            deny: "Slack call refused: the guard can't read which Slack API method this calls. Write the method in the URL, as in https://slack.com/api/conversations.history, with no -K/--config file, and pass search text with -G --data-urlencode. Write the curl flags out and keep variables only inside quoted data. Never write a secret or a proxy password into the line: the gateway adds the Authorization header. If the URL is a webhook or anything else secret, stop and ask.",
         };
     }
     let summary: string;
