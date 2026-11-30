@@ -18,6 +18,7 @@ receives security, rollback, and verification depth.
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
 | Claude Code / Codex | `wwbd` | 1.6.0 | Boris Cherny-inspired engineering-judgment advisory skill, invoked by name or description |
 | Claude Code / Codex | `wwed` | 1.2.0 | Musk's five-step algorithm as a subtraction and cycle-time advisory skill, invoked by name or description; pairs with `wwbd` |
+| Claude Code / Codex | `ambitiously-delusional` | 1.0.0 | Order-of-magnitude escalation and practitioner-depth framing skill locked to hard invariants, external verification, and safety fences, invoked by name or description |
 | Claude Code / Codex | `analytics-verify` | 1.5.0 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
 | Claude Code / Codex | `test-audit` | 1.1.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT) |
 | Claude Code / Codex / OpenCode | `comment-rule` | 2.0.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge |
@@ -302,6 +303,7 @@ artifact, environment and command, and invalidate it after relevant changes.
 /plugin install bootstrap-orchestrate@davekim917-bootstrap
 /plugin install wwbd@davekim917-bootstrap
 /plugin install wwed@davekim917-bootstrap
+/plugin install ambitiously-delusional@davekim917-bootstrap
 /plugin install analytics-verify@davekim917-bootstrap
 /plugin install test-audit@davekim917-bootstrap
 /plugin install comment-rule@davekim917-bootstrap
@@ -317,6 +319,7 @@ codex plugin add bootstrap-workflow-agents@davekim917-bootstrap
 codex plugin add bootstrap-orchestrate@davekim917-bootstrap
 codex plugin add wwbd@davekim917-bootstrap
 codex plugin add wwed@davekim917-bootstrap
+codex plugin add ambitiously-delusional@davekim917-bootstrap
 codex plugin add analytics-verify@davekim917-bootstrap
 codex plugin add test-audit@davekim917-bootstrap
 codex plugin add comment-rule@davekim917-bootstrap
@@ -332,6 +335,7 @@ codex plugin add bootstrap-workflow-agents@davekim917-bootstrap
 codex plugin add bootstrap-orchestrate@davekim917-bootstrap
 codex plugin add wwbd@davekim917-bootstrap
 codex plugin add wwed@davekim917-bootstrap
+codex plugin add ambitiously-delusional@davekim917-bootstrap
 codex plugin add analytics-verify@davekim917-bootstrap
 codex plugin add test-audit@davekim917-bootstrap
 codex plugin add comment-rule@davekim917-bootstrap
@@ -356,7 +360,7 @@ Neither plugin ships a `nanoclaw-plugin.json`, and neither should: that file's
 built-in gates, and `bash-email` is the only value anything consumes. `check-plugin-boundaries`
 fails if one appears in the orchestrate plugin.
 
-WWBD and WWED are installed separately from the workflow plugin and ship no hooks: each is an
+WWBD, WWED, and `ambitiously-delusional` are installed separately from the workflow plugin and ship no hooks: each is an
 advisory skill a session loads by name or by its description, with no standing directive. After
 installing one, start a new Codex session so its skill is available. Verify installation with
 `codex plugin list`.
