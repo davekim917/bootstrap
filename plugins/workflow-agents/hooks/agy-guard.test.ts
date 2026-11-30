@@ -1384,6 +1384,12 @@ describe('agy runtime brain and swarm worktree directories stay writable while c
         expect(decideAgyCall(atWt('write_file', { Path: 'shr.txt', Content: 'ok' }), { home })).toEqual({ action: 'allow' });
         expect(decideAgyCall(atWt('write_file', { Path: join(wt, 'src', 'app.ts'), Content: 'ok' }), { home })).toEqual({ action: 'allow' });
         expect(decideAgyCall(atWt('run_command', { CommandLine: `echo ok > ${join(wt, 'shr.txt')}` }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'git mv old.ts new.ts', Cwd: join(wt, 'src') }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'trash old.ts', Cwd: join(wt, 'src') }), { home })).toEqual({ action: 'allow' });
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'cd team/me && trash .agent/hooks.json', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'git -C team/me rm .agent/hooks.json', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'env -C team/me trash .agent/hooks.json', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
+        expect(decideAgyCall(atWt('run_command', { CommandLine: 'pushd team/me && git mv a.ts b.ts', Cwd: join(wt, 'src') }), { home }).action).toBe('deny');
 
         for (const callFrom of [atWt, atCoord]) {
             expect(decideAgyCall(callFrom('write_file', { Path: join(wt, '.gemini', 'config.json'), Content: '{}' }), { home }).action).toBe('deny');
