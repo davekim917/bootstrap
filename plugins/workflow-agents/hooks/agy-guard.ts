@@ -15,7 +15,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdi
 import { homedir, userInfo } from 'os';
 import { dirname, isAbsolute, join, resolve, sep } from 'path';
 import { decideToolCall, type ToolCall, type Verdict } from './guard-policy';
-import { extractCommands, lineRedirectWrites } from './guards/block-destructive-core';
+import { extractCommands, lineRedirectWrites, resolveCommand, type ResolvedCommand } from './guards/block-destructive-core';
 import { evaluateEmailToolCall } from './guards/email-gate-core';
 import builtIns from './agy-builtins.json' with { type: 'json' };
 
@@ -228,6 +228,16 @@ function isProtectedConfig(
     const dir = customizationDirOf(path, scope);
     if (dir === null) return false;
     return isProtectedWithinDir(path, dir, fileTool);
+}
+
+function isGlobalConfigPath(path: string, runtime: RuntimeRoots = NO_RUNTIME): boolean {
+    if (path === '/etc/antigravity' || path.startsWith('/etc/antigravity/')) return true;
+    if (!/[*?[\]]/.test(path)) {
+        if (isBrainScratch(path, runtime)) return false;
+        const wt = worktreeMatch(path, runtime);
+        if (wt !== null) return wt.rel.split(sep).includes('.gemini');
+    }
+    return path.split(sep).includes('.gemini');
 }
 
 function stripAgyRuntimeTokens(command: string, home: string, runtime: RuntimeRoots, scope: CustomizationScope): string {
@@ -738,13 +748,601 @@ function stepsOf(command: string) {
     }
 }
 
-function readsOnly(command: string): boolean {
+const SAFE_GIT_INVOCATION = /^(?:git|\/(?:usr\/(?:local\/)?|opt\/homebrew\/)?bin\/git)$/;
+const SAFE_GIT_GLOBAL_FLAGS = new Set([
+    '-P', '--no-pager', '--no-optional-locks',
+    '--literal-pathspecs', '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs',
+    '--no-replace-objects', '--no-lazy-fetch',
+]);
+const GIT_ADD_BOOL_FLAGS = new Set([
+    '--dry-run', '--no-dry-run', '--verbose', '--no-verbose', '--force', '--no-force',
+    '--update', '--no-update', '--all', '--no-all', '--renormalize', '--no-renormalize',
+    '--intent-to-add', '--no-intent-to-add', '--ignore-removal', '--no-ignore-removal',
+    '--refresh', '--no-refresh', '--ignore-errors', '--no-ignore-errors',
+    '--ignore-missing', '--no-ignore-missing', '--sparse', '--no-sparse',
+    '--no-warn-embedded-repo', '--pathspec-file-nul', '--no-pathspec-file-nul',
+]);
+const GIT_ADD_VALUE_FLAGS = new Set(['--pathspec-from-file']);
+const GIT_COMMIT_BOOL_FLAGS = new Set([
+    '--all', '--no-all', '--quiet', '--no-quiet', '--verbose', '--no-verbose',
+    '--signoff', '--no-signoff', '--no-verify', '--verify', '--include', '--no-include',
+    '--only', '--no-only', '--amend', '--no-amend', '--reset-author', '--no-reset-author',
+    '--allow-empty', '--no-allow-empty', '--allow-empty-message', '--no-allow-empty-message',
+    '--dry-run', '--no-dry-run', '--short', '--no-short', '--branch', '--no-branch',
+    '--ahead-behind', '--no-ahead-behind', '--porcelain', '--no-porcelain',
+    '--long', '--no-long', '--null', '--no-null', '--status', '--no-status',
+    '--no-edit', '--no-post-rewrite', '--post-rewrite', '--no-gpg-sign',
+    '--pathspec-file-nul', '--no-pathspec-file-nul', '--untracked-files', '--no-untracked-files',
+    '--gpg-sign',
+]);
+const GIT_COMMIT_VALUE_FLAGS = new Set([
+    '--message', '--file', '--author', '--date', '--reuse-message',
+    '--fixup', '--squash', '--trailer', '--template', '--cleanup', '--pathspec-from-file',
+]);
+const GIT_COMMIT_OPT_VALUE_FLAGS = new Set(['--untracked-files', '--gpg-sign']);
+const GIT_RM_BOOL_FLAGS = new Set([
+    '--cached', '--dry-run', '--no-dry-run', '--quiet', '--no-quiet', '--force', '--no-force',
+    '--ignore-unmatch', '--no-ignore-unmatch', '--sparse', '--no-sparse',
+    '--pathspec-file-nul', '--no-pathspec-file-nul',
+]);
+const GIT_RM_VALUE_FLAGS = new Set(['--pathspec-from-file']);
+const GIT_RESTORE_BOOL_FLAGS = new Set([
+    '--staged', '--no-worktree', '--quiet', '--no-quiet', '--progress', '--no-progress',
+    '--ignore-skip-worktree-bits', '--no-ignore-skip-worktree-bits',
+    '--pathspec-file-nul', '--no-pathspec-file-nul',
+]);
+const GIT_RESTORE_VALUE_FLAGS = new Set(['--source', '--pathspec-from-file']);
+const GIT_RESET_BOOL_FLAGS = new Set([
+    '--quiet', '--no-quiet', '--refresh', '--no-refresh', '--intent-to-add', '--no-intent-to-add',
+    '--mixed', '--pathspec-file-nul', '--no-pathspec-file-nul',
+]);
+const GIT_RESET_VALUE_FLAGS = new Set(['--pathspec-from-file']);
+const WRITING_REDIRECT_OPS = new Set(['>', '>>', '>|', '&>', '&>>', '<>', '>&']);
+const EXPANSION_NODE_TYPES = new Set([
+    'CommandExpansion', 'CommandSubstitution', 'ProcessSubstitution', 'Backtick',
+    'SimpleExpansion', 'ParameterExpansion', 'ArithmeticExpansion',
+]);
+const DISALLOWED_SHELL_COMMANDS = new Set(['alias', 'eval', 'source', '.', 'enable', 'hash', 'exec']);
+const ENV_DECL_COMMANDS = new Set(['export', 'declare', 'local', 'typeset']);
+const DANGEROUS_SHELL_VAR = /^(?:GIT_|LD_|(?:PATH|EDITOR|VISUAL|PAGER|HOME|XDG_CONFIG_HOME|XDG_DATA_HOME|BASH_ENV|ENV|SHELLOPTS)$)/;
+const SAFE_GIT_ENV_VAR = /^(?:LANG|LC_[A-Z0-9_]+|TZ|NO_COLOR|TERM)$/;
+const NON_WORKTREE_GIT_SUBCOMMANDS = new Set([
+    'push', 'fetch', 'tag', 'branch', 'remote', 'rev-list', 'for-each-ref',
+    'ls-remote', 'describe', 'shortlog', 'name-rev', 'cat-file',
+]);
+
+type AstNode = Record<string, unknown>;
+
+function wordHasExpansion(word: unknown, allowQuoted = false): boolean {
+    if (!word || typeof word !== 'object') return false;
+    const node = word as AstNode;
+    const type = typeof node.type === 'string' ? node.type : '';
+    if (type === 'SingleQuoted') return false;
+    if (allowQuoted && type === 'DoubleQuoted') return false;
+    if (EXPANSION_NODE_TYPES.has(type)) return true;
+    const parts = Array.isArray(node.parts) ? node.parts : [];
+    return parts.some((part) => wordHasExpansion(part, allowQuoted));
+}
+
+function astWordText(word: unknown): string {
+    if (!word || typeof word !== 'object') return '';
+    const node = word as AstNode;
+    return typeof node.value === 'string' ? node.value : typeof node.text === 'string' ? node.text : '';
+}
+
+function wordTouchesGlobalConfig(word: string, anchors: string[], home: string, runtime: RuntimeRoots): boolean {
+    if (!word) return false;
+    const candidates = [word];
+    const eq = word.indexOf('=');
+    if (eq > 0 && eq < word.length - 1) candidates.push(word.slice(eq + 1));
+    for (const candidate of candidates) {
+        const expanded = expandTilde(candidate, home);
+        const bases = isAbsolute(expanded) ? [anchors[0] ?? sep] : anchors;
+        if (bases.some((base) =>
+            isGlobalConfigPath(resolve(base, expanded), runtime)
+            || isGlobalConfigPath(physicalPath(expanded, base), runtime),
+        )) {
+            return true;
+        }
+        const cleaned = candidate.replace(AGY_RUNTIME_TOKEN, (token) => {
+            if (/(?:^|\/)\.\.(?:\/|$)/.test(token) || /[$`\\{}*?[\]]/.test(token)) return token;
+            const exp = expandTilde(token, home);
+            if (!isAbsolute(exp)) return token;
+            const res = resolve(sep, exp);
+            const phys = physicalPath(exp, sep);
+            return !isGlobalConfigPath(res, runtime) && !isGlobalConfigPath(phys, runtime) ? ' ' : token;
+        });
+        if (GLOBAL_CONFIG_TEXT.test(cleaned)) return true;
+    }
+    return false;
+}
+
+function wordTouchesProtected(word: string, anchors: string[], scope: CustomizationScope, home: string, runtime: RuntimeRoots): boolean {
+    if (!word) return false;
+    const stripped = stripAgyRuntimeTokens(word, home, runtime, scope);
+    if (GLOBAL_CONFIG_TEXT.test(stripped) || AGENTS_TEXT.test(stripped)) return true;
+    const candidates: string[] = [];
+    if (!word.startsWith('-')) candidates.push(word);
+    const eq = word.indexOf('=');
+    if (eq > 0 && eq < word.length - 1) candidates.push(word.slice(eq + 1));
+    return candidates.some((candidate) =>
+        isProtectedTarget(expandTilde(candidate, home), anchors, scope, false, runtime));
+}
+
+function isProtectedGitChdir(dir: string, currentAnchors: string[], scope: CustomizationScope, home: string, runtime: RuntimeRoots): string[] | null {
+    if (!dir || /[$`*?[\]{}]/.test(dir)) return null;
+    const stripped = stripAgyRuntimeTokens(dir, home, runtime, scope);
+    if (GLOBAL_CONFIG_TEXT.test(stripped) || AGENTS_TEXT.test(stripped)) return null;
+    const expanded = expandTilde(dir, home);
+    if (isProtectedTarget(expanded, currentAnchors, scope, false, runtime, true)) return null;
+    const nextAnchors = isAbsolute(expanded)
+        ? [physicalPath(expanded, sep)]
+        : currentAnchors.map((anchor) => physicalPath(expanded, anchor));
+    if (nextAnchors.some((anchor) => isProtectedTarget(anchor, currentAnchors, scope, false, runtime, true))) return null;
+    return nextAnchors;
+}
+
+function splitLongFlag(arg: string): [string, string | null] {
+    const eq = arg.indexOf('=');
+    return eq >= 0 ? [arg.slice(0, eq), arg.slice(eq + 1)] : [arg, null];
+}
+
+function checkGitIndexSubcommand(
+    subcommand: string,
+    subArgs: string[],
+    subWords: unknown[] | null,
+): boolean {
+    const wordOk = (index: number, allowQuotedMessage = false): boolean => {
+        if (!subWords) return true;
+        return !wordHasExpansion(subWords[index], allowQuotedMessage);
+    };
+
+    if (subcommand === 'add') {
+        for (let i = 0; i < subArgs.length; i++) {
+            const arg = subArgs[i];
+            if (arg === '--') break;
+            if (!wordOk(i)) return false;
+            if (arg.length <= 1 || !arg.startsWith('-')) continue;
+            if (arg.startsWith('--')) {
+                const [flag, val] = splitLongFlag(arg);
+                if (flag === '--chmod') {
+                    const mode = val ?? subArgs[++i];
+                    if (val === null && !wordOk(i)) return false;
+                    if (mode !== '+x' && mode !== '-x') return false;
+                    continue;
+                }
+                if (GIT_ADD_VALUE_FLAGS.has(flag)) {
+                    if (val === null && (++i >= subArgs.length || !wordOk(i))) return false;
+                    continue;
+                }
+                if (val === null && GIT_ADD_BOOL_FLAGS.has(flag)) continue;
+                return false;
+            }
+            if (!/^-[nvfuAN]+$/.test(arg)) return false;
+        }
+        return true;
+    }
+
+    if (subcommand === 'commit') {
+        for (let i = 0; i < subArgs.length; i++) {
+            const arg = subArgs[i];
+            if (arg === '--') break;
+            if (arg.length <= 1 || !arg.startsWith('-')) {
+                if (!wordOk(i)) return false;
+                continue;
+            }
+            if (arg.startsWith('--')) {
+                const [flag, val] = splitLongFlag(arg);
+                if (flag === '--message') {
+                    if (val !== null) {
+                        if (!wordOk(i, true)) return false;
+                    } else if (!wordOk(i) || ++i >= subArgs.length || !wordOk(i, true)) {
+                        return false;
+                    }
+                    continue;
+                }
+                if (!wordOk(i)) return false;
+                if (GIT_COMMIT_VALUE_FLAGS.has(flag)) {
+                    if (val === null && (++i >= subArgs.length || !wordOk(i))) return false;
+                    continue;
+                }
+                if (val !== null && GIT_COMMIT_OPT_VALUE_FLAGS.has(flag)) continue;
+                if (val === null && GIT_COMMIT_BOOL_FLAGS.has(flag)) continue;
+                return false;
+            }
+            let messageAttached = false;
+            let needSeparateMessage = false;
+            let needSeparateValue = false;
+            for (let j = 1; j < arg.length; j++) {
+                const ch = arg[j];
+                if ('aqvsnioz'.includes(ch)) continue;
+                if (ch === 'm') {
+                    if (j === arg.length - 1) needSeparateMessage = true;
+                    else messageAttached = true;
+                    break;
+                }
+                if ('FCt'.includes(ch)) {
+                    if (j === arg.length - 1) needSeparateValue = true;
+                    break;
+                }
+                if ('uS'.includes(ch)) break;
+                return false;
+            }
+            if (!wordOk(i, messageAttached)) return false;
+            if (needSeparateMessage && (++i >= subArgs.length || !wordOk(i, true))) return false;
+            if (needSeparateValue && (++i >= subArgs.length || !wordOk(i))) return false;
+        }
+        return true;
+    }
+
+    if (subcommand === 'rm') {
+        let hasCached = false;
+        for (let i = 0; i < subArgs.length; i++) {
+            const arg = subArgs[i];
+            if (arg === '--') break;
+            if (!wordOk(i)) return false;
+            if (arg.length <= 1 || !arg.startsWith('-')) continue;
+            if (arg === '--cached') {
+                hasCached = true;
+                continue;
+            }
+            if (arg.startsWith('--')) {
+                const [flag, val] = splitLongFlag(arg);
+                if (GIT_RM_VALUE_FLAGS.has(flag)) {
+                    if (val === null && (++i >= subArgs.length || !wordOk(i))) return false;
+                    continue;
+                }
+                if (val === null && GIT_RM_BOOL_FLAGS.has(flag)) continue;
+                return false;
+            }
+            if (!/^-[nqfr]+$/.test(arg)) return false;
+        }
+        return hasCached;
+    }
+
+    if (subcommand === 'restore') {
+        let hasStaged = false;
+        for (let i = 0; i < subArgs.length; i++) {
+            const arg = subArgs[i];
+            if (arg === '--') break;
+            if (!wordOk(i)) return false;
+            if (arg.length <= 1 || !arg.startsWith('-')) continue;
+            if (arg === '--staged') {
+                hasStaged = true;
+                continue;
+            }
+            if (arg.startsWith('--')) {
+                const [flag, val] = splitLongFlag(arg);
+                if (GIT_RESTORE_VALUE_FLAGS.has(flag)) {
+                    if (val === null && (++i >= subArgs.length || !wordOk(i))) return false;
+                    continue;
+                }
+                if (val === null && GIT_RESTORE_BOOL_FLAGS.has(flag)) continue;
+                return false;
+            }
+            for (let j = 1; j < arg.length; j++) {
+                const ch = arg[j];
+                if (ch === 'S') {
+                    hasStaged = true;
+                    continue;
+                }
+                if (ch === 'q') continue;
+                if (ch === 's') {
+                    if (j === arg.length - 1 && (++i >= subArgs.length || !wordOk(i))) return false;
+                    break;
+                }
+                return false;
+            }
+        }
+        return hasStaged;
+    }
+
+    if (subcommand === 'reset') {
+        for (let i = 0; i < subArgs.length; i++) {
+            const arg = subArgs[i];
+            if (arg === '--') break;
+            if (!wordOk(i)) return false;
+            if (arg.length <= 1 || !arg.startsWith('-')) continue;
+            if (arg.startsWith('--')) {
+                const [flag, val] = splitLongFlag(arg);
+                if (GIT_RESET_VALUE_FLAGS.has(flag)) {
+                    if (val === null && (++i >= subArgs.length || !wordOk(i))) return false;
+                    continue;
+                }
+                if (val === null && GIT_RESET_BOOL_FLAGS.has(flag)) continue;
+                return false;
+            }
+            if (!/^-[qN]+$/.test(arg)) return false;
+        }
+        return true;
+    }
+
+    return false;
+}
+
+function classifySafeGitStep(
+    step: ResolvedCommand,
+    node: AstNode | null,
+    anchors: string[],
+    scope: CustomizationScope,
+    home: string,
+    runtime: RuntimeRoots,
+): 'read-only' | 'git-index' | 'non-worktree' | null {
+    if (step.name !== 'git' || step.chdir !== undefined) return null;
+    if (step.env?.some((entry) => !SAFE_GIT_ENV_VAR.test(entry.split('=')[0] ?? '') || wordTouchesProtected(entry, anchors, scope, home, runtime))) {
+        return null;
+    }
+    if (node) {
+        if (wordHasExpansion(node.name)) return null;
+        const rawCmd = astWordText(node.name).replace(/\\\n/g, '').replace(/\\(.)/gs, '$1');
+        if (!SAFE_GIT_INVOCATION.test(rawCmd)) return null;
+    } else {
+        const firstWord = step.raw.trim().split(/\s+/)[0] ?? '';
+        if (!SAFE_GIT_INVOCATION.test(firstWord.replace(/\\(.)/gs, '$1'))) return null;
+    }
+    const suffix = node && Array.isArray(node.suffix) ? node.suffix : null;
+    const hasAlignedWords = suffix !== null && suffix.length === step.args.length;
+    if (suffix && !hasAlignedWords && suffix.some((word) => wordHasExpansion(word))) return null;
+
+    let gitAnchors = anchors;
+    let i = 0;
+    while (i < step.args.length) {
+        const arg = step.args[i];
+        if (hasAlignedWords && wordHasExpansion(suffix[i])) return null;
+        if (!arg.startsWith('-')) break;
+        if (SAFE_GIT_GLOBAL_FLAGS.has(arg)) {
+            i++;
+            continue;
+        }
+        if (arg === '-C' || arg.startsWith('-C')) {
+            const dir = arg === '-C' ? step.args[++i] : arg.slice(2);
+            if (arg === '-C' && hasAlignedWords && wordHasExpansion(suffix[i])) return null;
+            if (!dir) return null;
+            const nextAnchors = isProtectedGitChdir(dir, gitAnchors, scope, home, runtime);
+            if (!nextAnchors) return null;
+            gitAnchors = nextAnchors;
+            i++;
+            continue;
+        }
+        return null;
+    }
+    const subcommand = step.args[i];
+    if (!subcommand) return null;
+    const subArgs = step.args.slice(i + 1);
+    const subWords = hasAlignedWords ? suffix.slice(i + 1) : null;
+
+    if (READ_ONLY_GIT.has(subcommand)) {
+        if (subArgs.some((arg) => arg.startsWith('--output'))) return null;
+        return 'read-only';
+    }
+    if (checkGitIndexSubcommand(subcommand, subArgs, subWords)) {
+        if (subArgs.some((arg) => wordTouchesGlobalConfig(arg, gitAnchors, home, runtime))) return null;
+        return 'git-index';
+    }
+    if (NON_WORKTREE_GIT_SUBCOMMANDS.has(subcommand)) return 'non-worktree';
+    return null;
+}
+
+function redirectWritesOutput(redirect: AstNode): boolean {
+    const op = typeof redirect.operator === 'string' ? redirect.operator : '';
+    if (!WRITING_REDIRECT_OPS.has(op)) return false;
+    const target = redirect.target as AstNode | undefined;
+    const parts = Array.isArray(target?.parts) ? target.parts as AstNode[] : [];
+    if (parts.some((part) => part?.type === 'ProcessSubstitution')) return true;
+    if (op === '>&' && /^(?:\d+|-)$/.test(astWordText(target))) return false;
+    return true;
+}
+
+function readsOnly(
+    command: string,
+    anchors: string[],
+    scope: CustomizationScope,
+    home: string,
+    runtime: RuntimeRoots,
+): boolean {
     if (command.replace(/(?:^|\s)[12]>&[12](?=\s|$|[;|&)])/g, ' ').includes('>')) return false;
     const steps = stepsOf(command);
     return steps !== null && steps.length > 0 && steps.every((step) =>
-        !step.stdoutFiles?.length
+        step.script !== undefined
+        && !step.stdoutFiles?.length
         && (READ_ONLY_COMMANDS.has(step.name)
-            || (step.name === 'git' && READ_ONLY_GIT.has(step.args[0] ?? '') && !step.args.some((arg) => arg.startsWith('--output')))));
+            || classifySafeGitStep(step, null, anchors, scope, home, runtime) === 'read-only'));
+}
+
+function ordinaryStepTouchesProtected(
+    step: ResolvedCommand,
+    anchors: string[],
+    scope: CustomizationScope,
+    home: string,
+    runtime: RuntimeRoots,
+): boolean {
+    const strippedRaw = stripAgyRuntimeTokens(step.raw, home, runtime, scope);
+    if (GLOBAL_CONFIG_TEXT.test(strippedRaw) || AGENTS_TEXT.test(strippedRaw)) return true;
+    const words = [
+        ...step.args,
+        ...(step.env ?? []),
+        ...(step.chdir ? [step.chdir] : []),
+        ...(step.stdinFiles ?? []),
+        ...(step.stdinTexts ?? []),
+    ];
+    return words.some((word) => wordTouchesProtected(word, anchors, scope, home, runtime));
+}
+
+function safeCdTarget(
+    step: ResolvedCommand,
+    anchors: string[],
+    scope: CustomizationScope,
+    home: string,
+    runtime: RuntimeRoots,
+): string[] | null {
+    const args = step.args.filter((arg) => arg !== '--');
+    if (args.length !== 1) return null;
+    const dir = args[0];
+    if (!dir || dir === '-' || dir.startsWith('-') || /[$`*?[\]{}]/.test(dir)) return null;
+    if (wordTouchesProtected(dir, anchors, scope, home, runtime)) return null;
+    const expanded = expandTilde(dir, home);
+    if (isProtectedTarget(expanded, anchors, scope, false, runtime, true)) return null;
+    const next = isAbsolute(expanded)
+        ? [physicalPath(expanded, sep)]
+        : anchors.map((anchor) => physicalPath(expanded, anchor));
+    if (next.some((anchor) => isProtectedTarget(anchor, anchors, scope, false, runtime, true))) return null;
+    return [...new Set([...anchors, ...next])];
+}
+
+function isSafeProtectedShellLine(
+    command: string,
+    inProtected: boolean,
+    anchors: string[],
+    scope: CustomizationScope,
+    home: string,
+    runtime: RuntimeRoots,
+): boolean {
+    if (inProtected) return false;
+    const steps = stepsOf(command);
+    if (!steps || steps.length === 0 || steps.some((step) => step.script === undefined)) return false;
+    const ast = steps[0].script?.ast;
+    if (!ast || typeof ast !== 'object') return false;
+    try {
+        if (lineRedirectWrites(command, ast).length > 0) return false;
+    } catch {
+        return false;
+    }
+
+    let effectiveAnchors = anchors;
+    const checkedCounts = new Map<string, number>();
+    const checkWordNode = (word: unknown): boolean => {
+        const text = astWordText(word);
+        return !wordTouchesProtected(text, effectiveAnchors, scope, home, runtime);
+    };
+    const checkTestExpr = (expr: unknown): boolean => {
+        if (!expr || typeof expr !== 'object') return true;
+        const e = expr as AstNode;
+        if (!e.type) return checkWordNode(e) && walk(e);
+        for (const key of ['operand', 'left', 'right', 'expression']) {
+            if (e[key] && !checkTestExpr(e[key])) return false;
+        }
+        return true;
+    };
+    const checkArithExpr = (expr: unknown): boolean => {
+        if (!expr) return true;
+        if (typeof expr === 'string') return !wordTouchesProtected(expr, effectiveAnchors, scope, home, runtime);
+        if (typeof expr !== 'object') return true;
+        const e = expr as AstNode;
+        for (const key of ['value', 'text', 'body']) {
+            if (typeof e[key] === 'string' && wordTouchesProtected(e[key] as string, effectiveAnchors, scope, home, runtime)) {
+                return false;
+            }
+        }
+        for (const key of ['left', 'right', 'operand', 'test', 'consequent', 'alternate', 'expression']) {
+            if (e[key] && !checkArithExpr(e[key])) return false;
+        }
+        return true;
+    };
+
+    const walk = (raw: unknown): boolean => {
+        if (!raw || typeof raw !== 'object') return true;
+        if (Array.isArray(raw)) return raw.every(walk);
+        const node = raw as AstNode;
+        const type = typeof node.type === 'string' ? node.type : '';
+
+        if (type === 'Function') return false;
+        if (Array.isArray(node.redirects)) {
+            for (const redir of node.redirects as AstNode[]) {
+                if (redirectWritesOutput(redir)) return false;
+                const op = typeof redir.operator === 'string' ? redir.operator : '';
+                if ((op === '<<' || op === '<<-') && !redir.heredocQuoted && /[$`]/.test(String(redir.content ?? ''))) {
+                    return false;
+                }
+                if (!walk(redir.target)) return false;
+            }
+        }
+        if (type === 'Assignment') {
+            const name = typeof node.name === 'string' ? node.name : '';
+            if (DANGEROUS_SHELL_VAR.test(name)) return false;
+            if (!checkWordNode(node.value) || !walk(node.value)) return false;
+            if (Array.isArray(node.array) && !node.array.every((item) => checkWordNode(item) && walk(item))) return false;
+            return true;
+        }
+        if (type === 'For') {
+            if (Array.isArray(node.wordlist) && !node.wordlist.every((w) => checkWordNode(w) && walk(w))) return false;
+            return walk(node.body);
+        }
+        if (type === 'Case') {
+            if (!checkWordNode(node.word) || !walk(node.word)) return false;
+            for (const item of (Array.isArray(node.items) ? node.items : []) as AstNode[]) {
+                if (Array.isArray(item.pattern) && !item.pattern.every((p) => checkWordNode(p) && walk(p))) return false;
+                if (!walk(item.body)) return false;
+            }
+            return true;
+        }
+        if (type === 'TestCommand') {
+            return checkTestExpr(node.expression);
+        }
+        if (type === 'ArithmeticCommand') {
+            return checkArithExpr(node.body);
+        }
+        if (type === 'ArithmeticFor') {
+            return checkArithExpr(node.initialize)
+                && checkArithExpr(node.test)
+                && checkArithExpr(node.update)
+                && walk(node.body);
+        }
+        if (type === 'Command') {
+            if (Array.isArray(node.prefix) && !node.prefix.every(walk)) return false;
+            if (node.name) {
+                const resolved = resolveCommand(node);
+                if (!resolved) return false;
+                if (!validateStep(resolved, node)) return false;
+                const key = `${resolved.name}\0${resolved.raw}`;
+                checkedCounts.set(key, (checkedCounts.get(key) ?? 0) + 1);
+            }
+            if (!walk(node.name)) return false;
+            if (Array.isArray(node.suffix) && !node.suffix.every(walk)) return false;
+            return true;
+        }
+        for (const [key, value] of Object.entries(node)) {
+            if (key === 'parent' || key === 'redirects') continue;
+            if (value && typeof value === 'object' && !walk(value)) return false;
+        }
+        return true;
+    };
+
+    const validateStep = (step: ResolvedCommand, node: AstNode | null): boolean => {
+        if (DISALLOWED_SHELL_COMMANDS.has(step.name)) return false;
+        if (step.env?.some((entry) => DANGEROUS_SHELL_VAR.test(entry.split('=')[0] ?? ''))) return false;
+        if (ENV_DECL_COMMANDS.has(step.name)
+            && step.args.some((arg) => !arg.startsWith('-') && DANGEROUS_SHELL_VAR.test(arg.split('=')[0] ?? ''))) {
+            return false;
+        }
+        if (READ_ONLY_COMMANDS.has(step.name) && !step.stdoutFiles?.length) return true;
+        if (step.name === 'git') {
+            const gitKind = classifySafeGitStep(step, node, effectiveAnchors, scope, home, runtime);
+            if (gitKind === 'read-only' || gitKind === 'git-index') return true;
+            if (gitKind === 'non-worktree') return !ordinaryStepTouchesProtected(step, effectiveAnchors, scope, home, runtime);
+            return false;
+        }
+        if (step.name === 'popd') return false;
+        if (step.name === 'cd' || step.name === 'pushd') {
+            const next = safeCdTarget(step, effectiveAnchors, scope, home, runtime);
+            if (!next) return false;
+            effectiveAnchors = next;
+            return true;
+        }
+        return !ordinaryStepTouchesProtected(step, effectiveAnchors, scope, home, runtime);
+    };
+
+    if (!walk(ast)) return false;
+    // Steps parsed out of unquoted heredocs or arithmetic expressions have no Command node in the main AST.
+    for (const step of steps) {
+        const key = `${step.name}\0${step.raw}`;
+        const seen = checkedCounts.get(key) ?? 0;
+        if (seen > 0) {
+            checkedCounts.set(key, seen - 1);
+            continue;
+        }
+        if (!validateStep(step, null)) return false;
+    }
+    return true;
 }
 
 /** True when a word or redirect target of the command line names a hook-config location through a symlink. */
@@ -826,6 +1424,28 @@ function gitChangesDir(step: { name: string; args: string[]; env?: string[] }): 
     return false;
 }
 
+function isGitRmIndexOnly(step: ResolvedCommand): boolean {
+    if (step.name !== 'git' || step.chdir !== undefined) return false;
+    if (step.env?.some((entry) => !SAFE_GIT_ENV_VAR.test(entry.split('=')[0] ?? ''))) return false;
+    let i = 0;
+    while (i < step.args.length) {
+        const arg = step.args[i];
+        if (!arg.startsWith('-')) break;
+        if (SAFE_GIT_GLOBAL_FLAGS.has(arg)) {
+            i++;
+            continue;
+        }
+        if (arg === '-C' || arg.startsWith('-C')) {
+            const dir = arg === '-C' ? step.args[++i] : arg.slice(2);
+            if (!dir || /[$`*?[\]{}]/.test(dir)) return false;
+            i++;
+            continue;
+        }
+        return false;
+    }
+    return step.args[i] === 'rm' && checkGitIndexSubcommand('rm', step.args.slice(i + 1), null);
+}
+
 function disablesRuntimeExemption(command: string): boolean {
     const steps = stepsOf(command);
     if (steps === null) return true;
@@ -842,7 +1462,7 @@ function disablesRuntimeExemption(command: string): boolean {
     return steps.some((step) =>
         TRASH_COMMANDS.has(step.name)
         || (step.name === 'gio' && step.args[0] === 'trash')
-        || (step.name === 'git' && (gitSubcommand(step.args) === 'mv' || gitSubcommand(step.args) === 'rm')));
+        || (step.name === 'git' && (gitSubcommand(step.args) === 'mv' || (gitSubcommand(step.args) === 'rm' && !isGitRmIndexOnly(step)))));
 }
 
 /** A shell command line, judged as `run_command` judges it. */
@@ -861,8 +1481,10 @@ function decideShell(
     const anchors = runsIn !== undefined ? [physicalPath(runsIn, roots[0])] : roots;
     const stripped = stripAgyRuntimeTokens(command, home, shellRuntime, scope);
     const touches = GLOBAL_CONFIG_TEXT.test(stripped) || AGENTS_TEXT.test(stripped) || inProtected || aliasesProtectedPath(command, anchors, scope, shellRuntime);
-    if (touches && !readsOnly(command)) {
-        return denied(`this command touches ${PROTECTED_LOCATIONS}, where hook configs live. Agents may not change them.`);
+    if (touches
+        && !readsOnly(command, anchors, scope, home, shellRuntime)
+        && !isSafeProtectedShellLine(command, inProtected, anchors, scope, home, shellRuntime)) {
+        return denied(`this command touches ${PROTECTED_LOCATIONS}, where hook configs live. Agents may not change them. Edit writable files with the file tools, then stage and commit with git add and git commit.`);
     }
     const workdir = runsIn !== undefined ? { workdir: runsIn } : {};
     return decideToolCall({ ...base, tool_name: 'Bash', tool_input: { command, ...workdir } }, AGY_APPROVAL_HANDOFF);

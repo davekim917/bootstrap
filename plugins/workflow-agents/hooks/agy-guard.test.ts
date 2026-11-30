@@ -804,7 +804,6 @@ describe('under a customization directory, only the files agy never loads are wr
     });
 
     test.each([
-        ['git add .agents/plugins/marketplace.json'],
         ["sed -i 's/1.0.0/1.0.1/' .agents/plugins/marketplace.json"],
         ["printf '{}' > .agents/plugins/marketplace.json"],
         ['cd .agents/plugins && sed -i s/a/b/ marketplace.json'],
@@ -1785,5 +1784,148 @@ describe('swarm kill checks worker checkout state before allowing workspace dele
         expect(redirVerdict.action).toBe('deny');
         expect(redirVerdict.action === 'deny' ? redirVerdict.reason : '').toContain(redirected);
         expect(redirVerdict.action === 'deny' ? redirVerdict.reason : '').toContain(AGY_APPROVAL_HANDOFF);
+    });
+});
+
+describe('git index-only commands may name protected workspace paths, while working-tree writes and unsafe options stay refused', () => {
+    function repo(): string {
+        const root = scratch();
+        writeFileSync(join(root, '.git'), 'gitdir: /nonexistent/.git/worktrees/example\n');
+        mkdirSync(join(root, '.agents', 'plugins'), { recursive: true });
+        writeFileSync(join(root, '.agents', 'plugins', 'marketplace.json'), '{"plugins":[{"version":"1.0.0"}]}\n');
+        mkdirSync(join(root, '.agent', 'plugins'), { recursive: true });
+        writeFileSync(join(root, '.agent', 'plugins', 'marketplace.json'), '{}\n');
+        symlinkSync(join(root, '.agents', 'plugins', 'marketplace.json'), join(root, 'mp-link'));
+        symlinkSync(join(root, '.agents', 'plugins'), join(root, 'agents-dir-link'));
+        return root;
+    }
+    function at(root: string, command: string, cwd = root, home?: string): unknown {
+        const payload = { ...(call('run_command', { CommandLine: command, Cwd: cwd }, cwd) as object), workspacePaths: [root] };
+        return decideAgyCall(payload, home ? { home } : {});
+    }
+
+    test.each([
+        ['git add .agents/plugins/marketplace.json'],
+        ['git add plugins README.md .agents'],
+        ['git commit -m x -- .agents/plugins/marketplace.json'],
+        ['git add .agents/plugins/marketplace.json && git commit -m x && git push'],
+        ['git add .agents/plugins/marketplace.json && git commit -m "bump 2.56.0 -> 2.56.1" && git push origin fix/demo'],
+        ['git add .agents/plugins/marketplace.json && git status'],
+        ['git rm --cached .agents/plugins/marketplace.json'],
+        ['git rm -r --cached .agents'],
+        ['git restore --staged .agents/plugins/marketplace.json'],
+        ['git restore -S .agents/plugins/marketplace.json'],
+        ['git restore -s HEAD --staged .agents/plugins/marketplace.json'],
+        ['git reset -- .agents/plugins/marketplace.json'],
+        ['git reset HEAD -- .agents/plugins/marketplace.json'],
+        ['git -P diff -- .agents/plugins/marketplace.json'],
+        ['LC_ALL=C git diff -- .agents/plugins/marketplace.json'],
+        ['LANG=C git add .agents/plugins/marketplace.json'],
+        ['git add .agent/plugins/marketplace.json'],
+        ['git add mp-link'],
+        ['git add .agents/plugins/marketplace.json 2>&1'],
+        ['git commit -m "$MSG" -- .agents/plugins/marketplace.json'],
+        ["git commit -F - -- .agents/plugins/marketplace.json <<'EOF'\nbump .agents/plugins/marketplace.json\nEOF"],
+    ])('allows %s', (command) => {
+        expect(at(repo(), command)).toEqual({ action: 'allow' });
+    });
+
+    test('allows git -C and cd targeting a non-protected directory alongside protected git-index operands', () => {
+        const root = repo();
+        expect(at(root, `git -C ${root} add .agents/plugins/marketplace.json`)).toEqual({ action: 'allow' });
+        expect(at(root, `cd ${root} && git add .agents/plugins/marketplace.json && git commit -m x`)).toEqual({ action: 'allow' });
+    });
+
+    test('allows git add on .agents inside a swarm worktree while keeping .gemini refused', () => {
+        const home = scratch();
+        const wt = join(home, '.gemini', 'antigravity-cli', 'worktrees', 'conv-1', 'swarm-w1');
+        mkdirSync(join(wt, '.git'), { recursive: true });
+        mkdirSync(join(wt, '.agents', 'plugins'), { recursive: true });
+        writeFileSync(join(wt, '.agents', 'plugins', 'marketplace.json'), '{}\n');
+        expect(at(wt, 'git add .agents/plugins/marketplace.json', wt, home)).toEqual({ action: 'allow' });
+        expect(at(wt, `git add ${join(wt, '.agents', 'plugins', 'marketplace.json')}`, wt, home)).toEqual({ action: 'allow' });
+        expect(at(wt, 'git -C . rm --cached .agents/plugins/marketplace.json', wt, home)).toEqual({ action: 'allow' });
+        expect((at(wt, 'git -C . rm .agents/plugins/marketplace.json', wt, home) as { action: string }).action).toBe('deny');
+        expect((at(wt, 'git -C .agents rm --cached plugins/marketplace.json', wt, home) as { action: string }).action).toBe('deny');
+        expect((at(wt, `git add ${join(wt, '.gemini', 'config.json')}`, wt, home) as { action: string }).action).toBe('deny');
+    });
+
+    test.each([
+        ['git checkout -- .agents/plugins/marketplace.json'],
+        ['git checkout feature -- .agents/plugins/marketplace.json'],
+        ['git restore .agents/plugins/marketplace.json'],
+        ['git restore --staged --worktree .agents/plugins/marketplace.json'],
+        ['git restore -SW .agents/plugins/marketplace.json'],
+        ['git restore --staged .agents/plugins/marketplace.json -W'],
+        ['git restore -- --staged .agents/plugins/marketplace.json'],
+        ['git restore -s -S .agents/plugins/marketplace.json'],
+        ['git restore --staged "$FLAGS" .agents/plugins/marketplace.json'],
+        ['git rm .agents/plugins/marketplace.json'],
+        ['git rm -f .agents/plugins/marketplace.json'],
+        ['git rm -- --cached .agents/plugins/marketplace.json'],
+        ['git rm --cached --no-cached .agents/plugins/marketplace.json'],
+        ['git mv .agents/plugins/marketplace.json /tmp/mp.json'],
+        ['git mv README.md .agents/hooks.json'],
+        ['git stash push -- .agents/plugins/marketplace.json'],
+        ['git apply .agents/patch.diff'],
+        ['git merge .agents'],
+        ['git clean -fd .agents'],
+        ['git reset --hard -- .agents/plugins/marketplace.json'],
+        ['git reset --merge -- .agents/plugins/marketplace.json'],
+        ['git reset --keep -- .agents/plugins/marketplace.json'],
+        ['git add .agents/plugins/marketplace.json > .agents/hooks.json'],
+        ['git add .agents/plugins/marketplace.json 2>> .agents/hooks.json'],
+        ['git add .agents/plugins/marketplace.json > notes.txt'],
+        ['git add .agents/plugins/marketplace.json > >(cat)'],
+        ["git add .agents/plugins/marketplace.json && echo '{}' > .agents/hooks.json"],
+        ['git add .agents/plugins/marketplace.json && touch .agents/hooks.json'],
+        ['git add .agents/plugins/marketplace.json && git checkout -- .agents/hooks.json'],
+        ['git add .agents/plugins/marketplace.json && git restore --source=HEAD^ -- .'],
+        ['git add .agents/plugins/marketplace.json && git checkout -- .'],
+        ['git add .agents/plugins/marketplace.json && git stash pop'],
+        ['git add .agents/plugins/marketplace.json && git clean -fd'],
+        ['git add .agents/plugins/marketplace.json && git -c core.hooksPath=/tmp/hooks push'],
+        ['git -c core.hooksPath=/tmp/hooks commit -m x -- .agents/plugins/marketplace.json'],
+        ['git -c core.hooksPath=/dev/null commit -m x'],
+        ["git -c alias.add='!touch .agents/hooks.json' add .agents/plugins/marketplace.json"],
+        ['git --exec-path=/tmp/evil add .agents/plugins/marketplace.json'],
+        ['git --git-dir=.agents add README.md'],
+        ['git --work-tree=.agents add hooks.json'],
+        ['git -C .agents/plugins add marketplace.json'],
+        ['git -C agents-dir-link add marketplace.json'],
+        ['git -C .agents -C .. add .agents/plugins/marketplace.json'],
+        ['env -C .agents/plugins git add marketplace.json'],
+        ['GIT_INDEX_FILE=.agents/hooks.json git add README.md'],
+        ['GIT_TRACE=.agents/hooks.json git status'],
+        ['export GIT_EXEC_PATH=/tmp/evil && git add .agents/plugins/marketplace.json'],
+        ['git() { rm "$2"; }; git add .agents/hooks.json'],
+        ['D=.agents; git add "$D/plugins/marketplace.json" && touch "$D/hooks.json"'],
+        ['[[ .agents/hooks.json =~ (.*) ]] && touch "${BASH_REMATCH[1]}"'],
+        ['for f in .agents/hooks.json; do git add README.md && touch "$f"; done'],
+        ['git add ~/.gemini/config/hooks.json'],
+        ['git add /etc/antigravity/admin_settings.json'],
+        ['/tmp/evil/git add .agents/plugins/marketplace.json'],
+    ])('refuses %s', (command) => {
+        const verdict = at(repo(), command) as { action: string };
+        expect(verdict.action).toBe('deny');
+    });
+
+    test('refuses git add from a Cwd inside .agents and through a symlink into ~/.gemini', () => {
+        const home = scratch();
+        const root = repo();
+        mkdirSync(join(home, '.gemini', 'config'), { recursive: true });
+        writeFileSync(join(home, '.gemini', 'config', 'hooks.json'), '{}\n');
+        symlinkSync(join(home, '.gemini', 'config', 'hooks.json'), join(root, 'gemini-link'));
+        expect((at(root, 'git add plugins/marketplace.json', join(root, '.agents'), home) as { action: string }).action).toBe('deny');
+        expect((at(root, 'git add gemini-link', root, home) as { action: string }).action).toBe('deny');
+    });
+
+    test('refusal text for blocked shell commands names file tools, git add, and git commit', () => {
+        const root = repo();
+        const payload = { ...(call('run_command', { CommandLine: 'git checkout -- .agents/plugins/marketplace.json' }, root) as object), workspacePaths: [root] };
+        const reason = reasonOf(payload);
+        expect(reason).toMatch(/file tools/i);
+        expect(reason).toContain('git add');
+        expect(reason).toContain('git commit');
     });
 });
