@@ -1133,20 +1133,13 @@ function redirectWritesOutput(redirect: AstNode): boolean {
     return true;
 }
 
-function readsOnly(
-    command: string,
-    anchors: string[],
-    scope: CustomizationScope,
-    home: string,
-    runtime: RuntimeRoots,
-): boolean {
+function readsOnly(command: string): boolean {
     if (command.replace(/(?:^|\s)[12]>&[12](?=\s|$|[;|&)])/g, ' ').includes('>')) return false;
     const steps = stepsOf(command);
     return steps !== null && steps.length > 0 && steps.every((step) =>
-        step.script !== undefined
-        && !step.stdoutFiles?.length
+        !step.stdoutFiles?.length
         && (READ_ONLY_COMMANDS.has(step.name)
-            || classifySafeGitStep(step, null, anchors, scope, home, runtime) === 'read-only'));
+            || (step.name === 'git' && READ_ONLY_GIT.has(step.args[0] ?? '') && !step.args.some((arg) => arg.startsWith('--output')))));
 }
 
 function ordinaryStepTouchesProtected(
@@ -1482,7 +1475,7 @@ function decideShell(
     const stripped = stripAgyRuntimeTokens(command, home, shellRuntime, scope);
     const touches = GLOBAL_CONFIG_TEXT.test(stripped) || AGENTS_TEXT.test(stripped) || inProtected || aliasesProtectedPath(command, anchors, scope, shellRuntime);
     if (touches
-        && !readsOnly(command, anchors, scope, home, shellRuntime)
+        && !readsOnly(command)
         && !isSafeProtectedShellLine(command, inProtected, anchors, scope, home, shellRuntime)) {
         return denied(`this command touches ${PROTECTED_LOCATIONS}, where hook configs live. Agents may not change them. Edit writable files with the file tools, then stage and commit with git add and git commit.`);
     }
