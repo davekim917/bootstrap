@@ -41,38 +41,44 @@ test('only portable Codex plugins get a manifest, and only a directive becomes a
   assert.deepEqual(JSON.parse(files.get('plugins/one/.antigravity-plugin/plugin.json')), { name: 'one' });
 });
 
-test('a missing, edited or linked generated file is stale', () => {
+test('a missing or edited generated file is stale until written', () => {
   const { files } = planAgyPlugins(repo);
-  for (const [relative, content] of files) put(relative, content);
+  writeFiles(repo, files, staleFiles(repo, files));
   assert.deepEqual(staleFiles(repo, files), []);
   fs.rmSync(path.join(repo, 'plugins/two/.antigravity-plugin/plugin.json'));
-  put('plugins/one/.antigravity-plugin/plugin.json', '{"name":"other"}');
-  fs.rmSync(path.join(repo, 'plugins/one/rules/AGENTS.md'));
-  fs.symlinkSync('../always-on.md', path.join(repo, 'plugins/one/rules/AGENTS.md'));
-  const stale = staleFiles(repo, files);
-  assert.deepEqual(stale, [...files.keys()]);
-
-  put('plugins/one/always-on.md', 'kept\n');
-  writeFiles(repo, files, stale);
-  assert.deepEqual(staleFiles(repo, files), []);
-  assert.equal(fs.readFileSync(path.join(repo, 'plugins/one/always-on.md'), 'utf8'), 'kept\n');
+  put('plugins/one/rules/AGENTS.md', '# Old\n');
+  assert.deepEqual(staleFiles(repo, files), ['plugins/one/rules/AGENTS.md', 'plugins/two/.antigravity-plugin/plugin.json']);
 });
 
-test('a linked generated directory is reported and never written through', () => {
-  fs.mkdirSync(path.join(repo, 'elsewhere'));
-  fs.symlinkSync('../../elsewhere', path.join(repo, 'plugins/one/rules'));
-  const { files, problems } = planAgyPlugins(repo);
-  assert.match(problems.join('\n'), /plugins\/one\/rules is a link/);
-  writeFiles(repo, files, staleFiles(repo, files));
-  assert.deepEqual(fs.readdirSync(path.join(repo, 'elsewhere')), []);
-});
-
-for (const link of ['plugins/linked', 'plugins/one/skills/linked']) {
-  test(`fails on a linked ${link}`, () => {
-    fs.symlinkSync(path.join(repo, 'plugins/two'), path.join(repo, link));
-    assert.match(planAgyPlugins(repo).problems.join('\n'), /linked is a link/);
+const outside = () => path.join(repo, 'outside');
+for (const [label, link, replaces] of [
+  ['plugins/ itself', 'plugins'],
+  ['a plugin', 'plugins/one'],
+  ['a manifest directory', 'plugins/one/.codex-plugin'],
+  ['the Codex manifest', 'plugins/one/.codex-plugin/plugin.json'],
+  ['the directive', 'plugins/one/always-on.md'],
+  ['a skill', 'plugins/one/skills/alpha'],
+  ['a generated file', 'plugins/one/rules/AGENTS.md', 'new'],
+  ['a generated directory', 'plugins/one/rules', 'new'],
+  ['a dangling link', 'plugins/one/dangling', 'dangling'],
+]) {
+  test(`a link at ${label} stops the run before anything is read or written`, () => {
+    const target = path.join(repo, link);
+    if (replaces === undefined) fs.renameSync(target, outside());
+    else if (replaces === 'new') fs.mkdirSync(outside());
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.symlinkSync(outside(), target);
+    const { files, problems } = planAgyPlugins(repo);
+    assert.deepEqual([...files], []);
+    assert.deepEqual(problems, [`${link} is a link; nothing under plugins/ may be, so nothing was read or written`]);
   });
 }
+
+test("a package manager's links are not a plugin's", () => {
+  fs.mkdirSync(path.join(repo, 'plugins/one/hooks/node_modules/.bin'), { recursive: true });
+  fs.symlinkSync('../x', path.join(repo, 'plugins/one/hooks/node_modules/.bin/x'));
+  assert.deepEqual(planAgyPlugins(repo).problems, []);
+});
 
 test('fails when a plugin declares skills and ships none', () => {
   fs.rmSync(path.join(repo, 'plugins/two/skills'), { recursive: true });
@@ -117,19 +123,24 @@ test('fails on an exemption for a plugin that is not a Codex plugin', () => {
 for (const [label, frontmatter, expected] of [
   ['folded description', 'name: alpha\ndescription: >\n  Two: lines\n  here.', null],
   ['quoted description with a colon', "name: alpha\ndescription: 'Use it: now. It''s safe.'", null],
-  ['plain description with a colon and space', 'name: alpha\ndescription: Use it: now', /plain YAML scalar/],
-  ['colon on a continued plain line', 'name: alpha\ndescription: Use\n  it: now', /plain YAML scalar/],
-  ['comment inside a plain description', 'name: alpha\ndescription: Use #1', /plain YAML scalar/],
-  ['text after a quoted description', 'name: alpha\ndescription: "Use it."\n  stray', /after its quoted string/],
-  ['boolean description', 'name: alpha\ndescription: true', /not a string/],
+  ['plain description with a colon and space', 'name: alpha\ndescription: Use it: now', /does not parse/],
+  ['folded block that loses indentation', 'name: alpha\ndescription: >\n    Four\n  two', /does not parse/],
+  ['literal block that loses indentation', 'name: alpha\ndescription: |\n    Four\n  two', /does not parse/],
+  ['text after a quoted description', 'name: alpha\ndescription: "Use it."\n  stray', /does not parse/],
+  ['second document', 'name: alpha\ndescription: x\n--- \nb: 1', /not a mapping/],
+  ['boolean description', 'name: alpha\ndescription: true', /description is not a non-empty string/],
+  ['no description', 'name: alpha', /description is not a non-empty string/],
   ['repeated field', 'name: alpha\ndescription: a\ndescription: b', /repeats description/],
-  ['no description', 'name: alpha', /has no description/],
-  ['empty description', 'name: alpha\ndescription:', /is empty/],
   ['name that is not the directory', 'name: other\ndescription: x', /is not its directory name/],
 ]) {
   test(`frontmatter: ${label}`, () => {
-    const problems = frontmatterProblems(`---\n${frontmatter}\n---\nBody\n`, 'alpha').join('\n');
-    if (expected === null) assert.equal(problems, '');
-    else assert.match(problems, expected);
+    const [problems] = frontmatterProblems([{ name: 'alpha', text: `---\n${frontmatter}\n---\nBody\n` }]);
+    if (expected === null) assert.deepEqual(problems, []);
+    else assert.match(problems.join('\n'), expected);
   });
 }
+
+test("a skill's frontmatter problem names the skill", () => {
+  put('plugins/two/skills/beta/SKILL.md', '---\nname: beta\n---\n');
+  assert.deepEqual(planAgyPlugins(repo).problems, ['plugins/two/skills/beta/SKILL.md frontmatter description is not a non-empty string']);
+});

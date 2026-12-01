@@ -359,12 +359,17 @@ directory):
 ```json
 {
   "entries": [
-    { "path": "~/plugins/bootstrap/plugins", "exclude": ["^workflow$", "^orchestrate$", "^comment-rule$"] }
+    { "path": "/path/to/operator-owned/bootstrap/plugins", "exclude": ["^workflow$", "^orchestrate$", "^comment-rule$"] }
   ]
 }
 ```
 
-agy loads the plugins in place, so a `git pull` updates them; start a new session afterwards. The three excluded
+**Register a checkout agy sessions cannot write**: one owned by another user, or mounted read-only where they run. agy
+loads any `hooks.json`, `mcp_config.json`, rule or subagent that appears under a registered path, committed or not, and
+the guard protects neither that path nor the scripts it runs from. Whoever can write it can run commands in, or remove
+the guard from, every later agy session. The same holds for the checkout your `hooks.json` runs `agy-guard.sh` from.
+
+agy loads the plugins in place, so a `git pull` by the owner updates them; start a new session afterwards. The three excluded
 directories carry no agy manifest; the `exclude` is there because agy does not document that it skips a directory
 without one. `workflow` is the Claude copy of the same seven skills. `orchestrate` has no agy dispatch, and agy would load
 its Claude effort shims as subagents. `comment-rule` is hooks only.
@@ -375,13 +380,16 @@ its Claude effort shims as subagents. `comment-rule` is hooks only.
   `~/.gemini/config/hooks.json`, because a plugin can be disabled and the guard must not go with it.
 - **Remove what the plugins replace:** a `~/.gemini/config/AGENTS.md` linked to a plugin's `always-on.md` (agy deduplicates
   rules by resolved path, so the link and the plugin's copy are two rules), and any `~/.gemini/config/skills/` link into
-  this repository (the global skill outranks the plugin's, and stays when the plugin is disabled). Do it once the plugin
-  is listed, so no session runs without the directive.
+  this repository (the global skill outranks the plugin's, and stays when the plugin is disabled). Being
+  listed proves nothing, since agy lists disabled plugins too: see that the plugin is enabled, move the link aside, start
+  a new session and have it quote the "Operating model" rule (or list the skill). Delete the link only if it can; put it
+  back if it can't.
 
 `scripts/sync-agy-plugins.mjs` generates the manifests and rule copies from `.codex-plugin/plugin.json` and
 `always-on.md`. Its `--check`, part of `check-parity`, also fails when a Codex plugin has no agy manifest, when a plugin
 ships something agy would load by accident (`hooks.json`, MCP config, `agents/`, a stray rule), when two plugins share a
-skill name, when a skill's frontmatter would not parse, and when the rules outgrow agy's limits.
+skill name, when anything under `plugins/` is a link, when a skill's frontmatter does not parse as YAML with a string
+`name` and `description`, and when the rules outgrow agy's limits.
 
 ### Reaching NanoClaw containers
 
@@ -405,16 +413,16 @@ cats the `always-on.md` in its own plugin root**, and the hook's stdout is injec
 context. Claude's `hooks/test-audit-hooks.json` resolves `${CLAUDE_PLUGIN_ROOT}`; the Codex manifest
 declares a second file, `hooks/test-audit-codex-hooks.json`, resolving `${PLUGIN_ROOT}` — Codex does not
 expand the Claude token. Nothing outside a plugin delivers a directive, so disabling the plugin
-removes it on every runtime at once. Codex fingerprints each plugin's hook bundle, so adding a
-hook or changing an existing plugin's hook manifest on upgrade invalidates the prior trust
-approval and marks the bundle's hooks `modified`: until re-trusted, Codex skips all hooks in that
-plugin bundle — including both the new `SessionStart` directive and any existing `PreToolUse`
-guard. For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with
+removes it on every runtime at once. Codex ties a hook approval to a fingerprint of the
+whole installed plugin, every file in it, so any upgrade that changes one file (a version bump or a new manifest
+included) invalidates it: until re-trusted, Codex runs none of that plugin's hooks, neither its
+`SessionStart` directive nor its `PreToolUse` guard. **Upgrading to workflow-agents 2.60.0, analytics-verify 1.6.0 or
+test-audit 1.2.0 needs that re-approval for each of the three**; no other plugin with Codex hooks changed in that release. For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with
 `codex plugin marketplace upgrade davekim917-bootstrap` before reinstalling the plugin and
 verifying the installed version (local-path marketplace installs read the local checkout directly
 and do not need `codex plugin marketplace upgrade davekim917-bootstrap`). Then, in an interactive
-`codex` session, select **Review hooks** at startup (or run `/hooks`) and trust both workflow
-entries; reused managed homes whose trust writer refreshes only per-hook declaration hashes
+`codex` session, select **Review hooks** at startup (or run `/hooks`) and trust every entry of each
+upgraded plugin; reused managed homes whose trust writer refreshes only per-hook declaration hashes
 (without updating Codex's saved plugin bundle fingerprint) likewise require an explicit re-trust
 or a verified bundle-fingerprint refresh before relying on the upgraded hooks. (In Codex,
 `SessionStart` runs for top-level sessions; `spawn_agent` workers dispatch `SubagentStart`, not
