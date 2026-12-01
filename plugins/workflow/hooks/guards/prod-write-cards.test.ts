@@ -1571,11 +1571,22 @@ describe('a program the guard reads as reaching a database: test files, --help, 
         'ledger-if-unset.test.mjs': LEDGER_TEST + `if (!process.env.${GATE_VAR}) {\n    resetLedger();\n}\n`,
         'ledger-hook.test.mjs': LEDGER_TEST.replace("import { test } from 'node:test';", "import { before, test } from 'node:test';") + 'before(() => resetLedger());\n',
         'ledger-timer.test.mjs': LEDGER_TEST + 'setTimeout(resetLedger, 0);\n',
+        'ledger-eager.test.mjs': LEDGER_TEST + "test('eager', { skip: liveSkip }, resetLedger());\n",
+        'ledger-override.test.mjs': LEDGER_TEST.replace('{ skip: liveSkip }', '{ skip: liveSkip, skip: false }'),
+        'ledger-spread.test.mjs': LEDGER_TEST.replace('{ skip: liveSkip }', '{ skip: liveSkip, ...{ skip: false } }'),
+        'ledger-local-runner.test.mjs': LEDGER_TEST.replace("import { test } from 'node:test';", 'const test = (name, options, fn) => fn();'),
+        'ledger-comma.test.mjs': LEDGER_TEST.replace('{ skip: liveSkip }', "{ skip: (liveSkip, false) }"),
+        'ledger-param.test.mjs': LEDGER_TEST.replace("test('on a real database", "function register(liveSkip) {\ntest('on a real database").replace("assert.equal(livePsql('insert into ledger values (1)').status, 0);\n});", "assert.equal(livePsql('insert into ledger values (1)').status, 0);\n});\n}\nregister(false);"),
+        'ledger-named-callback.test.mjs': LEDGER_TEST + "test('named', function live() {\n    livePsql('CREATE TABLE t (id int)');\n});\n",
+        'ledger-cr-comment.test.mjs': LEDGER_TEST + '// note\rresetLedger();\n',
+        'ledger-env-alias.test.mjs': LEDGER_TEST + `const env = process.env;\nenv.${GATE_VAR} = 'postgres://db.example/app';\n`,
         'ledger-require.test.mjs': "const { Client } = require('pg');\n" + LEDGER_TEST.replace('    resetLedger();', '    resetLedger();\n    new Client(liveUrl);'),
     };
     const USAGE_MJS = "import { spawnSync } from 'node:child_process';\nif (process.argv.includes('--help')) { console.log('usage: seed.mjs <url>'); process.exit(0); }\nspawnSync('psql', [process.argv[2], '-c', 'CREATE TABLE widgets (id int)']);\n";
+    const CLI_MJS = "import { spawnSync } from 'node:child_process';\nimport { program } from 'commander';\nprogram.command('seed').action(() => {\n    spawnSync('psql', ['-c', 'CREATE TABLE widgets (id int)']);\n});\nprogram.parse();\n";
     const HOST_FLAG_MJS = "import { spawnSync } from 'node:child_process';\nspawnSync('psql', ['-h', 'db.example', '-c', 'CREATE TABLE widgets (id int)']);\n";
     const LEDGER_PY = "import os, subprocess, unittest\n\n@unittest.skipUnless(os.environ.get('" + GATE_VAR + "'), 'opt-in')\nclass Live(unittest.TestCase):\n    def test_reset(self):\n        subprocess.run(['psql', os.environ['" + GATE_VAR + "'], '-c', 'CREATE TABLE ledger (id int)'])\n\nunittest.main()\n";
+    const PUBLISH_TOP_PY = DEPLOY_PY.replace("if __name__ == '__main__':", "subprocess.run(['snow', 'sql', '-q', 'CREATE SCHEMA IF NOT EXISTS WIDGETS'])\n\nif __name__ == '__main__':");
     const MIGRATE_MJS = "import pg from 'pg';\nconst c = new pg.Client();\nawait c.connect();\nawait c.query('CREATE TABLE widgets (id int)');\n";
     beforeAll(() => {
         mkdirSync(join(dir, 'project', 'test'), { recursive: true });
@@ -1585,6 +1596,8 @@ describe('a program the guard reads as reaching a database: test files, --help, 
         writeFileSync(join(dir, 'project', 'scripts', 'publish_schemas.py'), DEPLOY_PY);
         writeFileSync(join(dir, 'project', 'scripts', 'migrate.mjs'), MIGRATE_MJS);
         writeFileSync(join(dir, 'project', 'scripts', 'seed.mjs'), USAGE_MJS);
+        writeFileSync(join(dir, 'project', 'scripts', 'cli.mjs'), CLI_MJS);
+        writeFileSync(join(dir, 'project', 'scripts', 'publish_top.py'), PUBLISH_TOP_PY);
         writeFileSync(join(dir, 'project', 'scripts', 'hostflag.mjs'), HOST_FLAG_MJS);
         writeFileSync(join(dir, 'project', 'test', 'test_ledger.py'), LEDGER_PY);
     });
@@ -1600,7 +1613,7 @@ describe('a program the guard reads as reaching a database: test files, --help, 
         ['a deploy script run with only --help', 'python3 PROJECT/scripts/publish_schemas.py --help'],
         ['a deploy script run with only -h', 'python3 PROJECT/scripts/publish_schemas.py -h 2>&1 | head -40'],
         ['a deploy script run with only --version', 'python3 PROJECT/scripts/publish_schemas.py --version'],
-        ['a node script that reads --help from its arguments', 'node PROJECT/scripts/seed.mjs --help'],
+        ['a node script whose database work runs in a command handler, run with --help', 'node PROJECT/scripts/cli.mjs --help'],
     ])('%s is not carded', (_name, command) => {
         for (const [, evaluateFn] of cores) expect(verdict(evaluateFn, command).action).toBe('allow');
     });
@@ -1625,6 +1638,19 @@ describe('a program the guard reads as reaching a database: test files, --help, 
         ['a module node preloads', 'node --import ./setup.mjs --test PROJECT/test/ledger.test.mjs'],
         ['a Python test file run directly', 'python3 PROJECT/test/test_ledger.py'],
         ['a script whose only -h is a psql option, run with -h', 'node PROJECT/scripts/hostflag.mjs -h'],
+        ['a script that reads --help itself, with no parser library', 'node PROJECT/scripts/seed.mjs --help'],
+        ['a script whose database work runs on import, run with --help', 'python3 PROJECT/scripts/publish_top.py --help'],
+        ['a skipped test whose arguments run the launch when the call is made', 'node --test PROJECT/test/ledger-eager.test.mjs'],
+        ['a skip key set again later in the options', 'node --test PROJECT/test/ledger-override.test.mjs'],
+        ['a skip key a spread can set again', 'node --test PROJECT/test/ledger-spread.test.mjs'],
+        ['a runner the file defines itself', 'node --test PROJECT/test/ledger-local-runner.test.mjs'],
+        ['a skip value with a comma whose last part is constant', 'node --test PROJECT/test/ledger-comma.test.mjs'],
+        ['a skip name that is a parameter, not the opt-in const', 'node --test PROJECT/test/ledger-param.test.mjs'],
+        ['a named function expression passed as the test body', 'node --test PROJECT/test/ledger-named-callback.test.mjs'],
+        ['a line comment a carriage return ends', 'node --test PROJECT/test/ledger-cr-comment.test.mjs'],
+        ['the variable set through an alias of process.env', 'node --test PROJECT/test/ledger-env-alias.test.mjs'],
+        ['a second test file on the line', 'node --test PROJECT/test/ledger.test.mjs PROJECT/test/ledger-ungated.test.mjs'],
+        ['a config file node loads', 'node --experimental-config-file node.config.json --test PROJECT/test/ledger.test.mjs'],
         ['a deploy script given a connection name and an environment label', 'python3 PROJECT/scripts/publish_schemas.py --profile acme_dev --database DEV_DB'],
         ['the same with --dry-run, which the guard cannot read', 'python3 PROJECT/scripts/publish_schemas.py --profile acme_dev --database DEV_DB --dry-run'],
         ['--help beside other arguments', 'python3 PROJECT/scripts/publish_schemas.py --help --profile acme_dev'],
