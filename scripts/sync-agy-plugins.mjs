@@ -220,9 +220,15 @@ function writeFiles(repo, files, stale) {
   for (const relative of stale) {
     const file = path.join(repo, relative);
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    // Written in place, a hard-linked file would change under its other name too.
-    fs.rmSync(file, { force: true });
-    fs.writeFileSync(file, files.get(relative));
+    // Renamed into place: agy may read the file at any moment, and a hard link's other name keeps its content.
+    const temporary = `${file}.tmp-${process.pid}`;
+    try {
+      fs.writeFileSync(temporary, files.get(relative), { flag: 'wx' });
+      fs.renameSync(temporary, file);
+    } catch (error) {
+      fs.rmSync(temporary, { force: true });
+      throw error;
+    }
   }
 }
 

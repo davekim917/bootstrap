@@ -377,9 +377,10 @@ agy loads the plugins in place, so a `git pull` by the owner updates them; start
 three directories with no agy manifest. `workflow` is the Claude copy of the same seven skills. `orchestrate` has no agy
 dispatch, and agy would load its Claude effort shims as subagents. `comment-rule` is hooks only.
 
-- **Disable one plugin:** `agy plugin disable <directory>`, or its switch in agy's plugin settings. agy keys the choice
-  on the directory name, so it is `workflow-agents`, not `bootstrap-workflow-agents`. Don't hand-edit `config.json`. Start a new session and
-  check the plugin's skills are gone.
+- **Disable one plugin:** switch it off in agy's plugin settings, or set `{"plugins":{"<directory>":{"enabled":false}}}` in
+  `~/.gemini/config/config.json`, keeping what is already there (agy's `docs/plugins.md`, "Turning Plugins On and Off"). agy
+  keys the choice on the directory name, so it is `workflow-agents`, not `bootstrap-workflow-agents`. Neither way has been
+  verified yet on plugins loaded through `plugins.json`: start a new session and check the plugin's skills and rule are gone.
 - **The guard is separate.** No plugin here ships an agy hook. `agy-guard.sh` stays registered in
   `~/.gemini/config/hooks.json`, because a plugin can be disabled and the guard must not go with it.
 - **Remove what the plugins replace:** an `AGENTS.md` in `~/.gemini/config/` or `~/.gemini/` (agy loads both) linked to a
@@ -611,7 +612,7 @@ marker-owned retired agents still active in Claude, Codex sibling-home, or OpenC
 
 - Claude Code for `bootstrap-workflow` and `bootstrap-orchestrate`
 - Codex with native plugin support for `bootstrap-workflow-agents` and `bootstrap-orchestrate`
-- Bun 1.3+ for TypeScript hooks, and on Git's `PATH` for every commit to this repository: the pre-commit hook's
+- Bun 1.3.3 or newer for TypeScript hooks, and on Git's `PATH` for every commit to this repository: the pre-commit hook's
   `check-parity` parses skill frontmatter with `Bun.YAML`
 - Node 22+ and `python3` for `comment-rule`
 

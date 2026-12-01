@@ -142,6 +142,17 @@ for (const [label, directive] of [
   });
 }
 
+test('a write that fails leaves the old file and no temporary one', (t) => {
+  syncAgyPlugins(repo, { check: false });
+  put('plugins/one/always-on.md', '# New\n');
+  t.mock.method(fs, 'renameSync', () => {
+    throw new Error('disk full');
+  });
+  assert.throws(() => syncAgyPlugins(repo, { check: false }), /disk full/);
+  assert.deepEqual(fs.readdirSync(path.join(repo, 'plugins/one/rules')), ['AGENTS.md']);
+  assert.equal(fs.readFileSync(path.join(repo, 'plugins/one/rules/AGENTS.md'), 'utf8'), '# Rule\n');
+});
+
 test('check mode reports drift and writes nothing', () => {
   const { problems } = syncAgyPlugins(repo, { check: true });
   assert.equal(problems.filter((problem) => /is stale or missing/.test(problem)).length, 3);
