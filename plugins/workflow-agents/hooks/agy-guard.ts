@@ -262,19 +262,7 @@ function stripAgyRuntimeTokens(command: string, home: string, runtime: RuntimeRo
 /** `cp` options that copy bytes and print no file name, so its sources are only read and their names go nowhere. */
 const CP_READ_SHORT = /^-[fnipu]+$/;
 const CP_READ_LONG = new Set(['--force', '--no-clobber', '--interactive', '--preserve', '--update']);
-const CURL_READ_FLAGS = new Map<string, 'form' | 'file' | 'data'>([
-    ['-F', 'form'], ['--form', 'form'], ['-T', 'file'], ['--upload-file', 'file'],
-    ['-d', 'data'], ['--data', 'data'], ['--data-binary', 'data'], ['--data-ascii', 'data'], ['--json', 'data'],
-]);
-const CURL_SHORT_READ = new Map<string, 'form' | 'file' | 'data'>([['F', 'form'], ['T', 'file'], ['d', 'data']]);
-
 type Step = NonNullable<ReturnType<typeof stepsOf>>[number];
-
-function curlReadPath(kind: 'form' | 'file' | 'data', value: string): string | null {
-    if (kind === 'file') return value;
-    if (kind === 'data') return value.length > 1 && value.startsWith('@') ? value.slice(1) : null;
-    return /^[^=]+=[@<]([^;]+)/.exec(value)?.[1] ?? null;
-}
 
 function readOperands(step: Step): { reads: Map<number, string>; writes: string[] } {
     const args = step.args;
@@ -301,21 +289,6 @@ function readOperands(step: Step): { reads: Map<number, string>; writes: string[
         for (const i of sources) out.set(i, args[i]);
         const dest = args[operands[operands.length - 1]];
         return { reads: out, writes: sources.map((i) => join(dest, basename(args[i]))) };
-    } else if (step.name === 'curl') {
-        if (args.some((arg) => /[*[\]{}]/.test(arg))) return none;
-        for (let i = 0; i < args.length; i++) {
-            const kind = CURL_READ_FLAGS.get(args[i]);
-            if (kind !== undefined) {
-                const path = i + 1 < args.length ? curlReadPath(kind, args[i + 1]) : null;
-                if (path !== null) out.set(i + 1, path);
-                i++;
-                continue;
-            }
-            const attached = /^-([FTd])(.+)$/.exec(args[i]);
-            const path = attached ? curlReadPath(CURL_SHORT_READ.get(attached[1])!, attached[2]) : null;
-            if (path !== null) out.set(i, path);
-        }
-        return { reads: out, writes: [] };
     }
     return none;
 }
@@ -329,9 +302,8 @@ function isBrainConversationFile(path: string, home: string, runtime: RuntimeRoo
     return inside(resolve(sep, expanded)) && inside(physicalPath(expanded, sep));
 }
 
-const CURL_NAME_PRINTERS = ['verbose', 'trace', 'trace-ascii', 'trace-config', 'libcurl', 'stderr', 'write-out', 'dump-header', 'config'];
 /** Word parts a plain command may hold; anything else (a substitution, a subshell, a group) can run another command. */
-const PLAIN_WORD_NODES = new Set(['Command', 'Literal', 'SingleQuoted', 'DoubleQuoted', 'SimpleExpansion', 'ParameterExpansion']);
+const PLAIN_WORD_NODES = new Set(['Command', 'Literal', 'SingleQuoted', 'DoubleQuoted']);
 
 function onlyPlainWords(node: unknown): boolean {
     if (!node || typeof node !== 'object') return true;
@@ -357,57 +329,21 @@ function soleCommand(steps: Step[]): Step | null {
 }
 
 /**
- * True when every `$` on the line is a plain `$NAME` inside a curl `-H` value written as one double-quoted word, which
- * expands to a single argument. An unquoted expansion splits into more arguments, which can be options the guard never
- * read: `$BASH_COMMAND` yields the line's own text.
- */
-function expansionsOnlyInHeaders(command: string, step: Step, ast: AstNode): boolean {
-    if (command.includes('`')) return false;
-    const dollars = (text: string) => text.split('$').length - 1;
-    if (dollars(command) === 0) return true;
-    if (step.name !== 'curl') return false;
-    const words = ((ast.commands as AstNode[])[0].command as AstNode).suffix as AstNode[] | undefined ?? [];
-    let allowed = 0;
-    words.forEach((word, i) => {
-        const flag = words[i - 1]?.value;
-        const parts = word.parts as AstNode[] | undefined;
-        if ((flag !== '-H' && flag !== '--header') || parts?.length !== 1 || parts[0].type !== 'DoubleQuoted') return;
-        const inner = (parts[0].parts ?? []) as AstNode[];
-        const plain = inner.every((part) => part.type === 'Literal'
-            || (part.type === 'SimpleExpansion' && /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(String(part.text))));
-        if (plain) allowed += dollars(String(word.text));
-    });
-    return dollars(command) === allowed;
-}
-
-/** True when curl is asked to print a local file name or to take options from a file. */
-function curlPrintsNames(args: string[]): boolean {
-    return args.some((arg) => {
-        if (arg.startsWith('--')) {
-            const name = arg.slice(2).split('=')[0];
-            return name !== '' && CURL_NAME_PRINTERS.some((option) => option.startsWith(name));
-        }
-        const cluster = /^-([^-].*)$/.exec(arg)?.[1] ?? '';
-        const flags = cluster.slice(0, cluster.search(/[FTdHoXuAebcxmrCEUyYztPQ]|$/));
-        return /[vwDK]/.test(flags);
-    });
-}
-
-/**
  * Brain files the command line only reads. agy saves generated images and user uploads in the conversation's brain
  * directory, which also holds files this guard trusts (the swarm roster), so a line naming one is exempt only in a shape
- * where nothing but the reader runs: one plain `cat`, `cp` or `curl` with no expansion outside a quoted curl header, and
- * at most one stdout redirect. A second command, a job, a trap or xtrace could otherwise carry the printed or remembered
- * name to a writer. A path is exempt only when every place it appears in the line's text is a read operand, since the
- * text check that follows cannot tell a read from a write. `skip` holds those operands' step and argument indexes.
+ * where nothing but the reader runs: one plain `cat` or `cp`, no expansion anywhere, and at most one stdout redirect.
+ * A second command, a job, a trap, xtrace or an expansion of the line's own text could otherwise carry the name to a
+ * writer, and curl's option grammar is too large to tell its reads from its writes, so an upload copies the file out first.
+ * A path is exempt only when every place it appears in the line's text is a read operand, since the text check that
+ * follows cannot tell a read from a write. `skip` holds those operands' step and argument indexes.
  */
 function brainReads(command: string, home: string, runtime: RuntimeRoots): { literals: string[]; skip: Set<string>; writes: string[] } {
     const found = { literals: [] as string[], skip: new Set<string>(), writes: [] as string[] };
     if (runtime.brainRoots.length === 0) return found;
+    if (/[$`]/.test(command)) return found;
     const steps = stepsOf(command);
     const step = steps === null ? null : soleCommand(steps);
-    if (step === null || (step.name === 'curl' && curlPrintsNames(step.args))) return found;
-    if (!expansionsOnlyInHeaders(command, step, steps![0].script?.ast as AstNode)) return found;
+    if (step === null) return found;
     const { reads, writes } = readOperands(step);
     const positions = new Map<string, string[]>();
     for (const [ai, path] of reads) {
