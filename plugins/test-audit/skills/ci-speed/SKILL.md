@@ -18,24 +18,26 @@ shutdown; those stay the repository owner's call.
 ## 1. Baseline before changing anything
 
 Pull these from the CI provider's and the forge's records for a stated window,
-with the sample size. Fix the cohort at entry: every head of a normal PR that
-started the required gate in the window, superseded, unmerged and merged heads
-alike. Set one cutoff before the baseline, a fixed time after a head enters
-the gate (or when a newer head replaces it, if sooner), and use it for the
-baseline and every keep signal. Count every same-head attempt that started
-before the cutoff; one still running at it counts as not green. Wait for heads
-short of their cutoff, never drop them.
+with the sample size. Fix the cohort from the forge's events: every head
+pushed to a normal PR in the window (opened or updated), superseded, unmerged
+and merged heads alike, whether or not its gate started. Set one cutoff before
+the baseline, a fixed time after the push (or when a newer head replaces it, if
+sooner), and use it for the baseline and every keep signal. Count every
+same-head attempt that started before the cutoff; one still running at it, or
+a gate that never started, counts as not green. Wait for heads short of their
+cutoff, never drop them.
 
-- **Gate time:** from the first required job queuing to every required check
-  green, on the same head. Median and p95.
+- **Gate time:** from the head's push to every required check green, on that
+  head. Median and p95.
 - **Never-green rate:** heads in the cohort that never went green, divided by
   all heads in the cohort.
 - **Attempt time:** each attempt's elapsed time, to green or to its failure or
   cancellation.
 - **PR cycle:** opened to merged. Median and p95. Count PRs still open and PRs
   closed unmerged separately; never fold them into the merged figures.
-- **Attempts per head:** full runs of the required gate before the cutoff,
-  failed and cancelled ones included, divided by heads in the cohort.
+- **Attempts per head:** gate runs started before the cutoff, full reruns and
+  reruns of failed jobs alike, failed and cancelled ones included, divided by
+  heads in the cohort.
 - **Cost:** billed minutes and spend for the window, where CI is billed.
 
 PASS: every figure comes from those records, not an estimate. No baseline, no change.
@@ -90,8 +92,9 @@ Running fewer tests per PR is one of two trades; say which the repository makes.
 **Full run before merge:** a full run still has to pass on the merge candidate
 (a merge queue or an equivalent required run). Validate the selector by replay:
 take confirmed regressions (failures a later commit fixed, not flakes), check
-the full suite fails at the revision that introduced each, then check the
-selector picks a failing test there. Screening past failures by file name is
+the full suite fails at the revision that introduced each, then run the
+selected lane itself there and check it fails. A test that fails only inside
+the full suite is a miss. Screening past failures by file name is
 not a backtest.
 
 PASS: the full pre-merge run is required, and the replay catches every
@@ -153,9 +156,10 @@ owner approved them.
 
 Search, in order, for anything still using it:
 
-1. its runner labels or config, organization-wide, on default branches;
-2. release and other long-lived branches, and short-lived ones with open PRs or
-   recent pushes;
+1. its runner labels or config, organization-wide, on every ref that can still
+   run a workflow: all branches, dormant ones included, and tags;
+2. every trigger that can send work there: push, PR, schedule, manual and
+   release dispatch, and calls from other workflows or repositories;
 3. queued, running and re-run jobs that still target it;
 4. installed GitHub apps (or the forge's equivalent) and stored tokens or secrets
    that reference it.
