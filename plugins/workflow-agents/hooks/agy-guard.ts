@@ -13,7 +13,7 @@
 import { spawnSync } from 'child_process';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, writeSync } from 'fs';
 import { homedir, userInfo } from 'os';
-import { dirname, isAbsolute, join, resolve, sep } from 'path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'path';
 import { decideToolCall, type ToolCall, type Verdict } from './guard-policy';
 import { extractCommands, lineRedirectWrites, resolveCommand, type ResolvedCommand } from './guards/block-destructive-core';
 import { evaluateEmailToolCall } from './guards/email-gate-core';
@@ -262,7 +262,6 @@ function stripAgyRuntimeTokens(command: string, home: string, runtime: RuntimeRo
 /** `cp` options that copy bytes and nothing else, so its sources are only read. */
 const CP_READ_SHORT = /^-[fnipuv]+$/;
 const CP_READ_LONG = new Set(['--force', '--no-clobber', '--interactive', '--preserve', '--update', '--verbose']);
-/** `curl` options whose value names a file curl reads and sends, by how the value names it. */
 const CURL_READ_FLAGS = new Map<string, 'form' | 'file' | 'data'>([
     ['-F', 'form'], ['--form', 'form'], ['-T', 'file'], ['--upload-file', 'file'],
     ['-d', 'data'], ['--data', 'data'], ['--data-binary', 'data'], ['--data-ascii', 'data'], ['--json', 'data'],
@@ -277,25 +276,33 @@ function curlReadPath(kind: 'form' | 'file' | 'data', value: string): string | n
     return /^[^=]+=[@<]([^;]+)/.exec(value)?.[1] ?? null;
 }
 
-/** The arguments of `step` that name a file the step only reads, by argument index, as the path that argument names. */
-function readOperands(step: Step): Map<number, string> {
+function readOperands(step: Step): { reads: Map<number, string>; writes: string[] } {
     const args = step.args;
-    if (READ_ONLY_COMMANDS.has(step.name)) return new Map(args.map((arg, i) => [i, arg]));
     const out = new Map<number, string>();
+    const none = { reads: new Map<number, string>(), writes: [] };
+    if ((step.env?.length ?? 0) > 0 || !step.raw.startsWith(step.name) || !/\s/.test(step.raw[step.name.length] ?? '')) return none;
+    if (READ_ONLY_COMMANDS.has(step.name)) return { reads: new Map(args.map((arg, i) => [i, arg])), writes: [] };
     if (step.name === 'cp') {
+        // An expansion or a glob can become an option, such as one that links instead of copying.
+        if (args.some((arg) => /[$`*?[\]{}]/.test(arg))) return none;
         const operands: number[] = [];
         let endOfOptions = false;
         for (const [i, arg] of args.entries()) {
             if (!endOfOptions && arg === '--') {
                 endOfOptions = true;
             } else if (!endOfOptions && arg.startsWith('-') && arg !== '-') {
-                if (!CP_READ_SHORT.test(arg) && !CP_READ_LONG.has(arg.split('=')[0])) return out;
+                if (!CP_READ_SHORT.test(arg) && !CP_READ_LONG.has(arg.split('=')[0])) return none;
             } else {
                 operands.push(i);
             }
         }
-        for (const i of operands.slice(0, -1)) out.set(i, args[i]);
+        if (operands.length < 2) return none;
+        const sources = operands.slice(0, -1);
+        for (const i of sources) out.set(i, args[i]);
+        const dest = args[operands[operands.length - 1]];
+        return { reads: out, writes: sources.map((i) => join(dest, basename(args[i]))) };
     } else if (step.name === 'curl') {
+        if (args.some((arg, i) => /[*[\]{}]/.test(arg) || (/[$`]/.test(arg) && args[i - 1] !== '-H' && args[i - 1] !== '--header'))) return none;
         for (let i = 0; i < args.length; i++) {
             const kind = CURL_READ_FLAGS.get(args[i]);
             if (kind !== undefined) {
@@ -308,11 +315,11 @@ function readOperands(step: Step): Map<number, string> {
             const path = attached ? curlReadPath(CURL_SHORT_READ.get(attached[1])!, attached[2]) : null;
             if (path !== null) out.set(i, path);
         }
+        return { reads: out, writes: [] };
     }
-    return out;
+    return none;
 }
 
-/** True when `path` is inside one of agy's `brain/<conversation-id>/` directories, as written and as the filesystem resolves it. */
 function isBrainConversationFile(path: string, home: string, runtime: RuntimeRoots): boolean {
     if (/(?:^|\/)\.\.(?:\/|$)/.test(path) || /[$`\\{}*?[\],'"\r\n]/.test(path)) return false;
     const expanded = expandTilde(path, home);
@@ -328,16 +335,21 @@ function isBrainConversationFile(path: string, home: string, runtime: RuntimeRoo
  * A path is exempt only when every place it appears in the line's text is a read operand, since the text check that
  * follows cannot tell a read from a write. `skip` holds those operands' step and argument indexes.
  */
-function brainReads(command: string, home: string, runtime: RuntimeRoots): { literals: string[]; skip: Set<string> } {
-    const found = { literals: [] as string[], skip: new Set<string>() };
+function brainReads(command: string, home: string, runtime: RuntimeRoots): { literals: string[]; skip: Set<string>; writes: string[] } {
+    const found = { literals: [] as string[], skip: new Set<string>(), writes: [] as string[] };
     if (runtime.brainRoots.length === 0) return found;
     const steps = stepsOf(command);
-    if (steps === null) return found;
+    if (steps === null || steps.some((step) => SHELL_STATE_COMMANDS.has(step.name) || definesFunction(step.script?.ast))) return found;
     const positions = new Map<string, string[]>();
     steps.forEach((step, si) => {
-        for (const [ai, path] of readOperands(step)) {
-            if (isBrainConversationFile(path, home, runtime)) positions.set(path, [...(positions.get(path) ?? []), `${si}:${ai}`]);
+        const { reads, writes } = readOperands(step);
+        let exempts = false;
+        for (const [ai, path] of reads) {
+            if (!isBrainConversationFile(path, home, runtime)) continue;
+            positions.set(path, [...(positions.get(path) ?? []), `${si}:${ai}`]);
+            exempts = true;
         }
+        if (exempts) found.writes.push(...writes);
     });
     for (const [path, at] of positions) {
         if (command.split(path).length - 1 !== at.length) continue;
@@ -346,6 +358,15 @@ function brainReads(command: string, home: string, runtime: RuntimeRoots): { lit
     }
     found.literals.sort((a, b) => b.length - a.length);
     return found;
+}
+
+/** Commands that can change what a later command name runs on the same line. */
+const SHELL_STATE_COMMANDS = new Set(['alias', 'unalias', 'eval', 'source', '.', 'enable', 'hash', 'builtin']);
+
+function definesFunction(node: unknown): boolean {
+    if (!node || typeof node !== 'object') return false;
+    if ((node as AstNode).type === 'Function') return true;
+    return Object.values(node).some((child) => Array.isArray(child) ? child.some(definesFunction) : definesFunction(child));
 }
 
 function withoutLiterals(command: string, literals: string[]): string {
@@ -1454,7 +1475,8 @@ function decideShell(
     const reads = brainReads(command, home, shellRuntime);
     const stripped = stripAgyRuntimeTokens(withoutLiterals(command, reads.literals), home, shellRuntime, scope);
     const touches = GLOBAL_CONFIG_TEXT.test(stripped) || AGENTS_TEXT.test(stripped) || inProtected
-        || aliasesProtectedPath(command, anchors, scope, shellRuntime, reads.skip);
+        || aliasesProtectedPath(command, anchors, scope, shellRuntime, reads.skip)
+        || reads.writes.some((write) => isProtectedTarget(write, anchors, scope, false, shellRuntime));
     if (touches
         && !readsOnly(command)
         && !isSafeGitIndexLine(command, inProtected, anchors, scope, home, shellRuntime)) {
