@@ -8609,11 +8609,16 @@ const SQL_STATEMENT_SHAPE = /^\s*(?:(?:--[^\n]*\n|\/\*[\s\S]*?\*\/)\s*)*(?:INSER
 
 /** The body of each string literal in `code`, with an f-string's or template's placeholders read as a plain value. */
 function codeLiterals(code: string): string[] {
+    return codeLiteralsAt(code).map(l => l.body);
+}
+
+/** codeLiterals, each with the offset its literal starts at. */
+function codeLiteralsAt(code: string): Array<{ body: string; index: number }> {
     return [...code.matchAll(CODE_LITERAL)].map(m => {
         const quote = /("""|'''|["'`])/.exec(m[0])!;
         const prefix = m[0].slice(0, quote.index).toLowerCase();
         const body = m[0].slice(quote.index + quote[1].length, m[0].length - quote[1].length);
-        return prefix.includes('f') || quote[1] === '`' ? body.replace(/\$?\{[^{}]*\}/g, 'x') : body;
+        return { body: prefix.includes('f') || quote[1] === '`' ? body.replace(/\$?\{[^{}]*\}/g, 'x') : body, index: m.index! };
     });
 }
 
@@ -8692,20 +8697,40 @@ const BUN_VALUE_OPTIONS = new Set([
 // Python's options that take a value (`python3 --help`).
 const PYTHON_VALUE_OPTIONS = new Set(['-W', '-X', '--check-hash-based-pycs']);
 
-function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string[] }): { texts: string[]; unread: boolean } {
-    const texts: string[] = [];
+/** Interpreter code from one place, and how a card names that place: a file's path, or a description. */
+type CodeSource = { text: string; where: string; path?: string };
+type InterpreterCode = { sources: CodeSource[]; unread: boolean };
+
+function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string[] }): InterpreterCode {
+    const sources: CodeSource[] = [];
     let unread = false;
+    const said = (where: string) => (text: string) => sources.push({ text, where });
+    const fromFiles = (word: string, where: string) => {
+        const read = readSqlFiles(word, cmd);
+        for (const r of read) if (typeof r.content === 'string') sources.push({ text: r.content, where, path: r.path });
+        return read;
+    };
+    // A card names a file only when the step's code is that one file and nothing else; otherwise each source keeps its
+    // description.
+    const named = (): InterpreterCode => {
+        if (sources.length === 1 && sources[0].path !== undefined) sources[0].where = sources[0].path;
+        return { sources, unread };
+    };
     // What reaches stdin (a heredoc, a pipe, a `<` file) is the program only when the line gives no script or inline
     // code; with code of its own on the line, stdin is that code's data.
     const stdinCode = () => {
-        texts.push(...(cmd.stdinTexts ?? []));
-        for (const f of cmd.stdinFiles ?? []) for (const r of readSqlFiles(f, cmd)) if (typeof r.content === 'string') texts.push(r.content);
+        (cmd.stdinTexts ?? []).forEach(said('the code on stdin'));
+        for (const f of cmd.stdinFiles ?? []) fromFiles(f, 'the code on stdin');
         const piped = cmd.pos !== undefined ? cmd.script?.pipedInto.get(cmd.pos) ?? cmd.pipedInput : cmd.pipedInput;
         if (!piped) return;
         const flat = flattenInput(piped, cmd.script);
-        texts.push(...flat.texts);
+        flat.texts.forEach(said('the code piped in'));
         if (flat.over) unread = true;
-        for (const f of flat.catFiles) for (const r of readSqlFiles(f, cmd)) if (typeof r.content === 'string') texts.push(r.content);
+        for (const f of flat.catFiles) fromFiles(f, 'the code piped in');
+    };
+    const done = (extra: string[] = []): InterpreterCode => {
+        extra.forEach(said('the code on the command line'));
+        return named();
     };
     const python = /^python|^pypy/.test(run.name);
     const valueOptions = python ? PYTHON_VALUE_OPTIONS : run.name === 'bun' ? BUN_VALUE_OPTIONS : /^(?:node(?:js)?|tsx|ts-node(?:-esm)?)$/.test(run.name) ? NODE_VALUE_OPTIONS : null;
@@ -8713,14 +8738,14 @@ function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string
     let script: string | undefined;
     for (let i = 0; i < run.args.length; i++) {
         const a = run.args[i];
-        if (inline.includes(a)) {
-            if (run.args[i + 1] !== undefined) texts.push(run.args[i + 1]);
-            return { texts, unread };
-        }
+        if (inline.includes(a)) return done(run.args[i + 1] !== undefined ? [run.args[i + 1]] : []);
         const glued = inline.map(o => (a.startsWith(o) && o.length === 2 && a.length > 2 ? a.slice(2) : null)).find(v => v !== null);
-        if (glued) return { texts: [...texts, glued], unread };
-        if (run.name === 'deno' && a === 'eval') return { texts: [...texts, ...run.args.slice(i + 1, i + 2)], unread };
-        if (a === '-m') return { texts, unread: true };
+        if (glued) return done([glued]);
+        if (run.name === 'deno' && a === 'eval') return done(run.args.slice(i + 1, i + 2));
+        if (a === '-m') {
+            unread = true;
+            return done();
+        }
         // `-` reads the program from stdin and ends the options; what follows is the program's own arguments.
         if (a === '-') { script = '-'; break; }
         if (valueOptions?.has(a)) { i++; continue; }
@@ -8733,43 +8758,176 @@ function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string
     if (script !== undefined && script !== '-') {
         const written = writesTo(script, cmd);
         if (written === null) unread = true;
-        else for (const input of written) texts.push(...flattenInput(input, cmd.script).texts);
-        const read = readSqlFiles(script, cmd);
-        for (const r of read) {
-            if (typeof r.content === 'string') texts.push(r.content);
-            else unread = true;
-        }
+        else for (const input of written) flattenInput(input, cmd.script).texts.forEach(said('the code this line writes'));
+        const read = fromFiles(script, 'the script this line runs');
+        if (read.some(r => typeof r.content !== 'string')) unread = true;
         if (!read.length && !written?.length) unread = true;
     }
-    return { texts, unread };
+    return named();
+}
+
+/** Line starts of `code`, for turning an offset into a line number. */
+function lineStarts(code: string): number[] {
+    const starts = [0];
+    for (let i = code.indexOf('\n'); i >= 0; i = code.indexOf('\n', i + 1)) starts.push(i + 1);
+    return starts;
+}
+
+/** A place in interpreter code: the source's name and the 1-based line. */
+type CodePlace = { name: string; line: number };
+
+/** Where an offset into code joined from `sources` lies. */
+function codeLocation(sources: CodeSource[], offset: number): CodePlace {
+    let start = 0;
+    for (const s of sources) {
+        const end = start + s.text.length;
+        if (offset <= end) return { name: s.where, line: lineAt(lineStarts(s.text), offset - start) + 1 };
+        start = end + 1;
+    }
+    return { name: 'the code', line: 1 };
+}
+
+/** The 0-based line holding `offset`, given the line starts. */
+function lineAt(starts: number[], offset: number): number {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (starts[mid] <= offset) lo = mid;
+        else hi = mid - 1;
+    }
+    return lo;
+}
+
+/**
+ * Spans of SQL text that a statement can't start in: comments, and quoted strings and names. In the order they occur,
+ * so an offset is looked up by binary search.
+ */
+function sqlQuietSpans(body: string): Array<[number, number]> {
+    const spans: Array<[number, number]> = [];
+    for (let i = 0; i < body.length; i++) {
+        const c = body[i];
+        let end = -1;
+        if (c === "'" || c === '"') {
+            end = body.indexOf(c, i + 1);
+            end = end < 0 ? body.length : end + 1;
+        } else if (c === '-' && body[i + 1] === '-') {
+            end = body.indexOf('\n', i);
+            if (end < 0) end = body.length;
+        } else if (c === '/' && body[i + 1] === '*') {
+            end = body.indexOf('*/', i + 2);
+            end = end < 0 ? body.length : end + 2;
+        }
+        if (end >= 0) {
+            spans.push([i, end]);
+            i = end - 1;
+        }
+    }
+    return spans;
+}
+
+function inSpans(spans: Array<[number, number]>, at: number): boolean {
+    let lo = 0;
+    let hi = spans.length - 1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (spans[mid][1] <= at) lo = mid + 1;
+        else if (spans[mid][0] > at) hi = mid - 1;
+        else return true;
+    }
+    return false;
+}
+
+/**
+ * The lines before `statement` in `body`: the first place its opening words occur outside comments and quotes, or null
+ * when they occur nowhere. Text the code fills in and quoting the reader doesn't know can move it, so a card says "near".
+ */
+function statementLine(body: string, statement: string): number | null {
+    // The preview's length and a short prefix of each word bound the pattern, so a long value can't make it too large.
+    const preview = statement.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/, '').slice(0, STATEMENT_PREVIEW_CHARS);
+    const words = preview.split(/\s+/).filter(Boolean).slice(0, 6);
+    if (!words.length) return null;
+    const needle = new RegExp(words.map(w => w.slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (w.length > 60 ? '\\S*' : '')).join('\\s+'), 'g');
+    const quiet = sqlQuietSpans(body);
+    for (const m of body.matchAll(needle)) if (!inSpans(quiet, m.index!)) return lineAt(lineStarts(body), m.index!);
+    return null;
+}
+
+/** How a card names a place: the line first, then a name over 40 characters cut to its first and last 18. */
+function placeText(place: CodePlace): string {
+    const name = place.name.length > 40 ? `${place.name.slice(0, 18)}…${place.name.slice(-18)}` : place.name;
+    return `near line ${place.line} of ${name}`;
 }
 
 /** Why an interpreter step that reaches a database needs approval, or null when it reaches none or only reads. */
 function interpreterDbReason(cmd: ResolvedCommand): string | null {
+    return interpreterDbVerdict(cmd).reason;
+}
+
+// One reading per step. The checks that route a card read `reason`, so a file name in it must not steer them;
+// `placed` adds where the SQL is, for the card and the verdict only.
+type InterpreterDbVerdict = { reason: string | null; placed: string | null };
+const interpreterDbVerdicts = new WeakMap<ResolvedCommand, InterpreterDbVerdict>();
+
+function interpreterDbVerdict(cmd: ResolvedCommand): InterpreterDbVerdict {
+    let verdict = interpreterDbVerdicts.get(cmd);
+    if (verdict === undefined) {
+        verdict = readInterpreterDb(cmd);
+        interpreterDbVerdicts.set(cmd, verdict);
+    }
+    return verdict;
+}
+
+function readInterpreterDb(cmd: ResolvedCommand): InterpreterDbVerdict {
+    const none = { reason: null, placed: null };
     const run = interpreterOf(cmd);
-    if (!run) return null;
-    const { texts } = interpreterCode(cmd, run);
-    const code = texts.join('\n');
+    if (!run) return none;
+    const read = interpreterCode(cmd, run);
+    const code = read.sources.map(s => s.text).join('\n');
     const how = `${run.name} code that reaches a database`;
     const fix = 'The guard reads SQL only from psql and snow sql: run the SQL through one of them, with the host or connection written out, and a listed dev target runs without approval.';
     // Only SQL the code spells out is judged: SQL it builds, loads from a computed path or can't be read is left alone.
-    if (!importsDbDriver(run.name, code) && !launchesDbClient(code)) return null;
-    const literals = [...codeLiterals(code), ...[...code.matchAll(CODE_LITERAL)].flatMap(m => codeLiterals(m[0].slice(1, -1)))];
+    if (!importsDbDriver(run.name, code) && !launchesDbClient(code)) return none;
+    // Each literal keeps the offset it starts at; only the statement a card quotes is located.
+    const outer = [...code.matchAll(CODE_LITERAL)];
+    const literals: Array<{ body: string; at: number | CodePlace }> = codeLiteralsAt(code).map(l => ({ body: l.body, at: l.index }));
+    const nested = outer.flatMap(m => codeLiteralsAt(m[0].slice(1, -1)).map(l => ({ body: l.body, at: m.index! + 1 + l.index })));
+    const all = [...literals, ...nested];
     // A .sql file the code opens by a written path is read like one psql or snow is given.
-    const sql = [...literals, ...literals.flatMap(clientCommandSql)];
-    for (const f of literals.filter(l => /^[\w./~-]+\.sql$/.test(l))) {
-        for (const r of readSqlFiles(expandPath(f), cmd)) if (typeof r.content === 'string') sql.push(r.content);
+    const sql = [...all, ...all.flatMap(l => clientCommandSql(l.body).map(body => ({ body, at: l.at })))];
+    for (const f of all.filter(l => /^[\w./~-]+\.sql$/.test(l.body))) {
+        const files = readSqlFiles(expandPath(f.body), cmd);
+        for (const r of files) if (typeof r.content === 'string') sql.push({ body: r.content, at: { name: files.length === 1 ? r.path : 'the SQL file the code opens', line: 1 } });
     }
-    for (const body of sql) {
+    for (const { body, at } of sql) {
         if (!SQL_STATEMENT_SHAPE.test(body)) continue;
+        // A location that can't be worked out leaves the reason as it is: the card stays, without the location.
+        const both = (statement: string, reason: (where: string) => string): InterpreterDbVerdict => {
+            let where: string;
+            try {
+                const place = typeof at === 'number' ? codeLocation(read.sources, at) : at;
+                const lines = statementLine(body, statement);
+                where = lines === null ? '' : `, ${placeText({ ...place, line: place.line + lines })}`;
+            } catch {
+                where = '';
+            }
+            return { reason: reason(''), placed: reason(where) };
+        };
         const egress = egressIn(body);
-        if (egress && egress !== 'unreadable') return `${SQL_EGRESS}: ${how} sends data out (${egress.pattern}) — ${egress.statement}. ${fix}`;
+        if (egress && egress !== 'unreadable') return both(egress.statement, where => `${SQL_EGRESS}: ${how} sends data out (${egress.pattern})${where} — ${egress.statement}. ${fix}`);
         const destructive = findDestructiveSqlStatement(body);
-        if (destructive) return `Destructive SQL in ${how} (${destructive.pattern}) — ${destructive.statement}. ${fix}`;
+        if (destructive) return both(destructive.statement, where => `Destructive SQL in ${how} (${destructive.pattern})${where} — ${destructive.statement}. ${fix}`);
         const write = writeStatements(body)[0];
-        if (write) return `${how} runs ${SQL_WRITE} (${write.pattern}) — ${oneLine(write.statement).slice(0, STATEMENT_PREVIEW_CHARS)}. ${fix}`;
+        if (write) return both(write.statement, where => `${how} runs ${SQL_WRITE} (${write.pattern})${where} — ${oneLine(write.statement).slice(0, STATEMENT_PREVIEW_CHARS)}. ${fix}`);
     }
-    return null;
+    return none;
+}
+
+/** A step's reason with where its SQL is, when the reason is the one interpreterDbReason gives the step. */
+function placedReason(cmd: ResolvedCommand, reason: string): string {
+    if (!/code that reaches a database/.test(reason)) return reason;
+    const verdict = interpreterDbVerdict(cmd);
+    return verdict.reason === reason ? verdict.placed ?? reason : reason;
 }
 
 /** The SQL a psql or snow command written as one string passes with -c, --command, -q or --query. */
@@ -11429,7 +11587,7 @@ export function describeGate(command: string, reason: string, cwd: string = curr
                 : cmd.name === 'git' && [GIT_EXEC_PATH_MOVED, GIT_NOT_OWN_COMMAND, GIT_RISKY_CONFIG].some(r => why.includes(r)) ? genericStep(cmd, why)
                 : cmd.name === 'git' ? (cmd.args[gitSubcommandIndex(cmd.args)] === 'clean' ? gitCleanStep(cmd) : gitPushStep(cmd))
                 : cmd.name === 'aws' ? awsStep(cmd)
-                : genericStep(cmd, why);
+                : genericStep(cmd, placedReason(raw, why));
             const dir = step.dir === undefined ? dirBefore
                 : step.dir.startsWith('/') || dirBefore === undefined || !dirBefore.startsWith('/') ? step.dir
                 : join(dirBefore, step.dir);
@@ -11947,7 +12105,7 @@ function evaluateBashLine(
         let first: string | undefined;
         for (const step of gatedSteps(commands, command, cwd, lab, true, opts.localPg)) {
             if (step.fix) return { action: 'block', reason: step.fix };
-            first ??= step.reason;
+            first ??= placedReason(step.cmd, step.reason);
         }
         if (first !== undefined) return { action: 'gate', reason: first };
     }

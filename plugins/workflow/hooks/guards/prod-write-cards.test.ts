@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { DBT_WRITE, DEV_SCOPE_FILE_ENV, SQL_EGRESS, SQL_WRITE, describeGate, devLoginTestHooks, evaluateBashCommand } from './block-destructive-core';
+import { DBT_WRITE, DEV_SCOPE_FILE_ENV, RENDER_CHANGE_REASON, SQL_EGRESS, SQL_WRITE, changesProduction, checkGatedCommand, describeGate, devLoginTestHooks, evaluateBashCommand, extractCommands } from './block-destructive-core';
+import { changesProduction as vendoredChangesProduction, checkGatedCommand as vendoredCheckGatedCommand, describeGate as vendoredDescribeGate, evaluateBashCommand as vendoredEvaluate, extractCommands as vendoredExtractCommands } from '../../../workflow-agents/hooks/guards/block-destructive-core';
 
 /**
  * PRODUCTION WRITES AND DATA LEAVING THE ACCOUNT. Off a target proven dev, SQL that writes at all takes a card, not only
@@ -1498,5 +1499,326 @@ describe('libpq connection string quoting', () => {
     });
     test('a single-quoted value holds its spaces and an escaped quote', () => {
         expect(summaryOf("psql -X \"application_name='nightly \\' cleanup' host=db.example dbname=app\" -c 'insert into t values (1)'")).toContain('in the PostgreSQL database \x60app\x60 on \x60db.example\x60');
+    });
+});
+
+describe('a program the guard reads as reaching a database keeps its card, and the card says where the SQL is', () => {
+    const cores = [['source', evaluateBashCommand], ['vendored', vendoredEvaluate]] as const;
+    const GATE_VAR = 'WIDGET_LEDGER_TEST_DATABASE_URL';
+    const LEDGER_TEST = [
+        "import { test } from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "import { spawnSync } from 'node:child_process';",
+        '',
+        "test('the plan writes the ledger table first', () => {",
+        "    const plan = ['ledger', 'rows'];",
+        "    assert.notEqual(plan[0], 'CREATE TABLE ledger (id int)');",
+        '});',
+        '',
+        "globalThis.fetch = async () => new Response('{}');",
+        '',
+        `const liveUrl = process.env.${GATE_VAR};`,
+        `const liveSkip = liveUrl ? false : '${GATE_VAR} is not set';`,
+        'function livePsql(sql) {',
+        "    return spawnSync('psql', ['-X', liveUrl, '-c', sql], { env: { PATH: process.env.PATH }, encoding: 'utf8' });",
+        '}',
+        'function resetLedger() {',
+        "    livePsql('DROP TABLE IF EXISTS ledger; CREATE TABLE ledger (id int);');",
+        '}',
+        '',
+        "test('on a real database a second insert is refused', { skip: liveSkip }, () => {",
+        '    resetLedger();',
+        "    assert.equal(livePsql('insert into ledger values (1)').status, 0);",
+        '});',
+        '',
+    ].join('\n');
+    const DEPLOY_PY = [
+        'import argparse',
+        'import subprocess',
+        '',
+        'def apply(profile, schema):',
+        "    subprocess.run(['snow', 'sql', '-c', profile, '-q', f'CREATE SCHEMA IF NOT EXISTS {schema}'], check=True)",
+        '',
+        'def main():',
+        "    parser = argparse.ArgumentParser(description='Deploy the widget schemas.')",
+        "    parser.add_argument('--profile', required=True)",
+        "    parser.add_argument('--database', required=True)",
+        "    parser.add_argument('--dry-run', action='store_true')",
+        "    parser.add_argument('--version', action='version', version='1.0')",
+        '    args = parser.parse_args()',
+        '    if not args.dry_run:',
+        "        apply(args.profile, 'WIDGETS')",
+        '',
+        "if __name__ == '__main__':",
+        '    main()',
+        '',
+    ].join('\n');
+    const variants: Record<string, string> = {
+        'ledger.test.mjs': LEDGER_TEST,
+        'ledger-if.test.mjs': LEDGER_TEST.replace(
+            "test('on a real database a second insert is refused', { skip: liveSkip }, () => {\n    resetLedger();\n    assert.equal(livePsql('insert into ledger values (1)').status, 0);\n});",
+            `if (process.env.${GATE_VAR} === '1') {\n    test('on a real database a second insert is refused', () => {\n        resetLedger();\n    });\n}`,
+        ),
+        'ledger-bang.test.mjs': LEDGER_TEST.replace('{ skip: liveSkip }', `{ skip: !process.env.${GATE_VAR} }`),
+        'ledger-driver.test.mjs': LEDGER_TEST.replace("import { spawnSync } from 'node:child_process';", "import { spawnSync } from 'node:child_process';\nimport pg from 'pg';")
+            .replace('    resetLedger();', '    resetLedger();\n    new pg.Client(liveUrl);'),
+        'ledger-ungated.test.mjs': LEDGER_TEST + 'resetLedger();\n',
+        'ledger-inverted.test.mjs': LEDGER_TEST.replace(`liveUrl ? false : '${GATE_VAR} is not set'`, "liveUrl ? 'set' : false"),
+        'ledger-sets.test.mjs': LEDGER_TEST + `process.env.${GATE_VAR} = 'postgres://db.example/app';\n`,
+        'ledger-dotenv.test.mjs': "import 'dotenv/config';\n" + LEDGER_TEST,
+        'ledger-alias.test.mjs': LEDGER_TEST + 'export const run = livePsql;\n',
+        'ledger-driver-top.test.mjs': "import pg from 'pg';\nconst client = new pg.Client();\n" + LEDGER_TEST,
+        'ledger-if-unset.test.mjs': LEDGER_TEST + `if (!process.env.${GATE_VAR}) {\n    resetLedger();\n}\n`,
+        'ledger-hook.test.mjs': LEDGER_TEST.replace("import { test } from 'node:test';", "import { before, test } from 'node:test';") + 'before(() => resetLedger());\n',
+        'ledger-timer.test.mjs': LEDGER_TEST + 'setTimeout(resetLedger, 0);\n',
+        'ledger-eager.test.mjs': LEDGER_TEST + "test('eager', { skip: liveSkip }, resetLedger());\n",
+        'ledger-override.test.mjs': LEDGER_TEST.replace('{ skip: liveSkip }', '{ skip: liveSkip, skip: false }'),
+        'ledger-spread.test.mjs': LEDGER_TEST.replace('{ skip: liveSkip }', '{ skip: liveSkip, ...{ skip: false } }'),
+        'ledger-local-runner.test.mjs': LEDGER_TEST.replace("import { test } from 'node:test';", 'const test = (name, ...rest) => rest[rest.length - 1]();'),
+        'ledger-comma.test.mjs': LEDGER_TEST.replace('{ skip: liveSkip }', "{ skip: (liveSkip, false) }"),
+        'ledger-param.test.mjs': LEDGER_TEST.replace("test('on a real database", "function register(liveSkip) {\ntest('on a real database").replace("assert.equal(livePsql('insert into ledger values (1)').status, 0);\n});", "assert.equal(livePsql('insert into ledger values (1)').status, 0);\n});\n}\nregister(false);"),
+        'ledger-named-callback.test.mjs': LEDGER_TEST + "test('named', function live() {\n    livePsql('CREATE TABLE t (id int)');\n});\n",
+        'ledger-cr-comment.test.mjs': LEDGER_TEST + '// note\rresetLedger();\n',
+        'ledger-env-alias.test.mjs': LEDGER_TEST + `const env = process.env;\nenv.${GATE_VAR} = 'postgres://db.example/app';\n`,
+        'ledger-require.test.mjs': "const { Client } = require('pg');\n" + LEDGER_TEST.replace('    resetLedger();', '    resetLedger();\n    new Client(liveUrl);'),
+    };
+    const USAGE_MJS = "import { spawnSync } from 'node:child_process';\nif (process.argv.includes('--help')) { console.log('usage: seed.mjs <url>'); process.exit(0); }\nspawnSync('psql', [process.argv[2], '-c', 'CREATE TABLE widgets (id int)']);\n";
+    const CLI_MJS = "import { spawnSync } from 'node:child_process';\nimport { program } from 'commander';\nprogram.command('seed').action(() => {\n    spawnSync('psql', ['-c', 'CREATE TABLE widgets (id int)']);\n});\nprogram.parse();\n";
+    const HOST_FLAG_MJS = "import { spawnSync } from 'node:child_process';\nspawnSync('psql', ['-h', 'db.example', '-c', 'CREATE TABLE widgets (id int)']);\n";
+    const LEDGER_PY = "import os, subprocess, unittest\n\n" + "@unittest.skipUnless(os.environ.get('" + GATE_VAR + "'), 'opt-in')\nclass Live(unittest.TestCase):\n    def test_reset(self):\n        subprocess.run(['psql', os.environ['" + GATE_VAR + "'], '-c', 'CREATE TABLE ledger (id int)'])\n\nunittest.main()\n";
+    const PUBLISH_TOP_PY = DEPLOY_PY.replace("if __name__ == '__main__':", "subprocess.run(['snow', 'sql', '-q', 'CREATE SCHEMA IF NOT EXISTS WIDGETS'])\n\nif __name__ == '__main__':");
+    const MIGRATE_MJS = "import pg from 'pg';\nconst c = new pg.Client();\nawait c.connect();\nawait c.query('CREATE TABLE widgets (id int)');\n";
+    beforeAll(() => {
+        mkdirSync(join(dir, 'project', 'test'), { recursive: true });
+        mkdirSync(join(dir, 'project', 'scripts'), { recursive: true });
+        for (const [name, body] of Object.entries(variants)) writeFileSync(join(dir, 'project', 'test', name), body);
+        writeFileSync(join(dir, 'project', 'scripts', 'ledger.mjs'), LEDGER_TEST);
+        writeFileSync(join(dir, 'project', 'scripts', 'publish_schemas.py'), DEPLOY_PY);
+        writeFileSync(join(dir, 'project', 'scripts', 'migrate.mjs'), MIGRATE_MJS);
+        writeFileSync(join(dir, 'project', 'scripts', 'seed.mjs'), USAGE_MJS);
+        writeFileSync(join(dir, 'project', 'scripts', 'cli.mjs'), CLI_MJS);
+        writeFileSync(join(dir, 'project', 'scripts', 'multiline.mjs'), "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query(`\n    -- refresh the table\n    insert into widgets values (1)\n`);\n");
+        writeFileSync(join(dir, 'project', 'scripts', 'quoted.mjs'), "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query(`\n    -- was: insert into widgets values (1)\n    insert into widgets values (1)\n`);\n");
+        writeFileSync(join(dir, 'project', 'scripts', 'copy.mjs'), "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query(`\n    copy widgets\n        from '/srv/widgets.csv' csv\n`);\n");
+        writeFileSync(join(dir, 'project', 'scripts', 'sample.mjs'), "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query(`\n    select 'insert into widgets values (1)' as sample;\n    insert into widgets values (1);\n`);\n");
+        writeFileSync(join(dir, 'project', 'scripts', 'twice.mjs'), "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query(`\n    insert into widgets values (1);\n    insert into widgets values (1);\n`);\n");
+        writeFileSync(join(dir, 'project', 'scripts', 'dollar.mjs'), "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query(`select $$it's insert into widgets values (1)$$;\ninsert into widgets values (1);`);\n");
+        writeFileSync(join(dir, 'project', 'scripts', 'placeholder.py'), "import psycopg2\ncur = psycopg2.connect('dbname=app').cursor()\ncur.execute(f\"\"\"\n-- {', '.join(\n    ['a', 'b'])}\ninsert into widgets values (1)\n\"\"\")\n");
+        writeFileSync(join(dir, 'project', 'scripts', 'nested.mjs'), "import pg from 'pg';\nconst client = new pg.Client();\nconst script = `\n  step(\n    \"insert into widgets values (2)\"\n  )`;\nawait client.query(script);\n");
+        writeFileSync(join(dir, 'project', 'scripts', 'publish_top.py'), PUBLISH_TOP_PY);
+        writeFileSync(join(dir, 'project', 'scripts', 'hostflag.mjs'), HOST_FLAG_MJS);
+        writeFileSync(join(dir, 'project', 'test', 'test_ledger.py'), LEDGER_PY);
+    });
+    const verdict = (evaluateFn: typeof evaluateBashCommand, command: string) => evaluateFn(command.replaceAll('PROJECT', join(dir, 'project')), { cwd: dir });
+
+    test.each([
+        ['a test file whose only database block is opt-in on a variable the line leaves unset', 'node --test PROJECT/test/ledger.test.mjs'],
+        ['the same under timeout, piped to tail', 'timeout 300 node --test PROJECT/test/ledger.test.mjs 2>&1 | tail -8'],
+        ['the same, relative to a directory the line enters', 'cd PROJECT && node --test test/ledger.test.mjs'],
+        ['a test file whose block runs under if on the variable', 'node --test PROJECT/test/ledger-if.test.mjs'],
+        ['a test file skipped on the variable negated', 'node --test PROJECT/test/ledger-bang.test.mjs'],
+        ['a test file whose driver is used only in the opt-in test', 'node --test PROJECT/test/ledger-driver.test.mjs'],
+        ['a deploy script run with only --help', 'python3 PROJECT/scripts/publish_schemas.py --help'],
+        ['a deploy script run with only -h', 'python3 PROJECT/scripts/publish_schemas.py -h 2>&1 | head -40'],
+        ['a deploy script run with only --version', 'python3 PROJECT/scripts/publish_schemas.py --version'],
+        ['a node script whose database work runs in a command handler, run with --help', 'node PROJECT/scripts/cli.mjs --help'],
+    ])('%s keeps the card', (_name, command) => {
+        for (const [, evaluateFn] of cores) expect(verdict(evaluateFn, command).action).toBe('gate');
+    });
+
+    test.each([
+        ['the variable set on the step', `${GATE_VAR}=postgres://db.example/app node --test PROJECT/test/ledger.test.mjs`],
+        ['the variable exported earlier on the line', `export ${GATE_VAR}=postgres://db.example/app; node --test PROJECT/test/ledger.test.mjs`],
+        ['an env file node loads', 'node --env-file=.env --test PROJECT/test/ledger.test.mjs'],
+        ['a file the line sources', 'set -a; . ./.env; node --test PROJECT/test/ledger.test.mjs'],
+        ['an argument given to the test', 'node PROJECT/test/ledger.test.mjs postgres://db.example/app'],
+        ['a launch the file makes outside the opt-in', 'node --test PROJECT/test/ledger-ungated.test.mjs'],
+        ['a skip that runs the block when the variable is unset', 'node --test PROJECT/test/ledger-inverted.test.mjs'],
+        ['a test file that sets the variable itself', 'node --test PROJECT/test/ledger-sets.test.mjs'],
+        ['a test file that loads an env file', 'node --test PROJECT/test/ledger-dotenv.test.mjs'],
+        ['a test file that hands the launch out', 'node --test PROJECT/test/ledger-alias.test.mjs'],
+        ['a test file that opens a driver outside the opt-in', 'node --test PROJECT/test/ledger-driver-top.test.mjs'],
+        ['the same code as a script, not a test', 'node PROJECT/scripts/ledger.mjs'],
+        ['a block that runs when the variable is unset', 'node --test PROJECT/test/ledger-if-unset.test.mjs'],
+        ['a launch from a hook that runs whatever the skip', 'node --test PROJECT/test/ledger-hook.test.mjs'],
+        ['a launch handed to a timer', 'node --test PROJECT/test/ledger-timer.test.mjs'],
+        ['a driver required at the top', 'node --test PROJECT/test/ledger-require.test.mjs'],
+        ['a module node preloads', 'node --import ./setup.mjs --test PROJECT/test/ledger.test.mjs'],
+        ['a Python test file run directly', 'python3 PROJECT/test/test_ledger.py'],
+        ['a script whose only -h is a psql option, run with -h', 'node PROJECT/scripts/hostflag.mjs -h'],
+        ['a script that reads --help itself, with no parser library', 'node PROJECT/scripts/seed.mjs --help'],
+        ['a script whose database work runs on import, run with --help', 'python3 PROJECT/scripts/publish_top.py --help'],
+        ['a skipped test whose arguments run the launch when the call is made', 'node --test PROJECT/test/ledger-eager.test.mjs'],
+        ['a skip key set again later in the options', 'node --test PROJECT/test/ledger-override.test.mjs'],
+        ['a skip key a spread can set again', 'node --test PROJECT/test/ledger-spread.test.mjs'],
+        ['a runner the file defines itself', 'node --test PROJECT/test/ledger-local-runner.test.mjs'],
+        ['a skip value with a comma whose last part is constant', 'node --test PROJECT/test/ledger-comma.test.mjs'],
+        ['a skip name that is a parameter, not the opt-in const', 'node --test PROJECT/test/ledger-param.test.mjs'],
+        ['a named function expression passed as the test body', 'node --test PROJECT/test/ledger-named-callback.test.mjs'],
+        ['a line comment a carriage return ends', 'node --test PROJECT/test/ledger-cr-comment.test.mjs'],
+        ['the variable set through an alias of process.env', 'node --test PROJECT/test/ledger-env-alias.test.mjs'],
+        ['a second test file on the line', 'node --test PROJECT/test/ledger.test.mjs PROJECT/test/ledger-ungated.test.mjs'],
+        ['a config file node loads', 'node --experimental-config-file node.config.json --test PROJECT/test/ledger.test.mjs'],
+        ['a deploy script given a connection name and an environment label', 'python3 PROJECT/scripts/publish_schemas.py --profile acme_dev --database DEV_DB'],
+        ['the same with --dry-run, which the guard cannot read', 'python3 PROJECT/scripts/publish_schemas.py --profile acme_dev --database DEV_DB --dry-run'],
+        ['--help beside other arguments', 'python3 PROJECT/scripts/publish_schemas.py --help --profile acme_dev'],
+        ['a script that never reads its arguments, run with --help', 'node PROJECT/scripts/migrate.mjs --help'],
+        ['the same with --version', 'node PROJECT/scripts/migrate.mjs --version'],
+        ['inline code run with --help', 'python3 -c "import argparse, psycopg2; psycopg2.connect().cursor().execute(\'create table t (id int)\')" --help'],
+    ])('%s keeps the card', (_name, command) => {
+        for (const [, evaluateFn] of cores) expect(verdict(evaluateFn, command).action).toBe('gate');
+    });
+
+    test('the variable set in the environment the guard runs in keeps the card', () => {
+        process.env[GATE_VAR] = 'postgres://db.example/app';
+        try {
+            for (const [, evaluateFn] of cores) expect(verdict(evaluateFn, 'node --test PROJECT/test/ledger.test.mjs').action).toBe('gate');
+        } finally {
+            delete process.env[GATE_VAR];
+        }
+    });
+
+    // How a card shows a name: over 40 characters, its first and last 18 with an ellipsis between.
+    const shown = (name: string) => (name.length > 40 ? `${name.slice(0, 18)}…${name.slice(-18)}` : name);
+    test.each([
+        ['a test file', `${GATE_VAR}=postgres://db.example/app node --test PROJECT/test/ledger.test.mjs`, 7, 'test/ledger.test.mjs'],
+        ['a test file run with nothing set, whose SQL is an assertion', 'node --test PROJECT/test/ledger.test.mjs', 7, 'test/ledger.test.mjs'],
+        ['a statement on a later line of a multi-line literal, after a comment', 'node PROJECT/scripts/multiline.mjs', 5, 'scripts/multiline.mjs'],
+        ['a literal inside another literal', 'node PROJECT/scripts/nested.mjs', 5, 'scripts/nested.mjs'],
+        ['a statement an earlier comment in the same literal quotes', 'node PROJECT/scripts/quoted.mjs', 5, 'scripts/quoted.mjs'],
+        ['a statement split across lines', 'node PROJECT/scripts/copy.mjs', 4, 'scripts/copy.mjs'],
+        ['a statement an earlier statement quotes as a string', 'node PROJECT/scripts/sample.mjs', 5, 'scripts/sample.mjs'],
+        ['a statement written twice', 'node PROJECT/scripts/twice.mjs', 4, 'scripts/twice.mjs'],
+        ['a statement after a multi-line f-string placeholder', 'python3 PROJECT/scripts/placeholder.py', 5, 'scripts/placeholder.py'],
+        ['a deploy script', 'python3 PROJECT/scripts/publish_schemas.py --profile acme_dev --database DEV_DB', 5, 'scripts/publish_schemas.py'],
+    ])('the reason for %s says which line of which file the SQL is near', (_name, command, line, file) => {
+        const where = `near line ${line} of ${shown(join(dir, 'project', file))}`;
+        for (const [, evaluateFn] of cores) expect(verdict(evaluateFn, command).reason).toContain(where);
+    });
+
+    test('the reason for inline code says which line of the command line it is near', () => {
+        const command = 'node -e "const { Client } = require(\'pg\');\nnew Client().query(\'update orders set a = 1 where id = 2\')"';
+        for (const [, evaluateFn] of cores) expect(verdict(evaluateFn, command).reason).toContain('near line 2 of the code on the command line');
+    });
+
+    test('the reason that routes a card holds no location, so a directory named like a production reason routes as on main', () => {
+        const base = mkdtempSync(join(tmpdir(), 'route-'));
+        const relative = join(RENDER_CHANGE_REASON, 'w.mjs');
+        try {
+            mkdirSync(join(base, RENDER_CHANGE_REASON));
+            writeFileSync(join(base, relative), "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query('CREATE TABLE widgets (id int)');\n");
+            const command = `node '${relative}'`;
+            const cores = [
+                [changesProduction, checkGatedCommand, extractCommands, evaluateBashCommand, describeGate],
+                [vendoredChangesProduction, vendoredCheckGatedCommand, vendoredExtractCommands, vendoredEvaluate, vendoredDescribeGate],
+            ] as const;
+            for (const [routes, check, extract, evaluateFn, card] of cores) {
+                const [step] = extract(command);
+                step.script!.cwd = base;
+                const routed = check(step) ?? '';
+                expect(routed).toContain('code that reaches a database');
+                expect(routed).not.toContain('near line');
+                expect(routes(command, base)).toBe(false);
+                const reason = evaluateFn(command, { cwd: base }).reason ?? '';
+                expect(card(command, reason, base).summary).toContain(`near line 3 of ${shown(join(base, relative))}`);
+            }
+        } finally {
+            rmSync(base, { recursive: true, force: true });
+        }
+    });
+
+    test('a statement the lookup cannot find, behind a quote it reads as unclosed, keeps the card with no location', () => {
+        for (const [, evaluateFn] of cores) {
+            const verdict = evaluateFn(`node ${join(dir, 'project', 'scripts', 'dollar.mjs')}`, { cwd: dir });
+            expect(verdict.action).toBe('gate');
+            expect(verdict.reason).not.toContain('near line');
+        }
+    });
+
+    test('a statement whose name is longer than the lookup keeps of each word is still found on its own line', () => {
+        const script = join(dir, 'project', 'scripts', 'long-name.mjs');
+        writeFileSync(script, `import pg from 'pg';\nconst client = new pg.Client();\nawait client.query(\`\n    -- load\n    insert into ${'w'.repeat(70)} values (1)\n\`);\n`);
+        for (const [, evaluateFn] of cores) expect(evaluateFn(`node ${script}`, { cwd: dir }).reason).toContain(`near line 5 of ${shown(script)}`);
+    });
+
+    test('a step that reads several files names none of them', () => {
+        const a = join(dir, 'project', 'scripts', 'part-a.js');
+        const b = join(dir, 'project', 'scripts', 'part-b.js');
+        writeFileSync(a, "import pg from 'pg';\nconst client = new pg.Client();\n");
+        writeFileSync(b, "await client.query('CREATE TABLE t (id int)');\n");
+        for (const [, evaluateFn] of cores) {
+            const reason = evaluateFn(`cat ${a} ${b} | node -`, { cwd: dir }).reason ?? '';
+            expect(reason).toContain('near line 1 of the code piped in');
+            expect(reason).not.toContain('part-');
+        }
+    });
+
+    test('a step whose code is a file and piped text names no file', () => {
+        // The comment's backtick opens a literal that the piped text closes, so the statement the card quotes starts in
+        // the file and sits in the pipe.
+        const prefix = join(dir, 'project', 'scripts', 'prefix.js');
+        writeFileSync(prefix, "import pg from 'pg';\nconst client = new pg.Client(); // `\n");
+        const command = `printf 'CREATE TABLE t (id int)\\n\`;\\n' | node - < ${prefix}`;
+        for (const [, evaluateFn] of cores) {
+            const reason = evaluateFn(command, { cwd: dir }).reason ?? '';
+            expect(reason).toContain('of the code on stdin');
+            expect(reason).not.toContain('prefix.js');
+        }
+    });
+
+    test('a long unbroken value in the statement keeps the card', () => {
+        const script = join(dir, 'project', 'scripts', 'long-value.mjs');
+        writeFileSync(script, `import pg from 'pg';\nconst client = new pg.Client();\nawait client.query('insert into ${'w'.repeat(100_000)} values (1)');\n`);
+        for (const [, evaluateFn] of cores) expect(evaluateFn(`node ${script}`, { cwd: dir }).action).toBe('gate');
+    });
+
+    test('a script the line writes is named as the code this line writes, never by a file name', () => {
+        const base = mkdtempSync(join(tmpdir(), 'written-'));
+        try {
+            mkdirSync(join(base, 'sub'));
+            const command = "pushd sub && cat > w.py <<'EOF'\nimport psycopg2\npsycopg2.connect().cursor().execute('create table t (id int)')\nEOF\npython3 w.py";
+            for (const [evaluateFn, card] of [[evaluateBashCommand, describeGate], [vendoredEvaluate, vendoredDescribeGate]] as const) {
+                const reason = evaluateFn(command, { cwd: base }).reason ?? '';
+                expect(reason).toContain('near line 2 of the code this line writes');
+                expect(card(command, reason, base).summary).not.toContain('of w.py');
+            }
+        } finally {
+            rmSync(base, { recursive: true, force: true });
+        }
+    });
+
+    test.each([
+        ['pushd', 'pushd sub && node w.mjs'],
+        ['a cd in a subshell', '(cd sub && node w.mjs)'],
+        ['env --chdir', 'env --chdir=sub node w.mjs'],
+    ])('a step that %s moves names the file by its path, since the card\'s directory does not follow', (_name, command) => {
+        const base = mkdtempSync(join(tmpdir(), 'moved-'));
+        const script = join(base, 'sub', 'w.mjs');
+        try {
+            mkdirSync(join(base, 'sub'));
+            writeFileSync(script, "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query('CREATE TABLE widgets (id int)');\n");
+            for (const [evaluateFn, card] of [[evaluateBashCommand, describeGate], [vendoredEvaluate, vendoredDescribeGate]] as const) {
+                const reason = evaluateFn(command, { cwd: base }).reason ?? '';
+                expect(reason).toContain(`near line 3 of ${shown(script)}`);
+                expect(card(command, reason, base).summary).not.toContain('near line 3 of w.mjs');
+            }
+        } finally {
+            rmSync(base, { recursive: true, force: true });
+        }
+    });
+
+    test('a card for a script with a long path keeps the line and both ends of the name', () => {
+        const deep = join(dir, 'project', 'services', 'billing', 'workers', 'nightly', 'reconciliation', 'adapters', 'warehouse', 'migrations');
+        const wide = join(dir, 'project', 'd'.repeat(250));
+        for (const [parent, name] of [[deep, 'apply_reconciliation_ledger_schema_changes.mjs'], [wide, `apply_${'reconciliation_'.repeat(5)}ledger_schema_changes.mjs`]]) {
+            mkdirSync(parent, { recursive: true });
+            const script = join(parent, name);
+            writeFileSync(script, "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query('CREATE TABLE reconciliation_ledger (id int)');\n");
+            const command = `node ${script}`;
+            for (const [, evaluateFn] of cores) {
+                const summary = describeGate(command, evaluateFn(command, { cwd: dir }).reason ?? '', dir).summary.split('\nStep needing approval')[0];
+                expect(summary).toContain(`near line 3 of ${shown(script)}`);
+            }
+        }
     });
 });
