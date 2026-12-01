@@ -18,8 +18,10 @@ shutdown; those stay the repository owner's call.
 ## 1. Baseline before changing anything
 
 Pull these from the CI provider's and the forge's records for a stated window,
-with the sample size. Fix the cohort at entry: every normal PR whose head
-started the required gate in the window, merged or not.
+with the sample size. Fix the cohort at entry: every head of a normal PR that
+started the required gate in the window, superseded, unmerged and merged heads
+alike. A head is settled when its gate finishes or a newer head replaces it;
+wait for unsettled heads, never drop them.
 
 - **Gate time:** from the first required job queuing to every required check
   green, on the same head. Median and p95.
@@ -55,8 +57,8 @@ the next 30 normal PRs, p95 gate time is not lower than the baseline, attempts
 per merged PR rise, or the never-green rate rises". After merge, measure on
 normal PRs only (not the change's own PR, not dispatched trial runs).
 
-PASS: every figure in the signal, guardrail included, is judged on the same
-predeclared cohort against the baseline. If it fires, open the revert PR. Too
+PASS: every figure in the signal, guardrail included, is judged on the heads of
+the predeclared PRs, by the baseline's cohort rule, once all are settled. If it fires, open the revert PR. Too
 few PRs yet means pending, not keep.
 
 ## Checks by change
@@ -80,8 +82,10 @@ the rise for the wait it saves.
 
 ### Test selection
 
-Run fewer tests per PR only when a full run still has to pass on the merge
-candidate (a merge queue or an equivalent required run). Validate by replay:
+Running fewer tests per PR is one of two trades; say which the repository makes.
+
+**Full run before merge:** a full run still has to pass on the merge candidate
+(a merge queue or an equivalent required run). Validate the selector by replay:
 take confirmed regressions (failures a later commit fixed, not flakes), check
 the full suite fails at the revision that introduced each, then check the
 selector picks a failing test there. Screening past failures by file name is
@@ -91,42 +95,43 @@ PASS: the full pre-merge run is required, and the replay catches every
 reproduced regression or the owner accepts each named miss. No reproduced
 regressions means the replay is inconclusive, not passed.
 
-A small PR lane plus a scheduled full suite is a different trade, with no full
-run before merge. It is the owner's choice, and it holds only while the author
-runs the affected tests before merging and a red scheduled run is fixed forward
-the same day. Say which trade the repository makes.
+**Scheduled full suite:** a small PR lane and no full run before merge.
+
+PASS: the owner chose this trade, authors run the affected tests before merging,
+and every red scheduled run in the window was fixed forward the same day.
 
 ### Flaky CI
 
 Record every rerun in the window as its sequence: head, each attempt's result,
-and the failing job and step. Then sort it:
+and the failing job and step. Put it in the first class that fits:
 
 1. head changed between attempts: new code;
-2. same head, passed then rerun: rerun of a green head;
-3. same head, mixed results: intermittent;
-4. same head, failed every time: repeated failure, which an intermittent fault
-   can also produce;
-5. cancelled, or no record of why: unknown, and counted as such.
+2. an attempt cancelled or with no recorded result: unknown result;
+3. same head, every attempt passed: rerun of a green head;
+4. same head, passes and failures: intermittent;
+5. same head, every attempt failed: repeated failure, which an intermittent
+   fault can also produce.
 
-A class records what happened, not why. Before routing a fix, name the cause
-with evidence: the error and log lines, and whether it reproduces. A failing
-test step does not prove a test cause, since a runner, network or setup fault
-can surface inside one. With no evidence of cause, the rerun stays unknown.
+A class records what happened, not why. Record the cause separately, before
+routing a fix: named with evidence (the error and log lines, and whether it
+reproduces), or unknown. A failing test step does not prove a test cause, since
+a runner, network or setup fault can surface inside one.
 Fix test causes with the `test-audit` skill, one subsystem per PR, and
 infrastructure causes in the runner or setup. Never add a retry or a skip in
 place of that fix.
 
-PASS: every rerun has its recorded sequence and class, unknowns are counted,
-each fix cites the evidence of its cause, and each test fix is scoped to one
-subsystem.
+PASS: every rerun has its recorded sequence, one class and a cause, unknown
+causes are counted and get no fix, each fix cites the evidence of its cause,
+and each test fix is scoped to one subsystem.
 
 ### Runner or provider move
 
 - Paired runs: dispatch both sides together, at the same head. Set the stop
   condition (number of pairs) and the acceptance threshold before the trial.
 - Price: confirm which price tier the actual invoice matches, not the list page.
-- Spend: cap billable attempts per period, retries included, and enforce the
-  cap in configuration (a concurrency limit or a budget stop), not by intent.
+- Spend: cap billable attempts per billing period, retries included, with a
+  cumulative stop the provider or the workflow enforces (a spend limit or an
+  attempt budget). A concurrency limit bounds attempts at once, not per period.
   Work the worst case from the provider's actual billing rules, per job class:
   capped attempts at their timeout, each rounded up to the minimum billed
   increment, plus fixed or minimum fees for the period. Compare it and the
@@ -134,8 +139,8 @@ subsystem.
 
 PASS: every predeclared pair ran and the paired results meet the threshold
 (fewer pairs means pending, and no pair is dropped), the invoice tier is
-confirmed, the cap's enforcement is shown by its configuration or a refused
-attempt, and both worst case and expected cost sit under the spend line or the
+confirmed, the period cap is shown in configuration with what happens when it is
+reached, and both worst case and expected cost sit under the spend line or the
 owner approved them.
 
 ### Closing a CI vendor or runner pool
@@ -162,8 +167,8 @@ When self-hosted runners share a machine with production:
 - run jobs that execute branch code as a separate user that holds no secrets and
   cannot read production files, credentials, or the trusted lane's files;
 - keep the PR lane small (typecheck, lint on changed files, targeted tests);
-  moving the full suite out of it is the scheduled-suite trade under Test
-  selection, with all its conditions;
+  moving the full suite out of it is the Scheduled full suite trade under
+  Test selection, and passes only on that trade's check;
 - throttle local test runs and cap how many run at once. CI is not the author's test run.
 
 ## Triggers
