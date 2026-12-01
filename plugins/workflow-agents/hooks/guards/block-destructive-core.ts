@@ -8714,10 +8714,10 @@ function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string
         for (const r of read) if (typeof r.content === 'string') sources.push({ text: r.content, where, path: r.path });
         return read;
     };
-    // A card names a file only when the step reads exactly one; otherwise each keeps its description.
+    // A card names a file only when the step's code is that one file and nothing else; otherwise each source keeps its
+    // description.
     const named = (): InterpreterCode => {
-        const files = sources.filter(s => s.path !== undefined);
-        if (files.length === 1) files[0].where = files[0].path!;
+        if (sources.length === 1 && sources[0].path !== undefined) sources[0].where = sources[0].path;
         return { sources, unread };
     };
     // What reaches stdin (a heredoc, a pipe, a `<` file) is the program only when the line gives no script or inline

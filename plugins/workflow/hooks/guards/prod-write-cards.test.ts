@@ -1753,6 +1753,19 @@ describe('a program the guard reads as reaching a database keeps its card, and t
         }
     });
 
+    test('a step whose code is a file and piped text names no file', () => {
+        // The comment's backtick opens a literal that the piped text closes, so the statement the card quotes starts in
+        // the file and sits in the pipe.
+        const prefix = join(dir, 'project', 'scripts', 'prefix.js');
+        writeFileSync(prefix, "import pg from 'pg';\nconst client = new pg.Client(); // `\n");
+        const command = `printf 'CREATE TABLE t (id int)\\n\`;\\n' | node - < ${prefix}`;
+        for (const [, evaluateFn] of cores) {
+            const reason = evaluateFn(command, { cwd: dir }).reason ?? '';
+            expect(reason).toContain('of the code on stdin');
+            expect(reason).not.toContain('prefix.js');
+        }
+    });
+
     test('a long unbroken value in the statement keeps the card', () => {
         const script = join(dir, 'project', 'scripts', 'long-value.mjs');
         writeFileSync(script, `import pg from 'pg';\nconst client = new pg.Client();\nawait client.query('insert into ${'w'.repeat(100_000)} values (1)');\n`);
