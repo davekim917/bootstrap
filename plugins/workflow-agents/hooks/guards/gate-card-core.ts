@@ -103,6 +103,10 @@ function walk(node: unknown, visit: (n: any, nested: boolean) => void, nested = 
 /** A command line the guard can't parse the way bash will run it; callers treat it as unreadable and block. */
 export class ShellParseError extends Error {}
 
+/** The ShellParseError message for a quote inside a `${…}`, which has its own refusal. */
+export const EXPANSION_QUOTE = 'a quote inside a parameter expansion';
+const UNREAD_WORD = 'a word the parser can end somewhere other than bash does';
+
 // unbash reads a heredoc delimiter by its first character, so `E"O"F`, `'E'OF` or `"E\OF"` give it a different
 // delimiter from bash's and it reads the commands after the body as more body.
 const SHELL_METACHARS = ' \t\n;&|<>()';
@@ -297,10 +301,21 @@ function wholeParse(script: any, src: string): any {
     }
     covers(script, src);
     const bodies = new Set(heredocRedirects(script).map(r => r.body).filter(Boolean));
+    const targets = new Set<unknown>();
+    let error: string | null = null;
     try {
-        walk(script, n => {
+        walk(script, (n, nested) => {
+            if (Array.isArray(n.errors) && n.errors.length) error ??= String(n.errors[0].message);
             if (bodies.has(n)) return;
             const text = typeof n.text === 'string' ? n.text : '';
+            if (n.operator && n.target) targets.add(n.target);
+            if (n.operator && n.body) bodies.add(n.body);
+            // unbash gives a redirect's target, and an expansion's operand (which has no span), without its quotes.
+            if (n.type === undefined ? 'text' in n && n.end > n.pos : n.type === 'Assignment' && /^\w+\[/.test(text)) {
+                const raw = !nested ? src.slice(n.pos, n.end) : targets.has(n) ? (n.parts?.map((p: any) => p.text).join('') ?? text) : text;
+                const misread = misreadWord(raw, n.type === undefined);
+                if (misread) throw new ShellParseError(misread);
+            }
             // unbash can end an expansion's text early and lose what follows; bash's own reading ends it at the last `))`.
             if (n.type === 'ArithmeticExpansion' && text.startsWith('$((') && !(readsAsArithmetic(text, 2) && text.endsWith('))') && closesAt(text, 2) === text.length - 2)) {
                 throw new ShellParseError('arithmetic the parser ends early');
@@ -320,6 +335,7 @@ function wholeParse(script: any, src: string): any {
     } catch (e) {
         throw e instanceof RangeError ? new ShellParseError(e.message) : e;
     }
+    if (error) throw new ShellParseError(error);
     return script;
 }
 
@@ -351,6 +367,53 @@ function misreadAcrossLines(text: string, checkQuoted: boolean): boolean {
         }
     }
     return checkQuoted && quoted && real;
+}
+
+/**
+ * Why bash can end `text`, a word or an assignment to an array element, somewhere other than where unbash did; null when
+ * they agree. Bash reads a `'` in a double-quoted `${…}` as a quote and a POSIX shell reads it as text, a backslash
+ * escapes a quote inside `$'…'`, and `$'` inside double quotes opens nothing.
+ */
+function misreadWord(text: string, word: boolean): string | null {
+    const open: Array<{ closer: '"' | '}'; quoted: boolean }> = [];
+    for (let k = 0; k < text.length; k++) {
+        const c = text[k];
+        const next = text[k + 1];
+        const top = open.at(-1);
+        if (c === '\\' || (c === '$' && next === '$')) {
+            k++;
+        } else if (c === top?.closer) {
+            open.pop();
+        } else if (c === '"') {
+            open.push({ closer: '"', quoted: true });
+        } else if (c === '$' && next === '{') {
+            open.push({ closer: '}', quoted: top?.quoted ?? false });
+            k++;
+        } else if (c === '$' && next === '(') {
+            k = next === text[k + 2] && readsAsArithmetic(text.slice(k + 1), 1)
+                ? k + 1 + closesAt(text.slice(k + 1), 1) + 1
+                : substitutionClose(text, k + 2);
+            if (k < 0 || k >= text.length) return UNREAD_WORD;
+        } else if (!top && next === '(' && '<>=?*+@!'.includes(c)) {
+            k = substitutionClose(text, k + 2);
+            if (k < 0 || k >= text.length) return UNREAD_WORD;
+        } else if (c === '$' && next === '[') {
+            k = bracketEnd(text, k + 1, [], 0);
+            if (k < 0) return UNREAD_WORD;
+        } else if (word && !top && /[ \t\n;&]/.test(c)) {
+            return UNREAD_WORD;
+        } else if (c === '`') {
+            k = backtickEnd(text, k);
+            if (k < 0) return UNREAD_WORD;
+        } else if (c === "'" || (c === '$' && next === "'")) {
+            if (open.some(o => o.closer === '}' && (o.quoted || c === '$'))) return EXPANSION_QUOTE;
+            if (top?.quoted && c === '$') return UNREAD_WORD;
+            if (top?.quoted) continue;
+            k = c === '$' ? ansiCQuoteEnd(text, k + 1) : text.indexOf("'", k + 1);
+            if (k < 0) return UNREAD_WORD;
+        }
+    }
+    return open.length ? UNREAD_WORD : null;
 }
 
 /** The text of the subscript opening at `start`, up to its matching `]`; nested brackets and quoted text don't close it. */
