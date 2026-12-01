@@ -10,7 +10,7 @@ description: >
 
 # CI speed
 
-A round is: baseline, rank, profile, one change per PR, a post-merge keep or
+A round is: baseline, profile, rank, one change per PR, a post-merge keep or
 revert, a report. Every check below is pass or fail. A failed check stops that
 change, not the round. This skill authorizes no spend, runner move or vendor
 shutdown; those stay the repository owner's call.
@@ -18,11 +18,15 @@ shutdown; those stay the repository owner's call.
 ## 1. Baseline before changing anything
 
 Pull these from the CI provider's and the forge's records for a stated window,
-with the sample size:
+with the sample size. Fix the cohort at entry: every normal PR whose head
+started the required gate in the window, merged or not.
 
 - **Gate time:** from the first required job queuing to every required check
-  green, on the same head. Median and p95. Count heads that never went green
-  separately.
+  green, on the same head. Median and p95.
+- **Never-green rate:** heads in the cohort that never went green, divided by
+  all heads in the cohort.
+- **Attempt time:** each attempt's elapsed time, to green or to its failure or
+  cancellation.
 - **PR cycle:** opened to merged. Median and p95. Count PRs still open and PRs
   closed unmerged separately; never fold them into the merged figures.
 - **Attempts per merged PR:** full runs of the required gate, failed and
@@ -31,24 +35,29 @@ with the sample size:
 
 PASS: every figure comes from those records, not an estimate. No baseline, no change.
 
-## 2. Rank, then profile
+## 2. Profile, then rank
 
-- When the CI bill is small, rank candidates by the wait they remove (the sum
-  of gate time over every attempt), not by dollars.
 - Profile the slow job's steps from its run timings before sizing a fix.
+- When the CI bill is small, rank candidates by the wait they remove, not by
+  dollars: the estimated cut per attempt it affects, times the attempts it
+  affects, each timed by its attempt time.
 
-PASS: each candidate names the steps it targets and their share of the job's time.
+PASS: each candidate names the steps it targets, their share of the job's time,
+the attempts it affects, and its estimated cut.
 
 ## 3. One change per PR
 
 The PR body states the one change, the figure it should move, the expected
-size, and a revert signal with its sample size, set in advance. An invented
-example: "revert if p95 gate time over the next 30 normal PRs is not lower than
-the baseline, or attempts per merged PR rise". After merge, measure on normal
-PRs only (not the change's own PR, not dispatched trial runs).
+size, and a revert signal with its sample size, set in advance. The signal
+always includes a guardrail on the never-green rate, so a change cannot look
+faster by pushing slow heads out of p95. An invented example: "revert if, over
+the next 30 normal PRs, p95 gate time is not lower than the baseline, attempts
+per merged PR rise, or the never-green rate rises". After merge, measure on
+normal PRs only (not the change's own PR, not dispatched trial runs).
 
-PASS: the signal is judged on its predeclared sample against the baseline. If
-it fires, open the revert PR. Too few PRs yet means pending, not keep.
+PASS: every figure in the signal, guardrail included, is judged on the same
+predeclared cohort against the baseline. If it fires, open the revert PR. Too
+few PRs yet means pending, not keep.
 
 ## Checks by change
 
@@ -89,47 +98,61 @@ the same day. Say which trade the repository makes.
 
 ### Flaky CI
 
-Classify every rerun in the window before fixing anything:
+Record every rerun in the window as its sequence: head, each attempt's result,
+and the failing job and step. Then sort it:
 
-1. head changed after a pass: new code, not a flake;
-2. same head rerun after a pass: a trigger or process problem;
-3. same head, failed then passed: flake evidence;
-4. same head, failed again: a real failure, not a flake;
+1. head changed between attempts: new code;
+2. same head, passed then rerun: rerun of a green head;
+3. same head, mixed results: intermittent;
+4. same head, failed every time: repeated failure, which an intermittent fault
+   can also produce;
 5. cancelled, or no record of why: unknown, and counted as such.
 
-For class 3, read the failing step: a runner, network or setup fault is
-infrastructure, a failing test is a test flake. Fix test flakes with the
-`test-audit` skill, one subsystem per PR. Never add a retry or a skip in place
-of that fix.
+A class records what happened, not why. Before routing a fix, name the cause
+with evidence: the error and log lines, and whether it reproduces. A failing
+test step does not prove a test cause, since a runner, network or setup fault
+can surface inside one. With no evidence of cause, the rerun stays unknown.
+Fix test causes with the `test-audit` skill, one subsystem per PR, and
+infrastructure causes in the runner or setup. Never add a retry or a skip in
+place of that fix.
 
-PASS: every rerun is classified, unknowns are counted, and each flake fix is
-scoped to one subsystem.
+PASS: every rerun has its recorded sequence and class, unknowns are counted,
+each fix cites the evidence of its cause, and each test fix is scoped to one
+subsystem.
 
 ### Runner or provider move
 
 - Paired runs: dispatch both sides together, at the same head. Set the stop
   condition (number of pairs) and the acceptance threshold before the trial.
 - Price: confirm which price tier the actual invoice matches, not the list page.
-- Spend: cap billable attempts per period, retries included. Worst case is
-  capped attempts times timeout times invoiced rate, per job class. Compare it
-  and the expected cost for the same period with the owner's spend line.
+- Spend: cap billable attempts per period, retries included, and enforce the
+  cap in configuration (a concurrency limit or a budget stop), not by intent.
+  Work the worst case from the provider's actual billing rules, per job class:
+  capped attempts at their timeout, each rounded up to the minimum billed
+  increment, plus fixed or minimum fees for the period. Compare it and the
+  expected cost for the same period with the owner's spend line.
 
-PASS: the paired results meet the threshold, the invoice tier is confirmed, and
-both worst case and expected cost sit under the spend line or the owner approved them.
+PASS: every predeclared pair ran and the paired results meet the threshold
+(fewer pairs means pending, and no pair is dropped), the invoice tier is
+confirmed, the cap's enforcement is shown by its configuration or a refused
+attempt, and both worst case and expected cost sit under the spend line or the
+owner approved them.
 
 ### Closing a CI vendor or runner pool
 
 Search, in order, for anything still using it:
 
 1. its runner labels or config, organization-wide, on default branches;
-2. release and other long-lived branches;
-3. queued and re-run jobs that still target it;
+2. release and other long-lived branches, and short-lived ones with open PRs or
+   recent pushes;
+3. queued, running and re-run jobs that still target it;
 4. installed GitHub apps (or the forge's equivalent) and stored tokens or secrets
    that reference it.
 
 PASS: each search covered everything it should (any repository or scope it
-could not read is a fail), and every hit is migrated and its next run verified
-on the new pool.
+could not read is a fail), every hit is migrated and its next run verified on
+the new pool, and every running job has drained or is named with what happens
+to it before shutdown.
 
 ## CI on shared hardware
 
@@ -138,8 +161,9 @@ When self-hosted runners share a machine with production:
 - cap all runners together on CPU, memory and IO, leaving production its headroom;
 - run jobs that execute branch code as a separate user that holds no secrets and
   cannot read production files, credentials, or the trusted lane's files;
-- keep the PR lane small (typecheck, lint on changed files, targeted tests) and
-  run the full suite on a schedule or on demand, with a red run opening an issue;
+- keep the PR lane small (typecheck, lint on changed files, targeted tests);
+  moving the full suite out of it is the scheduled-suite trade under Test
+  selection, with all its conditions;
 - throttle local test runs and cap how many run at once. CI is not the author's test run.
 
 ## Triggers
