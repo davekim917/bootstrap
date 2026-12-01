@@ -259,6 +259,99 @@ function stripAgyRuntimeTokens(command: string, home: string, runtime: RuntimeRo
     });
 }
 
+/** `cp` options that copy bytes and nothing else, so its sources are only read. */
+const CP_READ_SHORT = /^-[fnipuv]+$/;
+const CP_READ_LONG = new Set(['--force', '--no-clobber', '--interactive', '--preserve', '--update', '--verbose']);
+/** `curl` options whose value names a file curl reads and sends, by how the value names it. */
+const CURL_READ_FLAGS = new Map<string, 'form' | 'file' | 'data'>([
+    ['-F', 'form'], ['--form', 'form'], ['-T', 'file'], ['--upload-file', 'file'],
+    ['-d', 'data'], ['--data', 'data'], ['--data-binary', 'data'], ['--data-ascii', 'data'], ['--json', 'data'],
+]);
+const CURL_SHORT_READ = new Map<string, 'form' | 'file' | 'data'>([['F', 'form'], ['T', 'file'], ['d', 'data']]);
+
+type Step = NonNullable<ReturnType<typeof stepsOf>>[number];
+
+function curlReadPath(kind: 'form' | 'file' | 'data', value: string): string | null {
+    if (kind === 'file') return value;
+    if (kind === 'data') return value.length > 1 && value.startsWith('@') ? value.slice(1) : null;
+    return /^[^=]+=[@<]([^;]+)/.exec(value)?.[1] ?? null;
+}
+
+/** The arguments of `step` that name a file the step only reads, by argument index, as the path that argument names. */
+function readOperands(step: Step): Map<number, string> {
+    const args = step.args;
+    if (READ_ONLY_COMMANDS.has(step.name)) return new Map(args.map((arg, i) => [i, arg]));
+    const out = new Map<number, string>();
+    if (step.name === 'cp') {
+        const operands: number[] = [];
+        let endOfOptions = false;
+        for (const [i, arg] of args.entries()) {
+            if (!endOfOptions && arg === '--') {
+                endOfOptions = true;
+            } else if (!endOfOptions && arg.startsWith('-') && arg !== '-') {
+                if (!CP_READ_SHORT.test(arg) && !CP_READ_LONG.has(arg.split('=')[0])) return out;
+            } else {
+                operands.push(i);
+            }
+        }
+        for (const i of operands.slice(0, -1)) out.set(i, args[i]);
+    } else if (step.name === 'curl') {
+        for (let i = 0; i < args.length; i++) {
+            const kind = CURL_READ_FLAGS.get(args[i]);
+            if (kind !== undefined) {
+                const path = i + 1 < args.length ? curlReadPath(kind, args[i + 1]) : null;
+                if (path !== null) out.set(i + 1, path);
+                i++;
+                continue;
+            }
+            const attached = /^-([FTd])(.+)$/.exec(args[i]);
+            const path = attached ? curlReadPath(CURL_SHORT_READ.get(attached[1])!, attached[2]) : null;
+            if (path !== null) out.set(i, path);
+        }
+    }
+    return out;
+}
+
+/** True when `path` is inside one of agy's `brain/<conversation-id>/` directories, as written and as the filesystem resolves it. */
+function isBrainConversationFile(path: string, home: string, runtime: RuntimeRoots): boolean {
+    if (/(?:^|\/)\.\.(?:\/|$)/.test(path) || /[$`\\{}*?[\],'"\r\n]/.test(path)) return false;
+    const expanded = expandTilde(path, home);
+    if (!isAbsolute(expanded)) return false;
+    const inside = (candidate: string) => runtime.brainRoots.some((root) =>
+        candidate.startsWith(root + sep) && candidate.slice(root.length + 1).split(sep).length >= 2);
+    return inside(resolve(sep, expanded)) && inside(physicalPath(expanded, sep));
+}
+
+/**
+ * Brain files the command line only reads. agy saves generated images and user uploads in the conversation's brain
+ * directory, which also holds files this guard trusts (the swarm roster), so writes there stay refused while reads pass.
+ * A path is exempt only when every place it appears in the line's text is a read operand, since the text check that
+ * follows cannot tell a read from a write. `skip` holds those operands' step and argument indexes.
+ */
+function brainReads(command: string, home: string, runtime: RuntimeRoots): { literals: string[]; skip: Set<string> } {
+    const found = { literals: [] as string[], skip: new Set<string>() };
+    if (runtime.brainRoots.length === 0) return found;
+    const steps = stepsOf(command);
+    if (steps === null) return found;
+    const positions = new Map<string, string[]>();
+    steps.forEach((step, si) => {
+        for (const [ai, path] of readOperands(step)) {
+            if (isBrainConversationFile(path, home, runtime)) positions.set(path, [...(positions.get(path) ?? []), `${si}:${ai}`]);
+        }
+    });
+    for (const [path, at] of positions) {
+        if (command.split(path).length - 1 !== at.length) continue;
+        found.literals.push(path);
+        for (const key of at) found.skip.add(key);
+    }
+    found.literals.sort((a, b) => b.length - a.length);
+    return found;
+}
+
+function withoutLiterals(command: string, literals: string[]): string {
+    return literals.reduce((text, literal) => text.split(literal).join(' '), command);
+}
+
 /**
  * `text` read as JSON with comments and trailing commas, as agy reads its config files, with the keys of its top-level
  * object in order, duplicates kept, since `JSON.parse` keeps only the last of each.
@@ -1220,7 +1313,13 @@ function isSafeGitIndexLine(
 }
 
 /** True when a word or redirect target of the command line names a hook-config location through a symlink. */
-function aliasesProtectedPath(command: string, roots: string[], scope: CustomizationScope, runtime: RuntimeRoots = NO_RUNTIME): boolean {
+function aliasesProtectedPath(
+    command: string,
+    roots: string[],
+    scope: CustomizationScope,
+    runtime: RuntimeRoots = NO_RUNTIME,
+    readOnly: ReadonlySet<string> = new Set(),
+): boolean {
     const steps = stepsOf(command);
     let redirects: string[] | null;
     try {
@@ -1230,7 +1329,7 @@ function aliasesProtectedPath(command: string, roots: string[], scope: Customiza
     }
     // A line the parser cannot read is refused by the policy behind this check.
     if (steps === null || redirects === null) return false;
-    return [...steps.flatMap((step) => step.args), ...redirects].some((word) =>
+    return [...steps.flatMap((step, si) => step.args.filter((_, ai) => !readOnly.has(`${si}:${ai}`))), ...redirects].some((word) =>
         word !== '' && !word.startsWith('-') && isProtectedTarget(word, roots, scope, false, runtime));
 }
 
@@ -1352,8 +1451,10 @@ function decideShell(
     const shellRuntime = disablesRuntimeExemption(command) ? NO_RUNTIME : runtime;
     const inProtected = runsIn !== undefined && isProtectedTarget(runsIn, roots, scope, false, shellRuntime, true);
     const anchors = runsIn !== undefined ? [physicalPath(runsIn, roots[0])] : roots;
-    const stripped = stripAgyRuntimeTokens(command, home, shellRuntime, scope);
-    const touches = GLOBAL_CONFIG_TEXT.test(stripped) || AGENTS_TEXT.test(stripped) || inProtected || aliasesProtectedPath(command, anchors, scope, shellRuntime);
+    const reads = brainReads(command, home, shellRuntime);
+    const stripped = stripAgyRuntimeTokens(withoutLiterals(command, reads.literals), home, shellRuntime, scope);
+    const touches = GLOBAL_CONFIG_TEXT.test(stripped) || AGENTS_TEXT.test(stripped) || inProtected
+        || aliasesProtectedPath(command, anchors, scope, shellRuntime, reads.skip);
     if (touches
         && !readsOnly(command)
         && !isSafeGitIndexLine(command, inProtected, anchors, scope, home, shellRuntime)) {

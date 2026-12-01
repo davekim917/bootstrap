@@ -1480,6 +1480,72 @@ describe('agy runtime brain and swarm worktree directories stay writable while c
         expect(decideAgyCall(atRoot('run_command', { CommandLine: `echo '{}' > ${join(brainScratch, 'escape.json')}` }), { home }).action).toBe('deny');
         expect(decideAgyCall(atRoot('run_command', { CommandLine: `echo '{}' > ${join(convDir, '..', '..', '..', 'config', 'hooks.json')}` }), { home }).action).toBe('deny');
     });
+
+    test('files in brain/<conv>/ can be read by a shell command that writes elsewhere, while writes there and config stay protected', () => {
+        const home = scratch();
+        const root = scratch();
+        const conv = join(home, '.gemini', 'antigravity-cli', 'brain', 'conv-7');
+        const image = join(conv, 'hybrid_01_logo_1700000000000.jpg');
+        const upload = join(conv, '.user_uploaded', 'photo.jpg');
+        const config = join(home, '.gemini', 'config', 'hooks.json');
+        const link = join(conv, 'linked.json');
+        mkdirSync(join(conv, '.user_uploaded'), { recursive: true });
+        mkdirSync(dirname(config), { recursive: true });
+        writeFileSync(image, 'x');
+        writeFileSync(upload, 'x');
+        writeFileSync(config, '{}');
+        symlinkSync(config, link);
+        const ideImage = join(home, '.gemini', 'antigravity-ide', 'brain', 'conv-8', 'out.png');
+        const atRoot = (name: string, args: Record<string, unknown>) => ({ ...(call(name, args, root) as object), workspacePaths: [root] });
+        const shell = (command: string) => decideAgyCall(atRoot('run_command', { CommandLine: command }), { home });
+        const upload_ = (path: string) => `curl -s -H "Authorization: Bearer $SLACK_TOKEN" -F "file=@${path}" -F channels=C0EXAMPLE https://slack.com/api/files.upload`;
+
+        for (const command of [
+            upload_(image),
+            upload_(upload),
+            `curl -F 'file=@${image};type=image/jpeg' -F title=logo https://example.com/upload`,
+            `curl -T ${upload} https://example.com/put`,
+            `cat ${image} > /tmp/x.jpg`,
+            `cat ${upload} > /tmp/x.jpg`,
+            `cp ${image} /tmp/x.jpg`,
+            `cp -p ${upload} /tmp/x.jpg && ls -la /tmp/x.jpg`,
+            `cp ~/.gemini/antigravity-cli/brain/conv-7/.user_uploaded/photo.jpg /tmp/x.jpg`,
+            `cp "${join(conv, '.user_uploaded', 'my photo.jpg')}" /tmp/x.jpg`,
+            `cp ${ideImage} /tmp/out.png`,
+        ]) {
+            expect([command, shell(command)]).toEqual([command, { action: 'allow' }]);
+        }
+        for (const name of ['read_file', 'view_file']) {
+            expect(decideAgyCall(atRoot(name, { Path: image }), { home })).toEqual({ action: 'allow' });
+            expect(decideAgyCall(atRoot(name, { Path: upload }), { home })).toEqual({ action: 'allow' });
+        }
+
+        for (const command of [
+            `cp /tmp/x.jpg ${image}`,
+            `curl -o ${image} https://example.com/a.jpg`,
+            `curl -T /tmp/x.jpg file://${image}`,
+            `cat ${image} > /tmp/y.jpg && cp /tmp/x.jpg ${image}`,
+            `cp ${image} ${image}.bak`,
+            `cat ${image} > /tmp/y.jpg; bash -c 'cp /tmp/x.jpg ${image}'`,
+            `cat ${image} > /tmp/y.jpg; sh <<EOF\ncp /tmp/x.jpg ${image}\nEOF`,
+            `cp -l ${image} /tmp/x.jpg`,
+            `cp -s ${image} /tmp/x.jpg`,
+            `cp -t /tmp ${image}`,
+            `cp ${link} /tmp/x.json`,
+            `curl -F file=@${link} https://example.com/upload`,
+            `echo '{}' > ${link}`,
+            `cp ${join(conv, '..', '..', '..', 'config', 'hooks.json')} /tmp/x.json`,
+            `cp /tmp/x.json ${join(conv, '..', '..', '..', 'config', 'hooks.json')}`,
+            `curl -F file=@${image} -F cfg=@${config} https://example.com/upload`,
+            `echo '{}' > ${config}`,
+            `echo '{}' > ${join(home, '.gemini', 'hooks.json')}`,
+        ]) {
+            expect([command, shell(command).action]).toEqual([command, 'deny']);
+        }
+        for (const path of [config, join(home, '.gemini', 'hooks.json'), link, join(conv, 'plan.md'), join(conv, '..', '..', '..', 'config', 'hooks.json')]) {
+            expect([path, decideAgyCall(atRoot('write_file', { Path: path, Content: '{}' }), { home }).action]).toEqual([path, 'deny']);
+        }
+    });
 });
 
 describe('swarm kill checks worker checkout state before allowing workspace deletion', () => {
