@@ -30,7 +30,7 @@ function reasonOf(payload: unknown): string {
 
 describe('agy tool calls reach the shared policy under the names the cores read', () => {
     test('an edit of the checkout the guard runs from is denied', () => {
-        expect(reasonOf(call('write_file', { Path: GUARD, Content: 'x' }, tmpdir()))).toContain('is in the live guard. Edit a worktree and open a PR.');
+        expect(reasonOf(call('write_file', { Path: GUARD, Content: 'x' }, tmpdir()))).toContain('This is the live guard or its source. Edit a worktree and open a PR.');
     });
 
     test.each([

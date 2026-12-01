@@ -351,7 +351,7 @@ describe('Codex protected edits', () => {
 
   test('denies an edit of the checkout the guard runs from', async () => {
     const edit = { hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { path: GUARD } };
-    expectDecision(await runGuard(edit), 'deny', /is in the live guard\. Edit a worktree and open a PR\./);
+    expectDecision(await runGuard(edit), 'deny', /This is the live guard or its source\. Edit a worktree and open a PR\./);
   });
 
   test('allows ordinary edits', async () => {
