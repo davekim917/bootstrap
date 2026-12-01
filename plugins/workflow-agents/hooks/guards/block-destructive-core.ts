@@ -8979,6 +8979,10 @@ function unreadSqlWord(cmd: ResolvedCommand, script: ScriptContext, view: Return
 
 /** Whether a psql or snow step is held only for SQL the shell fills in, and that SQL is in -c or -q. */
 function unreadOptionSql(cmd: ResolvedCommand, reason: string): boolean {
+    const dialect = cmd.name === 'psql' ? 'PostgreSQL' : 'Snowflake';
+    // The early refusal's own reading, in every spelling of -c and -q, before one that other input can answer first.
+    const early = unreadSqlExpansion(cmd, false, true);
+    if (early !== null && reason === unreadSqlReason(dialect, early)) return true;
     const unread = unreadSqlExpansion(cmd);
     return unread !== null && reason === unreadSqlReason(cmd.name === 'psql' ? 'PostgreSQL' : 'Snowflake', unread) && unreadSqlExpansion(cmd, true, true) !== null;
 }
