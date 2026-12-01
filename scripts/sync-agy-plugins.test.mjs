@@ -46,8 +46,13 @@ test('a missing or edited generated file is stale until written', () => {
   writeFiles(repo, files, staleFiles(repo, files));
   assert.deepEqual(staleFiles(repo, files), []);
   fs.rmSync(path.join(repo, 'plugins/two/.antigravity-plugin/plugin.json'));
-  put('plugins/one/rules/AGENTS.md', '# Old\n');
+  fs.rmSync(path.join(repo, 'plugins/one/rules/AGENTS.md'));
+  put('elsewhere.md', '# Old\n');
+  fs.linkSync(path.join(repo, 'elsewhere.md'), path.join(repo, 'plugins/one/rules/AGENTS.md'));
   assert.deepEqual(staleFiles(repo, files), ['plugins/one/rules/AGENTS.md', 'plugins/two/.antigravity-plugin/plugin.json']);
+  writeFiles(repo, files, staleFiles(repo, files));
+  assert.deepEqual(staleFiles(repo, files), []);
+  assert.equal(fs.readFileSync(path.join(repo, 'elsewhere.md'), 'utf8'), '# Old\n');
 });
 
 const outside = () => path.join(repo, 'outside');
@@ -55,8 +60,9 @@ for (const [label, link, replaces] of [
   ['plugins/ itself', 'plugins'],
   ['a plugin', 'plugins/one'],
   ['a manifest directory', 'plugins/one/.codex-plugin'],
-  ['the Codex manifest', 'plugins/one/.codex-plugin/plugin.json'],
-  ['the directive', 'plugins/one/always-on.md'],
+  ['the Codex manifest', 'plugins/one/.codex-plugin/plugin.json', 'unreadable'],
+  ['the directive', 'plugins/one/always-on.md', 'unreadable'],
+  ['a directory named node_modules', 'plugins/node_modules/rules', 'new'],
   ['a skill', 'plugins/one/skills/alpha'],
   ['a generated file', 'plugins/one/rules/AGENTS.md', 'new'],
   ['a generated directory', 'plugins/one/rules', 'new'],
@@ -65,7 +71,9 @@ for (const [label, link, replaces] of [
   test(`a link at ${label} stops the run before anything is read or written`, () => {
     const target = path.join(repo, link);
     if (replaces === undefined) fs.renameSync(target, outside());
-    else if (replaces === 'new') fs.mkdirSync(outside());
+    else if (replaces !== 'dangling') fs.mkdirSync(outside());
+    // Reading a directory as a file throws, so a read before the link check fails the test.
+    if (replaces === 'unreadable') fs.rmSync(target);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.symlinkSync(outside(), target);
     const { files, problems } = planAgyPlugins(repo);
@@ -75,6 +83,7 @@ for (const [label, link, replaces] of [
 }
 
 test("a package manager's links are not a plugin's", () => {
+  put('plugins/one/hooks/package.json');
   fs.mkdirSync(path.join(repo, 'plugins/one/hooks/node_modules/.bin'), { recursive: true });
   fs.symlinkSync('../x', path.join(repo, 'plugins/one/hooks/node_modules/.bin/x'));
   assert.deepEqual(planAgyPlugins(repo).problems, []);
@@ -131,6 +140,7 @@ for (const [label, frontmatter, expected] of [
   ['boolean description', 'name: alpha\ndescription: true', /description is not a non-empty string/],
   ['no description', 'name: alpha', /description is not a non-empty string/],
   ['repeated field', 'name: alpha\ndescription: a\ndescription: b', /repeats description/],
+  ['quoted repeated field', 'name: alpha\ndescription: a\n"description": b', /repeats description/],
   ['name that is not the directory', 'name: other\ndescription: x', /is not its directory name/],
 ]) {
   test(`frontmatter: ${label}`, () => {

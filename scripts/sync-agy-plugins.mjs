@@ -60,14 +60,17 @@ function renderManifest(codexManifest) {
   return `${JSON.stringify({ name, displayName: codexManifest.interface?.displayName, description, author, repository }, null, 2)}\n`;
 }
 
-/** Every link in plugins/, itself included. Dependencies a package manager installed are not part of any plugin. */
+/** Every link in plugins/, itself included, outside the dependencies installed beside a package.json. */
 function linksIn(repo) {
   const links = [];
   const visit = (file) => {
     const info = fs.lstatSync(file);
     if (info.isSymbolicLink()) links.push(path.relative(repo, file));
     else if (info.isDirectory()) {
-      for (const entry of fs.readdirSync(file)) if (entry !== 'node_modules') visit(path.join(file, entry));
+      const entries = fs.readdirSync(file);
+      for (const entry of entries) {
+        if (entry !== 'node_modules' || !entries.includes('package.json')) visit(path.join(file, entry));
+      }
     }
   };
   visit(path.join(repo, 'plugins'));
@@ -97,7 +100,7 @@ export function frontmatterProblems(skills) {
     const { value, error } = parsed[i];
     if (error !== undefined) return [`frontmatter does not parse: ${error}`];
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return ['frontmatter is not a mapping'];
-    const keys = [...blocks[i].matchAll(/^([\w-]+)[ \t]*:/gm)].map((match) => match[1]);
+    const keys = [...blocks[i].matchAll(/^["']?([\w-]+)["']?[ \t]*:/gm)].map((match) => match[1]);
     const problems = [...new Set(keys.filter((key, at) => keys.indexOf(key) !== at))].map((key) => `frontmatter repeats ${key}`);
     for (const field of ['name', 'description']) {
       if (typeof value[field] !== 'string' || !value[field].trim()) problems.push(`frontmatter ${field} is not a non-empty string`);
@@ -212,6 +215,8 @@ export function writeFiles(repo, files, stale) {
   for (const relative of stale) {
     const file = path.join(repo, relative);
     fs.mkdirSync(path.dirname(file), { recursive: true });
+    // Written in place, a hard-linked file would change under its other name too.
+    fs.rmSync(file, { force: true });
     fs.writeFileSync(file, files.get(relative));
   }
 }
