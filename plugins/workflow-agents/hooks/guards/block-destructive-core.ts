@@ -9187,11 +9187,20 @@ function testFileOptsIn(cmd: ResolvedCommand, run: { name: string }, read: Inter
     const nameUses = (fn: { name: string; at: number; from: number; to: number }) =>
         [...blanked.matchAll(new RegExp(`(?<![\\w$.])${fn.name.replace(/\$/g, '\\$')}(?![\\w$])`, 'g'))]
             .map(u => u.index!).filter(u => u !== fn.at && !(u > fn.from && u < fn.to));
-    const gated = (pos: number, depth: number): boolean => {
+    // A function's verdict is kept once reached; a call chain deeper than OPT_IN_DEPTH, or one that comes back to a
+    // function it is still reading, counts as reaching the database.
+    const called = new Map<number, boolean>();
+    const reading = new Set<number>();
+    const gated = (pos: number): boolean => {
         if (spans.some(s => pos > s.from && pos < s.to)) return true;
-        if (depth >= OPT_IN_DEPTH) return false;
         const around = functions.filter(f => pos > f.from && pos < f.to).sort((a, b) => (a.to - a.from) - (b.to - b.from))[0];
-        return around !== undefined && nameUses(around).every(u => gated(u, depth + 1));
+        if (around === undefined || reading.has(around.at) || reading.size >= OPT_IN_DEPTH) return false;
+        if (!called.has(around.at)) {
+            reading.add(around.at);
+            called.set(around.at, nameUses(around).every(gated));
+            reading.delete(around.at);
+        }
+        return called.get(around.at)!;
     };
     // Every place the code reaches a database: a client it launches, and each driver it imports or uses.
     const literalSpans = [...code.matchAll(CODE_LITERAL)]
@@ -9219,7 +9228,7 @@ function testFileOptsIn(cmd: ResolvedCommand, run: { name: string }, read: Inter
             }
         }
     }
-    return sites.length > 0 && sites.every(at => gated(at, 0));
+    return sites.length > 0 && sites.every(gated);
 }
 
 /** The names an import clause binds (`a`, `* as b`, `{ c, d as e }`); null for a clause it can't read. */
