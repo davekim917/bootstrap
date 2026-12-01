@@ -1,7 +1,7 @@
 import { afterAll, describe, it, expect } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, join } from 'path';
+import { basename, dirname, join } from 'path';
 import { evaluateBashCommand } from './block-destructive-core';
 import {
     isProtectedEditPath,
@@ -49,10 +49,31 @@ describe('isProtectedEditPath', () => {
         const verdicts = (commands: string[]) => commands.map(command => [command, evaluateBashCommand(command, { cwd: tmpdir() }).action]);
         const refused = [`trash ${path}`, `ln -sf /tmp/x.json ${path}`, `install /tmp/x.json ${path}`, `rsync /tmp/x.json ${path}`,
             `git -C /srv/example/bootstrap checkout -- ${name}.local.json`, `git -C /srv/example/bootstrap restore ${name}.local.json`,
-            `echo '{}' > ${path}`, `F=${path}; mv "$F" /tmp/x.json`];
+            `echo '{}' > ${path}`, `F=${path}; mv "$F" /tmp/x.json`, `git -C /srv/example/bootstrap log --output=${path}`, `less -o ${path} /tmp/x`];
         expect(verdicts(refused)).toEqual(refused.map(command => [command, 'block']));
         const reads = [`cat ${path}`, `jq . ${path}`, `git -C /srv/example/bootstrap log -- ${name}.local.json`, `BOOTSTRAP_X_FILE=${path} bun test a.test.ts`];
         expect(verdicts(reads)).toEqual(reads.map(command => [command, 'allow']));
+    });
+
+    it.each([
+        'cp /tmp/x "$D/.env"', 'echo a | tee "$OUT/.env"', 'mv /tmp/x $D/.env.local', 'cp /tmp/x "$REPO/.git/config"', 'sed -i s/a/b/ "$D/yarn.lock"',
+        'cp /tmp/x "$(pwd)/.env"', 'cp /tmp/x .env*', 'cp /tmp/x */.env', 'echo a | tee .git/hook*', 'sed -i s/a/b/ terraform/*.tf', 'dd if=/tmp/x of=*/package-lock.json',
+    ])('refuses a shell write to a protected name through a glob or a value: %s', (command) => {
+        expect(evaluateBashCommand(command, { cwd: tmpdir() }).action).toBe('block');
+    });
+
+    it('follows a symlink to a gate\'s settings file, made or not', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'settings-link-'));
+        try {
+            const link = join(dir, 'neutral');
+            symlinkSync('/srv/example/bootstrap/send-scope.local.json', link);
+            const lines = [`echo {} > ${link}`, `cp /tmp/x ${link}`, `echo {} | tee ${link}`, `trash ${link}`];
+            expect(lines.map(line => [line, evaluateBashCommand(line, { cwd: tmpdir() }).action])).toEqual(lines.map(line => [line, 'block']));
+            expect(checkEditProtection('Write', { file_path: link })).toBe(link);
+            expect(evaluateBashCommand(`cat ${link}`, { cwd: tmpdir() }).action).toBe('allow');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
     });
 
     it('allows template/allowlisted files even though they look protected', () => {
@@ -107,10 +128,21 @@ describe('the checkout the guard runs from', () => {
     });
 
     it.each([
-        ['Claude', 'plugins/known_marketplaces.json', (source: string) => JSON.stringify({ shop: { installLocation: source } })],
-        ['Codex', 'config.toml', (source: string) => `[marketplaces.shop]\nsource = "${source}"\n`],
-    ])('is the source too for a copy %s installed', (_name, record, text) => {
-        const home = join(root, _name);
+        ['Claude', 'plugins/known_marketplaces.json', [
+            [(source: string) => JSON.stringify({ shop: { installLocation: source } }), 'source'],
+            [() => JSON.stringify({ other: { installLocation: '/srv/example/other' } }), 'copy'],
+            [(source: string) => JSON.stringify({ shop: { source: { source: 'directory', path: source } } }), 'unread'],
+            [() => JSON.stringify({ shop: { installLocation: '~/marketplaces/shop' } }), 'unread'],
+            [() => JSON.stringify({ shop: { installLocation: 'https://example.test/shop.git' } }), 'unread'],
+        ]],
+        ['Codex', 'config.toml', [
+            [(source: string) => `[marketplaces.shop]\nsource_type = "local"\nsource = "${source}"\n`, 'source'],
+            [() => '[marketplaces.shop]\nsource_type = "git"\nsource = "https://example.test/shop.git"\n', 'copy'],
+            [() => '[marketplaces.other]\nsource_type = "local"\nsource = "/srv/example/other"\n', 'copy'],
+            [() => '[marketplaces.shop]\nsource_type = "local"\nsource = "~/marketplaces/shop"\n', 'unread'],
+        ]],
+    ] as const)('is the source too for a copy %s installed, as its record names it', (name, record, rows) => {
+        const home = join(root, name);
         const here = join(home, 'plugins/cache/shop/bootstrap-workflow/1.0.0/hooks/guards');
         const source = join(home, 'source');
         mkdirSync(here, { recursive: true });
@@ -118,11 +150,13 @@ describe('the checkout the guard runs from', () => {
         writeFileSync(join(source, '.claude-plugin/marketplace.json'), '{}');
         const copy = dirname(dirname(here));
         expect(guardRoots(here)).toEqual({ roots: [copy] });
-        writeFileSync(join(home, record), text(source));
-        expect(guardRoots(here)).toEqual({ roots: [copy, source] });
-        writeFileSync(join(home, record), text('https://example.test/shop.git'));
-        expect(guardRoots(here)).toEqual({ roots: [copy] });
-        for (const broken of ['{ not a record', text(join(home, 'gone'))]) {
+        const read = (text: string) => {
+            writeFileSync(join(home, record), text);
+            const guard = guardRoots(here);
+            return guard.unread ? 'unread' : guard.roots.length > 1 ? 'source' : 'copy';
+        };
+        expect(rows.map(([text]) => read(text(source)))).toEqual(rows.map(([, want]) => want));
+        for (const broken of ['{ not a record', rows[0][0](join(home, 'gone'))]) {
             writeFileSync(join(home, record), broken);
             const guard = guardRoots(here);
             expect(guard.roots).toEqual([copy]);
@@ -152,6 +186,18 @@ describe('the checkout the guard runs from', () => {
         ['mv', `mv /tmp/a.ts ${target}`],
         ['sed -i', `sed -i s/a/b/ ${target}`],
         ['ln -sf', `ln -sf /tmp/a.ts ${target}`],
+        ['tar extracting into it', `tar -xf /tmp/a.tar -C ${GUARD_ROOT}`],
+        ['unzip into it', `unzip -o /tmp/a.zip -d ${GUARD_ROOT}`],
+        ['patch in it', `patch -p1 -d ${GUARD_ROOT} -i /tmp/a.diff`],
+        ['perl -pi', `perl -pi -e s/a/b/ ${target}`],
+        ['awk -i inplace', `awk -i inplace 1 ${target}`],
+        ...['apply /tmp/a.diff', 'am /tmp/a.mbox', 'merge --ff-only origin/main', 'rebase origin/main', 'cherry-pick abc', 'revert abc', 'mv a b',
+            'checkout-index -a -f', 'read-tree -u --reset HEAD~1', 'checkout -f'].map(sub => [`git ${sub}`, `git -C ${GUARD_ROOT} ${sub}`]),
+        ['git --work-tree', `git --work-tree=${GUARD_ROOT} --git-dir=${GUARD_ROOT}/.git checkout -f`],
+        ['GIT_WORK_TREE', `GIT_WORK_TREE=${GUARD_ROOT} git reset --hard HEAD~5`],
+        ['core.worktree', `git -c core.worktree=${GUARD_ROOT} checkout -f`],
+        ['git log --output', `git -C ${GUARD_ROOT} log --output=${target}`],
+        ['less -o', `less -o ${target} /tmp/x`],
         ['a shell apply_patch', `apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: ${target}\n+a\n*** End Patch\nEOF`],
     ])('refuses a shell write by %s', (_name, command) => {
         const verdict = evaluateBashCommand(command, { cwd: tmpdir() });
@@ -170,6 +216,38 @@ describe('the checkout the guard runs from', () => {
         expect([verdict.action, verdict.reason]).toEqual(['block', expect.stringMatching(/live guard/)]);
     });
 
+    it('refuses the same writes when the checkout is named through the home directory', () => {
+        const home = process.env.HOME;
+        process.env.HOME = dirname(GUARD_ROOT);
+        try {
+            const name = basename(GUARD_ROOT);
+            const lines = [`trash ~/${name}`, `cp -r /tmp/x/. ~/${name}/`, `echo x > ~/${name}/plugins/x.ts`, `cd ~/${name} && git checkout -f origin/main`,
+                `trash $HOME/${name}`, `cp -r /tmp/x "\${HOME}/${name}/plugins"`];
+            expect(lines.map(line => [line, evaluateBashCommand(line, { cwd: tmpdir() }).action])).toEqual(lines.map(line => [line, 'block']));
+            expect(checkEditProtection('Write', { file_path: `~/${name}/README.md` })).toBe(`~/${name}/README.md`);
+        } finally {
+            process.env.HOME = home;
+        }
+    });
+
+    it('refuses a hard link to a file in it, or a link to its settings named by a glob, then a write through the link', () => {
+        for (const line of [`ln ${GUARD_ROOT}/README.md /tmp/h && echo x > /tmp/h`, `ln -sf ${GUARD_ROOT}/send-scope.local.jso[n] /tmp/s && echo x > /tmp/s`]) {
+            expect([line, evaluateBashCommand(line, { cwd: tmpdir() }).reason]).toEqual([line, expect.stringContaining('ln links')]);
+        }
+    });
+
+    it.each([
+        ['a glob at the depth of its parent that can\'t match it', 'mv *.csv data/', dirname(GUARD_ROOT), 'allow'],
+        ['a dry run of git clean', 'git clean -n', dirname(GUARD_ROOT), 'allow'],
+        ['a glob that can match it', 'trash *', dirname(GUARD_ROOT), 'block'],
+        ['a value the line does not set, which can be its name', 'cp a.txt "$OUT"', dirname(GUARD_ROOT), 'block'],
+        ['a glob two levels above it', 'mv *.csv data/', dirname(dirname(GUARD_ROOT)), 'allow'],
+        ['chmod of a glob two levels above it', 'chmod 600 *.pem', dirname(dirname(GUARD_ROOT)), 'allow'],
+        ['a value the line does not set, two levels above it', 'cp a.txt "$OUT"', dirname(dirname(GUARD_ROOT)), 'allow'],
+    ])('from a directory above it, %s', (_name, command, cwd, action) => {
+        expect(evaluateBashCommand(command, { cwd }).action).toBe(action);
+    });
+
     it.each([
         ['a read', `cat ${target}`],
         ['a glob elsewhere', 'rm -rf /tmp/build/*.json'],
@@ -178,6 +256,9 @@ describe('the checkout the guard runs from', () => {
         ['git status in it', `git -C ${GUARD_ROOT} status`],
         ['a redirect elsewhere from inside it', `cd ${GUARD_ROOT} && git log > /tmp/log.txt`],
         ['a pull, which no parser names a write for', `git -C ${GUARD_ROOT} pull --ff-only`],
+        ['listing a tar into it', `tar -tf /tmp/a.tar -C ${GUARD_ROOT}`],
+        ['checking a patch in it', `git -C ${GUARD_ROOT} apply --check /tmp/a.diff`],
+        ['a symbolic link to a file in it', `ln -s ${GUARD_ROOT}/README.md /tmp/readme`],
     ])('allows %s', (_name, command) => {
         expect(evaluateBashCommand(command, { cwd: tmpdir() }).action).toBe('allow');
     });

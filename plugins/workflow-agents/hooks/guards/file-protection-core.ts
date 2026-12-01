@@ -20,7 +20,8 @@
  * Vendored into workflow-agents by scripts/vendor-guards.mjs (--check gated).
  */
 
-import { existsSync, readFileSync, realpathSync } from 'fs';
+import { existsSync, readFileSync, readlinkSync, realpathSync } from 'fs';
+import { homedir } from 'os';
 import { dirname, join, posix } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -97,8 +98,16 @@ export function normalizeEditPath(path: string, cwd?: string): string {
 // Linux opens no path longer than this, so a longer one names no file.
 const PATH_MAX = 4096;
 
-/** `path` with the symlinks of its existing part resolved. */
-function realTarget(path: string): string {
+/** `path` with a leading ~ or $HOME read as the home directory, as the shell reads it. */
+export function expandHome(path: string): string {
+    return path.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, () => process.env.HOME || homedir());
+}
+
+// Linux follows at most this many symlinks in one path.
+const SYMLINK_MAX = 40;
+
+/** `path` with the symlinks of its existing part resolved, a link to a file not made yet included. */
+export function realTarget(path: string, hops = 0): string {
     if (path.length > PATH_MAX) return path;
     const parts = path.split('/').filter(Boolean);
     let real = '/';
@@ -106,7 +115,14 @@ function realTarget(path: string): string {
         try {
             real = realpathSync(join(real, part));
         } catch {
-            return join(real, ...parts.slice(i));
+            let link: string;
+            try {
+                link = readlinkSync(join(real, part));
+            } catch {
+                return join(real, ...parts.slice(i));
+            }
+            if (hops >= SYMLINK_MAX) return join(real, ...parts.slice(i));
+            return realTarget(posix.resolve(real, link, ...parts.slice(i + 1)), hops + 1);
         }
     }
     return real;
@@ -127,8 +143,18 @@ function marketplaceSource(here: string): { source: string } | { unread: string 
     if (!cache) return null;
     const [, home, name] = cache;
     const records: Array<[string, (text: string) => unknown]> = [
-        [join(home, 'plugins', 'known_marketplaces.json'), text => JSON.parse(text)[name]?.installLocation],
-        [join(home, 'config.toml'), text => (globalThis as any).Bun.TOML.parse(text).marketplaces?.[name]?.source],
+        // Claude records the directory each marketplace is kept in, a clone included; a record without one can't be read.
+        [join(home, 'plugins', 'known_marketplaces.json'), text => {
+            const entry = JSON.parse(text)[name];
+            return entry === undefined ? undefined : typeof entry?.installLocation === 'string' ? entry.installLocation : null;
+        }],
+        // Codex records a local source as a path and a git source as its URL, which leaves no checkout here.
+        [join(home, 'config.toml'), text => {
+            const entry = (globalThis as any).Bun.TOML.parse(text).marketplaces?.[name];
+            if (entry === undefined) return undefined;
+            if (entry.source_type !== undefined && entry.source_type !== 'local') return undefined;
+            return typeof entry.source === 'string' && !/^[a-z][\w+.-]*:\/\//i.test(entry.source) ? entry.source : undefined;
+        }],
     ];
     for (const [file, read] of records) {
         if (!existsSync(file)) continue;
@@ -138,8 +164,8 @@ function marketplaceSource(here: string): { source: string } | { unread: string 
         } catch {
             return { unread: `${file} can't be read` };
         }
-        // A remote source, such as a git URL, leaves no checkout here.
-        if (typeof source !== 'string' || !source.startsWith('/')) continue;
+        if (source === undefined) continue;
+        if (typeof source !== 'string' || !source.startsWith('/')) return { unread: `${file} names this marketplace without an absolute directory` };
         if (!existsSync(join(source, '.claude-plugin', 'marketplace.json'))) return { unread: `${file} names ${source}, which holds no marketplace` };
         return { source: realTarget(source) };
     }
@@ -172,6 +198,7 @@ function isLiveGuardPath(resolved: string, guard: GuardRoots): boolean {
 
 /** Why an edit to `path`, which isProtectedEditPath refuses, is refused. */
 export function editRefusal(path: string, cwd?: string, guard = GUARD_ROOTS): string {
+    path = expandHome(path);
     if (guard.unread && normalizeEditPath(path, cwd).startsWith('/')) {
         return `file-protection — '${path}'. The guard can't tell which checkout it was installed from (${guard.unread}), so it refuses edits until that is fixed.`;
     }
@@ -189,21 +216,24 @@ export function editRefusal(path: string, cwd?: string, guard = GUARD_ROOTS): st
 export function isProtectedEditPath(path: string, cwd?: string, guard = GUARD_ROOTS): boolean {
     if (!path) return false;
 
-    const normalizedPath = normalizeEditPath(path);
-    const resolvedPath = cwd ? normalizeEditPath(path, cwd) : normalizedPath;
+    const normalizedPath = normalizeEditPath(expandHome(path));
+    const resolvedPath = cwd ? normalizeEditPath(expandHome(path), cwd) : normalizedPath;
     if (GIT_METADATA.test(resolvedPath) || isLiveGuardPath(resolvedPath, guard)) return true;
+    // A symlink writes where it points: the file it reaches is judged by its own name.
+    const real = resolvedPath.startsWith('/') ? realTarget(resolvedPath) : resolvedPath;
+    const linked = real !== resolvedPath ? real : null;
+    if (linked && GIT_METADATA.test(linked)) return true;
+    const names = linked ? [normalizedPath, linked.slice(linked.lastIndexOf('/'))] : [normalizedPath];
 
     // Allowlist first (template files that look like protected files).
-    for (const allowed of ALLOWED_FILES) {
-        if (normalizedPath.endsWith(allowed)) return false;
-    }
+    if (names.every(name => ALLOWED_FILES.some(allowed => name.endsWith(allowed)))) return false;
     // Segment-contains.
     for (const segment of PROTECTED_SEGMENTS) {
-        if (normalizedPath.includes(segment.replace(/\\/g, '/'))) return true;
+        if (names.some(name => name.includes(segment.replace(/\\/g, '/')))) return true;
     }
     // Glob patterns.
     for (const pattern of PROTECTED_GLOBS) {
-        if (pattern.test(resolvedPath)) return true;
+        if (pattern.test(resolvedPath) || (linked && pattern.test(linked))) return true;
     }
     return false;
 }
