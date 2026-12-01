@@ -39,7 +39,8 @@ never started counts as not green against its side, never as a fast run.
 - **Never-green rate:** heads in the cohort that never went green, divided by
   all heads in the cohort.
 - **Attempt time:** each attempt's elapsed time, from its first job queuing to
-  green or to its failure or cancellation. It sizes wait for ranking only, never a speed comparison.
+  green or to its failure or cancellation. It sizes wait for ranking only,
+  never a speed comparison.
 - **PR cycle:** opened to merged. Median and p95. Count PRs still open and PRs
   closed unmerged separately; never fold them into the merged figures.
 - **Attempts per head:** gate runs and reruns of any of their jobs started
