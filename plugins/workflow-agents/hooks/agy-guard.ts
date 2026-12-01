@@ -259,9 +259,9 @@ function stripAgyRuntimeTokens(command: string, home: string, runtime: RuntimeRo
     });
 }
 
-/** `cp` options that copy bytes and nothing else, so its sources are only read. */
-const CP_READ_SHORT = /^-[fnipuv]+$/;
-const CP_READ_LONG = new Set(['--force', '--no-clobber', '--interactive', '--preserve', '--update', '--verbose']);
+/** `cp` options that copy bytes and print no file name, so its sources are only read and their names go nowhere. */
+const CP_READ_SHORT = /^-[fnipu]+$/;
+const CP_READ_LONG = new Set(['--force', '--no-clobber', '--interactive', '--preserve', '--update']);
 const CURL_READ_FLAGS = new Map<string, 'form' | 'file' | 'data'>([
     ['-F', 'form'], ['--form', 'form'], ['-T', 'file'], ['--upload-file', 'file'],
     ['-d', 'data'], ['--data', 'data'], ['--data-binary', 'data'], ['--data-ascii', 'data'], ['--json', 'data'],
@@ -281,7 +281,7 @@ function readOperands(step: Step): { reads: Map<number, string>; writes: string[
     const out = new Map<number, string>();
     const none = { reads: new Map<number, string>(), writes: [] };
     if ((step.env?.length ?? 0) > 0 || !step.raw.startsWith(step.name) || !/\s/.test(step.raw[step.name.length] ?? '')) return none;
-    if (READ_ONLY_COMMANDS.has(step.name)) return { reads: new Map(args.map((arg, i) => [i, arg])), writes: [] };
+    if (step.name === 'cat') return { reads: new Map(args.map((arg, i) => [i, arg])), writes: [] };
     if (step.name === 'cp') {
         // An expansion or a glob can become an option, such as one that links instead of copying.
         if (args.some((arg) => /[$`*?[\]{}]/.test(arg))) return none;
@@ -333,13 +333,16 @@ function isBrainConversationFile(path: string, home: string, runtime: RuntimeRoo
  * Brain files the command line only reads. agy saves generated images and user uploads in the conversation's brain
  * directory, which also holds files this guard trusts (the swarm roster), so writes there stay refused while reads pass.
  * A path is exempt only when every place it appears in the line's text is a read operand, since the text check that
- * follows cannot tell a read from a write. `skip` holds those operands' step and argument indexes.
+ * follows cannot tell a read from a write. Only readers that never print an operand's name are exempt, since a printed
+ * name piped or captured on the line can reach a writer without appearing in the text again. `skip` holds those
+ * operands' step and argument indexes.
  */
 function brainReads(command: string, home: string, runtime: RuntimeRoots): { literals: string[]; skip: Set<string>; writes: string[] } {
     const found = { literals: [] as string[], skip: new Set<string>(), writes: [] as string[] };
     if (runtime.brainRoots.length === 0) return found;
     const steps = stepsOf(command);
-    if (steps === null || steps.some((step) => SHELL_STATE_COMMANDS.has(step.name) || definesFunction(step.script?.ast))) return found;
+    if (steps === null || NAME_LEAKS.test(command)
+        || steps.some((step) => SHELL_STATE_COMMANDS.has(step.name) || definesFunction(step.script?.ast))) return found;
     const positions = new Map<string, string[]>();
     steps.forEach((step, si) => {
         const { reads, writes } = readOperands(step);
@@ -360,8 +363,10 @@ function brainReads(command: string, home: string, runtime: RuntimeRoots): { lit
     return found;
 }
 
-/** Commands that can change what a later command name runs on the same line. */
-const SHELL_STATE_COMMANDS = new Set(['alias', 'unalias', 'eval', 'source', '.', 'enable', 'hash', 'builtin']);
+/** Commands that can change what a later command name runs, or make the shell print the command lines it runs. */
+const SHELL_STATE_COMMANDS = new Set(['alias', 'unalias', 'eval', 'source', '.', 'enable', 'hash', 'builtin', 'set', 'exec']);
+/** A PATH change, which a bare assignment makes without a step of its own, or a redirect of error output, which names the file a reader failed on. */
+const NAME_LEAKS = /\bPATH\+?=|2>|&>|>&|\|&/;
 
 function definesFunction(node: unknown): boolean {
     if (!node || typeof node !== 'object') return false;
