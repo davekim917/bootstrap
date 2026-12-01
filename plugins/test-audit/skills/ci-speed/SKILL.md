@@ -20,26 +20,26 @@ shutdown; those stay the repository owner's call.
 Pull these from the CI provider's and the forge's records for a stated window,
 with the sample size. First read the required gate's triggers from the
 repository's workflow files (for example PR opened, reopened, marked ready, or
-pushed); those events make a head eligible. Fix the cohort from the forge's
-record of them: every head that became eligible in the window, superseded,
-unmerged and merged heads alike, whether or not its gate started. Set one
-cutoff before the baseline, a fixed time after the head became eligible (or
-when a newer head replaces it, if sooner), and use it for the baseline and
-every keep signal. Count every same-head attempt that started before the
-cutoff; one still running at it, or a gate that never started, counts as not
-green. Wait for heads short of their cutoff, never drop them.
+pushed), adding any event the owner means the gate to run on that the files
+miss, and fix that list for the round; those events make a head eligible. Fix
+the cohort from the forge's record of them: every head that became eligible in
+the window, superseded, unmerged and merged heads alike, whether or not its
+gate started. Set one cutoff before the baseline, a fixed time after the head
+became eligible (or when a newer head replaces it, if sooner), and use it for
+the baseline and every keep signal. Count every same-head attempt that started
+before the cutoff; one still running at it, or a gate that never started,
+counts as not green. Wait for heads short of their cutoff, never drop them.
 
-One timing rule holds for every figure and trial in this skill: time runs from
-the trigger (the eligibility event, or a trial's dispatch) to every required
-check green, on the same cohort or set of pairs. A failure, cancellation, or a
-gate that never started counts as not green against its side, never as a fast
-run.
+One timing rule holds for gate time and every trial: time runs from the trigger
+(the eligibility event, or a trial's dispatch) to every required check green,
+on the same cohort or set of pairs. A failure, cancellation, or a gate that
+never started counts as not green against its side, never as a fast run.
 
 - **Gate time:** by that rule, per head. Median and p95.
 - **Never-green rate:** heads in the cohort that never went green, divided by
   all heads in the cohort.
-- **Attempt time:** each attempt's elapsed time, to green or to its failure or
-  cancellation. It sizes wait for ranking only, never a speed comparison.
+- **Attempt time:** each attempt's elapsed time, from its first job queuing to
+  green or to its failure or cancellation. It sizes wait for ranking only, never a speed comparison.
 - **PR cycle:** opened to merged. Median and p95. Count PRs still open and PRs
   closed unmerged separately; never fold them into the merged figures.
 - **Attempts per head:** gate runs and reruns of any of their jobs started
@@ -76,12 +76,13 @@ fires, open the revert PR. Too few PRs yet means pending, not keep.
 ## Checks by change
 
 A same-head trial (sharding, runner size, a provider move) runs pairs: both
-sides dispatched together at the same head. Before it, set the pair count, a
-gate-success threshold (the candidate goes green on at least as many pairs as
-the control), and the speed threshold. Compare speed only on pairs green on
-both sides; every pair, failed ones included, stays in the success tally. The
-trial passes when every declared pair ran and both thresholds hold; fewer pairs
-means pending.
+sides dispatched together at the same head, each with the baseline's cutoff
+counted from its dispatch; a side not green by then has failed. Before it, set
+the pair count and the speed threshold. The candidate must go green on every
+pair the control went green on; compare speed only on pairs green on both
+sides, and keep every pair, failed ones included, in the tally. The trial
+passes when every declared pair reached its cutoff or went green and both
+conditions hold; fewer pairs means pending.
 
 ### Sharding
 
