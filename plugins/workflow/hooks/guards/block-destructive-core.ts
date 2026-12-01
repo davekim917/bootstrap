@@ -7707,6 +7707,10 @@ function diskDeviceWrite(cmd: ResolvedCommand): string | null {
 export function checkGatedCommand(cmd: ResolvedCommand): string | null {
     const { name, args } = cmd;
 
+    // SQL the shell fills into -c or -q, with no other input, is refused, whatever else the step would be held for.
+    const unreadOption = (name === 'psql' || name === 'snow') && optionSqlOnly(cmd) ? unreadSqlExpansion(cmd, false) : null;
+    if (unreadOption) return unreadSqlReason(name === 'psql' ? 'PostgreSQL' : 'Snowflake', unreadOption);
+
     const device = diskDeviceWrite(cmd);
     if (device) return device;
     const interpreter = interpreterDbReason(cmd);
@@ -8827,9 +8831,15 @@ function unreadSqlReason(dialect: string, unread: string): string {
 }
 
 // A statement verb that only reads, as the first word of SQL whose rest the shell may fill in.
-const READ_LEAD = /^\s*\(*\s*(?:SELECT|SHOW|DESCRIBE|DESC|LIST|LS|USE|SET|VALUES|TABLE)(?=[\s(*])/i;
-// A whole statement that may come before one with an expansion: it opens a transaction or sets a plain session value.
-const LEAD_STATEMENT = /^\s*(?:(?:BEGIN|START\s+TRANSACTION)(?:\s+(?:TRANSACTION|WORK))?(?:\s*,?\s*(?:READ\s+ONLY|ISOLATION\s+LEVEL\s+(?:SERIALIZABLE|REPEATABLE\s+READ|READ\s+COMMITTED|READ\s+UNCOMMITTED)))*|SET\s+TRANSACTION\s+READ\s+ONLY|SET\s+(?!(?:ROLE|SESSION|LOCAL)\b)[A-Za-z_][\w.]*\s*(?:=|\s+TO\s)\s*(?:[A-Za-z_]\w*|-?\d+(?:\.\d+)?))\s*$/i;
+const READ_LEAD = /^(?:\(\s*)*(?:SELECT|SHOW|DESCRIBE|DESC|LIST|LS|USE|SET|VALUES|TABLE)(?=[\s(*])/i;
+// Session settings that change neither who the session is nor what it may do.
+const LEAD_SETTING = '(?:statement_timeout|lock_timeout|idle_in_transaction_session_timeout|timezone|search_path|work_mem|application_name|client_min_messages|datestyle|extra_float_digits)';
+const LEAD_VALUE = String.raw`(?:[A-Za-z_][\w.]*|-?\d+(?:\.\d+)?|'[^'\\]*')`;
+// A whole statement that may come before one with an expansion: it opens a transaction, makes it read-only, or sets one
+// of those settings.
+const LEAD_STATEMENT = new RegExp(String.raw`^(?:(?:BEGIN|START\s+TRANSACTION)(?:\s+(?:TRANSACTION|WORK))?(?:(?:\s*,\s*|\s+)(?:READ\s+ONLY|ISOLATION\s+LEVEL\s+(?:SERIALIZABLE|REPEATABLE\s+READ|READ\s+COMMITTED|READ\s+UNCOMMITTED)))*`
+    + String.raw`|SET\s+TRANSACTION\s+READ\s+ONLY|SET\s+default_transaction_read_only(?:\s*=\s*|\s+TO\s+)(?:on|true|'on'|'true')`
+    + String.raw`|SET\s+TIME\s+ZONE\s+${LEAD_VALUE}|SET\s+${LEAD_SETTING}(?:\s*=\s*|\s+TO\s+)${LEAD_VALUE}(?:\s*,\s*${LEAD_VALUE})*)$`, 'i');
 
 /**
  * Whether SQL in which UNREAD_EXPANSION stands where the shell fills text in may hold a statement the guard can't read:
@@ -8842,8 +8852,8 @@ function startsUnread(cmd: ResolvedCommand, sql: string): boolean {
     const before = sql.slice(0, last);
     const leads = before.split(';');
     const own = leads.pop()!;
-    return !READ_LEAD.test(own) || leads.some(s => !LEAD_STATEMENT.test(s) || s.includes(UNREAD_EXPANSION))
-        || /--|\/\*|\\|^\s*!/m.test(before) || (cmd.name === 'snow' && before.includes('//'));
+    return !READ_LEAD.test(own.trimStart()) || leads.some(s => !LEAD_STATEMENT.test(s.trim()) || s.includes(UNREAD_EXPANSION))
+        || /--|\/\*|\\|^[^\S\n]*!/m.test(before) || (cmd.name === 'snow' && before.includes('//'));
 }
 
 /**
@@ -8962,8 +8972,12 @@ function unreadSqlWord(cmd: ResolvedCommand, script: ScriptContext, view: Return
 /** Whether a psql or snow step is held only for SQL the shell fills in, with no input but -c or -q for it to come from. */
 function unreadOptionSql(cmd: ResolvedCommand, reason: string): boolean {
     const unread = unreadSqlExpansion(cmd);
-    return unread !== null && reason === unreadSqlReason(cmd.name === 'psql' ? 'PostgreSQL' : 'Snowflake', unread)
-        && !cmd.hasInputRedirect && !cmd.stdinFiles?.length && !cmd.pipedInput && !(cmd.pos !== undefined && cmd.script?.pipedInto.get(cmd.pos))
+    return unread !== null && reason === unreadSqlReason(cmd.name === 'psql' ? 'PostgreSQL' : 'Snowflake', unread) && optionSqlOnly(cmd);
+}
+
+/** Whether a psql or snow step takes its SQL only from -c or -q: no stdin, pipe or file. */
+function optionSqlOnly(cmd: ResolvedCommand): boolean {
+    return !cmd.hasInputRedirect && !cmd.stdinFiles?.length && !cmd.pipedInput && !(cmd.pos !== undefined && cmd.script?.pipedInto.get(cmd.pos))
         && !(cmd.name === 'psql' ? optionValuesAt('psql', cmd.args, SQL_FILE_OPTIONS.psql).length : cmd.args.some(a => /^(?:-[fi]|--(?:filename|stdin)(?:=|$))/.test(a)));
 }
 
