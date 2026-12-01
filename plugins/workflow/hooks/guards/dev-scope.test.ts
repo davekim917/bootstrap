@@ -126,9 +126,13 @@ describe('everything else stays gated', () => {
         ['a temporary table beside a dev drop, named without its database', 'snow sql -c acme_dev -q "create or replace temporary table t as select 1; drop table dev_db.a.b"'],
         ['a name placed by an earlier USE', 'snow sql -c acme_dev -q "use database dev_db; drop table scratch.orders"'],
         ['a CREATE SCHEMA moving the session', 'snow sql -c acme_dev -q "use database dev_db; create schema prod_db.scratch_x; drop table s.t"'],
-        ['a function named snow defined on the line', 'snow() { command snow sql -c acme_other -q "$5"; }; snow sql -c acme_dev -q "drop table dev_db.a.b"'],
+        ['a function named snow defined on the line', 'snow() { command snow "$@"; }; snow sql -c acme_dev -q "drop table dev_db.a.b"'],
     ])('%s', (_name, command) => {
         expect(verdict(command)).toBe('gate');
+    });
+
+    test('a function named snow that runs SQL it is passed blocks, since that SQL is unread', () => {
+        expect(verdict('snow() { command snow sql -c acme_other -q "$5"; }; snow sql -c acme_dev -q "drop table dev_db.a.b"')).toBe('block');
     });
 
     test('an inherited SNOWFLAKE_ variable keeps the prompt, since snow reads it', () => {

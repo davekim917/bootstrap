@@ -274,9 +274,13 @@ describe('anything that could point the command at another login keeps the card'
         ['an unquoted command substitution', 'snow sql -c acme_dev --role $(cat /tmp/r) -q "drop table t"'],
         ['an unquoted glob', 'snow sql -c acme_dev --role DEV* -q "drop table t"'],
         ['"$@" in the step', 'snow sql -c acme_dev --role "$@" -q "drop table t"'],
-        ['a function named snow', 'snow() { command snow sql -c acme_admin -q "$5"; }; snow sql -c acme_dev -q "drop table t"'],
+        ['a function named snow', 'snow() { command snow "$@"; }; snow sql -c acme_dev -q "drop table t"'],
     ])('%s', (_name, command) => {
         expect(verdict(command)).toBe('gate');
+    });
+
+    test('a function named snow that runs SQL it is passed blocks, since that SQL is unread', () => {
+        expect(verdict('snow() { command snow sql -c acme_admin -q "$5"; }; snow sql -c acme_dev -q "drop table t"')).toBe('block');
     });
 
     test('a subscript split from its $ by a line continuation is unreadable, so it blocks', () => {

@@ -140,7 +140,7 @@ test('a SQL client inside a command substitution after a cd reads the file there
 
 // SQL that is only an expansion the line doesn't fill, or a command's output, can't be read, so it can't be ruled out as a write.
 test('SQL that is wholly an unfilled expansion is held as a possible write', () => {
-    for (const command of [`psql -h db.example -c "$UNKNOWN"`, `psql -h db.example -c "$(cat q.sql)"`]) {
+    for (const command of [`psql -h db.example <<<"$UNKNOWN"`, `psql -h db.example <<EOF\n$(cat q.sql)\nEOF`]) {
         const result = evaluateBashCommand(command, { cwd: dir });
         expect(result.action).toBe('gate');
         expect(result.reason).toContain("can't rule out a write");

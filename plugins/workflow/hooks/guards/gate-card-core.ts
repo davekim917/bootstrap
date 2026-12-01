@@ -906,6 +906,9 @@ export function evalWord(
     // Take an unquoted value whole instead of leaving it unresolved for word splitting: right for a reader of the
     // words joined back together, such as the text echo or printf emits.
     joinSplit = false,
+    // Stands in `value` for each expansion only known at run time, so a SQL reader sees where one was; alone, it is a word
+    // with a `${…}` whose end can't be read. A reader must take any word touching it as unknown.
+    placeholder?: string,
 ): { value: string; unresolved: string[] } {
     const unresolved: string[] = [];
     const note = (s: string) => { const c = clip(s, 40); if (!unresolved.includes(c)) unresolved.push(c); };
@@ -920,16 +923,42 @@ export function evalWord(
             // Unquoted, the shell splits a value on whitespace into several words.
             if (value?.kind === 'text' && (quote === '"' || joinSplit || !/\s/.test(value.value)) && out.length + value.value.length <= RESOLVE_MAX_CHARS) {
                 out += value.value;
-            } else { out += simple[0]; note(simple[0]); }
+            } else { out += placeholder ?? simple[0]; note(simple[0]); }
             i += simple[0].length;
             return;
         }
         let end: number;
-        if (rest.startsWith('$((') || rest.startsWith('$(')) end = closeParen(text, i + 1);
-        else if (rest.startsWith('${')) { const c = text.indexOf('}', i); end = c < 0 ? text.length : c + 1; }
+        if (rest.startsWith('$(')) {
+            end = closeParen(text, i + 1);
+            if (placeholder !== undefined) {
+                const close = rest.startsWith('$((') && readsAsArithmetic(rest, 2) ? i + closesAt(rest, 2) + 1 : substitutionClose(text, i + 2);
+                if (close < 0 || close >= text.length) {
+                    note(text.slice(i, end));
+                    out = placeholder;
+                    i = text.length;
+                    return;
+                }
+                end = close + 1;
+            }
+        }
+        else if (rest.startsWith('${')) {
+            const c = text.indexOf('}', i);
+            end = c < 0 ? text.length : c + 1;
+            if (placeholder !== undefined) {
+                const close = bracketEnd(text, i + 1, [], 0);
+                // Bash takes a `'` inside a double-quoted `${…}` literally, and bracketEnd as a quote.
+                if (close < 0 || (close !== c && quote === '"' && text.slice(i, close).includes("'"))) {
+                    note(text.slice(i, end));
+                    out = placeholder;
+                    i = text.length;
+                    return;
+                }
+                end = close + 1;
+            }
+        }
         else if (/^\$[0-9#?$!*@-]/.test(rest)) end = i + 2;
         else { out += '$'; i++; return; }
-        out += text.slice(i, end);
+        out += placeholder ?? text.slice(i, end);
         note(text.slice(i, end));
         i = end;
     };
@@ -940,7 +969,7 @@ export function evalWord(
             else if (c === '\\' && text[i + 1] === '\n') i += 2;
             else if (c === '\\' && i + 1 < text.length && '"\\$`'.includes(text[i + 1])) { if (keepQuotes) out += c; out += text[i + 1]; i += 2; }
             else if (c === '$') dollar();
-            else if (c === '`') { const e = text.indexOf('`', i + 1); const end = e < 0 ? text.length : e + 1; out += text.slice(i, end); note(text.slice(i, end)); i = end; }
+            else if (c === '`') { const e = text.indexOf('`', i + 1); const end = e < 0 ? text.length : e + 1; out += placeholder ?? text.slice(i, end); note(text.slice(i, end)); i = end; }
             else { out += c; i++; }
         } else if (c === '$' && text[i + 1] === "'") {
             let j = i + 2;
@@ -977,7 +1006,7 @@ export function evalWord(
             out += text[i + 1];
             i += 2;
         } else if (c === '$') dollar();
-        else if (c === '`') { const e = text.indexOf('`', i + 1); const end = e < 0 ? text.length : e + 1; out += text.slice(i, end); note(text.slice(i, end)); i = end; }
+        else if (c === '`') { const e = text.indexOf('`', i + 1); const end = e < 0 ? text.length : e + 1; out += placeholder ?? text.slice(i, end); note(text.slice(i, end)); i = end; }
         else { out += c; i++; }
     }
     return { value: out, unresolved };

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -13,6 +13,14 @@ import { LITERAL_CREDENTIAL_REASON, SEND_SCOPE_FILE_ENV, evaluateSlackPost, gate
  */
 
 let dir = '';
+// Names of digits only: the guard hides a payload whose path has a segment that reads like a credential, and a random
+// suffix can spell one.
+let made = 0;
+const fresh = (name: string) => {
+    const path = join(dir, `${name}-${++made}`);
+    mkdirSync(path);
+    return path;
+};
 let scopeFile = '';
 let saved: string | undefined;
 // The client config files the guard looks for live under these; the tests give them an empty home.
@@ -26,7 +34,8 @@ const FN = 'S(){ onecli run --agent ag-acme -- curl -s -G "https://slack.com/api
 
 beforeAll(() => {
     saved = process.env[SEND_SCOPE_FILE_ENV];
-    dir = mkdtempSync(join(tmpdir(), 'send-scope-test-'));
+    dir = join(tmpdir(), `send-scope-test-${process.pid}-${Date.now()}`);
+    mkdirSync(dir);
     for (const name of HOME_NAMES) {
         savedHome[name] = process.env[name];
         delete process.env[name];
@@ -292,7 +301,7 @@ describe('a Slack post that writes out a credential', () => {
         ['a token in another field of a payload file', () => JSON.stringify({ channel: 'C1', text: 'Numbers are in.', token: issued('xoxp-') })],
         ['a token in a Markdown code span in a payload file', () => JSON.stringify({ channel: 'C1', text: `use \`${issued('xoxb-')}\`` })],
     ] as Array<[string, () => string]>)('%s is refused with fixed text and no card', (_label, payload) => {
-        const cwd = mkdtempSync(join(dir, 'cred-'));
+        const cwd = fresh('cred');
         writeFileSync(join(cwd, 'payload.json'), payload());
         const v = evaluateSlackPost(`curl -s https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data @payload.json`, 'acme', { cwd, nanoclaw: true });
         expect([v.action, v.deny, v.summary, v.sendParts]).toEqual(['gate', LITERAL_CREDENTIAL_REASON, undefined, undefined]);
@@ -318,14 +327,14 @@ describe('a Slack post that writes out a credential', () => {
         'the call sent Authorization: Bearer 7f3a9c2e5b1d4f6a8c0e2b4d and failed',
         'send `X-API-Key: 7f3a9c2e5b1d4f6a8c0e2b4d` with the request',
     ])('message text with a header and no issuer-shaped token gets its card, with the text exactly: %j', (text) => {
-        const cwd = mkdtempSync(join(dir, 'prose-'));
+        const cwd = fresh('prose');
         writeFileSync(join(cwd, 'payload.json'), JSON.stringify({ channel: 'C1', text }));
         const v = evaluateSlackPost(`curl -s https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data @payload.json`, 'acme', { cwd, nanoclaw: true });
         expect([v.action, v.deny, v.sendParts]).toEqual(['gate', undefined, [text]]);
     });
 
     test('message text that names a credential option still gets its card, with the text', () => {
-        const cwd = mkdtempSync(join(dir, 'prose-'));
+        const cwd = fresh('prose');
         writeFileSync(join(cwd, 'payload.json'), JSON.stringify({ channel: 'C1', text: 'The --api-key flag is optional.' }));
         const v = evaluateSlackPost(`curl -s https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data @payload.json`, 'acme', { cwd, nanoclaw: true });
         expect([v.action, v.deny, v.sendParts]).toEqual(['gate', undefined, ['The --api-key flag is optional.']]);
@@ -473,7 +482,7 @@ describe('a post made as a listed OneCLI identity', () => {
 describe('the message a card shows', () => {
     const shown = (command: string, cwd?: string, nanoclaw = true) => evaluateSlackPost(command, 'acme', { cwd, nanoclaw });
     const inDir = (files: Record<string, string>, run: (cwd: string) => void) => {
-        const cwd = mkdtempSync(join(dir, 'post-'));
+        const cwd = fresh('post');
         for (const [name, text] of Object.entries(files)) {
             mkdirSync(join(cwd, name, '..'), { recursive: true });
             writeFileSync(join(cwd, name), text);
@@ -767,7 +776,7 @@ describe('the message a card shows', () => {
 
 describe('a payload the line writes, checked again when the post is approved', () => {
     test('absent or holding the card\'s text, the post goes ahead; other text, or a link to another file, refuses it', () => {
-        const cwd = mkdtempSync(join(dir, 'written-'));
+        const cwd = fresh('written');
         const text = '{"channel":"C1","text":"Numbers are in."}\n';
         const path = join(cwd, 'payload.json');
         const binding = { path, real: join(realpathSync(cwd), 'payload.json'), sha256: createHash('sha256').update(text).digest('hex'), written: true };
