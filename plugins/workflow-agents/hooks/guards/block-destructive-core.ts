@@ -7712,7 +7712,7 @@ export function checkGatedCommand(cmd: ResolvedCommand): string | null {
     const { name, args } = cmd;
 
     // SQL the shell fills into -c or -q, with no other input, is refused, whatever else the step would be held for.
-    const unreadOption = (name === 'psql' || name === 'snow') && optionSqlOnly(cmd) ? unreadSqlExpansion(cmd, false) : null;
+    const unreadOption = (name === 'psql' || name === 'snow') && optionSqlOnly(cmd) ? unreadSqlExpansion(cmd, false, true) : null;
     if (unreadOption) return unreadSqlReason(name === 'psql' ? 'PostgreSQL' : 'Snowflake', unreadOption);
 
     const device = diskDeviceWrite(cmd);
@@ -8857,22 +8857,22 @@ function startsUnread(cmd: ResolvedCommand, sql: string): boolean {
     const leads = before.split(';');
     const own = leads.pop()!;
     return !READ_LEAD.test(own.trimStart()) || leads.some(s => !LEAD_STATEMENT.test(s.trim()) || s.includes(UNREAD_EXPANSION))
-        || /--|\/\*|\\|^[^\S\n]*!/m.test(before) || (cmd.name === 'snow' && before.includes('//'));
+        || /--|\/\*|\\|(?:^|\n)[^\S\n]*!/.test(before) || (cmd.name === 'snow' && before.includes('//'));
 }
 
 /**
  * The expansion that leaves a psql or snow step's SQL unread, or null. `begins` false: only SQL wholly one plain variable,
  * or built by a command; true: also SQL in which an expansion may begin a statement.
  */
-function unreadSqlExpansion(cmd: ResolvedCommand, begins = true): string | null {
+function unreadSqlExpansion(cmd: ResolvedCommand, begins = true, optionsOnly = false): string | null {
     if (cmd.name !== 'psql' && !(cmd.name === 'snow' && cmd.args[0] === 'sql')) return null;
     const script = cmd.script;
     if (!script || cmd.pos === undefined) return null;
     script.view ??= viewShell(script.command);
-    return unreadSqlWord(cmd, script, script.view, false) ?? (begins ? unreadSqlWord(cmd, script, script.view, true) : null);
+    return unreadSqlWord(cmd, script, script.view, false, optionsOnly) ?? (begins ? unreadSqlWord(cmd, script, script.view, true, optionsOnly) : null);
 }
 
-function unreadSqlWord(cmd: ResolvedCommand, script: ScriptContext, view: ReturnType<typeof viewShell>, begins: boolean): string | null {
+function unreadSqlWord(cmd: ResolvedCommand, script: ScriptContext, view: ReturnType<typeof viewShell>, begins: boolean, optionsOnly: boolean): string | null {
     // A value spliced into a statement whose verb is written out leaves it readable; SQL built by a command, or with an
     // expansion where a statement's verb would be, is not.
     const plainly = (word: string, pos: number): string | null => {
@@ -8912,6 +8912,10 @@ function unreadSqlWord(cmd: ResolvedCommand, script: ScriptContext, view: Return
         }
     }
     const fromOptions = pieces.length;
+    if (optionsOnly) {
+        const unresolved = pieces.flatMap(p => p.unresolved);
+        return unresolved.length && [...options].some(v => startsUnread(cmd, v)) ? unresolved[0] : null;
+    }
     // A ${…} holding a quote, backtick or brace, or a backtick, in a heredoc body: where it ends is in doubt.
     const doubtful = (w: ExpandableWord) => /`|\$\{[^}]*["'{]/.test(w.plain);
     const stdin = (w: ExpandableWord, pos: number): string | null => {
@@ -8976,13 +8980,16 @@ function unreadSqlWord(cmd: ResolvedCommand, script: ScriptContext, view: Return
 /** Whether a psql or snow step is held only for SQL the shell fills in, with no input but -c or -q for it to come from. */
 function unreadOptionSql(cmd: ResolvedCommand, reason: string): boolean {
     const unread = unreadSqlExpansion(cmd);
-    return unread !== null && reason === unreadSqlReason(cmd.name === 'psql' ? 'PostgreSQL' : 'Snowflake', unread) && optionSqlOnly(cmd);
+    return unread !== null && reason === unreadSqlReason(cmd.name === 'psql' ? 'PostgreSQL' : 'Snowflake', unread) && optionSqlOnly(cmd)
+        && unreadSqlExpansion(cmd, true, true) !== null;
 }
 
-/** Whether a psql or snow step takes its SQL only from -c or -q: no stdin, pipe or file. */
+/**
+ * Whether a psql or snow step takes its SQL only from -c or -q. Stdin doesn't count where the client doesn't read it:
+ * psql given -c reads it only through `-f -`, a file option, and snow only with -i or --stdin.
+ */
 function optionSqlOnly(cmd: ResolvedCommand): boolean {
-    return !cmd.hasInputRedirect && !cmd.stdinFiles?.length && !cmd.pipedInput && !(cmd.pos !== undefined && cmd.script?.pipedInto.get(cmd.pos))
-        && !(cmd.name === 'psql' ? optionValuesAt('psql', cmd.args, SQL_FILE_OPTIONS.psql).length : cmd.args.some(a => /^(?:-[fi]|--(?:filename|stdin)(?:=|$))/.test(a)));
+    return !(cmd.name === 'psql' ? optionValuesAt('psql', cmd.args, SQL_FILE_OPTIONS.psql).length : cmd.args.some(a => /^(?:-[fi]|--(?:filename|stdin)(?:=|$))/.test(a)));
 }
 
 /** The values psql variables hold, set by -v/--set or `\set`: a `:name` in the input runs one as SQL. */
