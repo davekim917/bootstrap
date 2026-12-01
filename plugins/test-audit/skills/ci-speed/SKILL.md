@@ -89,8 +89,7 @@ Each shard pays setup again: checkout, install, cache restore, build. Compare N
 shards with in-job parallelism (more test workers on one machine) before adding one.
 
 PASS: the paired trial passes, the slowest shard (which the gate waits for) is
-named with its setup share, and billed
-minutes per attempt stay within budget.
+named with its setup share, and billed minutes per attempt stay within budget.
 
 ### Bigger runner
 
