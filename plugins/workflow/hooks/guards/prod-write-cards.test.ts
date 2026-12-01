@@ -1502,7 +1502,7 @@ describe('libpq connection string quoting', () => {
     });
 });
 
-describe('a program the guard reads as reaching a database: test files, --help, and the source of the SQL', () => {
+describe('a program the guard reads as reaching a database keeps its card, and the card says where the SQL is', () => {
     const cores = [['source', evaluateBashCommand], ['vendored', vendoredEvaluate]] as const;
     const GATE_VAR = 'WIDGET_LEDGER_TEST_DATABASE_URL';
     const LEDGER_TEST = [
@@ -1597,6 +1597,9 @@ describe('a program the guard reads as reaching a database: test files, --help, 
         writeFileSync(join(dir, 'project', 'scripts', 'migrate.mjs'), MIGRATE_MJS);
         writeFileSync(join(dir, 'project', 'scripts', 'seed.mjs'), USAGE_MJS);
         writeFileSync(join(dir, 'project', 'scripts', 'cli.mjs'), CLI_MJS);
+        writeFileSync(join(dir, 'project', 'scripts', 'multiline.mjs'), "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query(`\n    -- refresh the table\n    insert into widgets values (1)\n`);\n");
+        writeFileSync(join(dir, 'project', 'scripts', 'quoted.mjs'), "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query(`\n    -- was: insert into widgets values (1)\n    insert into widgets values (1)\n`);\n");
+        writeFileSync(join(dir, 'project', 'scripts', 'nested.mjs'), "import pg from 'pg';\nconst client = new pg.Client();\nconst script = `\n  step(\n    \"insert into widgets values (2)\"\n  )`;\nawait client.query(script);\n");
         writeFileSync(join(dir, 'project', 'scripts', 'publish_top.py'), PUBLISH_TOP_PY);
         writeFileSync(join(dir, 'project', 'scripts', 'hostflag.mjs'), HOST_FLAG_MJS);
         writeFileSync(join(dir, 'project', 'test', 'test_ledger.py'), LEDGER_PY);
@@ -1614,8 +1617,8 @@ describe('a program the guard reads as reaching a database: test files, --help, 
         ['a deploy script run with only -h', 'python3 PROJECT/scripts/publish_schemas.py -h 2>&1 | head -40'],
         ['a deploy script run with only --version', 'python3 PROJECT/scripts/publish_schemas.py --version'],
         ['a node script whose database work runs in a command handler, run with --help', 'node PROJECT/scripts/cli.mjs --help'],
-    ])('%s is not carded', (_name, command) => {
-        for (const [, evaluateFn] of cores) expect(verdict(evaluateFn, command).action).toBe('allow');
+    ])('%s keeps the card', (_name, command) => {
+        for (const [, evaluateFn] of cores) expect(verdict(evaluateFn, command).action).toBe('gate');
     });
 
     test.each([
@@ -1672,6 +1675,10 @@ describe('a program the guard reads as reaching a database: test files, --help, 
 
     test.each([
         ['a test file', `${GATE_VAR}=postgres://db.example/app node --test PROJECT/test/ledger.test.mjs`, 'test/ledger.test.mjs line 6'],
+        ['a test file run with nothing set, whose SQL is an assertion', 'node --test PROJECT/test/ledger.test.mjs', 'test/ledger.test.mjs line 6'],
+        ['a statement on a later line of a multi-line literal, after a comment', 'node PROJECT/scripts/multiline.mjs', 'scripts/multiline.mjs line 5'],
+        ['a literal inside another literal', 'node PROJECT/scripts/nested.mjs', 'scripts/nested.mjs line 5'],
+        ['a statement an earlier comment in the same literal quotes', 'node PROJECT/scripts/quoted.mjs', 'scripts/quoted.mjs line 5'],
         ['a deploy script', 'python3 PROJECT/scripts/publish_schemas.py --profile acme_dev --database DEV_DB', 'scripts/publish_schemas.py line 5'],
         ['inline code', 'node -e "const { Client } = require(\'pg\');\nnew Client().query(\'update orders set a = 1 where id = 2\')"', 'the code on the command line, line 2'],
     ])('the reason for %s names the file and line the SQL came from', (_name, command, where) => {

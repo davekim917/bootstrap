@@ -8703,17 +8703,7 @@ const PYTHON_VALUE_OPTIONS = new Set(['-W', '-X', '--check-hash-based-pycs']);
 
 /** Interpreter code from one place, and how a card names that place: a file's path, or a description. */
 type CodeSource = { text: string; where: string; file: boolean };
-type InterpreterCode = {
-    sources: CodeSource[];
-    unread: boolean;
-    /** The script word as the step gives it, undefined for inline or stdin code. */
-    script?: string;
-    /** The interpreter's own options before the script, and the words after it. */
-    options: string[];
-    scriptArgs: string[];
-    /** The script is one file read from disk, not text the line writes. */
-    fromDisk: boolean;
-};
+type InterpreterCode = { sources: CodeSource[]; unread: boolean };
 
 function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string[] }): InterpreterCode {
     const sources: CodeSource[] = [];
@@ -8731,36 +8721,33 @@ function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string
         if (flat.over) unread = true;
         for (const f of flat.catFiles) for (const r of readSqlFiles(f, cmd)) if (typeof r.content === 'string') sources.push({ text: r.content, where: r.path, file: true });
     };
-    const done = (extra: string[] = [], at = run.args.length): InterpreterCode => {
+    const done = (extra: string[] = []): InterpreterCode => {
         extra.forEach(said('the code on the command line'));
-        return { sources, unread, options: run.args.slice(0, at), scriptArgs: [], fromDisk: false };
+        return { sources, unread };
     };
     const python = /^python|^pypy/.test(run.name);
     const valueOptions = python ? PYTHON_VALUE_OPTIONS : run.name === 'bun' ? BUN_VALUE_OPTIONS : /^(?:node(?:js)?|tsx|ts-node(?:-esm)?)$/.test(run.name) ? NODE_VALUE_OPTIONS : null;
     const inline = /^python|^pypy/.test(run.name) ? ['-c'] : ['-e', '--eval', '-p', '--print', '-E'];
     let script: string | undefined;
-    let at = run.args.length;
     for (let i = 0; i < run.args.length; i++) {
         const a = run.args[i];
-        if (inline.includes(a)) return done(run.args[i + 1] !== undefined ? [run.args[i + 1]] : [], i);
+        if (inline.includes(a)) return done(run.args[i + 1] !== undefined ? [run.args[i + 1]] : []);
         const glued = inline.map(o => (a.startsWith(o) && o.length === 2 && a.length > 2 ? a.slice(2) : null)).find(v => v !== null);
-        if (glued) return done([glued], i);
-        if (run.name === 'deno' && a === 'eval') return done(run.args.slice(i + 1, i + 2), i);
+        if (glued) return done([glued]);
+        if (run.name === 'deno' && a === 'eval') return done(run.args.slice(i + 1, i + 2));
         if (a === '-m') {
             unread = true;
-            return done([], i);
+            return done();
         }
         // `-` reads the program from stdin and ends the options; what follows is the program's own arguments.
-        if (a === '-') { script = '-'; at = i; break; }
+        if (a === '-') { script = '-'; break; }
         if (valueOptions?.has(a)) { i++; continue; }
         if (a.startsWith('-')) continue;
         if ((run.name === 'deno' || run.name === 'bun') && a === 'run' && i === 0) continue;
         script = a;
-        at = i;
         break;
     }
     if (script === undefined || script === '-') stdinCode();
-    let fromDisk = false;
     if (script !== undefined && script !== '-') {
         const written = writesTo(script, cmd);
         if (written === null) unread = true;
@@ -8771,9 +8758,8 @@ function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string
             else unread = true;
         }
         if (!read.length && !written?.length) unread = true;
-        fromDisk = read.length === 1 && sources.length === 1 && !written?.length;
     }
-    return { sources, unread, script, options: run.args.slice(0, at), scriptArgs: run.args.slice(at + 1), fromDisk };
+    return { sources, unread };
 }
 
 /** Line starts of `code`, for turning an offset into a line number. */
@@ -8805,682 +8791,35 @@ function codeLocation(sources: CodeSource[], offset: number): string {
     return 'the code';
 }
 
-/** Newlines before `statement` in `body`, so a card can point at the statement's own line. */
-function linesBefore(body: string, statement: string): number {
-    const at = body.indexOf(statement.trim().slice(0, 40));
-    return at > 0 ? body.slice(0, at).split('\n').length - 1 : 0;
-}
-
-// ── A run that asks only for usage ────────────────────────────────────────────
-// A script given only --help, -h or --version prints and exits when an argument parser library answers the flag:
-// argparse, click and typer answer -h and --help, argparse a declared version action, commander and yargs their own.
-// Database work at the top of the module runs on import, before any parser, so it keeps the card.
-const USAGE_FLAGS = new Set(['--help', '-h', '--version']);
-const PY_PARSERS = /^[ \t]*(?:import[ \t]+(?:argparse|click|typer)\b|from[ \t]+(?:argparse|click|typer)[ \t]+import\b)/m;
-const JS_PARSERS = /(?:\bfrom\s*|\brequire\s*\(\s*)(['"])(commander|yargs)(?:\/[\w/]*)?\1/;
-
-function asksOnlyForUsage(name: string, read: InterpreterCode, code: string): boolean {
-    if (!read.fromDisk || read.unread || !read.scriptArgs.length || !read.scriptArgs.every(a => USAGE_FLAGS.has(a))) return false;
-    if (/^python|^pypy/.test(name)) {
-        if (!PY_PARSERS.test(code) || /\badd_help\s*=\s*False\b/.test(code)) return false;
-        if (read.scriptArgs.includes('--version') && !/\baction\s*=\s*(['"])version\1|\bversion_option\b/.test(code)) return false;
-        return pythonDbWorkInFunctions(code);
-    }
-    const parser = JS_PARSERS.exec(code)?.[2];
-    if (!parser || (parser === 'commander' && read.scriptArgs.includes('--version') && !/\.version\s*\(/.test(code))) return false;
-    const blanked = blankJs(code);
-    const pairs = blanked === null ? null : bracketPairs(blanked);
-    if (blanked === null || pairs === null) return false;
-    const bodies = functionBodies(blanked, pairs);
-    const sites = jsDbSites(code, blanked);
-    return sites.length > 0 && sites.every(at => bodies.some(b => at > b.from && at < b.to));
-}
-
-/** Whether every launch and driver use in Python code sits inside a function, not in code the module runs on import. */
-function pythonDbWorkInFunctions(code: string): boolean {
-    // Strings and comments blanked, so a name or launch in them is not code.
-    let blanked = code.replace(CODE_LITERAL, m => m.replace(/[^\n]/g, ' '));
-    blanked = blanked.replace(/#[^\n]*/g, m => ' '.repeat(m.length));
-    const names: string[] = [];
-    for (const m of blanked.matchAll(/^[ \t]*(?:import[ \t]+([^\n;]+)|from[ \t]+([\w.]+)[ \t]+import[ \t]+([^\n;]+))/gm)) {
-        if (m[1] !== undefined) {
-            for (const part of m[1].split(',').map(p => p.trim())) {
-                const [mod, , alias] = part.split(/\s+/);
-                if (mod && PY_DRIVER_MODULE.test(mod)) names.push(alias ?? mod.split('.')[0]);
-            }
-        } else if (PY_DRIVER_MODULE.test(m[2] + '.') || PY_DRIVER_MODULE.test(m[2])) {
-            const list = m[3].replace(/[()]/g, '');
-            if (list.trim() === '*') return false;
-            for (const part of list.split(',').map(p => p.trim()).filter(Boolean)) {
-                const [item, , alias] = part.split(/\s+/);
-                names.push(alias ?? item);
-            }
-        }
-    }
-    const sites = [...code.matchAll(new RegExp(DB_CLIENT_LAUNCH.source, 'g'))].map(m => m.index!).filter(at => blanked[at] !== ' ');
-    for (const n of names) {
-        for (const u of blanked.matchAll(new RegExp(`(?<![\\w.])${n.replace(/[.$]/g, '\\$&')}(?![\\w])`, 'g'))) {
-            const lineStart = blanked.lastIndexOf('\n', u.index!) + 1;
-            if (!/^[ \t]*(?:import|from)[ \t]/.test(blanked.slice(lineStart))) sites.push(u.index!);
-        }
-    }
-    if (!sites.length) return false;
-    const lines = blanked.split('\n');
-    const starts = lineStarts(blanked);
-    return sites.every(at => {
-        let line = starts.findLastIndex(s => s <= at);
-        if (!/^[ \t]/.test(lines[line])) return false;
-        // The top-level statement the site belongs to must be a function definition.
-        while (line > 0 && (/^[ \t]/.test(lines[line]) || !lines[line].trim())) line--;
-        return /^(?:async[ \t]+)?def[ \t]/.test(lines[line]);
-    });
-}
-
-// ── A node test file whose database code is opt-in ───────────────────────────
-// A test file's SQL is usually expected text in an assertion. It reaches a database only through code that runs: a
-// driver it imports or a client it launches. Each of those must sit where it runs only when an environment variable is
-// set, the line and the guard's own environment leave that variable unset, and nothing the guard can't follow could set
-// it. Anything else, or code the reader below can't follow, keeps the card.
-const NODE_TEST_RUNTIMES = /^(?:node(?:js)?|tsx|ts-node(?:-esm)?)$/;
-const TEST_FILE_NAME = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
-// Options that change only how node:test runs and reports, never what code or environment the file gets.
-const NODE_TEST_OPTIONS = /^--(?:test|test-only|test-force-exit|test-update-snapshots|experimental-test-coverage|test-concurrency|test-timeout|test-name-pattern|test-skip-pattern|test-reporter|test-reporter-destination|test-shard|test-coverage-(?:branches|functions|lines|include|exclude)|no-warnings|trace-warnings|enable-source-maps|stack-trace-limit)(?:=.*)?$/;
-const OPT_IN_DEPTH = 6;
-const OPT_IN_WORK = 2000;
-const ALWAYS = '\0always';
-const JS_KEYWORDS_BEFORE_PARENS = /^(?:if|for|while|switch|catch|with|return|typeof|await|yield|void|delete|in|of|new|else|do|case)$/;
-const JS_LINE_END = /[\n\r\u{2028}\u{2029}]/gu;
-
 /**
- * `code` with the inside of every string, template text, comment and regular expression blanked to spaces (line breaks
- * kept), so brackets and names left in it are code. A template's placeholders stay. Null when it can't be lexed.
+ * Newlines before `statement` in `body`, so a card can point at the statement's own line: its first word after any
+ * leading comment, at a place in `body` that is not itself inside a comment.
  */
-function blankJs(code: string): string | null {
-    const out = code.split('');
-    const blank = (from: number, to: number) => { for (let k = from; k < to; k++) if (out[k] !== '\n') out[k] = ' '; };
-    const templates: number[] = [];
-    let depth = 0;
-    let inTemplate = false;
-    let i = 0;
-    const regexMayStart = () => {
-        let k = i - 1;
-        while (k >= 0 && /\s/.test(out[k])) k--;
-        if (k < 0) return true;
-        if (/[\w$]/.test(out[k])) {
-            let s = k;
-            while (s > 0 && /[\w$]/.test(out[s - 1])) s--;
-            return /^(?:return|typeof|case|do|else|in|of|void|yield|await|delete|new|instanceof)$/.test(out.slice(s, k + 1).join(''));
-        }
-        return !/[)\]}'"`]/.test(out[k]);
-    };
-    while (i < code.length) {
-        const c = code[i];
-        if (inTemplate) {
-            if (c === '\\') { blank(i, i + 2); i += 2; continue; }
-            if (c === '`') { inTemplate = false; i++; continue; }
-            if (c === '$' && code[i + 1] === '{') { templates.push(depth); depth++; inTemplate = false; i += 2; continue; }
-            blank(i, i + 1);
-            i++;
-            continue;
-        }
-        if (c === '/' && code[i + 1] === '/') {
-            // Every line terminator ends the comment, not only \n.
-            JS_LINE_END.lastIndex = i;
-            const end = JS_LINE_END.exec(code)?.index ?? code.length;
-            blank(i, end);
-            i = end;
-            continue;
-        }
-        if (c === '/' && code[i + 1] === '*') {
-            const end = code.indexOf('*/', i + 2);
-            if (end < 0) return null;
-            blank(i, end + 2);
-            i = end + 2;
-            continue;
-        }
-        if (c === '"' || c === "'") {
-            let j = i + 1;
-            for (; j < code.length && code[j] !== c; j++) {
-                if (code[j] === '\n' || code[j] === '\r') return null;
-                if (code[j] === '\\') j++;
-            }
-            if (j >= code.length) return null;
-            blank(i + 1, j);
-            i = j + 1;
-            continue;
-        }
-        if (c === '`') { inTemplate = true; i++; continue; }
-        if (c === '/' && regexMayStart()) {
-            let j = i + 1;
-            let cls = false;
-            for (; j < code.length; j++) {
-                const d = code[j];
-                if (d === '\n' || d === '\r') return null;
-                if (d === '\\') { j++; continue; }
-                if (d === '[') cls = true;
-                else if (d === ']') cls = false;
-                else if (d === '/' && !cls) break;
-            }
-            if (j >= code.length) return null;
-            blank(i + 1, j);
-            i = j + 1;
-            continue;
-        }
-        if (c === '{') depth++;
-        if (c === '}') {
-            depth--;
-            if (templates.length && depth === templates[templates.length - 1]) {
-                templates.pop();
-                inTemplate = true;
-            }
-        }
-        i++;
-    }
-    return inTemplate || templates.length ? null : out.join('');
-}
-
-/** Each opening bracket's closing partner in blanked code; null when they don't pair up. */
-function bracketPairs(blanked: string): Map<number, number> | null {
-    const pairs = new Map<number, number>();
-    const stack: number[] = [];
-    const closes: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
-    for (let i = 0; i < blanked.length; i++) {
-        const c = blanked[i];
-        if (c === '(' || c === '[' || c === '{') stack.push(i);
-        else if (c in closes) {
-            const open = stack.pop();
-            if (open === undefined || blanked[open] !== closes[c]) return null;
-            pairs.set(open, i);
-        }
-    }
-    return stack.length ? null : pairs;
-}
-
-/** `expr` split at each top-level occurrence of `op`, outside brackets and quotes. */
-function splitTopLevel(expr: string, op: string): string[] {
-    const parts: string[] = [];
-    let depth = 0;
+function linesBefore(body: string, statement: string): number {
+    const needle = statement.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/, '').slice(0, 40);
+    if (!needle) return 0;
+    const comments: Array<[number, number]> = [];
     let quote = '';
-    let from = 0;
-    for (let i = 0; i < expr.length; i++) {
-        const c = expr[i];
+    for (let i = 0; i < body.length; i++) {
+        const c = body[i];
         if (quote) {
-            if (c === '\\') i++;
-            else if (c === quote) quote = '';
-            continue;
-        }
-        if (c === '"' || c === "'" || c === '`') quote = c;
-        else if ('([{'.includes(c)) depth++;
-        else if (')]}'.includes(c)) depth--;
-        else if (depth === 0 && expr.startsWith(op, i)) {
-            parts.push(expr.slice(from, i).trim());
-            from = i + op.length;
-            i += op.length - 1;
-        }
-    }
-    parts.push(expr.slice(from).trim());
-    return parts;
-}
-
-/** A top-level `c ? a : b`, split; null for anything else. */
-function splitTernary(expr: string): [string, string, string] | null {
-    let depth = 0;
-    let quote = '';
-    let question = -1;
-    let nested = 0;
-    for (let i = 0; i < expr.length; i++) {
-        const c = expr[i];
-        if (quote) {
-            if (c === '\\') i++;
-            else if (c === quote) quote = '';
-            continue;
-        }
-        if (c === '"' || c === "'" || c === '`') quote = c;
-        else if ('([{'.includes(c)) depth++;
-        else if (')]}'.includes(c)) depth--;
-        else if (depth === 0 && c === '?') {
-            if (expr[i + 1] === '?' || expr[i + 1] === '.') { i++; continue; }
-            if (question < 0) question = i;
-            else nested++;
-        } else if (depth === 0 && c === ':' && question >= 0) {
-            if (nested) { nested--; continue; }
-            return [expr.slice(0, question).trim(), expr.slice(question + 1, i).trim(), expr.slice(i + 1).trim()];
+            if (c === quote) quote = '';
+        } else if (c === "'" || c === '"') {
+            quote = c;
+        } else if (c === '-' && body[i + 1] === '-') {
+            const end = body.indexOf('\n', i);
+            comments.push([i, end < 0 ? body.length : end]);
+            i = end < 0 ? body.length : end;
+        } else if (c === '/' && body[i + 1] === '*') {
+            const end = body.indexOf('*/', i + 2);
+            comments.push([i, end < 0 ? body.length : end + 2]);
+            i = end < 0 ? body.length : end + 1;
         }
     }
-    return null;
-}
-
-/** `expr` without the parentheses around all of it; null when what is left holds a top-level comma or can't be read. */
-function bareExpression(expr: string): string | null {
-    let e = expr.trim();
-    for (;;) {
-        const blanked = blankJs(e);
-        if (blanked === null) return null;
-        if (!(e.startsWith('(') && bracketPairs(blanked)?.get(0) === e.length - 1)) break;
-        e = e.slice(1, -1).trim();
+    for (let at = body.indexOf(needle); at >= 0; at = body.indexOf(needle, at + 1)) {
+        if (!comments.some(([s, e]) => at >= s && at < e)) return body.slice(0, at).split('\n').length - 1;
     }
-    return splitTopLevel(e, ',').length > 1 || !e ? null : e;
-}
-
-const TRUTHY_LITERAL = /^(?:true|[1-9]\d*|'[^'\n]+'|"[^"\n]+"|`[^`$]+`)$/;
-const escapeName = (name: string) => name.replace(/\$/g, '\\$');
-const nameRegex = (name: string) => new RegExp(`(?<![\\w$.])${escapeName(name)}(?![\\w$])`, 'g');
-
-/** Parameter lists (and catch clauses) in blanked code, as spans that bind names. */
-function parameterLists(blanked: string, pairs: Map<number, number>): Array<{ from: number; to: number }> {
-    const lists: Array<{ from: number; to: number }> = [];
-    for (const [open, close] of pairs) {
-        if (blanked[open] !== '(') continue;
-        let k = close + 1;
-        while (/\s/.test(blanked[k] ?? '')) k++;
-        const arrow = blanked.startsWith('=>', k);
-        let p = open - 1;
-        while (p >= 0 && /\s/.test(blanked[p])) p--;
-        let s = p;
-        while (s > 0 && /[\w$]/.test(blanked[s - 1])) s--;
-        const before = /[\w$]/.test(blanked[p] ?? '') ? blanked.slice(s, p + 1) : '';
-        if (before === 'catch' || arrow || (blanked[k] === '{' && !JS_KEYWORDS_BEFORE_PARENS.test(before))) lists.push({ from: open, to: close });
-    }
-    return lists;
-}
-
-/** Function bodies in blanked code: each block after a parameter list or an arrow. */
-function functionBodies(blanked: string, pairs: Map<number, number>): Array<{ from: number; to: number }> {
-    const bodies: Array<{ from: number; to: number }> = [];
-    const body = (k: number) => {
-        while (/\s/.test(blanked[k] ?? '')) k++;
-        if (blanked.startsWith('=>', k)) {
-            k += 2;
-            while (/\s/.test(blanked[k] ?? '')) k++;
-        }
-        if (blanked[k] === '{' && pairs.has(k)) bodies.push({ from: k, to: pairs.get(k)! });
-    };
-    for (const list of parameterLists(blanked, pairs)) {
-        if (!/catch\s*$/.test(blanked.slice(Math.max(0, list.from - 12), list.from))) body(list.to + 1);
-    }
-    for (const m of blanked.matchAll(/(?<![\w$.])[A-Za-z_$][\w$]*\s*=>/g)) body(m.index! + m[0].length - 2);
-    return bodies;
-}
-
-/** Each place JavaScript code reaches a database: a client it launches, and each driver import or use of one. */
-function jsDbSites(code: string, blanked: string): number[] {
-    const literalSpans = [...code.matchAll(CODE_LITERAL)]
-        .filter(m => !m[0].includes('${'))
-        .map(m => [m.index!, m.index! + m[0].length] as const);
-    const sites = [...code.matchAll(new RegExp(DB_CLIENT_LAUNCH.source, 'g'))]
-        .map(m => m.index!).filter(at => !literalSpans.some(([s, e]) => at > s && at < e));
-    for (const m of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"`])([^'"`\n]+)\1/g)) {
-        if (!JS_DRIVERS.test(m[2])) continue;
-        if (!/^from/.test(m[0])) {
-            sites.push(m.index!);
-            continue;
-        }
-        const keyword = [...blanked.slice(0, m.index!).matchAll(/(?<![\w$.])import(?![\w$])/g)].pop();
-        const clause = keyword === undefined ? '' : blanked.slice(keyword.index! + 'import'.length, m.index!);
-        const bindings = keyword === undefined || /[;=(){}]/.test(clause.replace(/^\s*\{[^{}]*\}\s*$|,\s*\{[^{}]*\}\s*$/, '')) ? null : importBindings(clause.replace(/^\s*type\s+/, ''));
-        if (bindings === null) {
-            sites.push(m.index!);
-            continue;
-        }
-        for (const name of bindings) {
-            for (const u of blanked.matchAll(nameRegex(name))) if (u.index! < keyword!.index! || u.index! > m.index!) sites.push(u.index!);
-        }
-    }
-    return sites;
-}
-
-/** Reads the conditions a test file gates its database code on. */
-class OptInReader {
-    private readonly seen = new Set<string>();
-    private readonly code: string;
-    private readonly blanked: string;
-    private readonly pairs: Map<number, number>;
-    private readonly inParams: Uint8Array;
-    private readonly bound = new Map<string, boolean>();
-    private readonly values = new Map<string, string | null>();
-    private readonly verdicts = new Map<string, string | null>();
-    private work = 0;
-    constructor(code: string, blanked: string, pairs: Map<number, number>) {
-        this.code = code;
-        this.blanked = blanked;
-        this.pairs = pairs;
-        this.inParams = new Uint8Array(blanked.length + 1);
-        for (const p of parameterLists(blanked, pairs)) this.inParams.fill(1, p.from + 1, p.to);
-    }
-
-    /**
-     * Whether `name` is bound anywhere besides `declarations` declarations and `imports` import or destructuring
-     * bindings: a parameter, another declaration, another import.
-     */
-    boundElsewhere(name: string, declarations: number, imports = 0): boolean {
-        const key = `${name}\0${declarations}\0${imports}`;
-        if (!this.bound.has(key)) this.bound.set(key, this.bindsElsewhere(name, declarations, imports));
-        return this.bound.get(key)!;
-    }
-
-    private bindsElsewhere(name: string, declarations: number, imports: number): boolean {
-        const decl = new RegExp(String.raw`(?<![\w$.])(?:const|let|var|function|class)\s+${escapeName(name)}(?![\w$])`, 'g');
-        if ([...this.blanked.matchAll(decl)].length !== declarations) return true;
-        if (new RegExp(String.raw`(?<![\w$.])${escapeName(name)}\s*=>`).test(this.blanked)) return true;
-        const uses = [...this.blanked.matchAll(nameRegex(name))].map(m => m.index!);
-        if (uses.some(u => this.inParams[u])) return true;
-        let bound = 0;
-        for (const m of this.blanked.matchAll(/(?<![\w$.])(?:const|let|var)\s*([[{])/g)) {
-            const open = m.index! + m[0].length - 1;
-            const close = this.pairs.get(open) ?? open;
-            bound += uses.filter(u => u > open && u < close).length;
-        }
-        for (const m of this.blanked.matchAll(/(?<![\w$.])import\b[^;]*?\bfrom\b/g)) {
-            bound += uses.filter(u => u > m.index! && u < m.index! + m[0].length).length;
-        }
-        return bound !== imports;
-    }
-
-    /** The value a name is bound to, when it is one `const` in the file and nothing else binds it. */
-    constValue(name: string): string | null {
-        if (!/^[A-Za-z_$][\w$]*$/.test(name) || this.seen.has(name) || ++this.work > OPT_IN_WORK) return null;
-        if (!this.values.has(name)) this.values.set(name, this.readConst(name));
-        return this.values.get(name)!;
-    }
-
-    private readConst(name: string): string | null {
-        const decl = new RegExp(String.raw`(?<![\w$.])const\s+${escapeName(name)}(?![\w$])`, 'g');
-        const all = [...this.blanked.matchAll(decl)];
-        if (all.length !== 1 || this.boundElsewhere(name, 1)) return null;
-        let i = all[0].index! + all[0][0].length;
-        while (/\s/.test(this.blanked[i] ?? '')) i++;
-        if (this.blanked[i] !== '=' || this.blanked[i + 1] === '=') return null;
-        const from = i + 1;
-        for (i = from; i < this.blanked.length; i++) {
-            const c = this.blanked[i];
-            if (c === '(' || c === '[' || c === '{') i = this.pairs.get(i) ?? i;
-            else if (c === ';' || c === '\n' || c === '\r' || c === ',' || c === ')' || c === '}') break;
-        }
-        return this.code.slice(from, i).trim();
-    }
-
-    /** A skip option's verdict (skipWhenUnset) or an if condition's (setWhenTrue), each read within its own budget. */
-    verdict(kind: 'skip' | 'if', expr: string): string | null {
-        const key = `${kind}\0${expr}`;
-        if (!this.verdicts.has(key)) {
-            this.work = 0;
-            this.verdicts.set(key, kind === 'skip' ? this.skipWhenUnset(expr) : this.setWhenTrue(expr));
-        }
-        return this.verdicts.get(key)!;
-    }
-
-    private viaConst<T>(name: string, read: (value: string) => T | null): T | null {
-        const value = this.constValue(name);
-        if (value === null) return null;
-        this.seen.add(name);
-        try {
-            return read(value);
-        } finally {
-            this.seen.delete(name);
-        }
-    }
-
-    /** The variable `expr` reads, as `process.env.NAME` or a const bound to it. */
-    envValue(expr: string): string | null {
-        const e = bareExpression(expr);
-        if (e === null || ++this.work > OPT_IN_WORK) return null;
-        const m = /^process\.env(?:\.([A-Za-z_]\w*)|\[\s*(['"])([A-Za-z_]\w*)\2\s*\])$/.exec(e);
-        if (m) return m[1] ?? m[3];
-        return /^[A-Za-z_$][\w$]*$/.test(e) ? this.viaConst(e, v => this.envValue(v)) : null;
-    }
-
-    /** The variable that must be set for `expr` to be truthy, or null. */
-    setWhenTrue(expr: string): string | null {
-        const e = bareExpression(expr);
-        if (e === null || ++this.work > OPT_IN_WORK) return null;
-        const env = this.envValue(e);
-        if (env) return env;
-        if (splitTopLevel(e, '||').length > 1 || splitTopLevel(e, '??').length > 1 || splitTernary(e)) return null;
-        const ands = splitTopLevel(e, '&&');
-        if (ands.length > 1) return ands.map(a => this.setWhenTrue(a)).find(Boolean) ?? null;
-        const wrapped = /^(?:Boolean\(([\s\S]*)\)|!!([\s\S]*))$/.exec(e);
-        if (wrapped) return this.setWhenTrue(wrapped[1] ?? wrapped[2]);
-        const left = /^([\s\S]+?)\s*===?\s*(?:'[^'\n]+'|"[^"\n]+")$/.exec(e)?.[1];
-        const right = /^(?:'[^'\n]+'|"[^"\n]+")\s*===?\s*([\s\S]+)$/.exec(e)?.[1];
-        if (left !== undefined || right !== undefined) return this.envValue((left ?? right)!);
-        if (e.startsWith('!')) {
-            const inner = this.skipWhenUnset(e.slice(1));
-            return inner === ALWAYS ? null : inner;
-        }
-        return /^[A-Za-z_$][\w$]*$/.test(e) ? this.viaConst(e, v => this.setWhenTrue(v)) : null;
-    }
-
-    /** For a skip option: the variable whose absence makes `expr` truthy, ALWAYS for a constant skip, or null. */
-    skipWhenUnset(expr: string): string | null {
-        const e = bareExpression(expr);
-        if (e === null || ++this.work > OPT_IN_WORK) return null;
-        if (TRUTHY_LITERAL.test(e)) return ALWAYS;
-        if (splitTopLevel(e, '??').length > 1) return null;
-        const ternary = splitTernary(e);
-        if (ternary) {
-            const [cond, yes, no] = ternary;
-            const set = this.setWhenTrue(cond);
-            if (set && TRUTHY_LITERAL.test(no)) return set;
-            const unset = this.skipWhenUnset(cond);
-            if (unset && unset !== ALWAYS && TRUTHY_LITERAL.test(yes)) return unset;
-            return null;
-        }
-        const ors = splitTopLevel(e, '||');
-        if (ors.length > 1) return ors.map(o => this.skipWhenUnset(o)).find(Boolean) ?? null;
-        const ands = splitTopLevel(e, '&&');
-        if (ands.length > 1) {
-            const first = this.skipWhenUnset(ands[0]);
-            return first && ands.slice(1).every(a => TRUTHY_LITERAL.test(a)) ? first : null;
-        }
-        if (e.startsWith('!') && !e.startsWith('!!')) return this.setWhenTrue(e.slice(1));
-        return /^[A-Za-z_$][\w$]*$/.test(e) ? this.viaConst(e, v => this.skipWhenUnset(v)) : null;
-    }
-}
-
-/** The names a file binds from node:test, by import or by destructuring require. */
-function nodeTestNames(blanked: string, code: string): Set<string> {
-    const names = new Set<string>();
-    for (const m of code.matchAll(/(?<![\w$.])import\s+([^;'"]*?)\s+from\s*(['"])(?:node:)?test\2/g)) {
-        if (blanked.slice(m.index!, m.index! + 6) !== 'import') continue;
-        for (const name of importBindings(m[1]) ?? []) names.add(name);
-    }
-    for (const m of code.matchAll(/(?<![\w$.])const\s*\{([^{}]*)\}\s*=\s*require\s*\(\s*(['"])(?:node:)?test\2\s*\)/g)) {
-        if (blanked.slice(m.index!, m.index! + 5) !== 'const') continue;
-        for (const part of m[1].split(',').map(p => p.trim()).filter(Boolean)) {
-            const r = /^([A-Za-z_$][\w$]*)(?:\s*:\s*([A-Za-z_$][\w$]*))?$/.exec(part);
-            if (r) names.add(r[2] ?? r[1]);
-        }
-    }
-    return names;
-}
-
-/** The end of the value that starts at `from` in an object literal ending at `end`. */
-function valueEnd(blanked: string, pairs: Map<number, number>, from: number, end: number): number {
-    let v = from;
-    for (; v < end; v++) {
-        if ((blanked[v] === '(' || blanked[v] === '[' || blanked[v] === '{') && pairs.has(v)) { v = pairs.get(v)!; continue; }
-        if (blanked[v] === ',') break;
-    }
-    return v;
-}
-
-/** Spans of blanked code that run only when a variable is set, with that variable (ALWAYS: never run). */
-function optInSpans(code: string, blanked: string, pairs: Map<number, number>, reader: OptInReader): Array<{ from: number; to: number; needs: string }> {
-    const spans: Array<{ from: number; to: number; needs: string }> = [];
-    const runners = [...nodeTestNames(blanked, code)].filter(n => /^(?:test|it|describe|suite)$/.test(n) && !reader.boundElsewhere(n, 0, 1));
-    const bodies = new Map(functionBodies(blanked, pairs).map(b => [b.from, b]));
-    if (runners.length) {
-        const call = new RegExp(`(?<![\\w$.])(${runners.join('|')})(\\.skip)?\\s*\\(`, 'g');
-        for (const m of blanked.matchAll(call)) {
-            const open = m.index! + m[0].length - 1;
-            const close = pairs.get(open);
-            if (close === undefined) continue;
-            // The call's top-level arguments. Only a function literal among them is left to the runner; the others
-            // are evaluated when the call is.
-            const args: Array<{ from: number; to: number }> = [];
-            let from = open + 1;
-            for (let i = open + 1; i <= close; i++) {
-                const c = blanked[i];
-                if (i < close && (c === '(' || c === '[' || c === '{') && pairs.has(i)) { i = pairs.get(i)!; continue; }
-                if (c === ',' || i === close) {
-                    args.push({ from, to: i });
-                    from = i + 1;
-                }
-            }
-            let needs: string | null = m[2] ? ALWAYS : null;
-            if (!m[2]) {
-                const objects = args.filter(a => blanked.slice(a.from, a.to).trim().startsWith('{'));
-                if (objects.length !== 1) continue;
-                const start = objects[0].from + blanked.slice(objects[0].from, objects[0].to).indexOf('{');
-                const end = pairs.get(start);
-                if (end === undefined || blanked.slice(end + 1, objects[0].to).trim()) continue;
-                // Top-level keys: one plain skip key, and nothing (a spread, a computed or quoted key, a method) that
-                // could set it again.
-                const keys: Array<{ key: string; at: number }> = [];
-                let opaque = false;
-                for (let k = start + 1; k < end;) {
-                    while (k < end && /[\s,]/.test(blanked[k])) k++;
-                    if (k >= end) break;
-                    const key = /^([A-Za-z_$][\w$]*)\s*:/.exec(blanked.slice(k, k + 80));
-                    if (!key) { opaque = true; break; }
-                    keys.push({ key: key[1], at: k + key[0].length });
-                    k = valueEnd(blanked, pairs, k + key[0].length, end);
-                }
-                const skips = keys.filter(x => x.key === 'skip');
-                if (opaque || skips.length !== 1) continue;
-                needs = reader.verdict('skip', code.slice(skips[0].at, valueEnd(blanked, pairs, skips[0].at, end)));
-            }
-            if (!needs) continue;
-            for (const a of args) {
-                const text = blanked.slice(a.from, a.to);
-                if (!/^\s*(?:async\s+)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)/.test(text)) continue;
-                const brace = blanked.indexOf('{', a.from);
-                const body = brace >= 0 && brace < a.to ? bodies.get(brace) : undefined;
-                const arrow = /=>\s*/.exec(text);
-                // The argument must be the function itself: its body runs to the argument's end.
-                if (body && !blanked.slice(body.to + 1, a.to).trim()) spans.push({ from: body.from, to: body.to, needs });
-                else if (arrow && !body) spans.push({ from: a.from + arrow.index!, to: a.to, needs });
-            }
-        }
-    }
-    for (const m of blanked.matchAll(/(?<![\w$.])if\s*\(/g)) {
-        const open = m.index! + m[0].length - 1;
-        const close = pairs.get(open);
-        if (close === undefined) continue;
-        let b = close + 1;
-        while (/\s/.test(blanked[b] ?? '')) b++;
-        if (blanked[b] !== '{') continue;
-        const needs = reader.verdict('if', code.slice(open + 1, close));
-        if (needs) spans.push({ from: b, to: pairs.get(b)!, needs });
-    }
-    return spans;
-}
-
-/** Named functions with a block body: the name's offset and the body's span. */
-function namedFunctions(blanked: string, pairs: Map<number, number>): Array<{ name: string; at: number; from: number; to: number }> {
-    const out: Array<{ name: string; at: number; from: number; to: number }> = [];
-    const decl = /(?<![\w$.])(?:(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b[^(]*\(|\(|([A-Za-z_$][\w$]*)\s*=>))/g;
-    for (const m of blanked.matchAll(decl)) {
-        const name = m[1] ?? m[2];
-        const at = m.index! + m[0].search(new RegExp(`(?<![\\w$])${escapeName(name)}(?![\\w$])`));
-        let i: number;
-        if (m[3] !== undefined) i = m.index! + m[0].length;
-        else {
-            const open = m.index! + m[0].length - 1;
-            const close = pairs.get(open);
-            if (close === undefined) continue;
-            i = close + 1;
-        }
-        while (/\s/.test(blanked[i] ?? '')) i++;
-        if (blanked.startsWith('=>', i)) {
-            i += 2;
-            while (/\s/.test(blanked[i] ?? '')) i++;
-        }
-        if (blanked[i] !== '{') continue;
-        out.push({ name, at, from: i, to: pairs.get(i)! });
-    }
-    return out;
-}
-
-/** Whether a node test file reaches a database only from code gated on a variable the run leaves unset. */
-function testFileOptsIn(cmd: ResolvedCommand, run: { name: string }, read: InterpreterCode, code: string): boolean {
-    if (!NODE_TEST_RUNTIMES.test(run.name) || read.unread || !read.fromDisk || read.script === undefined || read.scriptArgs.length) return false;
-    if (!read.options.includes('--test') && !TEST_FILE_NAME.test(read.script)) return false;
-    for (let i = 0; i < read.options.length; i++) {
-        const o = read.options[i];
-        if (!NODE_TEST_OPTIONS.test(o)) return false;
-        if (!o.includes('=') && NODE_VALUE_OPTIONS.has(o)) i++;
-    }
-    if (/--env-file|--require|--import|--loader|--experimental|(?:^|\s)-r\b|--conditions|(?:^|\s)-C\b/.test(process.env.NODE_OPTIONS ?? '')) return false;
-    if (/\b(?:eval|Function|runInThisContext|runInNewContext|compileFunction)\s*\(|\bdotenv\b|\bloadEnvFile\b/.test(code)) return false;
-    const line = (cmd.script?.command ?? cmd.raw).replace(/['"\\]/g, '');
-    // A sourced file, an eval, allexport or an export of a computed word can set any variable.
-    if (/(?:^|[;&|(\n{]|\$\()\s*(?:(?:source|\.|eval|set\s+-[A-Za-z]*a|set\s+-o\s+allexport)(?=\s|$)|(?:export|declare|typeset|readonly)\s+(?:-\w+\s+)*\$)/m.test(line)) return false;
-    if ((cmd.env ?? []).some(e => e.startsWith('NODE_OPTIONS=')) || /\bNODE_OPTIONS\b/.test(line)) return false;
-    const blanked = blankJs(code);
-    const pairs = blanked === null ? null : bracketPairs(blanked);
-    if (blanked === null || pairs === null) return false;
-    // process.env is read only by a written name: an alias, a spread or a computed key could set or read any variable.
-    for (const m of blanked.matchAll(/(?<![\w$])process(?![\w$])/g)) {
-        const after = code.slice(m.index! + 'process'.length, m.index! + 200);
-        if (!/^\s*\.\s*(?:env\s*(?:\.\s*[A-Za-z_]\w*|\[\s*(['"])[A-Za-z_]\w*\1\s*\])|(?!env\b)[A-Za-z_]\w*)/.test(after)) return false;
-    }
-    const unsetSeen = new Map<string, boolean>();
-    const unset = (name: string) => {
-        if (!unsetSeen.has(name)) unsetSeen.set(name, isUnset(name));
-        return unsetSeen.get(name)!;
-    };
-    const isUnset = (name: string) => name === ALWAYS || (!(name in process.env)
-        && !(cmd.env ?? []).some(e => e.startsWith(`${name}=`))
-        && !new RegExp(`\\b${name}\\b`).test(line)
-        && !new RegExp(String.raw`\bprocess\s*\.\s*env\s*(?:\.\s*${name}\b|\[\s*['"]${name}['"]\s*\])\s*(?:[-+*/%&|^]|\?\?|&&|\|\||<<|>>>?|\*\*)?=(?!=)`).test(code)
-        && !/\bdelete\s+process\s*\.\s*env\b/.test(code));
-    const reader = new OptInReader(code, blanked, pairs);
-    const covered = new Uint8Array(blanked.length + 1);
-    for (const s of optInSpans(code, blanked, pairs, reader)) if (unset(s.needs)) covered.fill(1, s.from + 1, s.to);
-    const functions = namedFunctions(blanked, pairs);
-    const nameUses = (fn: { name: string; at: number; from: number; to: number }) =>
-        [...blanked.matchAll(nameRegex(fn.name))].map(u => u.index!).filter(u => u !== fn.at && !(u > fn.from && u < fn.to));
-    // A function's verdict is kept once reached. A function never named again, a call chain deeper than OPT_IN_DEPTH,
-    // or one that comes back to a function it is still reading counts as reaching the database.
-    const called = new Map<number, boolean>();
-    const reading = new Set<number>();
-    const gated = (pos: number): boolean => {
-        if (covered[pos]) return true;
-        const around = functions.filter(f => pos > f.from && pos < f.to).sort((a, b) => (a.to - a.from) - (b.to - b.from))[0];
-        if (around === undefined || reading.has(around.at) || reading.size >= OPT_IN_DEPTH) return false;
-        if (!called.has(around.at)) {
-            reading.add(around.at);
-            const uses = nameUses(around);
-            called.set(around.at, uses.length > 0 && uses.every(gated));
-            reading.delete(around.at);
-        }
-        return called.get(around.at)!;
-    };
-    const sites = jsDbSites(code, blanked);
-    return sites.length > 0 && sites.every(gated);
-}
-
-/** The names an import clause binds (`a`, `* as b`, `{ c, d as e }`); null for a clause it can't read. */
-function importBindings(clause: string): string[] | null {
-    const names: string[] = [];
-    let rest = clause.trim();
-    const ident = /^([A-Za-z_$][\w$]*)\s*(?:,\s*|$)/.exec(rest);
-    if (ident && ident[1] !== 'type') {
-        names.push(ident[1]);
-        rest = rest.slice(ident[0].length);
-    }
-    if (!rest) return names;
-    const star = /^\*\s*as\s+([A-Za-z_$][\w$]*)$/.exec(rest);
-    if (star) return [...names, star[1]];
-    const named = /^\{([^{}]*)\}$/.exec(rest);
-    if (!named) return null;
-    for (const part of named[1].split(',').map(p => p.trim()).filter(Boolean)) {
-        const m = /^(?:type\s+)?([A-Za-z_$][\w$]*|'[^']*'|"[^"]*")(?:\s+as\s+([A-Za-z_$][\w$]*))?$/.exec(part);
-        if (!m) return null;
-        names.push(m[2] ?? m[1]);
-    }
-    return names;
+    return 0;
 }
 
 /** Why an interpreter step that reaches a database needs approval, or null when it reaches none or only reads. */
@@ -9493,23 +8832,22 @@ function interpreterDbReason(cmd: ResolvedCommand): string | null {
     const fix = 'The guard reads SQL only from psql and snow sql: run the SQL through one of them, with the host or connection written out, and a listed dev target runs without approval.';
     // Only SQL the code spells out is judged: SQL it builds, loads from a computed path or can't be read is left alone.
     if (!importsDbDriver(run.name, code) && !launchesDbClient(code)) return null;
-    if (asksOnlyForUsage(run.name, read, code)) return null;
-    if (testFileOptsIn(cmd, run, read, code)) return null;
     // Each literal keeps the offset it starts at; only the statement a card quotes is located.
     const outer = [...code.matchAll(CODE_LITERAL)];
-    const literals = outer.flatMap(m => codeLiterals(m[0]).map(body => ({ body, at: () => codeLocation(read.sources, m.index!) })));
-    const nested = outer.flatMap(m => codeLiteralsAt(m[0].slice(1, -1)).map(l => ({ body: l.body, at: () => codeLocation(read.sources, m.index! + 1 + l.index) })));
+    const literals: Array<{ body: string; at: number | string }> = codeLiteralsAt(code).map(l => ({ body: l.body, at: l.index }));
+    const nested = outer.flatMap(m => codeLiteralsAt(m[0].slice(1, -1)).map(l => ({ body: l.body, at: m.index! + 1 + l.index })));
     const all = [...literals, ...nested];
     // A .sql file the code opens by a written path is read like one psql or snow is given.
     const sql = [...all, ...all.flatMap(l => clientCommandSql(l.body).map(body => ({ body, at: l.at })))];
     for (const f of all.filter(l => /^[\w./~-]+\.sql$/.test(l.body))) {
-        for (const r of readSqlFiles(expandPath(f.body), cmd)) if (typeof r.content === 'string') sql.push({ body: r.content, at: () => `${r.path} line 1` });
+        for (const r of readSqlFiles(expandPath(f.body), cmd)) if (typeof r.content === 'string') sql.push({ body: r.content, at: `${r.path} line 1` });
     }
     for (const { body, at } of sql) {
         if (!SQL_STATEMENT_SHAPE.test(body)) continue;
         const where = (statement: string) => {
             const lines = linesBefore(body, statement);
-            return `, found in ${at().replace(/line (\d+)$/, (_m, n) => `line ${Number(n) + lines}`)}`;
+            const place = typeof at === 'number' ? codeLocation(read.sources, at) : at;
+            return `, found in ${place.replace(/line (\d+)$/, (_m, n) => `line ${Number(n) + lines}`)}`;
         };
         const egress = egressIn(body);
         if (egress && egress !== 'unreadable') return `${SQL_EGRESS}: ${how} sends data out (${egress.pattern})${where(egress.statement)} — ${egress.statement}. ${fix}`;
