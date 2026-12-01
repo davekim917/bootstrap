@@ -1314,6 +1314,23 @@ function optionValueAt(args: string[], i: number, option: string, attached = tru
 
 const SINGLE_DASH_CLIENTS = new Set(['duckdb', 'sqlite3', 'sqlite']);
 
+/** Each value `client` takes for one of `options`, in any spelling: the argument it is in, and how many characters precede it there. */
+function optionValuesAt(client: string, args: string[], options: string[]): Array<{ at: number; skip: number }> {
+    const attaches = !SINGLE_DASH_CLIENTS.has(client);
+    return args.flatMap((a, i) => options.flatMap(o => {
+        if (a === o) return [{ at: i + 1, skip: 0 }];
+        if (!attaches) return [];
+        if (o.startsWith('--')) {
+            const [name] = a.split('=', 1);
+            if (name !== o && !(client === 'psql' && name.startsWith('--') && psqlLongName(name.slice(2)) === o.slice(2))) return [];
+            return [a === name ? { at: i + 1, skip: 0 } : { at: i, skip: name.length + 1 }];
+        }
+        // The first letter of a cluster that takes a value takes the rest of the word, or the next one.
+        const letter = clusterValueOption(client, a) === o[1] ? a.indexOf(o[1], 1) : -1;
+        return letter < 0 ? [] : [letter + 1 < a.length ? { at: i, skip: letter + 1 } : { at: i + 1, skip: 0 }];
+    })).filter(v => v.at < args.length);
+}
+
 // sqlite3 options that take a value, single- or double-dashed.
 const SQLITE_VALUE_OPTIONS = new Set(['init', 'cmd', 'separator', 'newline', 'nullvalue', 'mmap', 'heap', 'maxsize', 'vfs', 'escape', 'nonce']);
 const SQLITE_TWO_VALUE_OPTIONS = new Set(['lookaside', 'pagecache']);
@@ -8842,16 +8859,17 @@ function unreadSqlExpansion(cmd: ResolvedCommand, begins = true): string | null 
 function unreadSqlWord(cmd: ResolvedCommand, script: ScriptContext, view: ReturnType<typeof viewShell>, begins: boolean): string | null {
     // A value spliced into a statement whose verb is written out leaves it readable; SQL built by a command, or with an
     // expansion where a statement's verb would be, is not.
-    const hidden = (word: string, pos: number): string | null => {
-        if (begins) {
-            const read = evalWord(word, view, pos, false, true, UNREAD_EXPANSION);
-            return read.unresolved.length && startsUnread(cmd, read.value) ? read.unresolved[0] : null;
-        }
+    const plainly = (word: string, pos: number): string | null => {
         const whole = /^"?\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"?$/.test(word.trim());
         // Unquoted, a known value still splits into words; the value is what is asked about.
         const unresolved = evalWord(whole && !word.trim().startsWith('"') ? `"${word.trim()}"` : word, view, pos).unresolved;
         const built = unresolved.find(u => u.startsWith('$(') || u.startsWith('`'));
         return built ?? (whole && unresolved.length ? unresolved[0] : null);
+    };
+    const hidden = (word: string, pos: number): string | null => {
+        if (!begins) return plainly(word, pos);
+        const read = evalWord(word, view, pos, false, true, UNREAD_EXPANSION);
+        return read.unresolved.length && startsUnread(cmd, read.value) ? read.unresolved[0] : null;
     };
     // The parser's value of a here-string keeps the quotes of some words and drops those of others, so a statement's
     // beginning is looked for in the word as written.
@@ -8859,14 +8877,17 @@ function unreadSqlWord(cmd: ResolvedCommand, script: ScriptContext, view: Return
         const [start, end] = w.span ?? [0, 0];
         return begins && /<<<[ \t]*$/.test(script.command.slice(0, start)) ? script.command.slice(start, end) : w.word;
     };
-    const option = cmd.name === 'psql' ? /^(?:-c|--command)$/ : /^(?:-q|--query)$/;
-    const glued = cmd.name === 'psql' ? /^--command=/ : /^--query=/;
-    const sqlAt = (i: number) => option.test(cmd.args[i - 1] ?? '') || glued.test(cmd.args[i]);
+    const textOptions = SQL_TEXT_OPTIONS[cmd.name];
     const words = view.commandAt(cmd.pos!)?.argTexts;
     if (words && words.length >= cmd.args.length) {
         const own = words.slice(words.length - cmd.args.length);
-        for (let i = 0; i < cmd.args.length; i++) {
-            const found = sqlAt(i) ? hidden(own[i].replace(/^--(?:command|query)=/, ''), cmd.pos!) : null;
+        for (const { at, skip } of optionValuesAt(cmd.name, cmd.args, textOptions)) {
+            const [word, before] = [own[at], cmd.args[at].slice(0, skip)];
+            // Only a value of its own, or after a whole long name and `=`, is judged before the step's other checks.
+            if (!begins && !(skip ? textOptions.includes(before.slice(0, -1)) : textOptions.includes(cmd.args[at - 1]))) continue;
+            const quote = /^["']?/.exec(word)![0];
+            const value = word.startsWith(quote + before) ? quote + word.slice(quote.length + skip) : word;
+            const found = plainly(value, cmd.pos!) ?? hidden(value, cmd.pos!);
             if (found) return found;
         }
     }
@@ -9900,6 +9921,12 @@ const PSQL_LONG_OPTIONS: Record<string, { letter?: string; value: 'none' | 'requ
     'no-psqlrc': { letter: 'X', value: 'none' }, 'help': { value: 'optional' }, 'csv': { value: 'none' },
 };
 
+/** The long option a psql word names, by any unambiguous prefix. */
+function psqlLongName(name: string): string | undefined {
+    const matches = name in PSQL_LONG_OPTIONS ? [name] : Object.keys(PSQL_LONG_OPTIONS).filter(n => n.startsWith(name));
+    return matches.length === 1 ? matches[0] : undefined;
+}
+
 /**
  * psql's options as glibc's getopt_long reads them: clusters (-Xc SQL), a long option by any unambiguous prefix
  * (--dbn=app), options after operands, and -- ending them; with POSIXLY_CORRECT set, the first operand ends them too.
@@ -9933,8 +9960,7 @@ function psqlOptions(args: string[], posixlyCorrect = false): {
         if (a.startsWith('--')) {
             const eq = a.indexOf('=');
             const name = a.slice(2, eq < 0 ? undefined : eq);
-            const matches = name in PSQL_LONG_OPTIONS ? [name] : Object.keys(PSQL_LONG_OPTIONS).filter(n => n.startsWith(name));
-            const option = matches.length === 1 ? PSQL_LONG_OPTIONS[matches[0]] : undefined;
+            const option = PSQL_LONG_OPTIONS[psqlLongName(name) ?? ''] as (typeof PSQL_LONG_OPTIONS)[string] | undefined;
             if (!option || (option.value === 'none' && eq >= 0)) continue;
             if (option.value === 'required') {
                 const value = eq >= 0 ? a.slice(eq + 1) : args[++i];

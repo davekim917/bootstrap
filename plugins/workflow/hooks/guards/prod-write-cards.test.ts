@@ -459,6 +459,53 @@ describe('SQL whose statement the shell may begin is read as SQL wholly from a v
     });
 });
 
+describe('unread SQL is seen in every spelling of the option that takes SQL', () => {
+    const SPELLINGS: Array<[string, string, string]> = [
+        ['a cluster', PG + ' -tAc "@"', 'gate'],
+        ['a longer cluster', PG + ' -Atqc "@"', 'gate'],
+        ['a cluster with the SQL glued', PG + ' -tAc"@"', 'gate'],
+        ['the SQL glued', PG + ' -c"@"', 'gate'],
+        ['the SQL glued inside one quoted word', PG + ' "-c@"', 'gate'],
+        ['a long name cut short', PG + ' --comm "@"', 'gate'],
+        ['a long name cut short, with =', PG + ' --comm="@"', 'gate'],
+        ['a cluster before another -c', PG + ' -tAc "@" -c "select 1"', 'gate'],
+        ['a snow value glued', 'snow sql -c acme_prod -q"@"', 'block'],
+        ['a snow value glued inside one quoted word', 'snow sql -c acme_prod "-q@"', 'block'],
+        ['a snow cluster', 'snow sql -c acme_prod -xq "@"', 'block'],
+        ['a cluster on a server the guard cannot name', 'psql "$DATABASE_URL" -tAc "@"', 'gate'],
+        ['beside a role change on such a server', 'psql "$DATABASE_URL" -tAc "@" -c "\\password bob"', 'block'],
+    ];
+    for (const [name, command, action] of SPELLINGS) {
+        test(name, () => {
+            for (const form of ['$SQL', '$SQL;', '${SQL:-x}', '$1', 'select 1; $SQL', '$(cat q.sql)', 'select $(cat q.sql)']) {
+                expect([form, evaluate(command.replace('@', () => form)).action]).toEqual([form, action]);
+            }
+            for (const form of ['select * from t where id = $ID', 'select 1']) {
+                const expected = command.includes('\\password') ? 'block' : 'allow';
+                expect([form, evaluate(command.replace('@', () => form)).action]).toEqual([form, expected]);
+            }
+        });
+    }
+
+    test('the dev-only login covers a value of its own, and no glued one, written out or not', () => {
+        const verdicts = (sql: string) => [`-q "${sql}"`, `-q"${sql}"`].map(q => evaluate('snow sql -c acme_dev ' + q).action);
+        expect(verdicts('$SQL')).toEqual(['allow', 'block']);
+        expect(verdicts('drop table t')).toEqual(['allow', 'gate']);
+    });
+
+    test.each([
+        ['a user', PG + ' -U "$U" -tAc "select 1"'],
+        ['a field separator', PG + ' -F "$S" -tAc "select 1"'],
+        ['a psql variable', PG + ' -v q="$X" -tAc "select 1"'],
+        ['a snow connection, glued', 'snow sql -c"$C" -q "select 1"'],
+        ['a snow template value', 'snow sql -c acme_prod -D q="$X" -q"select 1"'],
+        ['SQL in single quotes, glued', "snow sql -c acme_prod -q'$SQL'"],
+        ['a client this rule does not read', 'mysql -Ne "$SQL"'],
+    ])('%s from a variable is not SQL', (_name, command) => {
+        expect(evaluate(command).action).toBe('allow');
+    });
+});
+
 test('a snow connection from a variable is a connection, not SQL: a read runs and a write is refused with the fix', () => {
     expect(evaluate('snow sql -c "$CONN" -q "select 1"').action).toBe('allow');
     const write = evaluate('snow sql -c "$CONN" -q "insert into t values (1)"');
