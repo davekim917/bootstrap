@@ -13,7 +13,7 @@
 import { spawnSync } from 'child_process';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, writeSync } from 'fs';
 import { homedir, userInfo } from 'os';
-import { dirname, isAbsolute, join, resolve, sep } from 'path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'path';
 import { decideToolCall, type ToolCall, type Verdict } from './guard-policy';
 import { extractCommands, lineRedirectWrites, resolveCommand, type ResolvedCommand } from './guards/block-destructive-core';
 import { evaluateEmailToolCall } from './guards/email-gate-core';
@@ -257,6 +257,110 @@ function stripAgyRuntimeTokens(command: string, home: string, runtime: RuntimeRo
         }
         return token;
     });
+}
+
+/** `cp` options that copy bytes and print no file name, so its sources are only read and their names go nowhere. */
+const CP_READ_SHORT = /^-[fnipu]+$/;
+const CP_READ_LONG = new Set(['--force', '--no-clobber', '--interactive', '--preserve', '--update']);
+type Step = NonNullable<ReturnType<typeof stepsOf>>[number];
+
+function readOperands(step: Step): { reads: Map<number, string>; writes: string[] } {
+    const args = step.args;
+    const out = new Map<number, string>();
+    const none = { reads: new Map<number, string>(), writes: [] };
+    if ((step.env?.length ?? 0) > 0 || !step.raw.startsWith(step.name) || !/\s/.test(step.raw[step.name.length] ?? '')) return none;
+    if (step.name === 'cat') return { reads: new Map(args.map((arg, i) => [i, arg])), writes: [] };
+    if (step.name === 'cp') {
+        // A glob can expand to a file named like an option, such as one that links instead of copying.
+        if (args.some((arg) => /[*?[\]{}]/.test(arg))) return none;
+        const operands: number[] = [];
+        let endOfOptions = false;
+        for (const [i, arg] of args.entries()) {
+            if (!endOfOptions && arg === '--') {
+                endOfOptions = true;
+            } else if (!endOfOptions && arg.startsWith('-') && arg !== '-') {
+                if (!CP_READ_SHORT.test(arg) && !CP_READ_LONG.has(arg.split('=')[0])) return none;
+            } else {
+                operands.push(i);
+            }
+        }
+        if (operands.length < 2) return none;
+        const sources = operands.slice(0, -1);
+        for (const i of sources) out.set(i, args[i]);
+        const dest = args[operands[operands.length - 1]];
+        return { reads: out, writes: sources.map((i) => join(dest, basename(args[i]))) };
+    }
+    return none;
+}
+
+function isBrainConversationFile(path: string, home: string, runtime: RuntimeRoots): boolean {
+    if (/(?:^|\/)\.\.(?:\/|$)/.test(path) || /[$`\\{}*?[\],'"\r\n]/.test(path)) return false;
+    const expanded = expandTilde(path, home);
+    if (!isAbsolute(expanded)) return false;
+    const inside = (candidate: string) => runtime.brainRoots.some((root) =>
+        candidate.startsWith(root + sep) && candidate.slice(root.length + 1).split(sep).length >= 2);
+    return inside(resolve(sep, expanded)) && inside(physicalPath(expanded, sep));
+}
+
+/** Word parts a plain command may hold; anything else (a substitution, a subshell, a group) can run another command. */
+const PLAIN_WORD_NODES = new Set(['Command', 'Literal', 'SingleQuoted', 'DoubleQuoted']);
+
+function onlyPlainWords(node: unknown): boolean {
+    if (!node || typeof node !== 'object') return true;
+    if (Array.isArray(node)) return node.every(onlyPlainWords);
+    const type = (node as AstNode).type;
+    if (typeof type === 'string' && !PLAIN_WORD_NODES.has(type)) return false;
+    return Object.values(node).every(onlyPlainWords);
+}
+
+/** The line's command when the line is exactly one simple command whose only redirect is at most one stdout write. */
+function soleCommand(steps: Step[]): Step | null {
+    if (steps.length !== 1) return null;
+    const ast = steps[0].script?.ast as AstNode | undefined;
+    const statements = ast?.commands;
+    if (ast?.type !== 'Script' || !Array.isArray(statements) || statements.length !== 1) return null;
+    const statement = statements[0] as AstNode;
+    if (statement?.type !== 'Statement' || statement.background || (Array.isArray(statement.redirects) && statement.redirects.length > 0)) return null;
+    const body = statement.command as AstNode | undefined;
+    if (body?.type !== 'Command' || !onlyPlainWords(body)) return null;
+    const redirects = (Array.isArray(body.redirects) ? body.redirects : []) as AstNode[];
+    const stdoutOnly = redirects.every((r) => (r.operator === '>' || r.operator === '>>') && (r.fileDescriptor === undefined || r.fileDescriptor === 1));
+    return redirects.length <= 1 && stdoutOnly ? steps[0] : null;
+}
+
+/**
+ * Brain files the command line only reads. agy saves generated images and user uploads in the conversation's brain
+ * directory, which also holds files this guard trusts (the swarm roster), so a line naming one is exempt only in a shape
+ * where nothing but the reader runs: one plain `cat` or `cp`, no expansion anywhere, and at most one stdout redirect.
+ * A second command, a job, a trap, xtrace or an expansion of the line's own text could otherwise carry the name to a
+ * writer, and curl's option grammar is too large to tell its reads from its writes, so an upload copies the file out first.
+ * A path is exempt only when every place it appears in the line's text is a read operand, since the text check that
+ * follows cannot tell a read from a write. `skip` holds those operands' step and argument indexes.
+ */
+function brainReads(command: string, home: string, runtime: RuntimeRoots): { literals: string[]; skip: Set<string>; writes: string[] } {
+    const found = { literals: [] as string[], skip: new Set<string>(), writes: [] as string[] };
+    if (runtime.brainRoots.length === 0) return found;
+    if (/[$`]/.test(command)) return found;
+    const steps = stepsOf(command);
+    const step = steps === null ? null : soleCommand(steps);
+    if (step === null) return found;
+    const { reads, writes } = readOperands(step);
+    const positions = new Map<string, string[]>();
+    for (const [ai, path] of reads) {
+        if (isBrainConversationFile(path, home, runtime)) positions.set(path, [...(positions.get(path) ?? []), `0:${ai}`]);
+    }
+    for (const [path, at] of positions) {
+        if (command.split(path).length - 1 !== at.length) continue;
+        found.literals.push(path);
+        for (const key of at) found.skip.add(key);
+    }
+    if (found.literals.length > 0) found.writes.push(...writes);
+    found.literals.sort((a, b) => b.length - a.length);
+    return found;
+}
+
+function withoutLiterals(command: string, literals: string[]): string {
+    return literals.reduce((text, literal) => text.split(literal).join(' '), command);
 }
 
 /**
@@ -1220,7 +1324,13 @@ function isSafeGitIndexLine(
 }
 
 /** True when a word or redirect target of the command line names a hook-config location through a symlink. */
-function aliasesProtectedPath(command: string, roots: string[], scope: CustomizationScope, runtime: RuntimeRoots = NO_RUNTIME): boolean {
+function aliasesProtectedPath(
+    command: string,
+    roots: string[],
+    scope: CustomizationScope,
+    runtime: RuntimeRoots = NO_RUNTIME,
+    readOnly: ReadonlySet<string> = new Set(),
+): boolean {
     const steps = stepsOf(command);
     let redirects: string[] | null;
     try {
@@ -1230,7 +1340,7 @@ function aliasesProtectedPath(command: string, roots: string[], scope: Customiza
     }
     // A line the parser cannot read is refused by the policy behind this check.
     if (steps === null || redirects === null) return false;
-    return [...steps.flatMap((step) => step.args), ...redirects].some((word) =>
+    return [...steps.flatMap((step, si) => step.args.filter((_, ai) => !readOnly.has(`${si}:${ai}`))), ...redirects].some((word) =>
         word !== '' && !word.startsWith('-') && isProtectedTarget(word, roots, scope, false, runtime));
 }
 
@@ -1352,8 +1462,11 @@ function decideShell(
     const shellRuntime = disablesRuntimeExemption(command) ? NO_RUNTIME : runtime;
     const inProtected = runsIn !== undefined && isProtectedTarget(runsIn, roots, scope, false, shellRuntime, true);
     const anchors = runsIn !== undefined ? [physicalPath(runsIn, roots[0])] : roots;
-    const stripped = stripAgyRuntimeTokens(command, home, shellRuntime, scope);
-    const touches = GLOBAL_CONFIG_TEXT.test(stripped) || AGENTS_TEXT.test(stripped) || inProtected || aliasesProtectedPath(command, anchors, scope, shellRuntime);
+    const reads = brainReads(command, home, shellRuntime);
+    const stripped = stripAgyRuntimeTokens(withoutLiterals(command, reads.literals), home, shellRuntime, scope);
+    const touches = GLOBAL_CONFIG_TEXT.test(stripped) || AGENTS_TEXT.test(stripped) || inProtected
+        || aliasesProtectedPath(command, anchors, scope, shellRuntime, reads.skip)
+        || reads.writes.some((write) => isProtectedTarget(write, anchors, scope, false, shellRuntime));
     if (touches
         && !readsOnly(command)
         && !isSafeGitIndexLine(command, inProtected, anchors, scope, home, shellRuntime)) {
