@@ -22,7 +22,7 @@ describe('opencode-guard gateBashOrThrow — destructive/git-clone (existing con
   });
 
   test('throws on rm of a non-ephemeral path (trash redirect)', () => {
-    expect(() => gateBashOrThrow('rm important.txt')).toThrow(/trash/);
+    expect(() => gateBashOrThrow('rm important.txt', tmpdir())).toThrow(/trash/);
   });
 
   test('holds a raw Render API delete and passes a read', () => {
@@ -36,7 +36,7 @@ describe('opencode-guard gateBashOrThrow — destructive/git-clone (existing con
   });
 
   test('allows rm of an ephemeral path (no throw)', () => {
-    expect(() => gateBashOrThrow('rm -rf node_modules')).not.toThrow();
+    expect(() => gateBashOrThrow('rm -rf node_modules', tmpdir())).not.toThrow();
   });
 
   test('empty command is a no-op', () => {

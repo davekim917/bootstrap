@@ -1,6 +1,7 @@
 /**
- * Shared decision logic for the file-protection guard. PURE: no I/O, no stdin,
- * no process.exit, no self-execution at import time.
+ * Shared decision logic for the file-protection guard. No stdin, no
+ * process.exit, no self-execution at import time; the only I/O is resolving
+ * paths against the checkout this copy runs from.
  *
  * This is the SINGLE SOURCE OF TRUTH for "which edit targets are protected".
  * Each runtime ships a thin adapter that owns its own I/O surface and reuses
@@ -15,7 +16,10 @@
  * Vendored into workflow-agents by scripts/vendor-guards.mjs (--check gated).
  */
 
-import { posix } from 'path';
+import { existsSync, readFileSync, readlinkSync, realpathSync } from 'fs';
+import { homedir, userInfo } from 'os';
+import { dirname, join, posix } from 'path';
+import { fileURLToPath } from 'url';
 
 // Explicitly allowed files (template files that look like protected ones).
 // Checked BEFORE the protected patterns.
@@ -25,6 +29,17 @@ export const ALLOWED_FILES = [
     '.env.template',
     '.gitignore',
     '.dockerignore',
+];
+
+// A gate's own settings, which its owner edits: a lab scope names the org whose LAB-* repos skip destructive-command
+// approval in lab sessions, a dev scope the Snowflake connections that skip it everywhere, and the merge scope, send
+// scope and response secrets what a gate refuses. A gate with no file refuses nothing, so removing one loosens it.
+export const GATE_SETTING_FILES = [
+    'lab-scope.local.json',
+    'dev-scope.local.json',
+    'merge-scope.local.json',
+    'send-scope.local.json',
+    'response-secrets.local.json',
 ];
 
 // Protected path segments — block if the path contains any of these.
@@ -38,15 +53,11 @@ export const PROTECTED_SEGMENTS = [
     '.env.local',
     '.env.production',
     '.env.development',
-    // These files relax a gate: the public-boundary allowlist exempts values from
-    // the leak scan, its baseline sets how many flagged lines each file may hold,
-    // a lab scope names the org whose LAB-* repos skip destructive-command
-    // approval in lab sessions, and a dev scope names the Snowflake connections
-    // that skip it everywhere. Their owner edits them.
+    // The public-boundary allowlist exempts values from the leak scan, and its
+    // baseline sets how many flagged lines each file may hold.
     '.public-boundary-allowlist.json',
     '.public-boundary-baseline.json',
-    'lab-scope.local.json',
-    'dev-scope.local.json',
+    ...GATE_SETTING_FILES,
 ];
 
 // Protected glob patterns (IaC state/config). Match path segments rather than
@@ -80,30 +91,148 @@ export function normalizeEditPath(path: string, cwd?: string): string {
     return posix.normalize(cwd && !absolute ? `${cwd.replace(/\\/g, '/')}/${p}` : p);
 }
 
+// Linux opens no path longer than this, so a longer one names no file.
+const PATH_MAX = 4096;
+
+/** `path` with a leading ~ or $HOME read as the home directory, as the shell reads it. */
+export function expandHome(path: string): string {
+    const home = process.env.HOME || homedir();
+    return path.replace(/^(?:~([\w.-]*)|\$HOME|\$\{HOME\})(?=\/|$)/, (whole, user?: string) => (!user || user === (process.env.USER || userInfo().username) ? home : whole));
+}
+
+// Linux follows at most this many symlinks in one path.
+const SYMLINK_MAX = 40;
+
+/** `path` with the symlinks of its existing part resolved, a link to a file not made yet included. */
+export function realTarget(path: string, hops = 0): string {
+    if (path.length > PATH_MAX) return path;
+    const parts = path.split('/').filter(Boolean);
+    let real = '/';
+    for (const [i, part] of parts.entries()) {
+        try {
+            real = realpathSync(join(real, part));
+        } catch {
+            let link: string;
+            try {
+                link = readlinkSync(join(real, part));
+            } catch {
+                return join(real, ...parts.slice(i));
+            }
+            if (hops >= SYMLINK_MAX) return join(real, ...parts.slice(i));
+            return realTarget(posix.resolve(real, link, ...parts.slice(i + 1)), hops + 1);
+        }
+    }
+    return real;
+}
+
+/** The checkouts an edit must not reach, and why the guard can't name one it must, when it can't. */
+export interface GuardRoots {
+    roots: string[];
+    unread?: string;
+}
+
+/**
+ * The directory the marketplace of the installed copy at `here` reads from, as the runtime that installed it records it:
+ * null when no record names a directory on this machine, a reason when one does and can't be used.
+ */
+function marketplaceSource(here: string): { source: string } | { unread: string } | null {
+    const cache = /^(.*)\/plugins\/cache\/([^/]+)\//.exec(here);
+    if (!cache) return null;
+    const [, home, name] = cache;
+    const records: Array<[string, (text: string) => unknown]> = [
+        // Claude records the directory each marketplace is kept in, a clone included; a record without one can't be read.
+        [join(home, 'plugins', 'known_marketplaces.json'), text => {
+            const entry = JSON.parse(text)[name];
+            return entry === undefined ? undefined : typeof entry?.installLocation === 'string' ? entry.installLocation : null;
+        }],
+        // Codex records a local source as a path and a git source as its URL, which leaves no checkout here.
+        [join(home, 'config.toml'), text => {
+            const entry = (globalThis as any).Bun.TOML.parse(text).marketplaces?.[name];
+            if (entry === undefined) return undefined;
+            if (entry.source_type !== undefined && entry.source_type !== 'local') return undefined;
+            if (entry.source_type === 'local') return typeof entry.source === 'string' ? entry.source : null;
+            if (typeof entry.source === 'string' && /^file:/i.test(entry.source)) return null;
+            return typeof entry.source === 'string' && !/^[a-z][\w+.-]*:\/\//i.test(entry.source) ? entry.source : undefined;
+        }],
+    ];
+    for (const [file, read] of records) {
+        if (!existsSync(file)) continue;
+        let source: unknown;
+        try {
+            source = read(readFileSync(file, 'utf8'));
+        } catch {
+            return { unread: `${file} can't be read` };
+        }
+        if (source === undefined) continue;
+        if (typeof source !== 'string' || !source.startsWith('/')) return { unread: `${file} names this marketplace without an absolute directory` };
+        if (!existsSync(join(source, '.claude-plugin', 'marketplace.json'))) return { unread: `${file} names ${source}, which holds no marketplace` };
+        return { source: realTarget(source) };
+    }
+    return null;
+}
+
+/** The checkout the guard in `here` runs from, or its installed copy and the checkout that was installed from. */
+export function guardRoots(here: string): GuardRoots {
+    for (let dir = here; dir !== dirname(dir); dir = dirname(dir)) {
+        if (existsSync(join(dir, '.claude-plugin', 'marketplace.json'))) return { roots: [dir] };
+    }
+    const copy = dirname(dirname(here));
+    const found = marketplaceSource(here);
+    if (found && 'unread' in found) return { roots: [copy], unread: found.unread };
+    return { roots: found ? [copy, found.source] : [copy] };
+}
+
+export const GUARD_ROOTS = guardRoots(dirname(realTarget(fileURLToPath(import.meta.url))));
+
+// The owner's settings at the checkout's root, which git ignores; PROTECTED_SEGMENTS names the ones agents may not edit.
+const OWNER_LOCAL_FILE = /^[\w-]+\.local\.json[^/]*$/;
+
+/** Whether an edit to the resolved path may change the guard that is judging it. */
+function isLiveGuardPath(resolved: string, guard: GuardRoots): boolean {
+    if (!resolved.startsWith('/')) return false;
+    if (guard.unread) return true;
+    const paths = [resolved, realTarget(resolved)];
+    return guard.roots.some(root => paths.some(p => p === root || (p.startsWith(`${root}/`) && !OWNER_LOCAL_FILE.test(p.slice(root.length + 1)))));
+}
+
+/** Why an edit to `path`, which isProtectedEditPath refuses, is refused. */
+export function editRefusal(path: string, cwd?: string, guard = GUARD_ROOTS): string {
+    path = expandHome(path);
+    if (guard.unread && normalizeEditPath(path, cwd).startsWith('/')) {
+        return `file-protection — '${path}'. The guard can't tell which checkout it was installed from (${guard.unread}), so it refuses edits until that is fixed.`;
+    }
+    return isLiveGuardPath(normalizeEditPath(path, cwd), guard)
+        ? `file-protection — '${path}'. This is the live guard or its source. Edit a worktree and open a PR.`
+        : `file-protection — '${path}' is protected from automated edits.`;
+}
+
 /**
  * Returns true if an edit to `path` should be blocked. `cwd` places a
  * relative path for the directory rules (.git, terraform) only: the name rules
  * match substrings, so a working directory such as `.envs/` must not block
  * every file under it.
  */
-export function isProtectedEditPath(path: string, cwd?: string): boolean {
+export function isProtectedEditPath(path: string, cwd?: string, guard = GUARD_ROOTS): boolean {
     if (!path) return false;
 
-    const normalizedPath = normalizeEditPath(path);
-    const resolvedPath = cwd ? normalizeEditPath(path, cwd) : normalizedPath;
-    if (GIT_METADATA.test(resolvedPath)) return true;
+    const normalizedPath = normalizeEditPath(expandHome(path));
+    const resolvedPath = cwd ? normalizeEditPath(expandHome(path), cwd) : normalizedPath;
+    if (GIT_METADATA.test(resolvedPath) || isLiveGuardPath(resolvedPath, guard)) return true;
+    // A symlink writes where it points: the file it reaches is judged by its own name.
+    const real = resolvedPath.startsWith('/') ? realTarget(resolvedPath) : resolvedPath;
+    const linked = real !== resolvedPath ? real : null;
+    if (linked && GIT_METADATA.test(linked)) return true;
+    const names = linked ? [normalizedPath, linked.slice(linked.lastIndexOf('/'))] : [normalizedPath];
 
     // Allowlist first (template files that look like protected files).
-    for (const allowed of ALLOWED_FILES) {
-        if (normalizedPath.endsWith(allowed)) return false;
-    }
+    if (names.every(name => ALLOWED_FILES.some(allowed => name.endsWith(allowed)))) return false;
     // Segment-contains.
     for (const segment of PROTECTED_SEGMENTS) {
-        if (normalizedPath.includes(segment.replace(/\\/g, '/'))) return true;
+        if (names.some(name => name.includes(segment.replace(/\\/g, '/')))) return true;
     }
     // Glob patterns.
     for (const pattern of PROTECTED_GLOBS) {
-        if (pattern.test(resolvedPath)) return true;
+        if (pattern.test(resolvedPath) || (linked && pattern.test(linked))) return true;
     }
     return false;
 }
