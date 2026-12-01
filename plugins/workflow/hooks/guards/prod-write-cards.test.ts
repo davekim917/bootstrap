@@ -343,8 +343,7 @@ describe('SQL a verified dev login runs where the guard cannot read it runs as i
 
 describe('SQL the guard cannot read is not a silent allow', () => {
     test.each([
-        ['SQL a command builds', PG + ' -c "$(cat q.sql)"'],
-        ['SQL wholly from a variable the line does not set', PG + ' -c "$SQL"'],
+        ['SQL a command builds, in a here-string', PG + ' <<<"$(cat q.sql)"'],
         ['a here-string from such a variable', PG + ' <<<"$SQL"'],
         ['the output of a program piped into psql', 'python3 gen.py | ' + PG],
         ['the output of a program piped into snow off dev', 'some-program | snow sql -c acme_prod -i'],
@@ -363,25 +362,283 @@ describe('snow SQL the shell fills in in -q', () => {
         ['such SQL after a step that takes a card', 'snow sql -c acme_prod -q "drop table prod_db.core.orders"; snow sql -c acme_prod -q "$SQL"'],
         ['such SQL piped out', 'snow sql -c acme_prod -q "$SQL" | head'],
     ])('%s is refused', (_name, command) => {
-        expect(evaluate(command)).toEqual({ action: 'block', reason: "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file and pass its literal path: snow sql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask." });
+        expect(evaluate(command)).toEqual({ action: 'block', reason: "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: snow sql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask." });
     });
 
     test.each([
         ['literal SQL beside a here-string', "snow sql -c acme_prod -q 'select 1' <<< \"$INPUT\"", 'gate'],
         ['Jinja beside a here-string', "snow sql -c acme_prod --enable-templating JINJA -q 'select {{ x }}' <<< \"$INPUT\"", 'gate'],
-        ['such SQL beside a pipe', 'cat a | snow sql -c acme_prod -q "$SQL"', 'gate'],
-        ['such SQL beside -i', 'snow sql -c acme_prod -i -q "$SQL"', 'gate'],
-        ['such SQL beside a file', 'snow sql -c acme_prod -f PROJECT/count.sql -q "$SQL"', 'gate'],
-        ['a write beside such SQL', 'snow sql -c acme_prod -q "drop table prod_db.core.orders; $(cat q.sql)"', 'gate'],
+        ['such SQL beside a pipe, which snow without -i does not read', 'cat a | snow sql -c acme_prod -q "$SQL"', 'block'],
+        ['such SQL with -i', 'snow sql -c acme_prod -i -q "$SQL"', 'block'],
+        ['such SQL with -f', 'snow sql -c acme_prod -f PROJECT/count.sql -q "$SQL"', 'block'],
+        ['a write beside such SQL, which no longer takes the card', 'snow sql -c acme_prod -q "drop table prod_db.core.orders; $(cat q.sql)"', 'block'],
         ['a file named by its path that only reads', 'snow sql -c acme_prod -f PROJECT/count.sql', 'allow'],
         ['a file named by its path that writes', 'snow sql -c acme_prod -f PROJECT/migration.sql', 'gate'],
         ['a variable the line sets', 'Q="select 1"; snow sql -c acme_prod -q "$Q"', 'allow'],
         ['a value spliced into a write', 'snow sql -c acme_prod -q "delete from prod_db.core.orders where id = $ID"', 'gate'],
         ['a dev-only login, which runs any SQL', 'snow sql -c acme_dev -q "$SQL"', 'allow'],
-        ['psql', PG + ' -c "$SQL"', 'gate'],
+        ['psql fed another way', PG + ' <<<"$SQL"', 'gate'],
+        ['such SQL in psql beside a pipe, which psql given -c does not read', 'cat a | ' + PG + ' -c "$SQL"', 'block'],
+        ['such SQL in psql beside a here-string, which it does not read either', PG + ' -c "$SQL" <<<x', 'block'],
+        ['such SQL in psql beside empty stdin', PG + ' -c "$SQL" </dev/null', 'block'],
+        ['such SQL in psql beside an empty here-string', PG + " -c \"$SQL\" <<< ''", 'block'],
+        ['such SQL in psql after true |', 'true | ' + PG + ' -c "$SQL"', 'block'],
+        ['such SQL in snow beside empty stdin', 'snow sql -c acme_prod -q "$SQL" </dev/null', 'block'],
+        ['a write beside such SQL in snow, beside empty stdin', 'snow sql -c acme_prod -q "drop table t; $(cat q.sql)" </dev/null', 'block'],
+        ['such SQL in psql with -f /dev/null', PG + ' -f /dev/null -c "$SQL"', 'block'],
+        ['such SQL in psql with -f - and empty stdin', PG + ' -c "$SQL" -f - </dev/null', 'block'],
+        ['a write in a clustered -c holding a substitution', PG + ' -1c "insert into t values (\'$(date +%F)\')"', 'block'],
+        ['a write in a glued -c holding a substitution', PG + ' -c"delete from t where id = $(cat id.txt)"', 'block'],
+        ['a write in a shortened --comm holding a substitution', PG + ' --comm "drop table t; select $(cat q.sql)"', 'block'],
+        ['a write beside such SQL in a clustered -c', PG + ' -c "drop table t" -1c "$SQL"', 'block'],
+        ['a write in a glued snow -q holding a substitution', 'snow sql -c acme_prod -q"insert into t values (\'$(date +%F)\')"', 'block'],
+        ['a plain variable in a clustered write', PG + ' -1c "delete from t where id = $ID"', 'gate'],
+        ['such SQL in a clustered -c beside a here-string', PG + ' -1c "$SQL" <<< "$(cat q.sql)"', 'block'],
+        ['such SQL in a glued -c beside a pipe', 'echo "$Y" | ' + PG + ' -c"$SQL"', 'block'],
+        ['such SQL in a shortened --comm beside a heredoc', PG + ' --comm "$SQL" <<EOF\nselect $Y\nEOF', 'block'],
+        ['such SQL in a clustered -c beside -f -', PG + ' -Xc "$SQL" -f - <<< "$Y"', 'block'],
+        ['such SQL in a clustered -c beside another -c', PG + ' -1c "$A" -c "$B"', 'block'],
+        ['such SQL in a glued snow -q beside another -q', 'snow sql -c acme_prod -q"$SQL" -q "$B"', 'block'],
+        ['such SQL in a glued snow -q beside a here-string', 'snow sql -c acme_prod -q"drop table t; $(cat q.sql)" <<< "$Y"', 'block'],
+        ['a write whose value a substitution prints, in psql', PG + ' -c "insert into t values (\'$(date +%F)\')"', 'block'],
+        ['a write whose value a substitution prints, in snow', 'snow sql -c acme_prod -q "delete from t where id = $(cat id.txt)"', 'block'],
+        ['a write whose value is a plain variable', PG + ' -c "delete from t where id = $ID"', 'gate'],
+        ['a write whose value a variable set on the line holds', 'D=$(date +%F); ' + PG + ' -c "insert into t values (\'$D\')"', 'gate'],
+        ['such SQL in psql with -f', PG + ' -f PROJECT/count.sql -c "$SQL"', 'block'],
+        ['such SQL in psql with --fil', PG + ' --fil PROJECT/count.sql -c "$SQL"', 'block'],
+        ['a write beside such SQL in psql, which no longer takes the card', PG + ' -c "drop table t" -c "$SQL"', 'block'],
+        ['a psql variable the line sets', 'Q="select 1"; ' + PG + ' -c "$Q"', 'allow'],
     ])('%s keeps its verdict', (_name, command, action) => {
         expect(evaluate(command).action).toBe(action);
     });
+});
+
+describe('psql SQL the shell fills in in -c', () => {
+    test.each([
+        ['a command substitution', PG + ' -c "$(cat q.sql)"'],
+        ['--command=', PG + ' --command="$(cat q.sql)"'],
+        ['a variable the line does not set', PG + ' -c "$SQL"'],
+        ['a cluster', PG + ' -tAc "select $(date +%s)"'],
+        ['such SQL after a step that takes a card', 'terraform destroy; ' + PG + ' -c "$SQL"'],
+        ['such SQL on a server the guard cannot name', 'psql -X "$APP_URL" -c "$SQL"'],
+        ['such SQL piped out', PG + ' -c "$SQL" | head'],
+    ])('%s is refused', (_name, command) => {
+        expect(evaluate(command)).toEqual({ action: 'block', reason: "psql SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -c. Write the SQL in -c with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: psql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask." });
+    });
+});
+
+describe('a file psql runs is read whatever spelling names it', () => {
+    const spellings = ['-f @', '-f@', '--file @', '--file=@', '--fil @', '--fil=@', '-Atf @'];
+    test.each([['a read', 'PROJECT/count.sql', 'allow'], ['a write', 'PROJECT/migration.sql', 'gate'], ['a path the line does not prove', '"$F"', 'gate']])('%s', (_name, path, action) => {
+        for (const spelling of spellings) expect([spelling, evaluate(`${PG} ${spelling.replace('@', () => path)}`).action]).toEqual([spelling, action]);
+    });
+    test('what is piped in beside one is still read', () => {
+        expect(evaluate('echo "drop table t" | ' + PG + ' --fil PROJECT/count.sql').action).toBe('gate');
+    });
+});
+
+describe('SQL whose statement the shell may begin is read as SQL wholly from a variable is', () => {
+    const FORMS = ['${SQL:-select 1}', '${SQL-select 1}', '${SQL:=select 1}', '${SQL:+select 1}', '${SQL:?unset}', '${SQL#x}', '${SQL%%x}', '${SQL//x/y}',
+        '${SQL^^}', '${SQL,,}', '${SQL@E}', '${SQL:0:9}', '${SQL: -9}', '${SQL:-${OTHER:-select 1}}', '${SQL:-$(cat q.sql)}', '${1:-select 1}', '${@:1}',
+        '${SQLS[0]}', '${SQLS[0]:-select 1}', '${A[B[0]]:-x}', '${A[${i[0]}]:-x}', '${SQL:-select 1\nfrom t}', '${SQL:-a\\}b}', '${!SQL}', '${!SQL:-select 1}', '${#SQL}', '$1', '$@', '$SQL;', '$A$B', '${A}_${B}', '$SQL where 1 = 1', ' $SQL', '; $SQL',
+        '/* c */ $SQL', '-- c\n$SQL', '-- $SQL\nselect 1', 'select 1; $SQL', 'select $A$B; $SQL', 'select 1; -- $SQL', "select '${D:-2024}'; $SQL", 'select ${A:-x;y}; $SQL',
+        'sel$SQL', 'select$SQL t', 'begin $SQL', 'explain analyze $SQL', 'with d as ($SQL) select 1', 'if (1 = 1) then $SQL end if'];
+    for (const form of FORMS) {
+        test(form, () => {
+            expect(evaluate(`snow sql -c acme_prod -q "${form}"`)).toEqual(evaluate('snow sql -c acme_prod -q "$SQL"'));
+            expect(evaluate(`snow sql -c acme_prod -i <<<"${form}"`).action).toBe('gate');
+            expect(evaluate(`${PG} -c "${form}"`)).toEqual(evaluate(PG + ' -c "$SQL"'));
+            expect(evaluate(`${PG} <<<"${form}"`).action).toBe('gate');
+            expect(evaluate(`${PG} <<EOF\n${form}\nEOF`).action).toBe('gate');
+            expect(evaluate(`cat <<EOF | ${PG}\n${form}\nEOF`).action).toBe('gate');
+        });
+    }
+
+    // A refusal main gives on the same line stays one, whichever side of it the expansion is.
+    test.each([
+        ['psql "$DATABASE_URL" -c "@" -c "\\password bob"'],
+        ['psql "$DATABASE_URL" -c "\\password bob" -c "@"'],
+        ['psql -h "$H" -c "@" -c "alter role bob superuser"'],
+        ['psql -X -h 127.0.0.1 -p 5433 -d app -c "@" -c "\\password bob"'],
+        ['psql -c "@" -c "grant x to y"'],
+    ])('%s stays refused', (command) => {
+        for (const form of ['${V:-select 1}', '$V;', '$1']) expect(evaluate(command.replace('@', () => form)).action).toBe('block');
+    });
+    test.each([
+        ['a default that holds a role change', 'psql "$DATABASE_URL" -c "${V:-\\password bob}"', 'block'],
+        ['a here-string whose default holds one', 'psql -d app <<<"${V:-x; \\password bob}"', 'block'],
+        ['a plain variable beside a role change, as before', 'psql "$DATABASE_URL" -c "$V" -c "\\password bob"', 'block'],
+        ['an unread expansion alone, on a server the guard cannot name', 'psql "$DATABASE_URL" -c "${V:-select 1}"', 'block'],
+        ['a command substitution inside an expansion after a verb, as before', 'snow sql -c acme_prod -q "select ${A:-${B}$(cat q.sql)}"', 'block'],
+        ['a here-string in single quotes, which nothing expands', PG + " <<<'${V:-select 1}'", 'allow'],
+        ['a here-string with an escaped expansion', PG + ' <<<"\\${V:-x}"', 'allow'],
+        ['a value spliced into a here-string over two lines', PG + ' <<<"select *\nfrom t where id = $ID"', 'allow'],
+        ['echo text that opens with a comment', 'echo "-- c\n$A$B" | ' + PG, 'gate'],
+        ['a variable the line sets, unquoted', 'Q="select 1"; snow sql -c acme_prod -q $Q', 'allow'],
+    ])('%s', (_name, command, action) => {
+        expect(evaluate(command).action).toBe(action);
+    });
+
+    const SPLICED = ['select * from t where id = $ID', 'select * from t where d = ${DAY:-1}', "select '$X'; select 2", 'select $A from $B.$C',
+        'SELECT * FROM $T;', '(select $X)', 'use role $R', 'set x = $Y', 'show tables in $DB', 'describe table $T', 'list @$STAGE',
+        'begin; select $X; commit', 'start transaction read only; select $X', 'set transaction read only; select $X', "set statement_timeout = 5000; select $X",
+        'set search_path to app; select $X', 'begin isolation level serializable; set work_mem to 65536; select $X',
+        "set time zone 'UTC'; select $X", 'set default_transaction_read_only = on; select $X', "set application_name = 'report'; set search_path = a, b; select $X"];
+    for (const form of SPLICED) {
+        test(`${form}`, () => {
+            expect(evaluate(`snow sql -c acme_prod -q "${form}"`).action).toBe('allow');
+            expect(evaluate(`${PG} -c "${form}"`).action).toBe('allow');
+            expect(evaluate(`${PG} <<EOF\n${form}\nEOF`).action).toBe('allow');
+        });
+    }
+
+    // Only one read statement, after transaction and plain session statements, may hold a value the shell fills in.
+    test.each([
+        ['a brace inside an expansion in a heredoc', 'select ${A:-{x}} from t', 'allow'],
+        ['a CTE', 'with a as (select $X) select 1', 'block'],
+        ['a second statement', "select 1; show tables like '$Y'", 'block'],
+        ['a comment before it', 'select 1 -- $X', 'block'],
+        ['a role change before it', 'set role admin; select $X', 'block'],
+        ['a session authorization before it', 'set session authorization admin; select $X', 'block'],
+        ['a local role before it', 'set local role admin; select $X', 'block'],
+        ['a reset before it', 'reset all; select $X', 'block'],
+        ['a value set from an expansion before it', 'set x = $Y; select $X', 'block'],
+        ['a quoted value set before it', "set x = 'a'; select $X", 'block'],
+        ['a setting outside the list before it', 'set x to on; select $X', 'block'],
+        ['session_authorization set with =', 'set session_authorization = admin; select $X', 'block'],
+        ['session_authorization set with to', 'set session_authorization to admin; select $X', 'block'],
+        ['a role set with =', 'set role = admin; select $X', 'block'],
+        ['a quoted role', 'set \\"role\\" = admin; select $X', 'block'],
+        ['a quoted setting name', 'set \\"statement_timeout\\" = 0; select $X', 'block'],
+        ['a listed setting under SESSION', 'set session statement_timeout = 0; select $X', 'block'],
+        ['read-only switched off', 'set default_transaction_read_only = off; select $X', 'block'],
+        ['a write after a transaction opens, which keeps its write card', 'begin; delete from t where id = $X', 'gate'],
+    ])('%s is unread', (_name, form, inOption) => {
+        expect(evaluate(`snow sql -c acme_prod -q "${form}"`).action).toBe(inOption);
+        expect(evaluate(`${PG} -c "${form}"`).action).toBe(inOption);
+        expect(evaluate(`${PG} <<EOF\n${form}\nEOF`).action).toBe('gate');
+    });
+
+    test.each([
+        ['a helper that runs its first argument', 'q() { psql -h db.example -U app -d app -c "$1"; }; q "select 1"'],
+        ['SQL assembled in a variable', 'Q="select 1"; for t in a b; do Q="$Q union all select 2"; done; ' + PG + ' -c "$Q"'],
+        ['the same in snow', 'q() { snow sql -c acme_prod -q "$1"; }; q "show tables"'],
+    ])('%s is refused with a way that works', (_name, command) => {
+        expect(evaluate(command).reason).toMatch(/Write the SQL in -[cq] with no variable or substitution, or put it in a file first, in its own call, and pass its literal path/);
+        expect(evaluate(PG + ' -c "select 1 union all select 2"').action).toBe('allow');
+        expect(evaluate(PG + ' -f PROJECT/count.sql').action).toBe('allow');
+        expect(evaluate('snow sql -c acme_prod -q "show tables"').action).toBe('allow');
+    });
+
+    test.each([
+        ['a ! line, then a write', 'snow sql -c acme_prod -q "select $(cat q.sql);\n!set x=1\ninsert into t values (1)"'],
+        ['the same with nothing before the substitution', 'snow sql -c acme_prod -q "$(cat q.sql);\n!set x=1\ninsert into t values (1)"'],
+        ['a write in another -c', PG + ' -c "select $(cat q.sql)" -c "delete from t where id = 1"'],
+    ])('unread SQL in -c or -q is refused over a write card: %s', (_name, command) => {
+        expect(evaluate(command).action).toBe('block');
+    });
+
+    test('each -c is read on its own, as psql runs it', () => {
+        expect(evaluate(PG + ' -c "begin read only" -c "select * from t where id in ($IDS)" -c "rollback"').action).toBe('allow');
+        expect(evaluate(PG + ' -c "select 1" -c "$SQL"').action).toBe('block');
+    });
+
+    test.each([
+        ['unquoted', 'snow sql -c acme_prod -q ${SQL:-x}', 'block'],
+        ['a default with quotes of its own', 'snow sql -c acme_prod -q "${SQL:-"select 1"}"', 'block'],
+        ['a variable the line sets', 'V="select"; snow sql -c acme_prod -q "$V 1"', 'allow'],
+        ['a variable the line sets, under an operator, which nothing resolves', 'SQL="select 1"; snow sql -c acme_prod -q "${SQL:-select 2}"', 'block'],
+        ['in single quotes, which nothing expands', "snow sql -c acme_prod -q '${SQL:-select 1}'", 'allow'],
+        ['on an option that is not SQL', 'snow sql -c acme_prod --role "${ROLE:-reader}" -q "select 1"', 'allow'],
+        ['a psql backslash command, which may be any', PG + ' -c "\\d $TABLE"', 'block'],
+        ['a psql backslash command with an apostrophe', PG + " <<EOF\n\\echo it's $X\nselect 1;\nEOF", 'gate'],
+        ['a quote inside an expansion in -q', "snow sql -c acme_prod -q \"select ${D:-'2024'} from t\"", 'block'],
+        ['one in -c', PG + " -c \"select ${D:-'2024'} from t\"", 'block'],
+        ['one in a here-string', PG + " <<<\"select ${D:-'2024'} from t\"", 'block'],
+        ['one before an unread statement', PG + " -c \"select ${A:-it's}; $SQL\"", 'block'],
+        ['one after a reading verb in a heredoc, where the parser can end it early', PG + " <<EOF\nselect ${D:-'2024'} from t\nEOF", 'gate'],
+        ['one before an unread statement in a heredoc', PG + " <<EOF\nselect ${A:-it's}; $SQL\nEOF", 'gate'],
+        ['a backslash command the expansion names', PG + ' -c "\\\\$CMD"', 'block'],
+        ['one it names part of', PG + ' -c "\\\\co$C t from x.csv"', 'block'],
+        ['one after SQL', PG + ' -c "select 1 \\\\$CMD"', 'block'],
+        ['one in a heredoc', PG + ' <<EOF\n\\\\$CMD\nEOF', 'gate'],
+        ['a shell command the expansion names', PG + ' -c "\\\\! $CMD"', 'block'],
+        ['a ! command the expansion names', 'snow sql -c acme_prod -q "!$CMD"', 'block'],
+        ['one it names part of', 'snow sql -c acme_prod -q "!so$X q.sql"', 'block'],
+        ['one in a heredoc', 'snow sql -c acme_prod -i <<EOF\nselect 1;\n!$CMD\nEOF', 'gate'],
+        ['a ! command with a value, which may be any', 'snow sql -c acme_prod -q "!set x=$Y"', 'block'],
+        ['a written insert on the line after a ! command, in -q', 'snow sql -c acme_prod -q "!queries\ninsert into t values (1)"', 'gate'],
+        ['the same on stdin', 'snow sql -c acme_prod -i <<EOF\n!queries\ninsert into t values (1)\nEOF', 'gate'],
+        ['the same piped in', 'printf \'!queries\\ninsert into t values (1)\\n\' | snow sql -c acme_prod -i', 'gate'],
+        ['an unbalanced paren in $( ) in a heredoc cat pipes in', 'cat <<EOF | ' + PG + '\nselect $(echo "("); $SQL\nEOF', 'gate'],
+        ['a balanced $( ) there after a verb', 'cat <<EOF | ' + PG + '\nselect $(date +%s) from t;\nEOF', 'allow'],
+        ['many statements with values, after the first', PG + ' <<EOF\n' + `select $X, '${'b'.repeat(100)}' from t;\n`.repeat(200) + 'EOF', 'gate'],
+        ['a backslash before a spliced value, even in a literal', PG + " <<EOF\nselect * from t where a ~ '^\\d+'\n and id = $ID;\nEOF", 'gate'],
+        ['a value among echo words', 'echo "select" "${A}-1" | ' + PG, 'allow'],
+        ['a value printf puts after a reading verb', 'printf "select %s;" "$B-1" | ' + PG, 'allow'],
+        ['a statement printf takes from its values', 'printf "%s" "$A$B" | ' + PG, 'gate'],
+        ['a statement echo puts together', 'echo "$A" "$B;" | ' + PG, 'gate'],
+        ['a client this rule does not read', 'mysql -e "${SQL:-select 1}"', 'allow'],
+        ['on the dev-only login, a plain name, which its check trusts', 'snow sql -c acme_dev -q "$A$B"', 'allow'],
+        ['on the dev-only login, an operator, which its check does not', 'snow sql -c acme_dev -q "${SQL:-x}"', 'block'],
+    ])('%s', (_name, command, action) => {
+        expect(evaluate(command).action).toBe(action);
+    });
+});
+
+describe('unread SQL is seen in every spelling of the option that takes SQL', () => {
+    const SPELLINGS: Array<[string, string, string]> = [
+        ['a cluster', PG + ' -tAc "@"', 'block'],
+        ['a longer cluster', PG + ' -Atqc "@"', 'block'],
+        ['a cluster with the SQL glued', PG + ' -tAc"@"', 'block'],
+        ['the SQL glued', PG + ' -c"@"', 'block'],
+        ['the SQL glued inside one quoted word', PG + ' "-c@"', 'block'],
+        ['a long name cut short', PG + ' --comm "@"', 'block'],
+        ['a long name cut short, with =', PG + ' --comm="@"', 'block'],
+        ['a cluster before another -c', PG + ' -tAc "@" -c "select 1"', 'block'],
+        ['a snow value glued', 'snow sql -c acme_prod -q"@"', 'block'],
+        ['a snow value glued inside one quoted word', 'snow sql -c acme_prod "-q@"', 'block'],
+        ['a snow cluster', 'snow sql -c acme_prod -xq "@"', 'block'],
+        ['a cluster on a server the guard cannot name', 'psql "$DATABASE_URL" -tAc "@"', 'block'],
+        ['beside a role change on such a server', 'psql "$DATABASE_URL" -tAc "@" -c "\\password bob"', 'block'],
+    ];
+    for (const [name, command, action] of SPELLINGS) {
+        test(name, () => {
+            for (const form of ['$SQL', '$SQL;', '${SQL:-x}', '$1', 'select 1; $SQL', '$(cat q.sql)', 'select $(cat q.sql)']) {
+                expect([form, evaluate(command.replace('@', () => form)).action]).toEqual([form, action]);
+            }
+            for (const form of ['select * from t where id = $ID', 'select 1']) {
+                const expected = command.includes('\\password') ? 'block' : 'allow';
+                expect([form, evaluate(command.replace('@', () => form)).action]).toEqual([form, expected]);
+            }
+        });
+    }
+
+    test('the dev-only login covers a value of its own, and no glued one, written out or not', () => {
+        const verdicts = (sql: string) => [`-q "${sql}"`, `-q"${sql}"`].map(q => evaluate('snow sql -c acme_dev ' + q).action);
+        expect(verdicts('$SQL')).toEqual(['allow', 'block']);
+        expect(verdicts('drop table t')).toEqual(['allow', 'gate']);
+    });
+
+    test.each([
+        ['a user', PG + ' -U "$U" -tAc "select 1"'],
+        ['a field separator', PG + ' -F "$S" -tAc "select 1"'],
+        ['a psql variable', PG + ' -v q="$X" -tAc "select 1"'],
+        ['a snow connection, glued', 'snow sql -c"$C" -q "select 1"'],
+        ['a snow template value', 'snow sql -c acme_prod -D q="$X" -q"select 1"'],
+        ['SQL in single quotes, glued', "snow sql -c acme_prod -q'$SQL'"],
+        ['a client this rule does not read', 'mysql -Ne "$SQL"'],
+    ])('%s from a variable is not SQL', (_name, command) => {
+        expect(evaluate(command).action).toBe('allow');
+    });
+});
+
+test('a long word beside an expansion does not slow the reading', () => {
+    const literal = 'a'.repeat(20_000);
+    const started = Date.now();
+    expect(evaluate(`${PG} <<EOF\nselect '${literal}${literal}${literal}' where x = $X;\nEOF`).action).toBe('allow');
+    expect(evaluate(`${PG} <<EOF\n${`select '${literal}' where x = $X;\n`.repeat(21)}EOF`).action).toBe('gate');
+    expect(Date.now() - started).toBeLessThan(5000);
 });
 
 test('a snow connection from a variable is a connection, not SQL: a read runs and a write is refused with the fix', () => {
@@ -785,7 +1042,9 @@ describe('the card names every change the step makes', () => {
 });
 
 describe('psql input the guard cannot read takes a card', () => {
-    test.todo('-Xc "$SQL" with the SQL wholly in an unresolved variable takes a card');
+    test('-Xc "$SQL" with the SQL wholly in an unresolved variable is refused, as -c is', () => {
+        expect(evaluate(PG + ' -Xc "$SQL"').reason).toStartWith('psql SQL refused');
+    });
     test.todo('--file=- or -f /dev/stdin fed by a pipe the guard cannot read takes a card');
     test.todo('-v name="$X" interpolated as :name with an unresolved value takes a card');
 });
@@ -1096,12 +1355,14 @@ describe('replay round', () => {
     const run = (command: string) => evaluateBashCommand(command, { cwd: dir });
     const body = (command: string) => describeGate(command, run(command).reason ?? '', dir).summary.split('\nStep needing approval')[0];
     test('SQL the guard cannot read, with no write it can see, on a server it cannot name takes a card naming that server as unknown', () => {
-        const command = 'psql -X "$APP_URL" -c "$(cat q.sql)"';
+        const command = 'psql -X "$APP_URL" <<<"$(cat q.sql)"';
         expect(run(command).action).toBe('gate');
         expect(body(command)).toContain('on a server \x60$APP_URL\x60 names');
     });
-    test('a variable set to a read, then a command named through a variable, takes a card, not a refusal, on a loopback server', () => {
-        expect(run('R=$(pwd); Q="select 1"; $R/run.sh; psql -X -h 127.0.0.1 -p 5999 -U app -d app -c "$Q"').action).toBe('gate');
+    test('a variable set to a read, then a command named through a variable, takes a card fed to psql, and the refusal of unread SQL in -c, on a loopback server', () => {
+        const line = 'R=$(pwd); Q="select 1"; $R/run.sh; psql -X -h 127.0.0.1 -p 5999 -U app -d app ';
+        expect(run(line + '<<<"$Q"').action).toBe('gate');
+        expect(run(line + '-c "$Q"').reason).toStartWith('psql SQL refused');
     });
     test('reads echoed around a sleep into psql on a loopback server run as on main', () => {
         expect(run('(echo "select 1"; sleep 1; echo "select 2") | psql -X -h 127.0.0.1 -p 5999 -U app -d app').action).toBe('allow');
