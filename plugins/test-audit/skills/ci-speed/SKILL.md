@@ -82,9 +82,10 @@ A same-head trial (sharding, runner size, a provider move) runs pairs: both
 sides dispatched together at the same head, each with the baseline's cutoff
 counted from its dispatch; a side not green by then has failed. Before it, set
 the pair count, the speed threshold, and the minimum number of pairs green on
-both sides; below that minimum the speed result is inconclusive. The candidate must go green on every
-pair the control went green on; compare speed only on pairs green on both
-sides, and keep every pair, failed ones included, in the tally. The trial
+both sides; below that minimum the speed result is inconclusive. The candidate
+must go green on every pair the control went green on; compare speed only on
+pairs green on both sides, and keep every pair, failed ones included, in the
+tally. The trial
 passes when every declared pair reached its cutoff or went green and both
 conditions hold; fewer pairs means pending.
 
@@ -192,9 +193,10 @@ When self-hosted runners share a machine with production:
 - run jobs that execute branch code as a separate user that holds no secrets and
   cannot read production files, credentials, or the trusted lane's files;
 - keep the PR lane small (typecheck, lint on changed files, targeted tests);
-  a required merge queue that runs the full suite before merge meets the Full
-  run before merge option; moving it past merge is the Scheduled full suite
-  trade and passes only on that trade's check;
+  a merge queue that requires the full suite to pass on the merge candidate is
+  the Full run before merge option, and its check, selector replay included,
+  still applies; moving the suite past merge is the Scheduled full suite trade
+  and passes only on that trade's check;
 - throttle local test runs and cap how many run at once. CI is not the author's test run.
 
 ## Triggers
