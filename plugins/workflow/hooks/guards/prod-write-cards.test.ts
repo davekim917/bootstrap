@@ -1704,15 +1704,17 @@ describe('a program the guard reads as reaching a database keeps its card, and t
 
     test('a script under a directory named like a production reason routes as any other script, and its card still says where', () => {
         const base = mkdtempSync(join(tmpdir(), 'route-'));
-        const script = join(base, RENDER_CHANGE_REASON, 'w.mjs');
+        // Written relative to the directory it runs in, the name is short enough to be shown whole.
+        const relative = join(RENDER_CHANGE_REASON, 'w.mjs');
         try {
             mkdirSync(join(base, RENDER_CHANGE_REASON));
-            writeFileSync(script, "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query('CREATE TABLE widgets (id int)');\n");
-            const command = `node '${script}'`;
-            for (const [routes, card] of [[changesProduction, describeGate], [vendoredChangesProduction, vendoredDescribeGate]] as const) {
-                expect(routes(command, dir)).toBe(false);
-                const summary = card(command, evaluateBashCommand(command, { cwd: dir }).reason ?? '', dir).summary.split('\nStep needing approval')[0];
-                expect(summary).toContain(`near line 3 of ${shown(script)}`);
+            writeFileSync(join(base, relative), "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query('CREATE TABLE widgets (id int)');\n");
+            const command = `node '${relative}'`;
+            for (const [routes, evaluateFn, card] of [[changesProduction, evaluateBashCommand, describeGate], [vendoredChangesProduction, vendoredEvaluate, vendoredDescribeGate]] as const) {
+                expect(routes(command, base)).toBe(false);
+                const reason = evaluateFn(command, { cwd: base }).reason ?? '';
+                expect(reason).toContain(`near line 3 of ${relative}`);
+                expect(card(command, reason, base).summary.split('\nStep needing approval')[0]).toContain(`near line 3 of ${relative}`);
             }
         } finally {
             rmSync(base, { recursive: true, force: true });
