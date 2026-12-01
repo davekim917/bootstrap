@@ -346,7 +346,12 @@ describe('Codex protected edits', () => {
 
   test('denies a shell write into a protected file and allows one into an ordinary file', async () => {
     expectDecision(await runGuard(shell('echo EXAMPLE=1 > .env')), 'deny', /file-protection — '\.env'/);
-    expect((await runGuard(shell('echo note > notes.txt'))).output).toEqual({ continue: true });
+    expect((await runGuard({ ...shell('echo note > notes.txt'), cwd: tmpdir() })).output).toEqual({ continue: true });
+  });
+
+  test('denies an edit of the checkout the guard runs from', async () => {
+    const edit = { hook_event_name: 'PreToolUse', tool_name: 'write_file', tool_input: { path: GUARD } };
+    expectDecision(await runGuard(edit), 'deny', /This is the live guard or its source\. Edit a worktree and open a PR\./);
   });
 
   test('allows ordinary edits', async () => {

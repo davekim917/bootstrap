@@ -1,6 +1,7 @@
 /**
- * Shared decision logic for the file-protection guard. PURE: no I/O, no stdin,
- * no process.exit, no self-execution at import time.
+ * Shared decision logic for the file-protection guard. No stdin, no
+ * process.exit, no self-execution at import time; the only I/O is resolving
+ * paths against the checkout this copy runs from.
  *
  * This is the SINGLE SOURCE OF TRUTH for "which edit targets are protected".
  * Each runtime ships a thin adapter that owns its own I/O surface and reuses
@@ -15,7 +16,9 @@
  * Vendored into workflow-agents by scripts/vendor-guards.mjs (--check gated).
  */
 
-import { posix } from 'path';
+import { existsSync, readFileSync, realpathSync } from 'fs';
+import { dirname, join, posix } from 'path';
+import { fileURLToPath } from 'url';
 
 // Explicitly allowed files (template files that look like protected ones).
 // Checked BEFORE the protected patterns.
@@ -38,15 +41,20 @@ export const PROTECTED_SEGMENTS = [
     '.env.local',
     '.env.production',
     '.env.development',
-    // These files relax a gate: the public-boundary allowlist exempts values from
+    // These files set a gate: the public-boundary allowlist exempts values from
     // the leak scan, its baseline sets how many flagged lines each file may hold,
     // a lab scope names the org whose LAB-* repos skip destructive-command
-    // approval in lab sessions, and a dev scope names the Snowflake connections
-    // that skip it everywhere. Their owner edits them.
+    // approval in lab sessions, a dev scope names the Snowflake connections
+    // that skip it everywhere, and the merge scope, send scope and response
+    // secrets list what a gate refuses, so removing one loosens it. Their owner
+    // edits them.
     '.public-boundary-allowlist.json',
     '.public-boundary-baseline.json',
     'lab-scope.local.json',
     'dev-scope.local.json',
+    'merge-scope.local.json',
+    'send-scope.local.json',
+    'response-secrets.local.json',
 ];
 
 // Protected glob patterns (IaC state/config). Match path segments rather than
@@ -80,18 +88,104 @@ export function normalizeEditPath(path: string, cwd?: string): string {
     return posix.normalize(cwd && !absolute ? `${cwd.replace(/\\/g, '/')}/${p}` : p);
 }
 
+// Linux opens no path longer than this, so a longer one names no file.
+const PATH_MAX = 4096;
+
+/** `path` with the symlinks of its existing part resolved. */
+function realTarget(path: string): string {
+    if (path.length > PATH_MAX) return path;
+    const parts = path.split('/').filter(Boolean);
+    let real = '/';
+    for (const [i, part] of parts.entries()) {
+        try {
+            real = realpathSync(join(real, part));
+        } catch {
+            return join(real, ...parts.slice(i));
+        }
+    }
+    return real;
+}
+
+/** The checkouts an edit must not reach, and why the guard can't name one it must, when it can't. */
+export interface GuardRoots {
+    roots: string[];
+    unread?: string;
+}
+
+/**
+ * The directory the marketplace of the installed copy at `here` reads from, as the runtime that installed it records it:
+ * null when no record names a directory on this machine, a reason when one does and can't be used.
+ */
+function marketplaceSource(here: string): { source: string } | { unread: string } | null {
+    const cache = /^(.*)\/plugins\/cache\/([^/]+)\//.exec(here);
+    if (!cache) return null;
+    const [, home, name] = cache;
+    const records: Array<[string, (text: string) => unknown]> = [
+        [join(home, 'plugins', 'known_marketplaces.json'), text => JSON.parse(text)[name]?.installLocation],
+        [join(home, 'config.toml'), text => (globalThis as any).Bun.TOML.parse(text).marketplaces?.[name]?.source],
+    ];
+    for (const [file, read] of records) {
+        if (!existsSync(file)) continue;
+        let source: unknown;
+        try {
+            source = read(readFileSync(file, 'utf8'));
+        } catch {
+            return { unread: `${file} can't be read` };
+        }
+        // A remote source, such as a git URL, leaves no checkout here.
+        if (typeof source !== 'string' || !source.startsWith('/')) continue;
+        if (!existsSync(join(source, '.claude-plugin', 'marketplace.json'))) return { unread: `${file} names ${source}, which holds no marketplace` };
+        return { source: realTarget(source) };
+    }
+    return null;
+}
+
+/** The checkout the guard in `here` runs from, or its installed copy and the checkout that was installed from. */
+export function guardRoots(here: string): GuardRoots {
+    for (let dir = here; dir !== dirname(dir); dir = dirname(dir)) {
+        if (existsSync(join(dir, '.claude-plugin', 'marketplace.json'))) return { roots: [dir] };
+    }
+    const copy = dirname(dirname(here));
+    const found = marketplaceSource(here);
+    if (found && 'unread' in found) return { roots: [copy], unread: found.unread };
+    return { roots: found ? [copy, found.source] : [copy] };
+}
+
+const GUARD_ROOTS = guardRoots(dirname(realTarget(fileURLToPath(import.meta.url))));
+
+// The owner's settings at the checkout's root, which git ignores; PROTECTED_SEGMENTS names the ones agents may not edit.
+const OWNER_LOCAL_FILE = /^[\w-]+\.local\.json[^/]*$/;
+
+/** Whether an edit to the resolved path may change the guard that is judging it. */
+function isLiveGuardPath(resolved: string, guard: GuardRoots): boolean {
+    if (!resolved.startsWith('/')) return false;
+    if (guard.unread) return true;
+    const paths = [resolved, realTarget(resolved)];
+    return guard.roots.some(root => paths.some(p => p === root || (p.startsWith(`${root}/`) && !OWNER_LOCAL_FILE.test(p.slice(root.length + 1)))));
+}
+
+/** Why an edit to `path`, which isProtectedEditPath refuses, is refused. */
+export function editRefusal(path: string, cwd?: string, guard = GUARD_ROOTS): string {
+    if (guard.unread && normalizeEditPath(path, cwd).startsWith('/')) {
+        return `file-protection — '${path}'. The guard can't tell which checkout it was installed from (${guard.unread}), so it refuses edits until that is fixed.`;
+    }
+    return isLiveGuardPath(normalizeEditPath(path, cwd), guard)
+        ? `file-protection — '${path}'. This is the live guard or its source. Edit a worktree and open a PR.`
+        : `file-protection — '${path}' is protected from automated edits.`;
+}
+
 /**
  * Returns true if an edit to `path` should be blocked. `cwd` places a
  * relative path for the directory rules (.git, terraform) only: the name rules
  * match substrings, so a working directory such as `.envs/` must not block
  * every file under it.
  */
-export function isProtectedEditPath(path: string, cwd?: string): boolean {
+export function isProtectedEditPath(path: string, cwd?: string, guard = GUARD_ROOTS): boolean {
     if (!path) return false;
 
     const normalizedPath = normalizeEditPath(path);
     const resolvedPath = cwd ? normalizeEditPath(path, cwd) : normalizedPath;
-    if (GIT_METADATA.test(resolvedPath)) return true;
+    if (GIT_METADATA.test(resolvedPath) || isLiveGuardPath(resolvedPath, guard)) return true;
 
     // Allowlist first (template files that look like protected files).
     for (const allowed of ALLOWED_FILES) {

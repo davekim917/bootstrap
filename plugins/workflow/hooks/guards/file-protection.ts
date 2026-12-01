@@ -9,7 +9,7 @@
  * fail closed so malformed hook input cannot disable the protection boundary.
  */
 import { readFileSync } from 'fs';
-import { checkEditProtection } from './file-protection-core';
+import { checkEditProtection, editRefusal } from './file-protection-core';
 
 function main(): void {
     try {
@@ -25,16 +25,13 @@ function main(): void {
             cwd?: unknown;
         };
 
-        const blocked = checkEditProtection(
-            input.tool_name ?? '',
-            input.tool_input ?? {},
-            typeof input.cwd === 'string' ? input.cwd : undefined,
-        );
+        const cwd = typeof input.cwd === 'string' ? input.cwd : undefined;
+        const blocked = checkEditProtection(input.tool_name ?? '', input.tool_input ?? {}, cwd);
         if (blocked) {
             console.error(`
 ⚠️ BLOCKED: File protection guard
 Path: ${blocked}
-Reason: This path is protected from automated edits.
+Reason: ${editRefusal(blocked, cwd)}
 Bypass: export SKIP_FILE_PROTECTION=1 (temporary)
 `);
             process.exit(2);

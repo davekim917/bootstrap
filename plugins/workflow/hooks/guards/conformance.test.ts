@@ -1,12 +1,16 @@
 import { describe, it, expect } from 'bun:test';
+import { tmpdir } from 'os';
 import { SQL_WRITE,
-  evaluateBashCommand,
+  evaluateBashCommand as evaluateBash,
   evaluateGitCloneDestination,
   evaluateSelfApproval,
   evaluateSnowflakeConnector,
 } from './block-destructive-core';
 import { evaluateEmailSend } from './email-gate-core';
 import { checkEditProtection } from './file-protection-core';
+
+// The rows' relative writes must not land in the checkout these cores run from, which file protection refuses.
+const evaluateBashCommand: typeof evaluateBash = (command, opts) => evaluateBash(command, { cwd: tmpdir(), ...opts });
 
 /**
  * CROSS-SURFACE PARITY CONTRACT.

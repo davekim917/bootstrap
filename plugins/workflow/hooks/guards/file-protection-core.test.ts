@@ -1,8 +1,14 @@
-import { describe, it, expect } from 'bun:test';
+import { afterAll, describe, it, expect } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { dirname, join } from 'path';
+import { evaluateBashCommand } from './block-destructive-core';
 import {
     isProtectedEditPath,
     editPathsFromToolInput,
     checkEditProtection,
+    editRefusal,
+    guardRoots,
 } from './file-protection-core';
 
 describe('isProtectedEditPath', () => {
@@ -37,6 +43,14 @@ describe('isProtectedEditPath', () => {
         expect(isProtectedEditPath('.github/workflows/ci.yml')).toBe(false);
     });
 
+    it.each(['lab-scope', 'dev-scope', 'merge-scope', 'send-scope', 'response-secrets'])('protects %s.local.json from edit tools and shell writes, moves and deletes', (name) => {
+        const path = `/srv/example/bootstrap/${name}.local.json`;
+        expect(checkEditProtection('Write', { file_path: path })).toBe(path);
+        for (const command of [`echo '{}' > ${path}`, `cp /tmp/x.json ${path}`, `mv /tmp/x.json ${path}`, `mv ${path} /tmp/x.json`, `sed -i s/a/b/ ${path}`, `rm ${path}`]) {
+            expect([command, evaluateBashCommand(command, { cwd: tmpdir() }).action]).toEqual([command, 'block']);
+        }
+    });
+
     it('allows template/allowlisted files even though they look protected', () => {
         for (const p of ['.env.example', '.env.sample', '.env.template', '.gitignore', '.dockerignore']) {
             expect(isProtectedEditPath(p)).toBe(false);
@@ -47,6 +61,107 @@ describe('isProtectedEditPath', () => {
         for (const p of ['src/index.ts', 'README.md', 'lib/foo/bar.js', '']) {
             expect(isProtectedEditPath(p)).toBe(false);
         }
+    });
+});
+
+describe('the checkout the guard runs from', () => {
+    const GUARD_ROOT = guardRoots(import.meta.dir).roots[0];
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'guard-root-')));
+    mkdirSync(join(root, 'plugins'));
+    const link = join(realpathSync(tmpdir()), `guard-link-${process.pid}`);
+    symlinkSync(join(root, 'plugins'), link);
+    afterAll(() => {
+        rmSync(link, { force: true });
+        rmSync(root, { recursive: true, force: true });
+    });
+    const LIVE = /This is the live guard or its source\. Edit a worktree and open a PR\.$/;
+
+    it.each([
+        ['a file in it', join(root, 'plugins/a.ts'), undefined],
+        ['a new file in a new directory', join(root, 'plugins/new/a.ts'), undefined],
+        ['a relative path from inside it', 'a.ts', join(root, 'plugins')],
+        ['a path that leaves and returns', join(root, 'plugins/../../', root.split('/').at(-1)!, 'a.ts'), undefined],
+        ['a path through a symlink', join(link, 'a.ts'), undefined],
+        ['a template name in it', join(root, '.env.example'), undefined],
+        ['the checkout itself', root, undefined],
+    ])('refuses %s', (_name, path, cwd) => {
+        expect(isProtectedEditPath(path, cwd, { roots: [root] })).toBe(true);
+        expect(editRefusal(path, cwd, { roots: [root] })).toMatch(LIVE);
+    });
+
+    it.each([
+        ['a sibling whose name starts the same', `${root}-worktree/plugins/a.ts`],
+        ['a local settings file at its root', join(root, 'example.local.json')],
+        ['a file elsewhere', join(tmpdir(), 'a.ts')],
+    ])('leaves %s as it was', (_name, path) => {
+        expect(isProtectedEditPath(path, undefined, { roots: [root] })).toBe(false);
+    });
+
+    it('keeps an owner file that was protected, protected', () => {
+        expect(isProtectedEditPath(join(root, 'dev-scope.local.json'), undefined, { roots: [root] })).toBe(true);
+        expect(editRefusal(join(root, 'dev-scope.local.json'), undefined, { roots: [root] })).toContain('is protected from automated edits');
+    });
+
+    it.each([
+        ['Claude', 'plugins/known_marketplaces.json', (source: string) => JSON.stringify({ shop: { installLocation: source } })],
+        ['Codex', 'config.toml', (source: string) => `[marketplaces.shop]\nsource = "${source}"\n`],
+    ])('is the source too for a copy %s installed', (_name, record, text) => {
+        const home = join(root, _name);
+        const here = join(home, 'plugins/cache/shop/bootstrap-workflow/1.0.0/hooks/guards');
+        const source = join(home, 'source');
+        mkdirSync(here, { recursive: true });
+        mkdirSync(join(source, '.claude-plugin'), { recursive: true });
+        writeFileSync(join(source, '.claude-plugin/marketplace.json'), '{}');
+        const copy = dirname(dirname(here));
+        expect(guardRoots(here)).toEqual({ roots: [copy] });
+        writeFileSync(join(home, record), text(source));
+        expect(guardRoots(here)).toEqual({ roots: [copy, source] });
+        writeFileSync(join(home, record), text('https://example.test/shop.git'));
+        expect(guardRoots(here)).toEqual({ roots: [copy] });
+        for (const broken of ['{ not a record', text(join(home, 'gone'))]) {
+            writeFileSync(join(home, record), broken);
+            const guard = guardRoots(here);
+            expect(guard.roots).toEqual([copy]);
+            expect(isProtectedEditPath('/srv/example/app/a.ts', undefined, guard)).toBe(true);
+            expect(editRefusal('/srv/example/app/a.ts', undefined, guard)).toContain("can't tell which checkout it was installed from");
+        }
+    });
+
+    it('is found from this file', () => {
+        expect(existsSync(join(GUARD_ROOT, 'plugins/workflow/hooks/guards/file-protection-core.ts'))).toBe(true);
+        expect(checkEditProtection('Write', { file_path: join(GUARD_ROOT, 'README.md') })).toBe(join(GUARD_ROOT, 'README.md'));
+    });
+
+    it('is refused by the Claude hook', () => {
+        const hook = Bun.spawnSync(['bun', join(import.meta.dir, 'file-protection.ts')], { stdin: Buffer.from(JSON.stringify({ tool_name: 'Write', tool_input: { file_path: import.meta.path } })) });
+        expect(hook.exitCode).toBe(2);
+        expect(hook.stderr.toString()).toContain('This is the live guard or its source. Edit a worktree and open a PR.');
+    });
+
+    const target = join(GUARD_ROOT, 'plugins/x.ts');
+    it.each([
+        ['a redirect', `echo a > ${target}`],
+        ['a redirect after cd', `cd ${GUARD_ROOT}/plugins && echo a >> x.ts`],
+        ['tee', `echo a | tee ${target}`],
+        ['cp', `cp /tmp/a.ts ${target}`],
+        ['cp into its directory', `cp /tmp/a.ts ${GUARD_ROOT}/plugins`],
+        ['mv', `mv /tmp/a.ts ${target}`],
+        ['sed -i', `sed -i s/a/b/ ${target}`],
+        ['a shell apply_patch', `apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: ${target}\n+a\n*** End Patch\nEOF`],
+    ])('refuses a shell write by %s', (_name, command) => {
+        const verdict = evaluateBashCommand(command, { cwd: tmpdir() });
+        expect(verdict.action).toBe('block');
+        expect(verdict.reason).toMatch(LIVE);
+    });
+
+    it.each([
+        ['a read', `cat ${target}`],
+        ['a copy out of it', `cp ${target} /tmp/a.ts`],
+        ['git status in it', `git -C ${GUARD_ROOT} status`],
+        ['a redirect elsewhere from inside it', `cd ${GUARD_ROOT} && git log > /tmp/log.txt`],
+        ['a pull, which no parser names a write for', `git -C ${GUARD_ROOT} pull --ff-only`],
+    ])('allows %s', (_name, command) => {
+        expect(evaluateBashCommand(command, { cwd: tmpdir() }).action).toBe('allow');
     });
 });
 

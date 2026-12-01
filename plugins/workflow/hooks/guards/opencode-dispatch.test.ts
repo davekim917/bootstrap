@@ -221,6 +221,7 @@ describe('test_oc_dispatch_each_guard', () => {
   test('file-protection blocks a protected edit at the entrypoint', async () => {
     const { runEdit, stagedActions } = await loadEntrypoint('approved');
     await expect(runEdit('.env')).rejects.toThrow(/file-protection/i);
+    await expect(runEdit(`${import.meta.dir}/opencode-guard.ts`)).rejects.toThrow(/This is the live guard or its source\. Edit a worktree and open a PR\./);
     expect(stagedActions).toHaveLength(0);
     // A safe edit passes cleanly.
     await runEdit('src/index.ts');
