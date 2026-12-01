@@ -102,6 +102,7 @@ export interface ScriptContext {
     writesByTarget?: Map<string, FileWrite[]>; // writes by the path as spelled, built once a line has too many to match pairwise
     wordBudget?: number;        // evalWord calls left for this command line before every further word is unprovable
     unreadBudget?: number;      // what is left of UNREAD_BUDGET
+    unreadTexts?: Map<string, boolean>; // startsUnread results by client and text
     traceBudget?: number;       // pipe nodes and texts left to trace before a client's input counts as unknown
 }
 
@@ -8815,7 +8816,31 @@ const UNREAD_BUDGET = 8_000_000;
  * where a verb does, no statement has begun before it, or a literal or comment of its statement never closes.
  */
 function startsUnread(cmd: ResolvedCommand, sql: string): boolean {
-    const text = sql.replace(new RegExp(String.raw`\w*${UNREAD_EXPANSION}\w*`, 'g'), UNREAD_EXPANSION);
+    const script = cmd.script!;
+    const seen = (script.unreadTexts ??= new Map());
+    const key = `${cmd.name} ${sql}`;
+    if (!seen.has(key)) seen.set(key, startsUnreadText(cmd, script, sql));
+    return seen.get(key)!;
+}
+
+function startsUnreadText(cmd: ResolvedCommand, script: ScriptContext, sql: string): boolean {
+    // A word an expansion touches counts as the expansion.
+    let text = '';
+    let at = 0;
+    let count = 0;
+    for (let i = sql.indexOf(UNREAD_EXPANSION); i >= 0; i = sql.indexOf(UNREAD_EXPANSION, at), count++) {
+        let start = i;
+        while (start > at && /\w/.test(sql[start - 1])) start--;
+        text += sql.slice(at, start) + UNREAD_EXPANSION;
+        at = i + UNREAD_EXPANSION.length;
+        while (at < sql.length && /\w/.test(sql[at])) at++;
+    }
+    text += sql.slice(at);
+    script.unreadBudget = (script.unreadBudget ?? UNREAD_BUDGET) - count * text.length;
+    if (script.unreadBudget < 0) return true;
+    // The name of a backslash or ! command, wherever its client reads one.
+    const command = new RegExp(cmd.name === 'snow' ? String.raw`^\s*!\s*${UNREAD_EXPANSION}` : String.raw`\\!?[ \t]*${UNREAD_EXPANSION}`, 'm');
+    if (command.test(cmd.name === 'snow' ? text : metaSkeleton(withoutCopyData(text)))) return true;
     const readings = sqlReadings(cmd, [text]).map(r => r.text);
     const snow = cmd.name === 'snow';
     return readings.some(t => writeStatements(t).some(st => st.pattern.includes(UNREAD_EXPANSION)))
@@ -8823,10 +8848,9 @@ function startsUnread(cmd: ResolvedCommand, sql: string): boolean {
         || readings.every(t => sqlStatements(t).some(st => !st.parsed && st.original.includes(UNREAD_EXPANSION)))
         || (snow ? [text] : readings).some(t => {
             const ends = [...t.matchAll(new RegExp(UNREAD_EXPANSION, 'g'))].map(m => m.index!);
-            if (cmd.script) cmd.script.unreadBudget = (cmd.script.unreadBudget ?? UNREAD_BUDGET) - ends.length * t.length;
-            return (cmd.script?.unreadBudget ?? 0) < 0 || ends.some(end => {
+            return ends.some(end => {
                 const before = sqlStatements(snow ? snowLexed(t.slice(0, end)).text : t.slice(0, end)).at(-1)!;
-                return !/^[A-Za-z\\!]/.test(before.text);
+                return !/^(?:[A-Za-z]|[\\!]+\s*[A-Za-z?])/.test(before.text);
             });
         });
 }
@@ -11417,7 +11441,7 @@ export function containsCredential(text: string, kind: 'command' | 'any' = 'any'
         for (const m of text.matchAll(/\bidentified\s+(?:with\s+\S+\s+)?by\s+(?:password\s+)?/gi)) if (sqlLiteral(text.slice((m.index ?? 0) + m[0].length), dollarQuotes)) return true;
         // A literal compared with or assigned to a credential-named column on one statement; a bare KEY column is a
         // settings key.
-        for (const m of text.matchAll(/["`]?(\w+)["`]?\s*(?:=|<>|!=|(?:\bNOT\s+)?\bLIKE\b|(?:\bNOT\s+)?\bIN\s*\()\s*/gi)) {
+        for (const m of text.matchAll(/["`]?(?<!\w)(\w+)["`]?\s*(?:=|<>|!=|(?:\bNOT\s+)?\bLIKE\b|(?:\bNOT\s+)?\bIN\s*\()\s*/gi)) {
             if (credentialName(m[1]) && sqlLiteral(text.slice((m.index ?? 0) + m[0].length), dollarQuotes)) return true;
         }
     }

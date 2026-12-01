@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "bootstrap-workflow-agents",
-      "version": "2.59.0",
+      "version": "2.62.0",
       "description": "Seven team delivery skills, proportional independent review, and bounded safe publication.",
       "source": {
         "source": "local",
@@ -34,7 +34,7 @@
     },
     {
       "name": "wwbd",
-      "version": "1.6.0",
+      "version": "1.7.0",
       "description": "What Would Boris Do \u2014 engineering-judgment advisory skill channeling Boris Cherny's published guidance.",
       "source": {
         "source": "local",
@@ -57,7 +57,7 @@
         "authentication": "ON_INSTALL"
       },
       "category": "Productivity",
-      "version": "1.0.1",
+      "version": "1.1.0",
       "description": "Session-only concise chat with proper grammar and complete technical artifacts."
     },
     {
@@ -71,12 +71,12 @@
         "authentication": "ON_INSTALL"
       },
       "category": "Productivity",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Read-only audit of the always-on instruction surface \u2014 host and container \u2014 for context waste, dead rules, cross-layer contradictions, and unclear authority."
     },
     {
       "name": "wwed",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "description": "What Would Elon Do \u2014 Musk's five-step algorithm as a subtraction and cycle-time advisory skill.",
       "source": {
         "source": "local",
@@ -90,7 +90,7 @@
     },
     {
       "name": "analytics-verify",
-      "version": "1.5.0",
+      "version": "1.6.0",
       "description": "Claim ledger, check script and independent verifier for analytics and research deliverables, with an always-on nudge to run it before numbers leave.",
       "source": {
         "source": "local",
@@ -104,7 +104,7 @@
     },
     {
       "name": "test-audit",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "description": "Authoring gate and evidence-first audit workflow for tests, with an always-on nudge to run the gate and never weaken an existing test. Adapted from OpenClaw (MIT).",
       "source": {
         "source": "local",
@@ -132,7 +132,7 @@
     },
     {
       "name": "slack-humanizer",
-      "version": "1.0.2",
+      "version": "1.1.0",
       "description": "Slack messages drafted in the user's voice and posted as rich text, so bullets and numbered lists render as real Slack lists.",
       "source": {
         "source": "local",
@@ -146,7 +146,7 @@
     },
     {
       "name": "audacious",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "description": "Audacious — bold framing skills (starting with delulu) that raise the bar on a task before settling for an incremental tweak, combining order-of-magnitude escalation with practitioner depth from raw primary sources, locked to hard invariants and an external proof bar.",
       "source": {
         "source": "local",

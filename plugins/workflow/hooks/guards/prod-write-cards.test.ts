@@ -446,6 +446,18 @@ describe('SQL whose statement the shell may begin is read as SQL wholly from a v
         ['on an option that is not SQL', 'snow sql -c acme_prod --role "${ROLE:-reader}" -q "select 1"', 'allow'],
         ['a psql backslash command', PG + ' -c "\\d $TABLE"', 'allow'],
         ['a psql backslash command with an apostrophe', PG + " <<EOF\n\\echo it's $X\nselect 1;\nEOF", 'allow'],
+        ['a backslash command the expansion names', PG + ' -c "\\\\$CMD"', 'gate'],
+        ['one it names part of', PG + ' -c "\\\\co$C t from x.csv"', 'gate'],
+        ['one after SQL', PG + ' -c "select 1 \\\\$CMD"', 'gate'],
+        ['one in a heredoc', PG + ' <<EOF\n\\\\$CMD\nEOF', 'gate'],
+        ['a shell command the expansion names', PG + ' -c "\\\\! $CMD"', 'gate'],
+        ['a ! command the expansion names', 'snow sql -c acme_prod -q "!$CMD"', 'block'],
+        ['one it names part of', 'snow sql -c acme_prod -q "!so$X q.sql"', 'block'],
+        ['one in a heredoc', 'snow sql -c acme_prod -i <<EOF\nselect 1;\n!$CMD\nEOF', 'gate'],
+        ['a ! command with a value', 'snow sql -c acme_prod -q "!set x=$Y"', 'allow'],
+        ['an unbalanced paren in $( ) in a heredoc cat pipes in', 'cat <<EOF | ' + PG + '\nselect $(echo "("); $SQL\nEOF', 'gate'],
+        ['a balanced $( ) there after a verb', 'cat <<EOF | ' + PG + '\nselect $(date +%s) from t;\nEOF', 'allow'],
+        ['many short statements with values', PG + ' <<EOF\n' + `select $X, '${'b'.repeat(100)}' from t;\n`.repeat(200) + 'EOF', 'allow'],
         ['a literal with a backslash before a spliced value', PG + " <<EOF\nselect * from t where a ~ '^\\d+'\n and id = $ID;\nEOF", 'allow'],
         ['a value among echo words', 'echo "select" "${A}-1" | ' + PG, 'allow'],
         ['a value printf puts after a reading verb', 'printf "select %s;" "$B-1" | ' + PG, 'allow'],
@@ -457,6 +469,14 @@ describe('SQL whose statement the shell may begin is read as SQL wholly from a v
     ])('%s', (_name, command, action) => {
         expect(evaluate(command).action).toBe(action);
     });
+});
+
+test('a long word beside an expansion does not slow the reading', () => {
+    const literal = 'a'.repeat(20_000);
+    const started = Date.now();
+    expect(evaluate(`${PG} <<EOF\nselect '${literal}${literal}${literal}' where x = $X;\nEOF`).action).toBe('allow');
+    expect(evaluate(`${PG} <<EOF\n${`select '${literal}' where x = $X;\n`.repeat(21)}EOF`).action).toBe('gate');
+    expect(Date.now() - started).toBeLessThan(5000);
 });
 
 test('a snow connection from a variable is a connection, not SQL: a read runs and a write is refused with the fix', () => {

@@ -14,6 +14,9 @@
  *       survive and auto stops at team-ship's second tier.
  *   - BOUNDARIES → scripts/check-plugin-boundaries.mjs
  *       Plugin boundary invariants (user-facing skill-name parity, real SKILL.md).
+ *   - AGY → scripts/sync-agy-plugins.mjs --check
+ *       Every Codex plugin has its agy manifest and current rules copy, and no
+ *       plugin ships a hook, MCP server, subagent or rule agy would load by accident.
  *   - ORCHESTRATE SPLIT → scripts/plugin-enablement.test.mjs
  *       Resolves and RUNS the session composition with bootstrap-orchestrate
  *       enabled and disabled. The disabled state must let a coordinator read
@@ -41,6 +44,8 @@ const CHECKS = [
   { name: 'context  (native Codex spawn controls)', argv: ['--test', 'plugins/orchestrate/hooks/require-codex-context.test.mjs'] },
   { name: 'hooks    (vendor-guards --check)', argv: ['scripts/vendor-guards.mjs', '--check'] },
   { name: 'skills:gen (sync-agent-skills --check)', argv: ['plugins/workflow-agents/scripts/sync-agent-skills.mjs', '--check'] },
+  { name: 'agy      (sync-agy-plugins --check)', argv: ['scripts/sync-agy-plugins.mjs', '--check'] },
+  { name: 'agy      (sync-agy-plugins tests)', argv: ['--test', 'scripts/sync-agy-plugins.test.mjs'] },
   { name: 'split    (orchestrate enable/disable proof)', argv: ['--test', 'scripts/plugin-enablement.test.mjs'] },
   { name: 'contracts (parity-lint tests)', argv: ['--test', 'evals/harness/parity-lint.test.mjs'] },
   { name: 'router   (spawn-router rewrite tests)', argv: ['--test', 'plugins/orchestrate/skills/orchestrate/scripts/dispatch-lib.test.mjs'] },
