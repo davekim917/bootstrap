@@ -359,7 +359,7 @@ directory):
 ```json
 {
   "entries": [
-    { "path": "/path/to/operator-owned/bootstrap/plugins", "exclude": ["^workflow$", "^orchestrate$", "^comment-rule$"] }
+    { "path": "/path/to/operator-owned/bootstrap/plugins" }
   ]
 }
 ```
@@ -370,21 +370,24 @@ loads any `hooks.json`, `mcp_config.json`, rule or subagent that appears under a
 the guard protects neither that path nor the scripts it runs from. Whoever can change it can run commands in, or remove
 the guard from, every later agy session. The same holds for the checkout your `hooks.json` runs `agy-guard.sh` from.
 
-agy loads the plugins in place, so a `git pull` by the owner updates them; start a new session afterwards. The three excluded
-directories carry no agy manifest; the `exclude` is there because agy does not document that it skips a directory
-without one. `workflow` is the Claude copy of the same seven skills. `orchestrate` has no agy dispatch, and agy would load
-its Claude effort shims as subagents. `comment-rule` is hooks only.
+Use the global `plugins.json`: a project's `.agents/plugins.json` cannot point outside its workspace. `agy plugin list`
+shows only plugins agy installed, not these; an agy session lists their skills.
+
+agy loads the plugins in place, so a `git pull` by the owner updates them; start a new session afterwards. It skips the
+three directories with no agy manifest. `workflow` is the Claude copy of the same seven skills. `orchestrate` has no agy
+dispatch, and agy would load its Claude effort shims as subagents. `comment-rule` is hooks only.
 
 - **Disable one plugin:** `agy plugin disable <directory>`, or its switch in agy's plugin settings. agy keys the choice
-  on the directory name, so it is `workflow-agents`, not `bootstrap-workflow-agents`. Don't hand-edit `config.json`.
+  on the directory name, so it is `workflow-agents`, not `bootstrap-workflow-agents`. Don't hand-edit `config.json`. Start a new session and
+  check the plugin's skills are gone.
 - **The guard is separate.** No plugin here ships an agy hook. `agy-guard.sh` stays registered in
   `~/.gemini/config/hooks.json`, because a plugin can be disabled and the guard must not go with it.
-- **Remove what the plugins replace:** a `~/.gemini/config/AGENTS.md` linked to a plugin's `always-on.md` (agy deduplicates
-  rules by resolved path, so the link and the plugin's copy are two rules), and any `~/.gemini/config/skills/` link into
-  this repository (the global skill outranks the plugin's, and stays when the plugin is disabled). Being
-  listed proves nothing, since agy lists disabled plugins too: see that the plugin is enabled, move the link aside, start
-  a new session outside the checkout, and find the rule (or skill) in the system prompt agy stored for that session. An agent quoting the rule
-  is not proof, since it can read the file. Delete the link only once it is there; otherwise put it back.
+- **Remove what the plugins replace:** an `AGENTS.md` in `~/.gemini/config/` or `~/.gemini/` (agy loads both) linked to a
+  plugin's `always-on.md` (agy deduplicates rules by resolved path, so the link and the plugin's copy load twice), and any `~/.gemini/config/skills/` link into
+  this repository (the global skill outranks the plugin's, and stays when the plugin is disabled). To be
+  sure the plugin has taken over, move the link aside, start a new session outside the checkout, and find the rule (or
+  skill) in the system prompt agy stored for that session. Being listed is not proof, since agy lists disabled plugins
+  too, nor is an agent quoting the rule, since it can read the file. Delete the link only once it is there; otherwise put it back.
 
 `scripts/sync-agy-plugins.mjs` generates the manifests and rule copies from `.codex-plugin/plugin.json` and
 `always-on.md`. Its `--check`, part of `check-parity`, also fails when a Codex plugin has no agy manifest, when a plugin

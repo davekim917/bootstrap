@@ -54,7 +54,7 @@ Generated from the Claude tree — regenerate, never hand-edit:
 Generated inside this plugin, and every other plugin agy loads, by the repository's `scripts/sync-agy-plugins.mjs` (run it
 after `sync-agent-skills.mjs`; `--check` runs in `check-parity`):
 
-- `.antigravity-plugin/plugin.json`, from `.codex-plugin/plugin.json`. It carries no version: agy loads the checkout in place
+- `.antigravity-plugin/plugin.json`, from `.codex-plugin/plugin.json`, version included, so a version bump reruns the script
 - `rules/AGENTS.md`, a copy of `always-on.md`
 
 There is no `agents/` directory here any more. Codex reads named roles only from

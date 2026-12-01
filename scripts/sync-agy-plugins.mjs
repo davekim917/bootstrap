@@ -56,8 +56,8 @@ const listDirs = (dir) =>
     .sort();
 
 function renderManifest(codexManifest) {
-  const { name, description, author, repository } = codexManifest;
-  return `${JSON.stringify({ name, displayName: codexManifest.interface?.displayName, description, author, repository }, null, 2)}\n`;
+  const { name, version, description, author, repository } = codexManifest;
+  return `${JSON.stringify({ name, version, displayName: codexManifest.interface?.displayName, description, author, repository }, null, 2)}\n`;
 }
 
 /** Where dependencies are installed; the plan reads nothing there. */

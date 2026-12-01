@@ -38,7 +38,7 @@ test('only portable Codex plugins get a manifest, and only a directive becomes a
     'plugins/two/.antigravity-plugin/plugin.json',
   ]);
   assert.equal(files.get('plugins/one/rules/AGENTS.md'), '# Rule\n');
-  assert.deepEqual(JSON.parse(files.get('plugins/one/.antigravity-plugin/plugin.json')), { name: 'one' });
+  assert.deepEqual(JSON.parse(files.get('plugins/one/.antigravity-plugin/plugin.json')), { name: 'one', version: '1.0.0' });
 });
 
 test('a missing or edited generated file is stale until written', () => {

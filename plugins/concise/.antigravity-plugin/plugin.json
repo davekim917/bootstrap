@@ -1,5 +1,6 @@
 {
   "name": "concise",
+  "version": "1.1.0",
   "displayName": "Concise",
   "description": "Session-only concise chat with proper grammar and complete technical artifacts.",
   "author": {
