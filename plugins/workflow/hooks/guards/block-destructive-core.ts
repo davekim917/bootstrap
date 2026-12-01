@@ -7707,8 +7707,8 @@ function diskDeviceWrite(cmd: ResolvedCommand): string | null {
 export function checkGatedCommand(cmd: ResolvedCommand): string | null {
     const { name, args } = cmd;
 
-    // SQL the shell fills into -c or -q, with no other input, is refused, whatever else the step would be held for.
-    const unreadOption = (name === 'psql' || name === 'snow') && optionSqlOnly(cmd) ? unreadSqlExpansion(cmd, false, true) : null;
+    // SQL the shell fills into -c or -q is refused, whatever else the step would be held for.
+    const unreadOption = name === 'psql' || name === 'snow' ? unreadSqlExpansion(cmd, false, true) : null;
     if (unreadOption) return unreadSqlReason(name === 'psql' ? 'PostgreSQL' : 'Snowflake', unreadOption);
 
     const device = diskDeviceWrite(cmd);
@@ -8899,7 +8899,7 @@ function unreadSqlWord(cmd: ResolvedCommand, script: ScriptContext, view: Return
         for (const { at, skip } of optionValuesAt(cmd.name, cmd.args, textOptions)) {
             const [word, before] = [own[at], cmd.args[at].slice(0, skip)];
             // Only a value of its own, or after a whole long name and `=`, is judged before the step's other checks.
-            if (!begins && !(skip ? textOptions.includes(before.slice(0, -1)) : textOptions.includes(cmd.args[at - 1]))) continue;
+            if (!begins && !optionsOnly && !(skip ? textOptions.includes(before.slice(0, -1)) : textOptions.includes(cmd.args[at - 1]))) continue;
             const quote = /^["']?/.exec(word)![0];
             const value = word.startsWith(quote + before) ? quote + word.slice(quote.length + skip) : word;
             const found = plainly(value, cmd.pos!);
@@ -8973,19 +8973,10 @@ function unreadSqlWord(cmd: ResolvedCommand, script: ScriptContext, view: Return
     return readings.some(texts => texts.length && startsUnread(cmd, texts.join(';\n'))) ? unresolved[0] : null;
 }
 
-/** Whether a psql or snow step is held only for SQL the shell fills in, with no input but -c or -q for it to come from. */
+/** Whether a psql or snow step is held only for SQL the shell fills in, and that SQL is in -c or -q. */
 function unreadOptionSql(cmd: ResolvedCommand, reason: string): boolean {
     const unread = unreadSqlExpansion(cmd);
-    return unread !== null && reason === unreadSqlReason(cmd.name === 'psql' ? 'PostgreSQL' : 'Snowflake', unread) && optionSqlOnly(cmd)
-        && unreadSqlExpansion(cmd, true, true) !== null;
-}
-
-/**
- * Whether a psql or snow step takes its SQL only from -c or -q. Stdin doesn't count where the client doesn't read it:
- * psql given -c reads it only through `-f -`, a file option, and snow only with -i or --stdin.
- */
-function optionSqlOnly(cmd: ResolvedCommand): boolean {
-    return !(cmd.name === 'psql' ? optionValuesAt('psql', cmd.args, SQL_FILE_OPTIONS.psql).length : cmd.args.some(a => /^(?:-[fi]|--(?:filename|stdin)(?:=|$))/.test(a)));
+    return unread !== null && reason === unreadSqlReason(cmd.name === 'psql' ? 'PostgreSQL' : 'Snowflake', unread) && unreadSqlExpansion(cmd, true, true) !== null;
 }
 
 /** The values psql variables hold, set by -v/--set or `\set`: a `:name` in the input runs one as SQL. */
