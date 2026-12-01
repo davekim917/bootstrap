@@ -84,6 +84,7 @@ const WALK_MAX_DEPTH = 200;
 function walk(node: unknown, visit: (n: any, nested: boolean) => void, nested = false, seen = new WeakSet<object>(), depth = 0): void {
     if (!node || typeof node !== 'object' || seen.has(node as object)) return;
     if (depth > WALK_MAX_DEPTH) throw new RangeError('command nests too deeply to describe');
+    spend(1);
     seen.add(node as object);
     if (Array.isArray(node)) {
         for (const child of node) walk(child, visit, nested, seen, depth + 1);
@@ -97,10 +98,16 @@ function walk(node: unknown, visit: (n: any, nested: boolean) => void, nested = 
 }
 
 /** A command line the guard can't parse the way bash will run it; callers treat it as unreadable and block. */
-export class ShellParseError extends Error {}
+export class ShellParseError extends Error {
+    /** What unbash read of the line, when its own parse finished. */
+    script?: any;
+    /** Where the character that stopped the reading is in the line, when that is known. */
+    at?: number;
+}
 
-/** The ShellParseError message for a quote inside a `${…}`, which has its own refusal. */
+// ShellParseErrors with a refusal of their own.
 export const EXPANSION_QUOTE = 'a quote inside a parameter expansion';
+export const DOLLAR_QUOTE = "a $' inside double quotes";
 const UNREAD_WORD = 'a word the parser can end somewhere other than bash does';
 
 // unbash reads a heredoc delimiter by its first character, so `E"O"F`, `'E'OF` or `"E\OF"` give it a different
@@ -258,17 +265,46 @@ function canonicalDelimiter(delimiter: string, quoted: boolean, length: number):
  * own text), so the caller blocks instead of trusting a parse that hides commands.
  */
 export function parseShell(command: string): any {
+    // Bash 5.2 rejects this as a bad substitution, and unbash reads a command in it.
+    if (/\$\{[\s|]/.test(command)) throw new ShellParseError('a ${ } holding a command');
     unreadSubstitution = false;
-    const script = readShell(command);
-    if (unreadSubstitution) throw new ShellParseError('a $( ) the guard cannot read the way bash does');
-    return script;
+    parseBudget = PARSE_BUDGET;
+    const read: { script?: any } = {};
+    let src = command;
+    try {
+        for (let round = 0; ; round++) {
+            try {
+                const script = readShell(src, read);
+                if (unreadSubstitution) throw new ShellParseError('a $( ) the guard cannot read the way bash does');
+                return script;
+            } catch (e) {
+                if (!(e instanceof ShellParseError)) throw e;
+                e.script = read.script;
+                if (e.message !== DOLLAR_QUOTE || e.at === undefined || round >= DOLLAR_REWRITES_MAX) throw e;
+                // The $ is text, and unbash opens a string at it, so it reads a text character of the same length.
+                src = `${src.slice(0, e.at)}¤${src.slice(e.at + 1)}`;
+            }
+        }
+    } finally {
+        parseBudget = Infinity;
+    }
 }
 
-function readShell(command: string): any {
-    if (!command.includes('<<')) return wholeParse(parse(command), command);
+const DOLLAR_REWRITES_MAX = 32;
+// Nodes and characters one line's checks may visit; a real command spends a small part of it.
+const PARSE_BUDGET = 20_000_000;
+let parseBudget = Infinity;
+
+function spend(n: number): void {
+    parseBudget -= n;
+    if (parseBudget < 0) throw new ShellParseError('a line too complex to read');
+}
+
+function readShell(command: string, read: { script?: any }): any {
+    if (!command.includes('<<')) return wholeParse((read.script = parse(command)), command);
     let src = command;
     for (let round = 0; round <= HEREDOC_REWRITES_MAX; round++) {
-        const ast: any = parse(src);
+        const ast: any = (read.script = parse(src));
         const misread = misreadHeredoc(ast, src);
         if (!misread) {
             if (dropsRedirects(ast, src)) throw new ShellParseError('a heredoc on a command the parser drops redirects from');
@@ -298,6 +334,7 @@ function wholeParse(script: any, src: string): any {
     covers(script, src);
     const bodies = new Set(heredocRedirects(script).map(r => r.body).filter(Boolean));
     const targets = new Set<unknown>();
+    const patterns = new Set<unknown>();
     let error: string | null = null;
     try {
         walk(script, (n, nested) => {
@@ -305,12 +342,16 @@ function wholeParse(script: any, src: string): any {
             if (bodies.has(n)) return;
             const text = typeof n.text === 'string' ? n.text : '';
             if (n.operator && n.target) targets.add(n.target);
+            if (n.operator && n.right) patterns.add(n.right);
             if (n.operator && n.body) bodies.add(n.body);
             // unbash gives a redirect's target, and an expansion's operand (which has no span), without its quotes.
             if (n.type === undefined ? 'text' in n && n.end > n.pos : n.type === 'Assignment' && /^\w+\[/.test(text)) {
                 const raw = !nested ? src.slice(n.pos, n.end) : targets.has(n) ? (n.parts?.map((p: any) => p.text).join('') ?? text) : text;
-                const misread = misreadWord(raw, n.type === undefined);
-                if (misread) throw new ShellParseError(misread);
+                const substitutions = (n.parts ?? []).filter((p: any) => p.type === 'ProcessSubstitution').length;
+                const misread = misreadWord(raw, n.type === undefined && !patterns.has(n), substitutions);
+                if (misread) {
+                    throw Object.assign(new ShellParseError(misread.why), nested || misread.at === undefined ? {} : { at: n.pos + misread.at });
+                }
             }
             // unbash can end an expansion's text early and lose what follows; bash's own reading ends it at the last `))`.
             if (n.type === 'ArithmeticExpansion' && text.startsWith('$((') && !(readsAsArithmetic(text, 2) && text.endsWith('))') && closesAt(text, 2) === text.length - 2)) {
@@ -370,7 +411,7 @@ function misreadAcrossLines(text: string, checkQuoted: boolean): boolean {
  * they agree. Bash reads a `'` in a double-quoted `${…}` as a quote and a POSIX shell reads it as text, a backslash
  * escapes a quote inside `$'…'`, and `$'` inside double quotes opens nothing.
  */
-function misreadWord(text: string, word: boolean): string | null {
+function misreadWord(text: string, word: boolean, substitutions: number): { why: string; at?: number } | null {
     const open: Array<{ closer: '"' | '}'; quoted: boolean }> = [];
     for (let k = 0; k < text.length; k++) {
         const c = text[k];
@@ -389,27 +430,28 @@ function misreadWord(text: string, word: boolean): string | null {
             k = next === text[k + 2] && readsAsArithmetic(text.slice(k + 1), 1)
                 ? k + 1 + closesAt(text.slice(k + 1), 1) + 1
                 : substitutionClose(text, k + 2);
-            if (k < 0 || k >= text.length) return UNREAD_WORD;
+            if (k < 0 || k >= text.length) return { why: UNREAD_WORD };
         } else if (!top && next === '(' && '<>=?*+@!'.includes(c)) {
+            if ((c === '<' || c === '>') && --substitutions < 0) return { why: UNREAD_WORD };
             k = substitutionClose(text, k + 2);
-            if (k < 0 || k >= text.length) return UNREAD_WORD;
+            if (k < 0 || k >= text.length) return { why: UNREAD_WORD };
         } else if (c === '$' && next === '[') {
             k = bracketEnd(text, k + 1, [], 0);
-            if (k < 0) return UNREAD_WORD;
-        } else if (word && !top && /[ \t\n;&]/.test(c)) {
-            return UNREAD_WORD;
+            if (k < 0) return { why: UNREAD_WORD };
+        } else if (word && !top && SHELL_METACHARS.includes(c)) {
+            return { why: UNREAD_WORD };
         } else if (c === '`') {
             k = backtickEnd(text, k);
-            if (k < 0) return UNREAD_WORD;
+            if (k < 0) return { why: UNREAD_WORD };
         } else if (c === "'" || (c === '$' && next === "'")) {
-            if (open.some(o => o.closer === '}' && (o.quoted || c === '$'))) return EXPANSION_QUOTE;
-            if (top?.quoted && c === '$') return UNREAD_WORD;
+            if (open.some(o => o.closer === '}' && (o.quoted || c === '$'))) return { why: EXPANSION_QUOTE };
+            if (top?.quoted && c === '$') return { why: DOLLAR_QUOTE, at: k };
             if (top?.quoted) continue;
             k = c === '$' ? ansiCQuoteEnd(text, k + 1) : text.indexOf("'", k + 1);
-            if (k < 0) return UNREAD_WORD;
+            if (k < 0) return { why: UNREAD_WORD };
         }
     }
-    return open.length ? UNREAD_WORD : null;
+    return open.length ? { why: UNREAD_WORD } : null;
 }
 
 /** The text of the subscript opening at `start`, up to its matching `]`; nested brackets and quoted text don't close it. */
@@ -432,6 +474,7 @@ function subscriptAt(text: string, start: number): string {
 function closesAt(text: string, open: number): number {
     let depth = 0;
     for (let k = open; k < text.length; k++) {
+        spend(1);
         const c = text[k];
         if (c === "'" || c === '"') {
             const close = text.indexOf(c, k + 1);
@@ -450,6 +493,7 @@ function closesAt(text: string, open: number): number {
 function readsAsArithmetic(text: string, open: number): boolean {
     let depth = 0;
     for (let k = open; k < text.length; k++) {
+        spend(1);
         const c = text[k];
         if (c === '\\' && text[k + 1] === '\n') {
             k++;
@@ -580,7 +624,16 @@ async function readSubstitutionsPastHeredocBodies(): Promise<void> {
         return;
     }
     const scan = lexer?.prototype?.extractBalanced;
-    if (typeof scan !== 'function') return;
+    const ansi = lexer?.prototype?.readAnsiCQuoted;
+    if (typeof scan !== 'function' || typeof ansi !== 'function') return;
+    // unbash never returns from a $' that a backslash at the end of the text leaves open.
+    lexer.prototype.readAnsiCQuoted = function (this: { src: string; pos: number }): string {
+        if (!this.src.endsWith('\\') || ansiCQuoteEnd(this.src, this.pos - 1) >= 0) return ansi.call(this);
+        unreadSubstitution = true;
+        const text = this.src.slice(this.pos);
+        this.pos = this.src.length;
+        return text;
+    };
     lexer.prototype.extractBalanced = function (this: { src: string; pos: number }): string {
         const src = this.src;
         const start = this.pos;
@@ -631,6 +684,7 @@ function substitutionEnd(src: string, start: number, blanks: Array<[number, numb
     // The paren depth of each open `case`, where a `)` closes a pattern instead.
     const cases: number[] = [];
     for (let i = start; i < src.length; i++) {
+        spend(1);
         const c = src[i];
         if (c === '\\') {
             i++;

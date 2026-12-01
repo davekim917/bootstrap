@@ -44,7 +44,7 @@ import { parse } from 'unbash';
 import { fileURLToPath } from 'url';
 import { accountChangedSince, draftChangedSince, type AccountBinding, type DraftBinding, type EmailCard } from './email-gate-core';
 import { filePathsFromPatch, firstProtectedPath } from './file-protection-core';
-import { CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, evalWord, EXPANSION_QUOTE, fitLines, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
+import { CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, DOLLAR_QUOTE, evalWord, EXPANSION_QUOTE, fitLines, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
 
 // ── NanoClaw detection ──────────────────────────────────────────────────────
 // When running inside a NanoClaw v2 container, gated commands request approval
@@ -101,8 +101,6 @@ export interface ScriptContext {
     paths?: Map<string, string[] | null>; // sqlPathCandidates results by reader position and file
     writesByTarget?: Map<string, FileWrite[]>; // writes by the path as spelled, built once a line has too many to match pairwise
     wordBudget?: number;        // evalWord calls left for this command line before every further word is unprovable
-    unreadBudget?: number;      // what is left of UNREAD_BUDGET
-    unreadTexts?: Map<string, boolean>; // startsUnread results by client and text
     traceBudget?: number;       // pipe nodes and texts left to trace before a client's input counts as unknown
 }
 
@@ -603,14 +601,10 @@ export function evaluateSnapshotGitMutation(command: string): { action: 'allow' 
     let blocked: boolean;
     try {
         blocked = walkSnapshotNode(parseShell(command), freshShellState());
-    } catch {
+    } catch (e) {
         const state = freshShellState();
         blocked = fallbackExtract(command).some(cmd => snapshotMutationIn(cmd, state));
-        try {
-            blocked ||= walkSnapshotNode(parse(command), freshShellState());
-        } catch {
-            // unbash can't parse it either; the regex split above is all there is.
-        }
+        if (e instanceof ShellParseError && e.script) blocked ||= walkSnapshotNode(e.script, freshShellState());
     }
     return blocked ? { action: 'block', reason: SNAPSHOT_GIT_MUTATION_BLOCK_REASON } : { action: 'allow' };
 }
@@ -1272,12 +1266,12 @@ const SQL_FILE_OPTIONS: Record<string, string[]> = {
 // Options naming a file run before the client reads stdin, which it still reads after.
 const SQL_PRELUDE_OPTIONS: Record<string, string[]> = { duckdb: ['-init'], sqlite3: ['-init'], sqlite: ['-init'] };
 // Short options that take a value, from each client's getopt spec: in a cluster the first of them takes the rest.
-const SQL_SHORT_VALUE_OPTIONS: Record<string, string> = { psql: 'cdfFhLopPRTUv', mysql: 'DehPSup', snow: 'cDfq' };
+const SQL_SHORT_VALUE_OPTIONS: Record<string, string> = { psql: 'cdfFhLopPRTUv', mysql: 'DehPSup', snow: 'cDfopq' };
 
 /** The value-taking short option a cluster such as `-Xc…` ends at (`-dprod` ends at `d`), or null. */
 function clusterValueOption(client: string, word: string): string | null {
     const spec = SQL_SHORT_VALUE_OPTIONS[client];
-    if (!spec || !/^-[A-Za-z]/.test(word)) return null;
+    if (!spec || !/^-[A-Za-z0-9?]/.test(word)) return null;
     for (const ch of word.slice(1)) {
         if (spec.includes(ch)) return ch;
         if (!/[A-Za-z0-9?]/.test(ch)) return null;
@@ -1324,6 +1318,23 @@ function optionValueAt(args: string[], i: number, option: string, attached = tru
 
 const SINGLE_DASH_CLIENTS = new Set(['duckdb', 'sqlite3', 'sqlite']);
 
+/** Each value `client` takes for one of `options`, in any spelling: the argument it is in, and how many characters precede it there. */
+function optionValuesAt(client: string, args: string[], options: string[]): Array<{ at: number; skip: number }> {
+    const attaches = !SINGLE_DASH_CLIENTS.has(client);
+    return args.flatMap((a, i) => options.flatMap(o => {
+        if (a === o) return [{ at: i + 1, skip: 0 }];
+        if (!attaches) return [];
+        if (o.startsWith('--')) {
+            const [name] = a.split('=', 1);
+            if (name !== o && !(client === 'psql' && name.startsWith('--') && psqlLongName(name.slice(2)) === o.slice(2))) return [];
+            return [a === name ? { at: i + 1, skip: 0 } : { at: i, skip: name.length + 1 }];
+        }
+        // The first letter of a cluster that takes a value takes the rest of the word, or the next one.
+        const letter = clusterValueOption(client, a) === o[1] ? a.indexOf(o[1], 1) : -1;
+        return letter < 0 ? [] : [letter + 1 < a.length ? { at: i, skip: letter + 1 } : { at: i + 1, skip: 0 }];
+    })).filter(v => v.at < args.length);
+}
+
 // sqlite3 options that take a value, single- or double-dashed.
 const SQLITE_VALUE_OPTIONS = new Set(['init', 'cmd', 'separator', 'newline', 'nullvalue', 'mmap', 'heap', 'maxsize', 'vfs', 'escape', 'nonce']);
 const SQLITE_TWO_VALUE_OPTIONS = new Set(['lookaside', 'pagecache']);
@@ -1349,11 +1360,11 @@ function sqlitePositionals(args: string[]): number {
 
 /** An argument, plus the value glued to it when it is an option (`-cSQL`, `--command=SQL`), where SQL would read `--…` as a comment. */
 function withOptionValue(a: string): string[] {
-    if (/^-[A-Za-z]./.test(a) && !a.startsWith('--')) {
+    if (/^-[A-Za-z0-9?]./.test(a) && !a.startsWith('--')) {
         // The value may follow other flag letters clustered before its option (`psql -XAtqcSQL`): the first letter that
         // takes SQL (psql -c, mysql -e, snow -q) consumes the rest of the word.
         const out = [a, a.slice(2)];
-        const run = a.slice(1).match(/^[A-Za-z]+/)![0];
+        const run = a.slice(1).match(/^[A-Za-z0-9?]+/)![0];
         for (const letter of 'ceq') {
             const at = run.indexOf(letter);
             if (at > 0) out.push(a.slice(at + 2));
@@ -1464,6 +1475,9 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
             files.push(...piped.catFiles);
         }
     }
+
+    // A file behind `--file` cut short is read as well as what its stdin may hold.
+    if (client === 'psql') files.push(...optionValuesAt(client, args, ['--file']).map(v => args[v.at].slice(v.skip)).filter(f => f !== '-' && !files.includes(f)));
 
     // Read each file, plus any text the command writes to it first; follow
     // includes found in what is read, up to a fixed number of files.
@@ -3040,7 +3054,8 @@ function collectCommandsInText(text: string, commands: any[]): void {
     for (const inner of substitutionSpans(text)) {
         try {
             addNestedCommands(parseShell(inner), commands);
-        } catch {
+        } catch (e) {
+            if (e instanceof ShellParseError) unreadScript ??= e;
             // An unparsable span cannot be inspected; its text still reaches the regex fallback below, and each
             // substitution inside it is read on its own.
             commands.push(...fallbackExtract(inner).map(c => ({ __resolved: c })));
@@ -3848,11 +3863,12 @@ export function extractCommands(command: string): ResolvedCommand[] {
         return commandsOf(parseShell(command), command);
     } catch (e) {
         if (!(e instanceof ShellParseError)) return fallbackExtract(command);
+        unreadScript ??= e;
         let unchecked: ResolvedCommand[] = [];
         try {
-            unchecked = commandsOf(parse(command), command);
+            if (e.script) unchecked = commandsOf(e.script, command);
         } catch {
-            // unbash can't parse it either; the regex split below is all there is.
+            // The regex split below is all there is.
         }
         return [...unchecked, ...fallbackExtract(command)];
     }
@@ -8123,7 +8139,8 @@ const SNOWFLAKE_TEMP_TABLE_REPLACE = /\bCREATE[ \t]+OR[ \t]+REPLACE[ \t]+TEMP(?:
  * docs don't say which table a temporary replace drops, so this applies to snow alone.
  */
 function snowTempTablesAsSelect(sql: string): string {
-    return sql.replace(SNOWFLAKE_TEMP_TABLE_REPLACE, m => 'SELECT'.padEnd(m.length));
+    // snow ends a line that starts with ! at its newline, ; or not.
+    return sql.replace(SNOWFLAKE_TEMP_TABLE_REPLACE, m => 'SELECT'.padEnd(m.length)).replace(/^([ \t]*!.*)\n/gm, (_m, line: string) => `${line};\n`);
 }
 
 const UNANCHORED_DESTRUCTIVE_SQL = [
@@ -8494,12 +8511,12 @@ function clientCommandSql(literal: string): string[] {
 // Off a target proven dev, SQL that writes at all takes a card, not only SQL that deletes or overwrites. Data that
 // leaves the account takes one wherever it runs, dev included, because a dev login can read production tables.
 
-// What unreadSqlExpansion's SQL holds where the shell fills text in. As a verb it may write, so every reader of verbs finds it.
+// What unreadSqlExpansion's SQL holds where the shell fills text in.
 const UNREAD_EXPANSION = 'UNREADSHELLEXPANSIONQXZ';
 /** Statement verbs that write in Postgres or Snowflake. Any other leading word reads, sets the session, or declares. */
 const SQL_WRITE_VERBS = new Set(['INSERT', 'UPDATE', 'DELETE', 'MERGE', 'UPSERT', 'CREATE', 'ALTER', 'DROP', 'TRUNCATE', 'GRANT',
     'REVOKE', 'COPY', 'CALL', 'EXECUTE', 'PUT', 'REMOVE', 'RM', 'UNDROP', 'COMMENT', 'REFRESH', 'VACUUM', 'REINDEX', 'CLUSTER',
-    'IMPORT', 'LOAD', 'REASSIGN', 'SECURITY', UNREAD_EXPANSION]);
+    'IMPORT', 'LOAD', 'REASSIGN', 'SECURITY']);
 const SQL_WRITE_PREFILTER = new RegExp(String.raw`\b(?:${[...SQL_WRITE_VERBS, 'INTO', 'DO', 'ANALYZE', 'ANALYSE', 'PREPARED', 'TASK_DEPENDENTS_ENABLE'].join('|')})\b`, 'i');
 export const SQL_WRITE = 'SQL that writes, on a target not proven dev';
 export const SQL_EGRESS = 'Data leaving the account';
@@ -8813,51 +8830,24 @@ function unreadSqlReason(dialect: string, unread: string): string {
     return `${dialect} ${SQL_WRITE}: its SQL comes from ${unread}, which the guard can't read before the line runs, so it can't rule out a write.`;
 }
 
-// Characters of SQL one command line may have read up to its expansions, once for each; past it the SQL counts as unread.
-const UNREAD_BUDGET = 8_000_000;
+// A statement verb that only reads, as the first word of SQL whose rest the shell may fill in.
+const READ_LEAD = /^\s*\(*\s*(?:SELECT|SHOW|DESCRIBE|DESC|LIST|LS|USE|SET|VALUES|TABLE)(?=[\s(*])/i;
+// A whole statement that may come before one with an expansion: it opens a transaction or sets a plain session value.
+const LEAD_STATEMENT = /^\s*(?:(?:BEGIN|START\s+TRANSACTION)(?:\s+(?:TRANSACTION|WORK))?(?:\s*,?\s*(?:READ\s+ONLY|ISOLATION\s+LEVEL\s+(?:SERIALIZABLE|REPEATABLE\s+READ|READ\s+COMMITTED|READ\s+UNCOMMITTED)))*|SET\s+TRANSACTION\s+READ\s+ONLY|SET\s+(?!(?:ROLE|SESSION|LOCAL)\b)[A-Za-z_][\w.]*\s*(?:=|\s+TO\s)\s*(?:[A-Za-z_]\w*|-?\d+(?:\.\d+)?))\s*$/i;
 
 /**
- * Whether SQL text with UNREAD_EXPANSION where the shell fills text in may start a statement with that text: it stands
- * where a verb does, no statement has begun before it, or a literal or comment of its statement never closes.
+ * Whether SQL in which UNREAD_EXPANSION stands where the shell fills text in may hold a statement the guard can't read:
+ * anything but one read statement, written out up to the last expansion, after only transaction and plain session
+ * statements, with nothing there that could end it or hide what follows (a comment, a backslash command, a ! line).
  */
 function startsUnread(cmd: ResolvedCommand, sql: string): boolean {
-    const script = cmd.script!;
-    const seen = (script.unreadTexts ??= new Map());
-    const key = `${cmd.name} ${sql}`;
-    if (!seen.has(key)) seen.set(key, startsUnreadText(cmd, script, sql));
-    return seen.get(key)!;
-}
-
-function startsUnreadText(cmd: ResolvedCommand, script: ScriptContext, sql: string): boolean {
-    // A word an expansion touches counts as the expansion.
-    let text = '';
-    let at = 0;
-    let count = 0;
-    for (let i = sql.indexOf(UNREAD_EXPANSION); i >= 0; i = sql.indexOf(UNREAD_EXPANSION, at), count++) {
-        let start = i;
-        while (start > at && /\w/.test(sql[start - 1])) start--;
-        text += sql.slice(at, start) + UNREAD_EXPANSION;
-        at = i + UNREAD_EXPANSION.length;
-        while (at < sql.length && /\w/.test(sql[at])) at++;
-    }
-    text += sql.slice(at);
-    script.unreadBudget = (script.unreadBudget ?? UNREAD_BUDGET) - count * text.length;
-    if (script.unreadBudget < 0) return true;
-    // The name of a backslash or ! command, wherever its client reads one.
-    const command = new RegExp(cmd.name === 'snow' ? String.raw`^\s*!\s*${UNREAD_EXPANSION}` : String.raw`\\!?[ \t]*${UNREAD_EXPANSION}`, 'm');
-    if (command.test(cmd.name === 'snow' ? text : metaSkeleton(withoutCopyData(text)))) return true;
-    const readings = sqlReadings(cmd, [text]).map(r => r.text);
-    const snow = cmd.name === 'snow';
-    return readings.some(t => writeStatements(t).some(st => st.pattern.includes(UNREAD_EXPANSION)))
-        // Each reading of a psql backslash command cuts the text differently, so a literal counts as open when all leave it open.
-        || readings.every(t => sqlStatements(t).some(st => !st.parsed && st.original.includes(UNREAD_EXPANSION)))
-        || (snow ? [text] : readings).some(t => {
-            const ends = [...t.matchAll(new RegExp(UNREAD_EXPANSION, 'g'))].map(m => m.index!);
-            return ends.some(end => {
-                const before = sqlStatements(snow ? snowLexed(t.slice(0, end)).text : t.slice(0, end)).at(-1)!;
-                return !/^(?:[A-Za-z]|[\\!]+\s*[A-Za-z?])/.test(before.text);
-            });
-        });
+    const last = sql.lastIndexOf(UNREAD_EXPANSION);
+    if (last < 0) return false;
+    const before = sql.slice(0, last);
+    const leads = before.split(';');
+    const own = leads.pop()!;
+    return !READ_LEAD.test(own) || leads.some(s => !LEAD_STATEMENT.test(s) || s.includes(UNREAD_EXPANSION))
+        || /--|\/\*|\\|^\s*!/m.test(before) || (cmd.name === 'snow' && before.includes('//'));
 }
 
 /**
@@ -8875,42 +8865,61 @@ function unreadSqlExpansion(cmd: ResolvedCommand, begins = true): string | null 
 function unreadSqlWord(cmd: ResolvedCommand, script: ScriptContext, view: ReturnType<typeof viewShell>, begins: boolean): string | null {
     // A value spliced into a statement whose verb is written out leaves it readable; SQL built by a command, or with an
     // expansion where a statement's verb would be, is not.
-    const hidden = (word: string, pos: number): string | null => {
-        if (begins) {
-            const read = evalWord(word, view, pos, false, true, UNREAD_EXPANSION);
-            return read.unresolved.length && startsUnread(cmd, read.value) ? read.unresolved[0] : null;
-        }
+    const plainly = (word: string, pos: number): string | null => {
         const whole = /^"?\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"?$/.test(word.trim());
         // Unquoted, a known value still splits into words; the value is what is asked about.
         const unresolved = evalWord(whole && !word.trim().startsWith('"') ? `"${word.trim()}"` : word, view, pos).unresolved;
         const built = unresolved.find(u => u.startsWith('$(') || u.startsWith('`'));
         return built ?? (whole && unresolved.length ? unresolved[0] : null);
     };
-    // The parser's value of a here-string keeps the quotes of some words and drops those of others, so a statement's
-    // beginning is looked for in the word as written.
+    // The parser's value of a here-string keeps the quotes of some words and drops those of others, so its SQL is read
+    // from the word as written.
     const fed = (w: ExpandableWord): string => {
         const [start, end] = w.span ?? [0, 0];
-        return begins && /<<<[ \t]*$/.test(script.command.slice(0, start)) ? script.command.slice(start, end) : w.word;
+        return /<<<[ \t]*$/.test(script.command.slice(0, start)) ? script.command.slice(start, end) : w.word;
     };
-    const option = cmd.name === 'psql' ? /^(?:-c|--command)$/ : /^(?:-q|--query)$/;
-    const glued = cmd.name === 'psql' ? /^--command=/ : /^--query=/;
-    const sqlAt = (i: number) => option.test(cmd.args[i - 1] ?? '') || glued.test(cmd.args[i]);
+    // With `begins`, every text the step may read, in order, read together: one -c or -q value per statement.
+    const pieces: Array<{ value: string; unresolved: string[] }> = [];
+    const options = new Set<string>();
+    const piece = (word: string, pos: number): string => {
+        const read = evalWord(word, view, pos, false, true, UNREAD_EXPANSION);
+        pieces.push(read);
+        return read.value;
+    };
+    const textOptions = SQL_TEXT_OPTIONS[cmd.name];
     const words = view.commandAt(cmd.pos!)?.argTexts;
     if (words && words.length >= cmd.args.length) {
         const own = words.slice(words.length - cmd.args.length);
-        for (let i = 0; i < cmd.args.length; i++) {
-            const found = sqlAt(i) ? hidden(own[i].replace(/^--(?:command|query)=/, ''), cmd.pos!) : null;
+        for (const { at, skip } of optionValuesAt(cmd.name, cmd.args, textOptions)) {
+            const [word, before] = [own[at], cmd.args[at].slice(0, skip)];
+            // Only a value of its own, or after a whole long name and `=`, is judged before the step's other checks.
+            if (!begins && !(skip ? textOptions.includes(before.slice(0, -1)) : textOptions.includes(cmd.args[at - 1]))) continue;
+            const quote = /^["']?/.exec(word)![0];
+            const value = word.startsWith(quote + before) ? quote + word.slice(quote.length + skip) : word;
+            const found = plainly(value, cmd.pos!);
             if (found) return found;
+            if (begins) options.add(piece(value, cmd.pos!));
         }
     }
+    const fromOptions = pieces.length;
+    // A ${…} holding a quote, backtick or brace, or a backtick, in a heredoc body: where it ends is in doubt.
+    const doubtful = (w: ExpandableWord) => /`|\$\{[^}]*["'{]/.test(w.plain);
+    const stdin = (w: ExpandableWord, pos: number): string | null => {
+        if (!begins) return plainly(w.word, pos);
+        const read = evalWord(fed(w), view, pos, false, true, UNREAD_EXPANSION);
+        if (read.unresolved.length && doubtful(w)) return read.unresolved[0];
+        pieces.push(read);
+        return null;
+    };
     for (const w of cmd.stdinExpanded ?? []) {
-        const found = hidden(fed(w), cmd.pos!);
+        const found = stdin(w, cmd.pos!);
         if (found) return found;
     }
     // What echo or printf feeds the client through a pipe, and the output of any other program, which isn't traced.
     const readsStdin = cmd.name === 'psql'
         ? !cmd.args.some((a, i) => /^(?:-[A-Za-z]*[cf]|--command|--file)(?:=|$)/.test(a) && !(/^(?:-f|--file)$/.test(a) && cmd.args[i + 1] === '-'))
         : cmd.args.some(a => a === '-i' || a === '--stdin');
+    const printed: string[][] = [];
     const stack = [script.pipedInto.get(cmd.pos!) ?? cmd.pipedInput].filter((p): p is PipedInput => !!p);
     const seen = new Set<PipedInput>();
     while (stack.length && seen.size < PIPE_NESTING_MAX) {
@@ -8923,38 +8932,43 @@ function unreadSqlWord(cmd: ResolvedCommand, script: ScriptContext, view: Return
             const words = texts?.slice(texts.length - emitter.args.length) ?? [];
             if (!begins) {
                 for (const t of words) {
-                    const found = hidden(t, emitter.pos!);
+                    const found = plainly(t, emitter.pos!);
                     if (found) return found;
                 }
                 continue;
             }
-            // echo's and printf's words are SQL only together, as they print them; cat's and tee's name files.
             if (emitter.name === 'echo' || emitter.name === 'printf') {
+                // echo's and printf's words are SQL only together, as they print them; cat's and tee's name files.
                 const read = words.map(t => evalWord(t, view, emitter.pos!, false, true, UNREAD_EXPANSION));
                 const args = read.map(r => r.value);
                 const from = args.findIndex(a => !(emitter.name === 'echo' ? /^-[neE]+$/ : /^--$/).test(a));
                 const operands = from < 0 ? [] : args.slice(from);
                 const text = operands.join(' ');
-                const printed = emitter.name === 'echo' ? [text, renderEscapes(text)] : [renderPrintf(operands)];
-                const unresolved = read.flatMap(r => r.unresolved);
-                if (unresolved.length && printed.some(t => startsUnread(cmd, t))) return unresolved[0];
+                pieces.push({ value: '', unresolved: read.flatMap(r => r.unresolved) });
+                printed.push(emitter.name === 'echo' ? [text, renderEscapes(text)] : [renderPrintf(operands)]);
             }
             for (const w of emitter.stdinExpanded ?? []) {
-                const found = emitter.pos === undefined ? null : hidden(fed(w), emitter.pos);
+                const found = emitter.pos === undefined ? null : stdin(w, emitter.pos);
                 if (found) return found;
             }
         }
         stack.push(...node.from ?? [], ...node.textFrom ?? []);
     }
-    return null;
+    const unresolved = pieces.flatMap(p => p.unresolved);
+    if (!unresolved.length) return null;
+    // psql runs each -c, and snow each -q, as a command of its own; what stdin holds is read as one text. A command
+    // can be traced twice, once against the line and once against its substitution.
+    const stdinTexts = [...new Set(pieces.slice(fromOptions).map(p => p.value).filter(Boolean))];
+    const readings = [...[...options].map(v => [v]), ...(printed.length ? printed.flatMap(variants => variants.map(v => [...stdinTexts, v])) : [stdinTexts])];
+    return readings.some(texts => texts.length && startsUnread(cmd, texts.join(';\n'))) ? unresolved[0] : null;
 }
 
-/** Whether a snow step is held only for SQL the shell fills in, with no input but -q for it to come from. */
-function unreadSnowQuery(cmd: ResolvedCommand, reason: string): boolean {
-    const unread = cmd.name === 'snow' ? unreadSqlExpansion(cmd) : null;
-    return unread !== null && reason === unreadSqlReason('Snowflake', unread)
+/** Whether a psql or snow step is held only for SQL the shell fills in, with no input but -c or -q for it to come from. */
+function unreadOptionSql(cmd: ResolvedCommand, reason: string): boolean {
+    const unread = unreadSqlExpansion(cmd);
+    return unread !== null && reason === unreadSqlReason(cmd.name === 'psql' ? 'PostgreSQL' : 'Snowflake', unread)
         && !cmd.hasInputRedirect && !cmd.stdinFiles?.length && !cmd.pipedInput && !(cmd.pos !== undefined && cmd.script?.pipedInto.get(cmd.pos))
-        && !cmd.args.some(a => /^(?:-[fi]|--(?:filename|stdin)(?:=|$))/.test(a));
+        && !(cmd.name === 'psql' ? optionValuesAt('psql', cmd.args, SQL_FILE_OPTIONS.psql).length : cmd.args.some(a => /^(?:-[fi]|--(?:filename|stdin)(?:=|$))/.test(a)));
 }
 
 /** The values psql variables hold, set by -v/--set or `\set`: a `:name` in the input runs one as SQL. */
@@ -9933,6 +9947,12 @@ const PSQL_LONG_OPTIONS: Record<string, { letter?: string; value: 'none' | 'requ
     'no-psqlrc': { letter: 'X', value: 'none' }, 'help': { value: 'optional' }, 'csv': { value: 'none' },
 };
 
+/** The long option a psql word names, by any unambiguous prefix. */
+function psqlLongName(name: string): string | undefined {
+    const matches = name in PSQL_LONG_OPTIONS ? [name] : Object.keys(PSQL_LONG_OPTIONS).filter(n => n.startsWith(name));
+    return matches.length === 1 ? matches[0] : undefined;
+}
+
 /**
  * psql's options as glibc's getopt_long reads them: clusters (-Xc SQL), a long option by any unambiguous prefix
  * (--dbn=app), options after operands, and -- ending them; with POSIXLY_CORRECT set, the first operand ends them too.
@@ -9966,8 +9986,7 @@ function psqlOptions(args: string[], posixlyCorrect = false): {
         if (a.startsWith('--')) {
             const eq = a.indexOf('=');
             const name = a.slice(2, eq < 0 ? undefined : eq);
-            const matches = name in PSQL_LONG_OPTIONS ? [name] : Object.keys(PSQL_LONG_OPTIONS).filter(n => n.startsWith(name));
-            const option = matches.length === 1 ? PSQL_LONG_OPTIONS[matches[0]] : undefined;
+            const option = PSQL_LONG_OPTIONS[psqlLongName(name) ?? ''] as (typeof PSQL_LONG_OPTIONS)[string] | undefined;
             if (!option || (option.value === 'none' && eq >= 0)) continue;
             if (option.value === 'required') {
                 const value = eq >= 0 ? a.slice(eq + 1) : args[++i];
@@ -11051,9 +11070,10 @@ function* gatedSteps(
                 yield { cmd, reason, outer, moves, fix: `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` };
                 continue;
             }
-            const fix = unreadSnowQuery(cmd, reason)
-                ? "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file and pass its literal path: snow sql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask."
-                : undefined;
+            const fix = !unreadOptionSql(cmd, reason) ? undefined
+                : cmd.name === 'psql'
+                    ? "psql SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -c. Write the SQL in -c with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: psql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask."
+                    : "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: snow sql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask.";
             yield { cmd, reason: cmd === outer ? renderDevHoldReason(cmd, reason) : reason, outer, moves, fix };
         }
     }
@@ -11243,17 +11263,118 @@ function shellParseProblem(command: string): string | null {
         parseShell(command);
         return null;
     } catch (e) {
-        if (!(e instanceof ShellParseError)) return null;
-        if (e.message === EXPANSION_QUOTE) {
-            return "Refused: the guard can't read a quote inside a parameter expansion on this line. Assign the default to a variable first, then use the variable.";
-        }
-        const fix = e.message.includes('heredoc')
-            ? "Put a heredoc on a named command (not a bare redirect or coproc), with its delimiter quoted whole ('EOF') or not at all (EOF)."
-            : /\$\([^]*<</.test(command)
-                ? "A heredoc inside $(…) is one such case: put its delimiter alone on a line and the ) on the next, or give the text on stdin instead, as git commit -F - <<'EOF' or gh … --body-file - <<'EOF'."
-                : 'Run it as simpler separate commands, or write a long script to a file and run the file.';
-        return `The guard can't read this command the way bash will run it (${e.message}), so it can't check what runs after that point. ${fix}`;
+        return e instanceof ShellParseError ? unreadReason(command, e) : null;
     }
+}
+
+// The first script or substitution on the line being evaluated that couldn't be read, at any depth.
+let unreadScript: ShellParseError | null = null;
+
+/** Whether `text` holds a construct that shells, or the parser and a shell, are known to end differently. */
+function hasDisputedSyntax(text: string): boolean {
+    // Any quote, backtick or substitution inside ${…}; a ${ } holding a command.
+    for (let k = 0, depth = 0; k < text.length; k++) {
+        if (text[k] === '$' && text[k + 1] === '{') {
+            if (/[\s|]/.test(text[k + 2] ?? '')) return true;
+            depth++;
+            k++;
+        } else if (depth && text[k] === '}') depth--;
+        else if (depth && (/['"`]/.test(text[k]) || /^[$<>]\(/.test(text.slice(k, k + 2)))) return true;
+    }
+    const holds = (s: string) => /\$\(|`|[<>]\(/.test(s);
+    return text.split('=(').slice(1).some(s => holds(s.split(')', 1)[0]))
+        || text.split(/[;\n]/).some(s => /\b(?:declare|typeset|export|local|readonly|alias|let)\b/.test(s) && holds(s))
+        || /[^\s;&|()<>=][<>]\(/.test(text)
+        || text.includes('\\`') || (text.includes('`') && /<<-?[ \t]*[A-Za-z_]/.test(text))
+        // A backslash before the quote escapes it in bash, and in a POSIX shell the quote ends the string.
+        || /\$'(?:[^'\\]|\\[^'])*\\'/.test(text)
+        || /\w\[[^\]\s]*[ \t][^\]\n]*\]\+?=/.test(text);
+}
+
+/** The line without the bodies bash reads as plain text, up to the first construct that puts where they end in doubt. */
+function withoutPlainBodies(command: string, bodies: Set<string>): string {
+    let text = '';
+    let rest = command;
+    for (let m = /<<-?[ \t]*(?:'([^'\n]+)'|"([^"\n$`\\]+)")[^\n]*\n/.exec(rest); m; m = /<<-?[ \t]*(?:'([^'\n]+)'|"([^"\n$`\\]+)")[^\n]*\n/.exec(rest)) {
+        const start = m.index + m[0].length;
+        const body = [...bodies].find(b => rest.startsWith(b, start) && rest.slice(start + b.length).trimStart().startsWith(m![1] ?? m![2]));
+        if (body === undefined || hasDisputedSyntax(text + rest.slice(0, m.index))) break;
+        text += rest.slice(0, start);
+        rest = rest.slice(start + body.length);
+    }
+    return text + rest;
+}
+
+// Where a shell could start a command, quotes aside, past reserved words and assignments.
+const COMMAND_START = /(?:^|[\n;&|({`])\s*(?:(?:do|then|else|elif|if|while|until|time|coproc|!)\s+)*(?:\w+(?:\[[^\]\n]*\])?\+?=\S*\s+)*/g;
+const HIDDEN_FRAGMENTS_MAX = 2000;
+
+/**
+ * On a line with disputed syntax, a command the guard would stop that stands where a shell could start one and that the
+ * parser did not report; null when there is none.
+ */
+function hiddenCommand(command: string, commands: ResolvedCommand[], opts: { cwd?: string }): string | null {
+    const text = withoutPlainBodies(command, new Set(plainHeredocBodies(commands[0]?.script?.ast)));
+    if (!hasDisputedSyntax(text)) return null;
+    const unreported = new Map<string, number>();
+    for (const cmd of commands) unreported.set(cmd.name, (unreported.get(cmd.name) ?? 0) - 1);
+    const fragments = new Map<string, Set<string>>();
+    const starts = new Set<number>();
+    for (const m of text.matchAll(COMMAND_START)) {
+        const at = m.index + m[0].length;
+        const end = text.slice(at).search(/[\n;&|)}`]/);
+        const raw = text.slice(at, end < 0 ? undefined : at + end);
+        // Two starts can lead to one word, as both parens of `a=( $(cmd) )` do.
+        const word = at + raw.search(/[\w./~-]|$/);
+        if (starts.has(word)) continue;
+        starts.add(word);
+        const fragment = raw.replace(/['"\\]/g, '').replace(/[^\w@%+=:,./ ~*-]/g, ' ').trim();
+        const name = fragment ? fallbackExtract(fragment)[0]?.name ?? '' : '';
+        if (!/^[\w.-]+$/.test(name)) continue;
+        unreported.set(name, (unreported.get(name) ?? 0) + 1);
+        fragments.set(name, (fragments.get(name) ?? new Set()).add(fragment));
+    }
+    let left = HIDDEN_FRAGMENTS_MAX;
+    const saved = { lastEvaluated, unreadScript };
+    try {
+        for (const [name, texts] of fragments) {
+            if (unreported.get(name)! <= 0) continue;
+            for (const fragment of texts) {
+                if (--left < 0 || SQL_CLIS[name] || name === 'snow' || SHELLS.has(name)) return name;
+                unreadScript = null;
+                const verdict = evaluateBashLine(fragment, { ...opts, skipGate: false });
+                if (verdict.action !== 'allow' && !shellParseProblem(fragment)) return name;
+            }
+        }
+    } finally {
+        ({ lastEvaluated, unreadScript } = saved);
+    }
+    return null;
+}
+
+/** The bodies of the heredocs with a quoted delimiter that the parser read, anywhere on the line. */
+function plainHeredocBodies(node: unknown, seen = new WeakSet<object>(), out: string[] = []): string[] {
+    if (!node || typeof node !== 'object' || seen.has(node)) return out;
+    seen.add(node);
+    const r = node as Record<string, unknown>;
+    if ((r.operator === '<<' || r.operator === '<<-') && r.heredocQuoted && typeof r.content === 'string') out.push(r.content);
+    for (const child of Object.values(r)) plainHeredocBodies(child, seen, out);
+    return out;
+}
+
+function unreadReason(command: string, e: ShellParseError): string {
+    if (e.message === EXPANSION_QUOTE) {
+        return "Refused: the guard can't read a quote inside a parameter expansion on this line. Assign the quoted text to a variable first, then use the variable.";
+    }
+    if (e.message === DOLLAR_QUOTE) {
+        return "Refused: the guard can't read a $' inside double quotes on this line. Write it as \\$', or put the text in a file.";
+    }
+    const fix = e.message.includes('heredoc')
+        ? "Put a heredoc on a named command (not a bare redirect or coproc), with its delimiter quoted whole ('EOF') or not at all (EOF)."
+        : /\$\([^]*<</.test(command)
+            ? "A heredoc inside $(…) is one such case: put its delimiter alone on a line and the ) on the next, or give the text on stdin instead, as git commit -F - <<'EOF' or gh … --body-file - <<'EOF'."
+            : 'Run it as simpler separate commands, or write a long script to a file and run the file.';
+    return `The guard can't read this command the way bash will run it (${e.message}), so it can't check what runs after that point. ${fix}`;
 }
 
 // ── Literal credentials ──────────────────────────────────────────────────────
@@ -11555,8 +11676,12 @@ export function evaluateBashCommand(
     const cwd = opts.cwd ?? currentWorkingDir();
     if (clientShellVerdicts) return refusingLiteralCredentials(command, evaluateBashLine(command, opts), cwd);
     clientShellVerdicts = new Map();
+    unreadScript = null;
     try {
-        return refusingLiteralCredentials(command, evaluateBashLine(command, opts), cwd);
+        const verdict = evaluateBashLine(command, opts);
+        // What an unread script inside the line runs is as unknown as the rest of an unread line.
+        const unread = verdict.action !== 'block' && unreadScript ? { action: 'block' as const, reason: unreadReason(command, unreadScript) } : verdict;
+        return refusingLiteralCredentials(command, unread, cwd);
     } finally {
         clientShellVerdicts = null;
     }
@@ -11592,6 +11717,8 @@ function evaluateBashLine(
     // can't clear what could not be read, the same as a shell taking its command from a variable.
     const unreadable = shellParseProblem(command);
     if (unreadable) return { action: 'block', reason: unreadable };
+    const hidden = hiddenCommand(command, commands, { cwd });
+    if (hidden) return { action: 'block', reason: unreadReason(command, new ShellParseError(`${hidden} where a shell could run it and the parser reports no command`)) };
     const responseSecrets = responseSecretsReason(commands, command);
     if (responseSecrets) return { action: 'block', reason: responseSecrets };
 
