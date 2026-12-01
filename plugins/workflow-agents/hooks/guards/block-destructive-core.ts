@@ -102,6 +102,7 @@ export interface ScriptContext {
     writesByTarget?: Map<string, FileWrite[]>; // writes by the path as spelled, built once a line has too many to match pairwise
     wordBudget?: number;        // evalWord calls left for this command line before every further word is unprovable
     unreadBudget?: number;      // what is left of UNREAD_BUDGET
+    unreadTexts?: Map<string, boolean>; // startsUnread results by client and text
     traceBudget?: number;       // pipe nodes and texts left to trace before a client's input counts as unknown
 }
 
@@ -1475,6 +1476,9 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
             files.push(...piped.catFiles);
         }
     }
+
+    // A file behind `--file` cut short is read as well as what its stdin may hold.
+    if (client === 'psql') files.push(...optionValuesAt(client, args, ['--file']).map(v => args[v.at].slice(v.skip)).filter(f => f !== '-' && !files.includes(f)));
 
     // Read each file, plus any text the command writes to it first; follow
     // includes found in what is read, up to a fixed number of files.
@@ -8832,7 +8836,31 @@ const UNREAD_BUDGET = 8_000_000;
  * where a verb does, no statement has begun before it, or a literal or comment of its statement never closes.
  */
 function startsUnread(cmd: ResolvedCommand, sql: string): boolean {
-    const text = sql.replace(new RegExp(String.raw`\w*${UNREAD_EXPANSION}\w*`, 'g'), UNREAD_EXPANSION);
+    const script = cmd.script!;
+    const seen = (script.unreadTexts ??= new Map());
+    const key = `${cmd.name} ${sql}`;
+    if (!seen.has(key)) seen.set(key, startsUnreadText(cmd, script, sql));
+    return seen.get(key)!;
+}
+
+function startsUnreadText(cmd: ResolvedCommand, script: ScriptContext, sql: string): boolean {
+    // A word an expansion touches counts as the expansion.
+    let text = '';
+    let at = 0;
+    let count = 0;
+    for (let i = sql.indexOf(UNREAD_EXPANSION); i >= 0; i = sql.indexOf(UNREAD_EXPANSION, at), count++) {
+        let start = i;
+        while (start > at && /\w/.test(sql[start - 1])) start--;
+        text += sql.slice(at, start) + UNREAD_EXPANSION;
+        at = i + UNREAD_EXPANSION.length;
+        while (at < sql.length && /\w/.test(sql[at])) at++;
+    }
+    text += sql.slice(at);
+    script.unreadBudget = (script.unreadBudget ?? UNREAD_BUDGET) - count * text.length;
+    if (script.unreadBudget < 0) return true;
+    // The name of a backslash or ! command, wherever its client reads one.
+    const command = new RegExp(cmd.name === 'snow' ? String.raw`^\s*!\s*${UNREAD_EXPANSION}` : String.raw`\\!?[ \t]*${UNREAD_EXPANSION}`, 'm');
+    if (command.test(cmd.name === 'snow' ? text : metaSkeleton(withoutCopyData(text)))) return true;
     const readings = sqlReadings(cmd, [text]).map(r => r.text);
     const snow = cmd.name === 'snow';
     return readings.some(t => writeStatements(t).some(st => st.pattern.includes(UNREAD_EXPANSION)))
@@ -8840,10 +8868,9 @@ function startsUnread(cmd: ResolvedCommand, sql: string): boolean {
         || readings.every(t => sqlStatements(t).some(st => !st.parsed && st.original.includes(UNREAD_EXPANSION)))
         || (snow ? [text] : readings).some(t => {
             const ends = [...t.matchAll(new RegExp(UNREAD_EXPANSION, 'g'))].map(m => m.index!);
-            if (cmd.script) cmd.script.unreadBudget = (cmd.script.unreadBudget ?? UNREAD_BUDGET) - ends.length * t.length;
-            return (cmd.script?.unreadBudget ?? 0) < 0 || ends.some(end => {
+            return ends.some(end => {
                 const before = sqlStatements(snow ? snowLexed(t.slice(0, end)).text : t.slice(0, end)).at(-1)!;
-                return !/^[A-Za-z\\!]/.test(before.text);
+                return !/^(?:[A-Za-z]|[\\!]+\s*[A-Za-z?])/.test(before.text);
             });
         });
 }
@@ -8941,12 +8968,12 @@ function unreadSqlWord(cmd: ResolvedCommand, script: ScriptContext, view: Return
     return null;
 }
 
-/** Whether a snow step is held only for SQL the shell fills in, with no input but -q for it to come from. */
-function unreadSnowQuery(cmd: ResolvedCommand, reason: string): boolean {
-    const unread = cmd.name === 'snow' ? unreadSqlExpansion(cmd) : null;
-    return unread !== null && reason === unreadSqlReason('Snowflake', unread)
+/** Whether a psql or snow step is held only for SQL the shell fills in, with no input but -c or -q for it to come from. */
+function unreadOptionSql(cmd: ResolvedCommand, reason: string): boolean {
+    const unread = unreadSqlExpansion(cmd);
+    return unread !== null && reason === unreadSqlReason(cmd.name === 'psql' ? 'PostgreSQL' : 'Snowflake', unread)
         && !cmd.hasInputRedirect && !cmd.stdinFiles?.length && !cmd.pipedInput && !(cmd.pos !== undefined && cmd.script?.pipedInto.get(cmd.pos))
-        && !cmd.args.some(a => /^(?:-[fi]|--(?:filename|stdin)(?:=|$))/.test(a));
+        && !(cmd.name === 'psql' ? optionValuesAt('psql', cmd.args, SQL_FILE_OPTIONS.psql).length : cmd.args.some(a => /^(?:-[fi]|--(?:filename|stdin)(?:=|$))/.test(a)));
 }
 
 /** The values psql variables hold, set by -v/--set or `\set`: a `:name` in the input runs one as SQL. */
@@ -11048,9 +11075,10 @@ function* gatedSteps(
                 yield { cmd, reason, outer, moves, fix: `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` };
                 continue;
             }
-            const fix = unreadSnowQuery(cmd, reason)
-                ? "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file and pass its literal path: snow sql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask."
-                : undefined;
+            const fix = !unreadOptionSql(cmd, reason) ? undefined
+                : cmd.name === 'psql'
+                    ? "psql SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -c. Write the SQL in -c with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: psql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask."
+                    : "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file and pass its literal path: snow sql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask.";
             yield { cmd, reason: cmd === outer ? renderDevHoldReason(cmd, reason) : reason, outer, moves, fix };
         }
     }
@@ -11443,7 +11471,7 @@ export function containsCredential(text: string, kind: 'command' | 'any' = 'any'
         for (const m of text.matchAll(/\bidentified\s+(?:with\s+\S+\s+)?by\s+(?:password\s+)?/gi)) if (sqlLiteral(text.slice((m.index ?? 0) + m[0].length), dollarQuotes)) return true;
         // A literal compared with or assigned to a credential-named column on one statement; a bare KEY column is a
         // settings key.
-        for (const m of text.matchAll(/["`]?(\w+)["`]?\s*(?:=|<>|!=|(?:\bNOT\s+)?\bLIKE\b|(?:\bNOT\s+)?\bIN\s*\()\s*/gi)) {
+        for (const m of text.matchAll(/["`]?(?<!\w)(\w+)["`]?\s*(?:=|<>|!=|(?:\bNOT\s+)?\bLIKE\b|(?:\bNOT\s+)?\bIN\s*\()\s*/gi)) {
             if (credentialName(m[1]) && sqlLiteral(text.slice((m.index ?? 0) + m[0].length), dollarQuotes)) return true;
         }
     }

@@ -815,7 +815,19 @@ export function evalWord(
             return;
         }
         let end: number;
-        if (rest.startsWith('$((') || rest.startsWith('$(')) end = closeParen(text, i + 1);
+        if (rest.startsWith('$(')) {
+            end = closeParen(text, i + 1);
+            if (placeholder !== undefined) {
+                const close = rest.startsWith('$((') && readsAsArithmetic(rest, 2) ? i + closesAt(rest, 2) + 1 : substitutionClose(text, i + 2);
+                if (close < 0 || close >= text.length) {
+                    note(text.slice(i, end));
+                    out = placeholder;
+                    i = text.length;
+                    return;
+                }
+                end = close + 1;
+            }
+        }
         else if (rest.startsWith('${')) {
             const c = text.indexOf('}', i);
             end = c < 0 ? text.length : c + 1;

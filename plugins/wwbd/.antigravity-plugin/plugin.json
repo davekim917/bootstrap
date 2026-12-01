@@ -1,0 +1,10 @@
+{
+  "name": "wwbd",
+  "version": "1.7.0",
+  "displayName": "WWBD — What Would Boris Do",
+  "description": "What Would Boris Do — engineering judgment channeled from Boris Cherny's published guidance, calibrated for a product-led, agent-maintained builder.",
+  "author": {
+    "name": "David Kim"
+  },
+  "repository": "https://github.com/davekim917/bootstrap"
+}
