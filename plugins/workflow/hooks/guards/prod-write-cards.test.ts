@@ -384,33 +384,51 @@ describe('snow SQL the shell fills in in -q', () => {
     });
 });
 
-describe('SQL wholly from a parameter expansion with an operator is read as SQL wholly from a variable is', () => {
-    const FORMS = ['${SQL:-select 1}', '${SQL-select 1}', '${SQL:=select 1}', '${SQL=select 1}', '${SQL:+select 1}', '${SQL+select 1}', '${SQL:?unset}', '${SQL?unset}',
-        '${SQL#x}', '${SQL##x}', '${SQL%x}', '${SQL%%x}', '${SQL/x/y}', '${SQL//x/y}', '${SQL^}', '${SQL^^}', '${SQL,}', '${SQL,,}', '${SQL@E}', '${SQL:0:9}', '${SQL: -9}',
-        '${SQL:-${OTHER:-select 1}}', '${SQL:-$(cat q.sql)}', '${1:-select 1}', '${@:1}', '${SQLS[0]:-select 1}', '${!SQL:-select 1}'];
+describe('SQL whose statement the shell may begin is read as SQL wholly from a variable is', () => {
+    const FORMS = ['${SQL:-select 1}', '${SQL-select 1}', '${SQL:=select 1}', '${SQL:+select 1}', '${SQL:?unset}', '${SQL#x}', '${SQL%%x}', '${SQL//x/y}',
+        '${SQL^^}', '${SQL,,}', '${SQL@E}', '${SQL:0:9}', '${SQL: -9}', '${SQL:-${OTHER:-select 1}}', '${SQL:-$(cat q.sql)}', '${1:-select 1}', '${@:1}',
+        '${SQLS[0]}', '${SQLS[0]:-select 1}', '${!SQL}', '${!SQL:-select 1}', '${#SQL}', '$1', '$@', '$SQL;', '$A$B', '${A}_${B}', '$SQL where 1 = 1', ' $SQL', '; $SQL',
+        '/* c */ $SQL', '-- c\n$SQL', '-- $SQL\nselect 1', 'select 1; $SQL', 'select $A$B; $SQL', 'select 1; -- $SQL', "select '${D:-2024}'; $SQL", 'select ${A:-x;y}; $SQL',
+        "select ${A:-it's}; $SQL", 'sel$SQL', 'select$SQL t', 'begin $SQL', 'explain analyze $SQL', 'with d as ($SQL) select 1', 'if (1 = 1) then $SQL end if'];
     for (const form of FORMS) {
         test(form, () => {
             expect(evaluate(`snow sql -c acme_prod -q "${form}"`)).toEqual(evaluate('snow sql -c acme_prod -q "$SQL"'));
-            expect(evaluate(`snow sql -c acme_prod --query="${form}"`).action).toBe('block');
             expect(evaluate(`snow sql -c acme_prod -i <<<"${form}"`).action).toBe('gate');
             expect(evaluate(`${PG} -c "${form}"`).action).toBe('gate');
             expect(evaluate(`${PG} <<<"${form}"`).action).toBe('gate');
-            expect(evaluate(`echo "${form}" | ${PG}`).action).toBe('gate');
-            // The dev-only login's check trusts no line with such an expansion, so it does not cover this one.
-            expect(evaluate(`snow sql -c acme_dev -q "${form}"`).action).toBe('block');
+            expect(evaluate(`${PG} <<EOF\n${form}\nEOF`).action).toBe('gate');
+            expect(evaluate(`cat <<EOF | ${PG}\n${form}\nEOF`).action).toBe('gate');
+        });
+    }
+
+    const SPLICED = ['select * from t where id = $ID', 'select * from t where d = ${DAY:-1}', "select ${D:-'2024'} from t", "select '$X'; select 2", 'select $A from $B.$C', 'select ${A:-{x}} from t',
+        'SELECT * FROM $T;', '(select $X)', 'with a as (select $X) select 1', 'use role $R', 'set x = $Y', 'show tables in $DB', 'describe table $T', 'list @$STAGE',
+        'begin; select $X; commit', "select 1; show tables like '$Y'", 'select 1 -- $X'];
+    for (const form of SPLICED) {
+        test(`spliced after a reading verb, it stays readable: ${form}`, () => {
+            expect(evaluate(`snow sql -c acme_prod -q "${form}"`).action).toBe('allow');
+            expect(evaluate(`${PG} -c "${form}"`).action).toBe('allow');
+            expect(evaluate(`${PG} <<EOF\n${form}\nEOF`).action).toBe('allow');
         });
     }
 
     test.each([
         ['unquoted', 'snow sql -c acme_prod -q ${SQL:-x}', 'block'],
         ['a default with quotes of its own', 'snow sql -c acme_prod -q "${SQL:-"select 1"}"', 'block'],
-        ['a variable the line sets, which the operator leaves unresolved', 'SQL="select 1"; snow sql -c acme_prod -q "${SQL:-select 2}"', 'block'],
-        ['an expansion spliced into SQL that is written out', 'snow sql -c acme_prod -q "select * from t where d = ${DAY:-1}"', 'allow'],
-        ['SQL between two expansions', 'snow sql -c acme_prod -q "${A:-select 1} from ${B:-t}"', 'allow'],
-        ['the length of a variable', 'snow sql -c acme_prod -q "${#SQL}"', 'allow'],
-        ['a default in single quotes, which nothing expands', "snow sql -c acme_prod -q '${SQL:-select 1}'", 'allow'],
-        ['a default on a connection option', 'snow sql -c acme_prod --role "${ROLE:-reader}" -q "select 1"', 'allow'],
+        ['a variable the line sets', 'V="select"; snow sql -c acme_prod -q "$V 1"', 'allow'],
+        ['a variable the line sets, under an operator, which nothing resolves', 'SQL="select 1"; snow sql -c acme_prod -q "${SQL:-select 2}"', 'block'],
+        ['in single quotes, which nothing expands', "snow sql -c acme_prod -q '${SQL:-select 1}'", 'allow'],
+        ['on an option that is not SQL', 'snow sql -c acme_prod --role "${ROLE:-reader}" -q "select 1"', 'allow'],
+        ['a psql backslash command', PG + ' -c "\\d $TABLE"', 'allow'],
+        ['a psql backslash command with an apostrophe', PG + " <<EOF\n\\echo it's $X\nselect 1;\nEOF", 'allow'],
+        ['a literal with a backslash before a spliced value', PG + " <<EOF\nselect * from t where a ~ '^\\d+'\n and id = $ID;\nEOF", 'allow'],
+        ['a value among echo words', 'echo "select" "${A}-1" | ' + PG, 'allow'],
+        ['a value printf puts after a reading verb', 'printf "select %s;" "$B-1" | ' + PG, 'allow'],
+        ['a statement printf takes from its values', 'printf "%s" "$A$B" | ' + PG, 'gate'],
+        ['a statement echo puts together', 'echo "$A" "$B;" | ' + PG, 'gate'],
         ['a client this rule does not read', 'mysql -e "${SQL:-select 1}"', 'allow'],
+        ['on the dev-only login, a plain name, which its check trusts', 'snow sql -c acme_dev -q "$A$B"', 'allow'],
+        ['on the dev-only login, an operator, which its check does not', 'snow sql -c acme_dev -q "${SQL:-x}"', 'block'],
     ])('%s', (_name, command, action) => {
         expect(evaluate(command).action).toBe(action);
     });

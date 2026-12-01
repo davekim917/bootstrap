@@ -40,7 +40,7 @@ import { parse } from 'unbash';
 import { fileURLToPath } from 'url';
 import { accountChangedSince, draftChangedSince, type AccountBinding, type DraftBinding, type EmailCard } from './email-gate-core';
 import { filePathsFromPatch, firstProtectedPath } from './file-protection-core';
-import { bracketEnd, CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, evalWord, fitLines, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
+import { CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, evalWord, fitLines, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
 
 // ── NanoClaw detection ──────────────────────────────────────────────────────
 // When running inside a NanoClaw v2 container, gated commands request approval
@@ -97,6 +97,7 @@ export interface ScriptContext {
     paths?: Map<string, string[] | null>; // sqlPathCandidates results by reader position and file
     writesByTarget?: Map<string, FileWrite[]>; // writes by the path as spelled, built once a line has too many to match pairwise
     wordBudget?: number;        // evalWord calls left for this command line before every further word is unprovable
+    unreadBudget?: number;      // what is left of UNREAD_BUDGET
     traceBudget?: number;       // pipe nodes and texts left to trace before a client's input counts as unknown
 }
 
@@ -8481,10 +8482,12 @@ function clientCommandSql(literal: string): string[] {
 // Off a target proven dev, SQL that writes at all takes a card, not only SQL that deletes or overwrites. Data that
 // leaves the account takes one wherever it runs, dev included, because a dev login can read production tables.
 
+// What unreadSqlExpansion's SQL holds where the shell fills text in. As a verb it may write, so every reader of verbs finds it.
+const UNREAD_EXPANSION = 'UNREADSHELLEXPANSIONQXZ';
 /** Statement verbs that write in Postgres or Snowflake. Any other leading word reads, sets the session, or declares. */
 const SQL_WRITE_VERBS = new Set(['INSERT', 'UPDATE', 'DELETE', 'MERGE', 'UPSERT', 'CREATE', 'ALTER', 'DROP', 'TRUNCATE', 'GRANT',
     'REVOKE', 'COPY', 'CALL', 'EXECUTE', 'PUT', 'REMOVE', 'RM', 'UNDROP', 'COMMENT', 'REFRESH', 'VACUUM', 'REINDEX', 'CLUSTER',
-    'IMPORT', 'LOAD', 'REASSIGN', 'SECURITY']);
+    'IMPORT', 'LOAD', 'REASSIGN', 'SECURITY', UNREAD_EXPANSION]);
 const SQL_WRITE_PREFILTER = new RegExp(String.raw`\b(?:${[...SQL_WRITE_VERBS, 'INTO', 'DO', 'ANALYZE', 'ANALYSE', 'PREPARED', 'TASK_DEPENDENTS_ENABLE'].join('|')})\b`, 'i');
 export const SQL_WRITE = 'SQL that writes, on a target not proven dev';
 export const SQL_EGRESS = 'Data leaving the account';
@@ -8798,8 +8801,29 @@ function unreadSqlReason(dialect: string, unread: string): string {
     return `${dialect} ${SQL_WRITE}: its SQL comes from ${unread}, which the guard can't read before the line runs, so it can't rule out a write.`;
 }
 
-// A parameter expansion with an operator (a default, a substring, an edit), as it opens.
-const OPERATOR_EXPANSION = /^\$\{!?(?:[A-Za-z_]\w*|\d+|[@*#?$!-])(?:\[[^\]]*\])?[:=+?#%/^,~@-]/;
+// Characters of SQL one command line may have read up to its expansions, once for each; past it the SQL counts as unread.
+const UNREAD_BUDGET = 8_000_000;
+
+/**
+ * Whether SQL text with UNREAD_EXPANSION where the shell fills text in may start a statement with that text: it stands
+ * where a verb does, no statement has begun before it, or a literal or comment of its statement never closes.
+ */
+function startsUnread(cmd: ResolvedCommand, sql: string): boolean {
+    const text = sql.replace(new RegExp(String.raw`\w*${UNREAD_EXPANSION}\w*`, 'g'), UNREAD_EXPANSION);
+    const readings = sqlReadings(cmd, [text]).map(r => r.text);
+    const snow = cmd.name === 'snow';
+    return readings.some(t => writeStatements(t).some(st => st.pattern.includes(UNREAD_EXPANSION)))
+        // Each reading of a psql backslash command cuts the text differently, so a literal counts as open when all leave it open.
+        || readings.every(t => sqlStatements(t).some(st => !st.parsed && st.original.includes(UNREAD_EXPANSION)))
+        || (snow ? [text] : readings).some(t => {
+            const ends = [...t.matchAll(new RegExp(UNREAD_EXPANSION, 'g'))].map(m => m.index!);
+            if (cmd.script) cmd.script.unreadBudget = (cmd.script.unreadBudget ?? UNREAD_BUDGET) - ends.length * t.length;
+            return (cmd.script?.unreadBudget ?? 0) < 0 || ends.some(end => {
+                const before = sqlStatements(snow ? snowLexed(t.slice(0, end)).text : t.slice(0, end)).at(-1)!;
+                return !/^[A-Za-z\\!]/.test(before.text);
+            });
+        });
+}
 
 function unreadSqlExpansion(cmd: ResolvedCommand): string | null {
     if (cmd.name !== 'psql' && !(cmd.name === 'snow' && cmd.args[0] === 'sql')) return null;
@@ -8807,16 +8831,14 @@ function unreadSqlExpansion(cmd: ResolvedCommand): string | null {
     if (!script || cmd.pos === undefined) return null;
     script.view ??= viewShell(script.command);
     const view = script.view;
-    // A value spliced into SQL that is otherwise written out leaves its statements readable; SQL that is wholly an
-    // expansion, or built by a command, is not.
-    const hidden = (word: string, pos: number): string | null => {
-        const bare = word.trim().replace(/^"/, '').replace(/"$/, '');
-        const close = OPERATOR_EXPANSION.test(bare) ? bracketEnd(bare, 1, [], 0) : null;
-        const whole = /^\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})$/.test(bare) || close === -1 || close === bare.length - 1;
+    // A value spliced into a statement whose verb is written out leaves it readable; SQL built by a command, or with an
+    // expansion where a statement's verb would be, is not.
+    const hidden = (word: string, pos: number, sql = true): string | null => {
+        const whole = /^"?\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"?$/.test(word.trim());
         // Unquoted, a known value still splits into words; the value is what is asked about.
-        const unresolved = evalWord(whole && !word.trim().startsWith('"') ? `"${word.trim()}"` : word, view, pos).unresolved;
+        const { value, unresolved } = evalWord(whole && !word.trim().startsWith('"') ? `"${word.trim()}"` : word, view, pos, false, false, UNREAD_EXPANSION);
         const built = unresolved.find(u => u.startsWith('$(') || u.startsWith('`'));
-        return built ?? (whole && unresolved.length ? unresolved[0] : null);
+        return built ?? (unresolved.length && (whole || (sql && startsUnread(cmd, value))) ? unresolved[0] : null);
     };
     const option = cmd.name === 'psql' ? /^(?:-c|--command)$/ : /^(?:-q|--query)$/;
     const glued = cmd.name === 'psql' ? /^--command=/ : /^--query=/;
@@ -8846,8 +8868,21 @@ function unreadSqlExpansion(cmd: ResolvedCommand): string | null {
         if (readsStdin && node.opaque?.length) return `the output of ${node.opaque[0]}`;
         for (const emitter of node.emitters ?? []) {
             const texts = emitter.pos === undefined ? undefined : view.commandAt(emitter.pos)?.argTexts;
-            for (const t of texts?.slice(texts.length - emitter.args.length) ?? []) {
-                const found = hidden(t, emitter.pos!);
+            const words = texts?.slice(texts.length - emitter.args.length) ?? [];
+            for (const t of words) {
+                const found = hidden(t, emitter.pos!, false);
+                if (found) return found;
+            }
+            // echo's and printf's words are SQL only together, as they print them; cat's and tee's name files.
+            if (emitter.name === 'echo' || emitter.name === 'printf') {
+                const read = words.map(t => evalWord(t, view, emitter.pos!, false, true, UNREAD_EXPANSION));
+                const args = read.map(r => r.value);
+                const printed = emitter.name === 'echo' ? emittedText({ ...emitter, args, stdinTexts: [] }) : [renderPrintf(args.filter(a => !a.startsWith('-')))];
+                const unresolved = read.flatMap(r => r.unresolved);
+                if (unresolved.length && printed.some(t => startsUnread(cmd, t))) return unresolved[0];
+            }
+            for (const w of emitter.stdinExpanded ?? []) {
+                const found = emitter.pos === undefined ? null : hidden(w.word, emitter.pos);
                 if (found) return found;
             }
         }
