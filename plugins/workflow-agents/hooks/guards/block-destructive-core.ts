@@ -43,7 +43,7 @@ import { basename, dirname, join, normalize as pathNormalize, resolve as pathRes
 import { parse } from 'unbash';
 import { fileURLToPath } from 'url';
 import { accountChangedSince, draftChangedSince, type AccountBinding, type DraftBinding, type EmailCard } from './email-gate-core';
-import { editRefusal, filePathsFromPatch, firstProtectedPath } from './file-protection-core';
+import { editRefusal, filePathsFromPatch, firstProtectedPath, GATE_SETTING_FILES, GUARD_ROOTS, normalizeEditPath } from './file-protection-core';
 import { CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, DOLLAR_QUOTE, evalWord, EXPANSION_QUOTE, fitLines, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
 
 // ── NanoClaw detection ──────────────────────────────────────────────────────
@@ -7089,6 +7089,8 @@ export function checkHardBlock(cmd: ResolvedCommand): string | null {
     if (applyPatch) return applyPatch;
     const shellWrite = shellWriteProtectionReason(cmd);
     if (shellWrite) return shellWrite;
+    const gateSetting = gateSettingReason(cmd);
+    if (gateSetting) return gateSetting;
 
     // Simple dangerous commands
     if (cmd.name === 'eval') return 'eval is not allowed. Run commands directly.';
@@ -7277,22 +7279,150 @@ function copyMoveWrites(cmd: ResolvedCommand, dir: string | undefined): string[]
     return cmd.name === 'mv' ? [...writes, ...sources] : writes;
 }
 
-const OPERAND_WRITERS = new Set(['tee', 'sponge', 'dd', 'sed', 'cp', 'mv']);
+const OPERAND_WRITERS = new Set(['tee', 'sponge', 'dd', 'sed', 'cp', 'mv', 'ln', 'install', 'rsync', 'rm', 'rmdir', 'trash', 'trash-put', 'unlink',
+    'shred', 'truncate', 'chmod', 'chown', 'chgrp', 'git', 'find']);
+const REMOVERS = new Set(['rm', 'rmdir', 'trash', 'trash-put', 'unlink', 'shred']);
+// git subcommands that rewrite files in the work tree.
+const GIT_TREE_WRITERS = new Set(['checkout', 'switch', 'restore', 'rm', 'clean', 'stash', 'reset']);
+// find's options that act on what it finds.
+const FIND_ACTIONS = /^-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/;
 
-/** The files a command writes through its operands: tee, sponge, dd of=, sed -i, cp and mv. */
-function operandWrites(cmd: ResolvedCommand, dir: string | undefined): string[] {
-    if (cmd.name === 'tee' || cmd.name === 'sponge') return operandsOf(cmd.args);
-    if (cmd.name === 'dd') return cmd.args.filter(a => a.startsWith('of=')).map(a => a.slice(3));
-    if (cmd.name === 'sed') return sedInPlaceFiles(cmd.args);
-    if (cmd.name === 'cp' || cmd.name === 'mv') return copyMoveWrites(cmd, dir);
+interface OperandWrite {
+    path: string;
+    /** The command removes the path, and so anything under it. */
+    removes: boolean;
+}
+
+/** The files a command writes, moves or deletes through its operands. */
+function operandWrites(cmd: ResolvedCommand, dir: string | undefined): OperandWrite[] {
+    const writes = (paths: string[], removes = false) => paths.filter(Boolean).map(path => ({ path, removes }));
+    const operands = operandsOf(cmd.args);
+    if (cmd.name === 'tee' || cmd.name === 'sponge' || cmd.name === 'truncate') return writes(operands);
+    if (REMOVERS.has(cmd.name)) return writes(operands, true);
+    if (cmd.name === 'chmod' || cmd.name === 'chown' || cmd.name === 'chgrp') {
+        return writes(cmd.args.some(a => a.startsWith('--reference')) ? operands : operands.slice(1));
+    }
+    if (cmd.name === 'dd') return writes(cmd.args.filter(a => a.startsWith('of=')).map(a => a.slice(3)));
+    if (cmd.name === 'sed') return writes(sedInPlaceFiles(cmd.args));
+    if (cmd.name === 'cp' || cmd.name === 'ln' || cmd.name === 'install') return writes(copyMoveWrites({ ...cmd, name: 'cp' }, dir));
+    if (cmd.name === 'mv') return writes(copyMoveWrites(cmd, dir), true);
+    if (cmd.name === 'rsync') {
+        const local = operands.filter(o => !/^[^/]*:/.test(o));
+        const removes = cmd.args.some(a => a.startsWith('--delete') || a === '--remove-source-files');
+        return writes(operands.length > 1 && local.includes(operands[operands.length - 1]) ? [operands[operands.length - 1], ...(removes ? local.slice(0, -1) : [])] : [], removes);
+    }
+    if (cmd.name === 'find') {
+        // What -exec runs is judged as a command of its own.
+        const files = cmd.args.filter((a, j) => /^-f(?:print0?|printf|ls)$/.test(cmd.args[j - 1] ?? ''));
+        if (!cmd.args.includes('-delete')) return writes(files);
+        const end = cmd.args.findIndex(a => /^[-(!]/.test(a));
+        const starts = cmd.args.slice(0, end < 0 ? cmd.args.length : end);
+        return [...writes(files), ...writes(starts.length ? starts : ['.'], true)];
+    }
+    if (cmd.name === 'git') {
+        let i = 0;
+        let tree = '.';
+        while (i < cmd.args.length && cmd.args[i].startsWith('-')) {
+            if (cmd.args[i] === '-C' && cmd.args[i + 1] !== undefined) tree = tree === '.' || cmd.args[i + 1].startsWith('/') ? cmd.args[i + 1] : join(tree, cmd.args[i + 1]);
+            i += GIT_GLOBAL_VALUE_OPTS.has(cmd.args[i]) ? 2 : 1;
+        }
+        const sub = cmd.args[i];
+        if (!GIT_TREE_WRITERS.has(sub)) return [];
+        const rest = cmd.args.slice(i + 1);
+        if (sub === 'stash' && /^(?:list|show)$/.test(rest[0] ?? '')) return [];
+        if (sub === 'reset' && !rest.some(a => /^--(?:hard|merge|keep)$/.test(a))) return [];
+        // A pathspec limits what clean, checkout, restore and rm change; without one they take the whole tree.
+        const valued = /^(?:-e|--exclude|-s|--source|-b|-B|--orphan|-m|--message)$/;
+        const named = sub === 'stash' || sub === 'reset' || sub === 'switch' ? []
+            : sub === 'checkout' ? (rest.includes('--') ? rest.slice(rest.indexOf('--') + 1) : [])
+                : operandsOf(rest.filter((_a, j) => !valued.test(rest[j - 1] ?? '')));
+        const paths = named.length ? named.map(p => (p.startsWith('/') ? p : join(tree, p))) : [tree];
+        return writes(paths, sub === 'clean' || sub === 'rm');
+    }
     return [];
+}
+
+// Commands that only read a file they are given, or print their words.
+const FILE_READERS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'jq', 'stat', 'ls', 'wc', 'diff', 'sha256sum', 'md5sum', 'cmp',
+    'echo', 'printf', '[', '[[', 'test', 'readlink', 'realpath', 'basename', 'dirname', 'file']);
+const GIT_READERS = new Set(['diff', 'log', 'show', 'blame']);
+/** The gates' settings files this guard reads. */
+const gateSettingPaths = () => [deploymentFilePath(LAB_SCOPE_FILE, LAB_SCOPE_FILE_ENV), deploymentFilePath(DEV_SCOPE_FILE, DEV_SCOPE_FILE_ENV),
+    deploymentFilePath(MERGE_SCOPE_FILE, MERGE_SCOPE_FILE_ENV), deploymentFilePath(SEND_SCOPE_FILE, SEND_SCOPE_FILE_ENV),
+    deploymentFilePath(RESPONSE_SECRETS_FILE, RESPONSE_SECRETS_FILE_ENV)].filter((p): p is string => p !== null);
+// A glob, or a value the shell fills in that the guard could not.
+const OPEN_WORD = /[*?[]|\$|`/;
+const SHELL_FILLED = /\$\{[^}]*\}|\$\w+|\$\([^)]*\)|`[^`]*`/g;
+
+/** A glob or shell word as a pattern for one path segment: anything the shell fills in may be anything. */
+function segmentPattern(word: string): RegExp {
+    const glob = word.replace(SHELL_FILLED, '*').replace(/['"\\]/g, '');
+    const parts = glob.split(/(\[[^\]]*\]|\*|\?)/);
+    return new RegExp(`^${parts.map(p => (p === '*' ? '.*' : p === '?' || /^\[.*\]$/.test(p) ? '.' : p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).join('')}$`);
+}
+
+/**
+ * Whether a path a command writes, moves or deletes from `dir` may reach the live guard or a gate's settings: by
+ * removing a directory that holds one, or through a glob or a value the guard can't resolve to a safe place.
+ */
+function mayReachGuarded(write: OperandWrite, dir: string | undefined, locations: string[]): boolean {
+    const at = OPEN_WORD.exec(write.path)?.index;
+    // Like protectedIn, a relative path with no known directory is left alone.
+    if (dir === undefined && !write.path.startsWith('/')) return false;
+    const base = dir ?? '/';
+    if (at === undefined) {
+        const full = normalizeEditPath(write.path, base);
+        return write.removes && locations.some(l => l.startsWith(`${full}/`));
+    }
+    if (GUARD_ROOTS.unread) return true;
+    const full = write.path.startsWith('/') ? write.path.slice(0, at) : `${base}/${write.path.slice(0, at)}`;
+    const cut = full.lastIndexOf('/');
+    const parent = pathResolve(full.slice(0, cut) || '/');
+    const prefix = `${parent === '/' ? '' : parent}/${full.slice(cut + 1)}`;
+    if (locations.some(l => `${l}/`.startsWith(prefix) || prefix.startsWith(`${l}/`))) return true;
+    // In a directory the guard can't name, a name that may be a gate's settings may be the real one.
+    const name = write.path.slice(write.path.lastIndexOf('/') + 1);
+    return OPEN_WORD.test(write.path.slice(0, write.path.lastIndexOf('/') + 1)) && GATE_SETTING_FILES.some(f => segmentPattern(name).test(f));
+}
+
+/** The refusal for a command other than a plain read that names a gate's settings file; null when it doesn't. */
+function gateSettingReason(cmd: ResolvedCommand): string | null {
+    if (process.env.SKIP_FILE_PROTECTION === '1' || FILE_READERS.has(cmd.name)) return null;
+    if (cmd.name === 'find' && !cmd.args.some(a => FIND_ACTIONS.test(a))) return null;
+    if (cmd.name === 'git') {
+        let i = 0;
+        while (i < cmd.args.length && cmd.args[i].startsWith('-')) i += GIT_GLOBAL_VALUE_OPTS.has(cmd.args[i]) ? 2 : 1;
+        if (GIT_READERS.has(cmd.args[i])) return null;
+    }
+    const words = argumentWords(cmd);
+    for (const [i, arg] of cmd.args.entries()) {
+        const values = words[i] ? expandWords([words[i]], cmd) : null;
+        for (const word of values?.length ? [...values, arg] : [arg]) {
+            // An assignment names a file for whatever reads the variable, not for this command.
+            if (/\s/.test(word) || /^[A-Za-z_]\w*=/.test(word)) continue;
+            const named = GATE_SETTING_FILES.find(f => word === f || word.endsWith(`/${f}`) || word.includes(`/${f}.`) || word.startsWith(`${f}.`));
+            if (named) return `file-protection — '${word}' names ${named}, a gate's settings: a command may only read it (cat, grep, diff, git show …). Its owner changes it.`;
+        }
+    }
+    return null;
 }
 
 /** The file-protection refusal for a command that writes a protected file through its operands, or null. */
 function shellWriteProtectionReason(cmd: ResolvedCommand): string | null {
     if (process.env.SKIP_FILE_PROTECTION === '1' || !OPERAND_WRITERS.has(cmd.name)) return null;
     const dirs = commandDirs(cmd);
-    return protectedIn(operandWrites(cmd, dirs[0]).filter(Boolean), dirs);
+    const words = argumentWords(cmd);
+    const args = cmd.args.map((a, i) => {
+        const values = OPEN_WORD.test(a) && words[i] ? expandWords([words[i]], cmd) : null;
+        return values?.length === 1 ? values[0] : a;
+    });
+    const writes = operandWrites({ ...cmd, args }, dirs[0]);
+    const refusal = protectedIn(writes.filter(w => !OPEN_WORD.test(w.path)).map(w => w.path), dirs);
+    if (refusal) return refusal;
+    const open = writes.filter(w => w.removes || OPEN_WORD.test(w.path));
+    const locations = open.length ? [...GUARD_ROOTS.roots, ...gateSettingPaths()] : [];
+    const reached = open.find(w => dirs.some(dir => mayReachGuarded(w, dir, locations)));
+    return reached ? `file-protection — ${cmd.name} may change '${reached.path}', which may hold or reach the live guard or a gate's settings. Name a path written out, away from them.` : null;
 }
 
 const WRITING_REDIRECTS = new Set(['>', '>>', '>|', '&>', '&>>', '<>', '>&']);

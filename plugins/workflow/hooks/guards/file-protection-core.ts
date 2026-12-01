@@ -30,6 +30,17 @@ export const ALLOWED_FILES = [
     '.dockerignore',
 ];
 
+// A gate's own settings, which its owner edits: a lab scope names the org whose LAB-* repos skip destructive-command
+// approval in lab sessions, a dev scope the Snowflake connections that skip it everywhere, and the merge scope, send
+// scope and response secrets what a gate refuses. A gate with no file refuses nothing, so removing one loosens it.
+export const GATE_SETTING_FILES = [
+    'lab-scope.local.json',
+    'dev-scope.local.json',
+    'merge-scope.local.json',
+    'send-scope.local.json',
+    'response-secrets.local.json',
+];
+
 // Protected path segments — block if the path contains any of these.
 export const PROTECTED_SEGMENTS = [
     '.git/',
@@ -41,20 +52,11 @@ export const PROTECTED_SEGMENTS = [
     '.env.local',
     '.env.production',
     '.env.development',
-    // These files set a gate: the public-boundary allowlist exempts values from
-    // the leak scan, its baseline sets how many flagged lines each file may hold,
-    // a lab scope names the org whose LAB-* repos skip destructive-command
-    // approval in lab sessions, a dev scope names the Snowflake connections
-    // that skip it everywhere, and the merge scope, send scope and response
-    // secrets list what a gate refuses, so removing one loosens it. Their owner
-    // edits them.
+    // The public-boundary allowlist exempts values from the leak scan, and its
+    // baseline sets how many flagged lines each file may hold.
     '.public-boundary-allowlist.json',
     '.public-boundary-baseline.json',
-    'lab-scope.local.json',
-    'dev-scope.local.json',
-    'merge-scope.local.json',
-    'send-scope.local.json',
-    'response-secrets.local.json',
+    ...GATE_SETTING_FILES,
 ];
 
 // Protected glob patterns (IaC state/config). Match path segments rather than
@@ -151,7 +153,7 @@ export function guardRoots(here: string): GuardRoots {
     return { roots: found ? [copy, found.source] : [copy] };
 }
 
-const GUARD_ROOTS = guardRoots(dirname(realTarget(fileURLToPath(import.meta.url))));
+export const GUARD_ROOTS = guardRoots(dirname(realTarget(fileURLToPath(import.meta.url))));
 
 // The owner's settings at the checkout's root, which git ignores; PROTECTED_SEGMENTS names the ones agents may not edit.
 const OWNER_LOCAL_FILE = /^[\w-]+\.local\.json[^/]*$/;

@@ -43,12 +43,16 @@ describe('isProtectedEditPath', () => {
         expect(isProtectedEditPath('.github/workflows/ci.yml')).toBe(false);
     });
 
-    it.each(['lab-scope', 'dev-scope', 'merge-scope', 'send-scope', 'response-secrets'])('protects %s.local.json from edit tools and shell writes, moves and deletes', (name) => {
+    it.each(['lab-scope', 'dev-scope', 'merge-scope', 'send-scope', 'response-secrets'])('lets a shell command only read %s.local.json', (name) => {
         const path = `/srv/example/bootstrap/${name}.local.json`;
         expect(checkEditProtection('Write', { file_path: path })).toBe(path);
-        for (const command of [`echo '{}' > ${path}`, `cp /tmp/x.json ${path}`, `mv /tmp/x.json ${path}`, `mv ${path} /tmp/x.json`, `sed -i s/a/b/ ${path}`, `rm ${path}`]) {
-            expect([command, evaluateBashCommand(command, { cwd: tmpdir() }).action]).toEqual([command, 'block']);
-        }
+        const verdicts = (commands: string[]) => commands.map(command => [command, evaluateBashCommand(command, { cwd: tmpdir() }).action]);
+        const refused = [`trash ${path}`, `ln -sf /tmp/x.json ${path}`, `install /tmp/x.json ${path}`, `rsync /tmp/x.json ${path}`,
+            `git -C /srv/example/bootstrap checkout -- ${name}.local.json`, `git -C /srv/example/bootstrap restore ${name}.local.json`,
+            `echo '{}' > ${path}`, `F=${path}; mv "$F" /tmp/x.json`];
+        expect(verdicts(refused)).toEqual(refused.map(command => [command, 'block']));
+        const reads = [`cat ${path}`, `jq . ${path}`, `git -C /srv/example/bootstrap log -- ${name}.local.json`, `BOOTSTRAP_X_FILE=${path} bun test a.test.ts`];
+        expect(verdicts(reads)).toEqual(reads.map(command => [command, 'allow']));
     });
 
     it('allows template/allowlisted files even though they look protected', () => {
@@ -147,6 +151,7 @@ describe('the checkout the guard runs from', () => {
         ['cp into its directory', `cp /tmp/a.ts ${GUARD_ROOT}/plugins`],
         ['mv', `mv /tmp/a.ts ${target}`],
         ['sed -i', `sed -i s/a/b/ ${target}`],
+        ['ln -sf', `ln -sf /tmp/a.ts ${target}`],
         ['a shell apply_patch', `apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: ${target}\n+a\n*** End Patch\nEOF`],
     ])('refuses a shell write by %s', (_name, command) => {
         const verdict = evaluateBashCommand(command, { cwd: tmpdir() });
@@ -155,7 +160,20 @@ describe('the checkout the guard runs from', () => {
     });
 
     it.each([
+        ['a glob in it', `trash ${GUARD_ROOT}/plugins/*`],
+        ['a value the line does not set, from inside it', `cd ${GUARD_ROOT} && rm -rf "$x"`],
+        ['removing the directory that holds it', `trash ${dirname(GUARD_ROOT)}`],
+        ['git clean in it', `git -C ${GUARD_ROOT} clean -fdx`],
+        ['rsync --delete into it', `rsync -a --delete /tmp/x/ ${GUARD_ROOT}/`],
+    ])('refuses a shell write that may reach it by %s', (_name, command) => {
+        const verdict = evaluateBashCommand(command, { cwd: tmpdir() });
+        expect([verdict.action, verdict.reason]).toEqual(['block', expect.stringMatching(/live guard/)]);
+    });
+
+    it.each([
         ['a read', `cat ${target}`],
+        ['a glob elsewhere', 'rm -rf /tmp/build/*.json'],
+        ['a value the line does not set, from elsewhere', 'cp a.txt "$OUT"'],
         ['a copy out of it', `cp ${target} /tmp/a.ts`],
         ['git status in it', `git -C ${GUARD_ROOT} status`],
         ['a redirect elsewhere from inside it', `cd ${GUARD_ROOT} && git log > /tmp/log.txt`],

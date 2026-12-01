@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'bun:test';
-import { PLATFORM_DESTRUCTIVE, evaluateBashCommand } from './block-destructive-core';
+import { tmpdir } from 'os';
+import { PLATFORM_DESTRUCTIVE, evaluateBashCommand as evaluateBash } from './block-destructive-core';
+
+// Away from the guard's own checkout, where every write is refused.
+const evaluateBashCommand = (command: string) => evaluateBash(command, { cwd: tmpdir() });
 
 // One command per checkGatedCommand rule. A rule added there without a row here, or without its words in
 // RUNTIME_PROBES, lets xargs input or a find match supply those words unseen.
