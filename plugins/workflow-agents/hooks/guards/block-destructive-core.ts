@@ -44,7 +44,7 @@ import { parse } from 'unbash';
 import { fileURLToPath } from 'url';
 import { accountChangedSince, draftChangedSince, type AccountBinding, type DraftBinding, type EmailCard } from './email-gate-core';
 import { filePathsFromPatch, firstProtectedPath } from './file-protection-core';
-import { CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, evalWord, fitLines, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
+import { CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, evalWord, EXPANSION_QUOTE, fitLines, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
 
 // ── NanoClaw detection ──────────────────────────────────────────────────────
 // When running inside a NanoClaw v2 container, gated commands request approval
@@ -606,6 +606,11 @@ export function evaluateSnapshotGitMutation(command: string): { action: 'allow' 
     } catch {
         const state = freshShellState();
         blocked = fallbackExtract(command).some(cmd => snapshotMutationIn(cmd, state));
+        try {
+            blocked ||= walkSnapshotNode(parse(command), freshShellState());
+        } catch {
+            // unbash can't parse it either; the regex split above is all there is.
+        }
     }
     return blocked ? { action: 'block', reason: SNAPSHOT_GIT_MUTATION_BLOCK_REASON } : { action: 'allow' };
 }
@@ -11239,6 +11244,9 @@ function shellParseProblem(command: string): string | null {
         return null;
     } catch (e) {
         if (!(e instanceof ShellParseError)) return null;
+        if (e.message === EXPANSION_QUOTE) {
+            return "Refused: the guard can't read a quote inside a parameter expansion on this line. Assign the default to a variable first, then use the variable.";
+        }
         const fix = e.message.includes('heredoc')
             ? "Put a heredoc on a named command (not a bare redirect or coproc), with its delimiter quoted whole ('EOF') or not at all (EOF)."
             : /\$\([^]*<</.test(command)

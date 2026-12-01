@@ -389,7 +389,7 @@ describe('SQL whose statement the shell may begin is read as SQL wholly from a v
         '${SQL^^}', '${SQL,,}', '${SQL@E}', '${SQL:0:9}', '${SQL: -9}', '${SQL:-${OTHER:-select 1}}', '${SQL:-$(cat q.sql)}', '${1:-select 1}', '${@:1}',
         '${SQLS[0]}', '${SQLS[0]:-select 1}', '${A[B[0]]:-x}', '${A[${i[0]}]:-x}', '${SQL:-select 1\nfrom t}', '${SQL:-a\\}b}', '${!SQL}', '${!SQL:-select 1}', '${#SQL}', '$1', '$@', '$SQL;', '$A$B', '${A}_${B}', '$SQL where 1 = 1', ' $SQL', '; $SQL',
         '/* c */ $SQL', '-- c\n$SQL', '-- $SQL\nselect 1', 'select 1; $SQL', 'select $A$B; $SQL', 'select 1; -- $SQL', "select '${D:-2024}'; $SQL", 'select ${A:-x;y}; $SQL',
-        "select ${A:-it's}; $SQL", 'sel$SQL', 'select$SQL t', 'begin $SQL', 'explain analyze $SQL', 'with d as ($SQL) select 1', 'if (1 = 1) then $SQL end if'];
+        'sel$SQL', 'select$SQL t', 'begin $SQL', 'explain analyze $SQL', 'with d as ($SQL) select 1', 'if (1 = 1) then $SQL end if'];
     for (const form of FORMS) {
         test(form, () => {
             expect(evaluate(`snow sql -c acme_prod -q "${form}"`)).toEqual(evaluate('snow sql -c acme_prod -q "$SQL"'));
@@ -426,7 +426,7 @@ describe('SQL whose statement the shell may begin is read as SQL wholly from a v
         expect(evaluate(command).action).toBe(action);
     });
 
-    const SPLICED = ['select * from t where id = $ID', 'select * from t where d = ${DAY:-1}', "select ${D:-'2024'} from t", "select '$X'; select 2", 'select $A from $B.$C', 'select ${A:-{x}} from t',
+    const SPLICED = ['select * from t where id = $ID', 'select * from t where d = ${DAY:-1}', "select '$X'; select 2", 'select $A from $B.$C', 'select ${A:-{x}} from t',
         'SELECT * FROM $T;', '(select $X)', 'with a as (select $X) select 1', 'use role $R', 'set x = $Y', 'show tables in $DB', 'describe table $T', 'list @$STAGE',
         'begin; select $X; commit', "select 1; show tables like '$Y'", 'select 1 -- $X'];
     for (const form of SPLICED) {
@@ -446,6 +446,12 @@ describe('SQL whose statement the shell may begin is read as SQL wholly from a v
         ['on an option that is not SQL', 'snow sql -c acme_prod --role "${ROLE:-reader}" -q "select 1"', 'allow'],
         ['a psql backslash command', PG + ' -c "\\d $TABLE"', 'allow'],
         ['a psql backslash command with an apostrophe', PG + " <<EOF\n\\echo it's $X\nselect 1;\nEOF", 'allow'],
+        ['a quote inside an expansion in -q', "snow sql -c acme_prod -q \"select ${D:-'2024'} from t\"", 'block'],
+        ['one in -c', PG + " -c \"select ${D:-'2024'} from t\"", 'block'],
+        ['one in a here-string', PG + " <<<\"select ${D:-'2024'} from t\"", 'block'],
+        ['one before an unread statement', PG + " -c \"select ${A:-it's}; $SQL\"", 'block'],
+        ['one after a reading verb in a heredoc, whose end a line marks', PG + " <<EOF\nselect ${D:-'2024'} from t\nEOF", 'allow'],
+        ['one before an unread statement in a heredoc', PG + " <<EOF\nselect ${A:-it's}; $SQL\nEOF", 'gate'],
         ['a backslash command the expansion names', PG + ' -c "\\\\$CMD"', 'gate'],
         ['one it names part of', PG + ' -c "\\\\co$C t from x.csv"', 'gate'],
         ['one after SQL', PG + ' -c "select 1 \\\\$CMD"', 'gate'],

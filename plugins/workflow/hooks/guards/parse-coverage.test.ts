@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { evaluateBashCommand } from './block-destructive-core';
+import { evaluateBashCommand, evaluateSnapshotGitMutation } from './block-destructive-core';
 
 // bash runs every part of a line; a parse that silently stops partway leaves the rest unchecked. Expected verdicts
 // were checked against bash 5.2.
@@ -122,6 +122,53 @@ describe('ordinary multi-line lines still read whole', () => {
         ['a comment after a background job', 'sleep 1 &# wait\necho done'],
         ['a backtick substitution with an escaped $', 'echo `echo \\$HOME; ls /tmp`'],
         ['a pipeline into a while loop', "ls /tmp | while IFS=$'\\t' read -r f; do echo \"$f\"; done"],
+    ])('%s', (_name, command) => {
+        expect(verdict(command)).toBe('allow');
+    });
+});
+
+describe('a quote that shells and the parser end differently blocks', () => {
+    test.each([
+        ["a $'…' holding an escaped quote in ${…}", "echo ${v:-$'it\\'s'}; shred /tmp/report.txt"],
+        ["the same in double quotes", "echo \"${v:-$'it\\'s'}\"; shred /tmp/report.txt"],
+        ["the same in an assignment", "v=${v:-$'it\\'s'}; shred /tmp/report.txt"],
+        ["a ' in a double-quoted ${…}", "echo \"${v:-it's}\"; shred /tmp/report.txt"],
+        ["the same with a later ' and }", "echo \"${v:-it's}\"; shred /tmp/report.txt; echo \"it's }\""],
+        ["the same in a nested ${…}", "echo \"${v:-${w:-it's}}\"; shred /tmp/report.txt; echo \"it's }\""],
+        ["the same in $( )", "echo $(echo \"${v:-it's}\"; shred /tmp/report.txt)"],
+        ["a $ before a ' in double quotes", "echo \"x$'\"; shred /tmp/report.txt; echo \"y'\""],
+        ["the same before a newline", "echo \"x$'\"\nshred /tmp/report.txt; echo \"it's }\""],
+        ["the same in a redirect target", "true >\"/tmp/x$'\"; shred /tmp/report.txt; echo \"it's }\""],
+        ["the same in a subscript", "a[\"$'\"]=1; shred /tmp/report.txt; echo \"it's }\""],
+    ])('%s', (_name, command) => {
+        expect(verdict(command)).toBe('block');
+    });
+
+    test('the refusal of a quote in a ${…} says how to write it', () => {
+        expect(evaluateBashCommand("echo \"${v:-it's}\"", { cwd: '/tmp' }).reason).toBe(
+            "Refused: the guard can't read a quote inside a parameter expansion on this line. Assign the default to a variable first, then use the variable.",
+        );
+    });
+
+    test('the snapshot guard still reads the part of the line the parser does', () => {
+        expect(evaluateSnapshotGitMutation("echo \"$'a' $(git -C /workspace/workgroup/app commit -m x)\"; echo $'q'").action).toBe('block');
+    });
+});
+
+describe('ordinary quotes still read whole', () => {
+    test.each([
+        ["a ' beside ${…} in double quotes", "echo \"it's ${v:-none}\""],
+        ["single quotes in an unquoted ${…}", "echo ${v:-'none'}"],
+        ["quotes in $( ) in a double-quoted ${…}", "echo \"${v:-$(jq -r '.a' f.json)}\""],
+        ["an escaped quote in ${…}", "echo \"${v//\\\"/}\" ${v%\\'}"],
+        ["a $ ending a double-quoted word", "grep -c \"total$\" notes.txt; echo \"done$\""],
+        ["an escaped $ before a ' in double quotes", "echo \"a\\$' b'\""],
+        ["$'…' outside ${…}", "printf $'it\\'s\\n' | cut -d$'\\t' -f1"],
+        ["a here-string of quoted text spanning lines", "cat <<< 'it'\\''s\ntwo'"],
+        ["a redirect to a quoted path", "echo a > \"/tmp/it's.txt\""],
+        ["an array literal as an argument", "declare -A m=([a]=1 [b]='it is')"],
+        ["a regular expression", "[[ $v =~ ^(a|b)$ ]] && echo \"$v\""],
+        ["a heredoc in $( ) whose body expands and holds a '", "x=$(cat <<EOF\nit's $(date)\nEOF\n)\necho \"$x\""],
     ])('%s', (_name, command) => {
         expect(verdict(command)).toBe('allow');
     });
