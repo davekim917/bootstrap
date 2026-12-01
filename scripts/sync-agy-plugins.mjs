@@ -94,7 +94,7 @@ function parseYaml(texts) {
  * lacks a `name`, which must be its directory, or a `description`.
  */
 export function frontmatterProblems(skills) {
-  const blocks = skills.map(({ text }) => /^---\n([\s\S]*?)\n---\n/.exec(text)?.[1]);
+  const blocks = skills.map(({ text }) => /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1]);
   const parsed = parseYaml(blocks.map((block) => block ?? ''));
   return skills.map(({ name }, i) => {
     if (blocks[i] === undefined) return ['has no frontmatter block'];
@@ -102,7 +102,7 @@ export function frontmatterProblems(skills) {
     if (error !== undefined) return [`frontmatter does not parse: ${error}`];
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return ['frontmatter is not a mapping'];
     // YAML keeps the last of a repeated key, so each top-level key has to be a plain word at the start of its line.
-    const lines = blocks[i].split('\n').filter((line, at) => at === 0 || (line.trim() && !/^[ \t]/.test(line)));
+    const lines = blocks[i].split(/\r?\n/).filter((line, at) => at === 0 || (line.trim() && !/^[ \t]/.test(line)));
     const keys = lines.map((line) => /^([\w-]+):(?:[ \t]|$)/.exec(line)?.[1]);
     const odd = keys.indexOf(undefined);
     if (odd >= 0) return [`frontmatter line is not a plain "key:" at column zero: ${lines[odd]}`];

@@ -178,6 +178,16 @@ for (const [label, frontmatter, expected] of [
   });
 }
 
+test('CRLF frontmatter is read like LF', () => {
+  const crlf = (frontmatter) => ({ name: 'alpha', text: `---\n${frontmatter}\n---\nBody\n`.replaceAll('\n', '\r\n') });
+  const [good, repeated] = frontmatterProblems([
+    crlf('name: alpha\ndescription: >\n  Two: lines\n  here.'),
+    crlf('name: alpha\ndescription: a\ndescription: b'),
+  ]);
+  assert.deepEqual(good, []);
+  assert.deepEqual(repeated, ['frontmatter repeats description']);
+});
+
 test("a skill's frontmatter problem names the skill", () => {
   put('plugins/two/skills/beta/SKILL.md', '---\nname: beta\n---\n');
   assert.deepEqual(planAgyPlugins(repo).problems, ['plugins/two/skills/beta/SKILL.md frontmatter description is not a non-empty string']);
