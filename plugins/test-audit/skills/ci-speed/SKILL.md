@@ -20,9 +20,11 @@ shutdown; those stay the repository owner's call.
 Pull these from the CI provider's and the forge's records for a stated window,
 with the sample size. Fix the cohort at entry: every head of a normal PR that
 started the required gate in the window, superseded, unmerged and merged heads
-alike. A head settles when a newer head replaces it or its PR merges or
-closes; every same-head rerun before then counts. Use this one rule for the
-baseline and every keep signal, and wait for unsettled heads, never drop them.
+alike. Set one cutoff before the baseline, a fixed time after a head enters
+the gate (or when a newer head replaces it, if sooner), and use it for the
+baseline and every keep signal. Count every same-head attempt that started
+before the cutoff; one still running at it counts as not green. Wait for heads
+short of their cutoff, never drop them.
 
 - **Gate time:** from the first required job queuing to every required check
   green, on the same head. Median and p95.
@@ -99,9 +101,9 @@ regressions means the replay is inconclusive, not passed.
 **Scheduled full suite:** a small PR lane and no full run before merge.
 
 PASS: the owner chose this trade, authors run the affected tests before merging,
-every scheduled run due in the window completed (a skipped or cancelled one
-fails; none due yet means pending), and every red one was fixed forward the
-same day.
+every scheduled run due in the window finished within its timeout (skipped,
+cancelled or past its timeout fails; still within it, or none due yet, means
+pending), and every red one was fixed forward the same day.
 
 ### Flaky CI
 
