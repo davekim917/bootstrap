@@ -21,7 +21,7 @@
  */
 
 import { existsSync, readFileSync, readlinkSync, realpathSync } from 'fs';
-import { homedir } from 'os';
+import { homedir, userInfo } from 'os';
 import { dirname, join, posix } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -100,7 +100,8 @@ const PATH_MAX = 4096;
 
 /** `path` with a leading ~ or $HOME read as the home directory, as the shell reads it. */
 export function expandHome(path: string): string {
-    return path.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, () => process.env.HOME || homedir());
+    const home = process.env.HOME || homedir();
+    return path.replace(/^(?:~([\w.-]*)|\$HOME|\$\{HOME\})(?=\/|$)/, (whole, user?: string) => (!user || user === (process.env.USER || userInfo().username) ? home : whole));
 }
 
 // Linux follows at most this many symlinks in one path.
@@ -153,6 +154,7 @@ function marketplaceSource(here: string): { source: string } | { unread: string 
             const entry = (globalThis as any).Bun.TOML.parse(text).marketplaces?.[name];
             if (entry === undefined) return undefined;
             if (entry.source_type !== undefined && entry.source_type !== 'local') return undefined;
+            if (entry.source_type === 'local') return typeof entry.source === 'string' ? entry.source : null;
             return typeof entry.source === 'string' && !/^[a-z][\w+.-]*:\/\//i.test(entry.source) ? entry.source : undefined;
         }],
     ];

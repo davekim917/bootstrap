@@ -1,6 +1,6 @@
 import { afterAll, describe, it, expect } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
-import { tmpdir } from 'os';
+import { tmpdir, userInfo } from 'os';
 import { basename, dirname, join } from 'path';
 import { evaluateBashCommand } from './block-destructive-core';
 import {
@@ -140,6 +140,8 @@ describe('the checkout the guard runs from', () => {
             [() => '[marketplaces.shop]\nsource_type = "git"\nsource = "https://example.test/shop.git"\n', 'copy'],
             [() => '[marketplaces.other]\nsource_type = "local"\nsource = "/srv/example/other"\n', 'copy'],
             [() => '[marketplaces.shop]\nsource_type = "local"\nsource = "~/marketplaces/shop"\n', 'unread'],
+            [() => '[marketplaces.shop]\nsource_type = "local"\n', 'unread'],
+            [() => '[marketplaces.shop]\nsource_type = "local"\nsource = "file:///srv/example/shop"\n', 'unread'],
         ]],
     ] as const)('is the source too for a copy %s installed, as its record names it', (name, record, rows) => {
         const home = join(root, name);
@@ -191,12 +193,8 @@ describe('the checkout the guard runs from', () => {
         ['patch in it', `patch -p1 -d ${GUARD_ROOT} -i /tmp/a.diff`],
         ['perl -pi', `perl -pi -e s/a/b/ ${target}`],
         ['awk -i inplace', `awk -i inplace 1 ${target}`],
-        ...['apply /tmp/a.diff', 'am /tmp/a.mbox', 'merge origin/main', 'rebase origin/main', 'cherry-pick abc', 'revert abc', 'mv a b',
+        ...['apply /tmp/a.diff', 'am /tmp/a.mbox', 'rebase origin/main', 'cherry-pick abc', 'revert abc', 'mv a b',
             'checkout-index -a -f', 'read-tree -u --reset HEAD~1', 'checkout -f'].map(sub => [`git ${sub}`, `git -C ${GUARD_ROOT} ${sub}`]),
-        ['git pull of another branch', `git -C ${GUARD_ROOT} pull origin feature`],
-        ['git merge --ff-only of a local branch', `git -C ${GUARD_ROOT} merge --ff-only feature`],
-        ['git merge of a commit', `git -C ${GUARD_ROOT} merge abc1234`],
-        ['git pull --rebase', `git -C ${GUARD_ROOT} pull --rebase`],
         ['git --work-tree', `git --work-tree=${GUARD_ROOT} --git-dir=${GUARD_ROOT}/.git checkout -f`],
         ['GIT_WORK_TREE', `GIT_WORK_TREE=${GUARD_ROOT} git reset --hard HEAD~5`],
         ['core.worktree', `git -c core.worktree=${GUARD_ROOT} checkout -f`],
@@ -207,6 +205,49 @@ describe('the checkout the guard runs from', () => {
         const verdict = evaluateBashCommand(command, { cwd: tmpdir() });
         expect(verdict.action).toBe('block');
         expect(verdict.reason).toMatch(LIVE);
+    });
+
+    it.each([
+        ['a merge without --ff-only', 'merge origin/main'],
+        ['a pull of another branch', 'pull origin feature'],
+        ['a pull naming the remote and branch', 'pull --ff-only origin main'],
+        ['a fast-forward of a local branch', 'merge --ff-only feature'],
+        ['a merge of a commit', 'merge abc1234'],
+        ['a pull --rebase', 'pull --rebase'],
+        ['a pull whose remote -c points elsewhere', '-c url./tmp/other.insteadOf=https://example.test/shop.git pull --ff-only'],
+        ['a pull with --config-env', '--config-env=url./tmp/other.insteadOf=OTHER pull --ff-only'],
+    ])('refuses an update that may land unreviewed code, saying what to run: %s', (_name, update) => {
+        const verdict = evaluateBashCommand(`git -C ${GUARD_ROOT} ${update}`, { cwd: tmpdir() });
+        expect([verdict.action, verdict.reason]).toEqual(['block', expect.stringContaining('Run plain `git pull --ff-only` in it')]);
+    });
+
+    it('refuses the allowed update when the line gives git configuration in the environment', () => {
+        for (const line of [`GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url./tmp/other.insteadOf GIT_CONFIG_VALUE_0=https://example.test/shop.git git -C ${GUARD_ROOT} pull --ff-only`,
+            `export GIT_CONFIG_GLOBAL=/tmp/other.gitconfig; git -C ${GUARD_ROOT} pull`]) {
+            expect([line, evaluateBashCommand(line, { cwd: tmpdir() }).action]).toEqual([line, 'block']);
+        }
+    });
+
+    it.each([
+        ['a glob', `echo x > ${dirname(GUARD_ROOT)}/${basename(GUARD_ROOT).slice(0, -1)}?/README.md`],
+        ['a value set earlier on the line', `D=${GUARD_ROOT}; echo x > $D/README.md`],
+        ['an exported value set earlier on the line', `export D=${GUARD_ROOT}; echo x > "$D"/README.md`],
+    ])('refuses a redirect into it through %s', (_name, command) => {
+        expect(evaluateBashCommand(command, { cwd: tmpdir() }).action).toBe('block');
+    });
+
+    it.each([
+        ['tar -C', `tar -xzf /tmp/p.tgz -C ${dirname(GUARD_ROOT)}`, 'block'],
+        ['tar in it, after cd', `cd ${dirname(GUARD_ROOT)} && tar -xf /tmp/p.tar`, 'block'],
+        ['unzip -d', `unzip -o /tmp/p.zip -d ${dirname(GUARD_ROOT)}`, 'block'],
+        ['rsync of what a directory holds', `rsync -a /tmp/p/ ${dirname(GUARD_ROOT)}/`, 'block'],
+        ['cp -r of what a directory holds', `cp -r /tmp/p/. ${dirname(GUARD_ROOT)}/`, 'block'],
+        ['cp -r of a directory with its name', `cp -r /tmp/${basename(GUARD_ROOT)} ${dirname(GUARD_ROOT)}/`, 'block'],
+        ['cp -r of a directory with another name', `cp -r /tmp/other ${dirname(GUARD_ROOT)}/`, 'allow'],
+        ['a move of a file into it', `mv /tmp/report.pdf ${dirname(GUARD_ROOT)}/`, 'allow'],
+        ['a move of a file two levels up', `mv /tmp/notes.md ${dirname(dirname(GUARD_ROOT))}/`, 'allow'],
+    ])('into the directory above it, %s', (_name, command, action) => {
+        expect(evaluateBashCommand(command, { cwd: tmpdir() }).action).toBe(action);
     });
 
     it.each([
@@ -226,7 +267,7 @@ describe('the checkout the guard runs from', () => {
         try {
             const name = basename(GUARD_ROOT);
             const lines = [`trash ~/${name}`, `cp -r /tmp/x/. ~/${name}/`, `echo x > ~/${name}/plugins/x.ts`, `cd ~/${name} && git checkout -f origin/main`,
-                `trash $HOME/${name}`, `cp -r /tmp/x "\${HOME}/${name}/plugins"`];
+                `trash $HOME/${name}`, `cp -r /tmp/x "\${HOME}/${name}/plugins"`, `cp /tmp/x ~${process.env.USER || userInfo().username}/${name}/README.md`];
             expect(lines.map(line => [line, evaluateBashCommand(line, { cwd: tmpdir() }).action])).toEqual(lines.map(line => [line, 'block']));
             expect(checkEditProtection('Write', { file_path: `~/${name}/README.md` })).toBe(`~/${name}/README.md`);
         } finally {
