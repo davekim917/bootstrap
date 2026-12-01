@@ -146,8 +146,44 @@ describe('a quote that shells and the parser end differently blocks', () => {
 
     test('the refusal of a quote in a ${…} says how to write it', () => {
         expect(evaluateBashCommand("echo \"${v:-it's}\"", { cwd: '/tmp' }).reason).toBe(
-            "Refused: the guard can't read a quote inside a parameter expansion on this line. Assign the default to a variable first, then use the variable.",
+            "Refused: the guard can't read a quote inside a parameter expansion on this line. Assign the quoted text to a variable first, then use the variable.",
         );
+    });
+
+    test.each([
+        ["a ' in an unquoted heredoc body's substitution, with the command behind if", "cat <<EOF\n$(echo \"${v:-'1'}\"; if true; then shred /tmp/report.txt; fi)\nEOF"],
+        ["the same in $(( ))", "echo $(( $(echo \"${v:-'1'}\"; if true; then shred /tmp/report.txt; fi) ))"],
+        ["the same in (( ))", "(( x = $(echo \"${v:-'1'}\"; if true; then shred /tmp/report.txt; fi) ))"],
+        ["the same in for (( ))", "for (( i=$(echo \"${v:-'1'}\"; if true; then shred /tmp/report.txt; fi); i<1; i++ )); do :; done"],
+        ["a $' in a heredoc body's substitution, before a group", "cat <<EOF\n$(echo \"a$'b'\"; { shred /tmp/report.txt; })\nEOF"],
+        ["a script find runs with a shell", "find . -name x -exec bash -c 'echo \"$'\"'\"'\"; shred /tmp/report.txt; echo \"y'\"'\"'\"' \\;"],
+        ["a script that is unread with nothing risky in it", "cat <<EOF\n$(echo \"${v:-'1'}\")\nEOF"],
+    ])('%s makes the whole line unread', (_name, command) => {
+        expect(verdict(command)).toBe('block');
+    });
+
+    test.each([
+        ["a process substitution glued to a word the parser ends late", "echo ${v+`echo \\\\'`}<(shred /tmp/report.txt)"],
+        ["a pipe there", "echo ${v+`echo \\\\'`}|shred"],
+        ["a process substitution in a word the parser keeps whole", "echo {a}>(shred /tmp/report.txt)"],
+        ["a ${ } holding a command, which the parser can loop on", "${ <<<$'\\'"],
+    ])('%s blocks', (_name, command) => {
+        expect(verdict(command)).toBe('block');
+    });
+
+    test('the refusal of a $\' inside double quotes says how to write it', () => {
+        expect(evaluateBashCommand("grep \"^done$'\" notes.txt", { cwd: '/tmp' }).reason).toContain("Write it as \\$', or put the text in a file.");
+        expect(verdict("grep \"^done\\$'\" notes.txt")).toBe('allow');
+    });
+
+    test('a line too complex to check is refused, not read for minutes', () => {
+        const started = Date.now();
+        expect(verdict('echo "$( ' + '(('.repeat(50_000))).toBe('block');
+        expect(Date.now() - started).toBeLessThan(5000);
+    });
+
+    test('the snapshot guard reads a line whose heredoc delimiter the parse rewrote', () => {
+        expect(evaluateSnapshotGitMutation("cat <<E\"O\"F\nx\nEOF\necho \"${v:-'x'}\"; if true; then git -C /workspace/workgroup/app commit -m x; fi").action).toBe('block');
     });
 
     test('the snapshot guard still reads the part of the line the parser does', () => {
@@ -167,6 +203,7 @@ describe('ordinary quotes still read whole', () => {
         ["a here-string of quoted text spanning lines", "cat <<< 'it'\\''s\ntwo'"],
         ["a redirect to a quoted path", "echo a > \"/tmp/it's.txt\""],
         ["an array literal as an argument", "declare -A m=([a]=1 [b]='it is')"],
+        ["process substitutions as words of their own", "diff <(sort a) <(sort b) | tee >(cat)"],
         ["a regular expression", "[[ $v =~ ^(a|b)$ ]] && echo \"$v\""],
         ["a heredoc in $( ) whose body expands and holds a '", "x=$(cat <<EOF\nit's $(date)\nEOF\n)\necho \"$x\""],
     ])('%s', (_name, command) => {

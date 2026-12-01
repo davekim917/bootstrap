@@ -44,7 +44,7 @@ import { parse } from 'unbash';
 import { fileURLToPath } from 'url';
 import { accountChangedSince, draftChangedSince, type AccountBinding, type DraftBinding, type EmailCard } from './email-gate-core';
 import { filePathsFromPatch, firstProtectedPath } from './file-protection-core';
-import { CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, evalWord, EXPANSION_QUOTE, fitLines, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
+import { CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, DOLLAR_QUOTE, evalWord, EXPANSION_QUOTE, fitLines, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
 
 // ── NanoClaw detection ──────────────────────────────────────────────────────
 // When running inside a NanoClaw v2 container, gated commands request approval
@@ -601,14 +601,10 @@ export function evaluateSnapshotGitMutation(command: string): { action: 'allow' 
     let blocked: boolean;
     try {
         blocked = walkSnapshotNode(parseShell(command), freshShellState());
-    } catch {
+    } catch (e) {
         const state = freshShellState();
         blocked = fallbackExtract(command).some(cmd => snapshotMutationIn(cmd, state));
-        try {
-            blocked ||= walkSnapshotNode(parse(command), freshShellState());
-        } catch {
-            // unbash can't parse it either; the regex split above is all there is.
-        }
+        if (e instanceof ShellParseError && e.script) blocked ||= walkSnapshotNode(e.script, freshShellState());
     }
     return blocked ? { action: 'block', reason: SNAPSHOT_GIT_MUTATION_BLOCK_REASON } : { action: 'allow' };
 }
@@ -3038,7 +3034,8 @@ function collectCommandsInText(text: string, commands: any[]): void {
     for (const inner of substitutionSpans(text)) {
         try {
             addNestedCommands(parseShell(inner), commands);
-        } catch {
+        } catch (e) {
+            if (e instanceof ShellParseError) unreadScript ??= e;
             // An unparsable span cannot be inspected; its text still reaches the regex fallback below, and each
             // substitution inside it is read on its own.
             commands.push(...fallbackExtract(inner).map(c => ({ __resolved: c })));
@@ -3846,11 +3843,12 @@ export function extractCommands(command: string): ResolvedCommand[] {
         return commandsOf(parseShell(command), command);
     } catch (e) {
         if (!(e instanceof ShellParseError)) return fallbackExtract(command);
+        unreadScript ??= e;
         let unchecked: ResolvedCommand[] = [];
         try {
-            unchecked = commandsOf(parse(command), command);
+            if (e.script) unchecked = commandsOf(e.script, command);
         } catch {
-            // unbash can't parse it either; the regex split below is all there is.
+            // The regex split below is all there is.
         }
         return [...unchecked, ...fallbackExtract(command)];
     }
@@ -11154,17 +11152,26 @@ function shellParseProblem(command: string): string | null {
         parseShell(command);
         return null;
     } catch (e) {
-        if (!(e instanceof ShellParseError)) return null;
-        if (e.message === EXPANSION_QUOTE) {
-            return "Refused: the guard can't read a quote inside a parameter expansion on this line. Assign the default to a variable first, then use the variable.";
-        }
-        const fix = e.message.includes('heredoc')
-            ? "Put a heredoc on a named command (not a bare redirect or coproc), with its delimiter quoted whole ('EOF') or not at all (EOF)."
-            : /\$\([^]*<</.test(command)
-                ? "A heredoc inside $(…) is one such case: put its delimiter alone on a line and the ) on the next, or give the text on stdin instead, as git commit -F - <<'EOF' or gh … --body-file - <<'EOF'."
-                : 'Run it as simpler separate commands, or write a long script to a file and run the file.';
-        return `The guard can't read this command the way bash will run it (${e.message}), so it can't check what runs after that point. ${fix}`;
+        return e instanceof ShellParseError ? unreadReason(command, e) : null;
     }
+}
+
+// The first script or substitution on the line being evaluated that couldn't be read, at any depth.
+let unreadScript: ShellParseError | null = null;
+
+function unreadReason(command: string, e: ShellParseError): string {
+    if (e.message === EXPANSION_QUOTE) {
+        return "Refused: the guard can't read a quote inside a parameter expansion on this line. Assign the quoted text to a variable first, then use the variable.";
+    }
+    if (e.message === DOLLAR_QUOTE) {
+        return "Refused: the guard can't read a $' inside double quotes on this line. Write it as \\$', or put the text in a file.";
+    }
+    const fix = e.message.includes('heredoc')
+        ? "Put a heredoc on a named command (not a bare redirect or coproc), with its delimiter quoted whole ('EOF') or not at all (EOF)."
+        : /\$\([^]*<</.test(command)
+            ? "A heredoc inside $(…) is one such case: put its delimiter alone on a line and the ) on the next, or give the text on stdin instead, as git commit -F - <<'EOF' or gh … --body-file - <<'EOF'."
+            : 'Run it as simpler separate commands, or write a long script to a file and run the file.';
+    return `The guard can't read this command the way bash will run it (${e.message}), so it can't check what runs after that point. ${fix}`;
 }
 
 // ── Literal credentials ──────────────────────────────────────────────────────
@@ -11466,8 +11473,12 @@ export function evaluateBashCommand(
     const cwd = opts.cwd ?? currentWorkingDir();
     if (clientShellVerdicts) return refusingLiteralCredentials(command, evaluateBashLine(command, opts), cwd);
     clientShellVerdicts = new Map();
+    unreadScript = null;
     try {
-        return refusingLiteralCredentials(command, evaluateBashLine(command, opts), cwd);
+        const verdict = evaluateBashLine(command, opts);
+        // What an unread script inside the line runs is as unknown as the rest of an unread line.
+        const unread = verdict.action !== 'block' && unreadScript ? { action: 'block' as const, reason: unreadReason(command, unreadScript) } : verdict;
+        return refusingLiteralCredentials(command, unread, cwd);
     } finally {
         clientShellVerdicts = null;
     }
