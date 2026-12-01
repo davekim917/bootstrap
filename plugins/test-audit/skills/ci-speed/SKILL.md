@@ -34,8 +34,8 @@ short of their cutoff, never drop them.
   cancellation.
 - **PR cycle:** opened to merged. Median and p95. Count PRs still open and PRs
   closed unmerged separately; never fold them into the merged figures.
-- **Attempts per merged PR:** full runs of the required gate, failed and
-  cancelled ones included, divided by merged PRs in the same cohort.
+- **Attempts per head:** full runs of the required gate before the cutoff,
+  failed and cancelled ones included, divided by heads in the cohort.
 - **Cost:** billed minutes and spend for the window, where CI is billed.
 
 PASS: every figure comes from those records, not an estimate. No baseline, no change.
@@ -57,7 +57,7 @@ size, and a revert signal with its sample size, set in advance. The signal
 always includes a guardrail on the never-green rate, so a change cannot look
 faster by pushing slow heads out of p95. An invented example: "revert if, over
 the next 30 normal PRs, p95 gate time is not lower than the baseline, attempts
-per merged PR rise, or the never-green rate rises". After merge, measure on
+per head rise, or the never-green rate rises". After merge, measure on
 normal PRs only (not the change's own PR, not dispatched trial runs).
 
 PASS: every figure in the signal, guardrail included, is judged on the heads of
@@ -101,9 +101,10 @@ regressions means the replay is inconclusive, not passed.
 **Scheduled full suite:** a small PR lane and no full run before merge.
 
 PASS: the owner chose this trade, authors run the affected tests before merging,
-every scheduled run due in the window finished within its timeout (skipped,
-cancelled or past its timeout fails; still within it, or none due yet, means
-pending), and every red one was fixed forward the same day.
+every scheduled run due in the window finished by a deadline set in advance
+from its due time (skipped, cancelled, never started or unfinished by then
+fails; before it, or none due yet, means pending), and every red one was fixed
+forward the same day.
 
 ### Flaky CI
 
