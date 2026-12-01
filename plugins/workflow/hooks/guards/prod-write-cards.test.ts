@@ -371,7 +371,7 @@ describe('snow SQL the shell fills in in -q', () => {
         ['such SQL beside a pipe', 'cat a | snow sql -c acme_prod -q "$SQL"', 'gate'],
         ['such SQL beside -i', 'snow sql -c acme_prod -i -q "$SQL"', 'gate'],
         ['such SQL beside a file', 'snow sql -c acme_prod -f PROJECT/count.sql -q "$SQL"', 'gate'],
-        ['a write beside such SQL', 'snow sql -c acme_prod -q "drop table prod_db.core.orders; $(cat q.sql)"', 'gate'],
+        ['a write beside such SQL, which no longer takes the card', 'snow sql -c acme_prod -q "drop table prod_db.core.orders; $(cat q.sql)"', 'block'],
         ['a file named by its path that only reads', 'snow sql -c acme_prod -f PROJECT/count.sql', 'allow'],
         ['a file named by its path that writes', 'snow sql -c acme_prod -f PROJECT/migration.sql', 'gate'],
         ['a variable the line sets', 'Q="select 1"; snow sql -c acme_prod -q "$Q"', 'allow'],
@@ -382,7 +382,7 @@ describe('snow SQL the shell fills in in -q', () => {
         ['such SQL in psql beside a here-string', PG + ' -c "$SQL" <<<x', 'gate'],
         ['such SQL in psql beside a file', PG + ' -f PROJECT/count.sql -c "$SQL"', 'gate'],
         ['such SQL in psql beside a file, its option cut short', PG + ' --fil PROJECT/count.sql -c "$SQL"', 'gate'],
-        ['a write beside such SQL in psql', PG + ' -c "drop table t" -c "$SQL"', 'gate'],
+        ['a write beside such SQL in psql, which no longer takes the card', PG + ' -c "drop table t" -c "$SQL"', 'block'],
         ['a psql variable the line sets', 'Q="select 1"; ' + PG + ' -c "$Q"', 'allow'],
     ])('%s keeps its verdict', (_name, command, action) => {
         expect(evaluate(command).action).toBe(action);
@@ -458,9 +458,10 @@ describe('SQL whose statement the shell may begin is read as SQL wholly from a v
     const SPLICED = ['select * from t where id = $ID', 'select * from t where d = ${DAY:-1}', "select '$X'; select 2", 'select $A from $B.$C',
         'SELECT * FROM $T;', '(select $X)', 'use role $R', 'set x = $Y', 'show tables in $DB', 'describe table $T', 'list @$STAGE',
         'begin; select $X; commit', 'start transaction read only; select $X', 'set transaction read only; select $X', "set statement_timeout = 5000; select $X",
-        'set search_path to app; select $X', 'begin isolation level serializable; set x to on; select $X'];
+        'set search_path to app; select $X', 'begin isolation level serializable; set work_mem to 65536; select $X',
+        "set time zone 'UTC'; select $X", 'set default_transaction_read_only = on; select $X', "set application_name = 'report'; set search_path = a, b; select $X"];
     for (const form of SPLICED) {
-        test(`spliced after a reading verb, it stays readable: ${form}`, () => {
+        test(`${form}`, () => {
             expect(evaluate(`snow sql -c acme_prod -q "${form}"`).action).toBe('allow');
             expect(evaluate(`${PG} -c "${form}"`).action).toBe('allow');
             expect(evaluate(`${PG} <<EOF\n${form}\nEOF`).action).toBe('allow');
@@ -479,6 +480,14 @@ describe('SQL whose statement the shell may begin is read as SQL wholly from a v
         ['a reset before it', 'reset all; select $X', 'block'],
         ['a value set from an expansion before it', 'set x = $Y; select $X', 'block'],
         ['a quoted value set before it', "set x = 'a'; select $X", 'block'],
+        ['a setting outside the list before it', 'set x to on; select $X', 'block'],
+        ['session_authorization set with =', 'set session_authorization = admin; select $X', 'block'],
+        ['session_authorization set with to', 'set session_authorization to admin; select $X', 'block'],
+        ['a role set with =', 'set role = admin; select $X', 'block'],
+        ['a quoted role', 'set \\"role\\" = admin; select $X', 'block'],
+        ['a quoted setting name', 'set \\"statement_timeout\\" = 0; select $X', 'block'],
+        ['a listed setting under SESSION', 'set session statement_timeout = 0; select $X', 'block'],
+        ['read-only switched off', 'set default_transaction_read_only = off; select $X', 'block'],
         ['a write after a transaction opens, which keeps its write card', 'begin; delete from t where id = $X', 'gate'],
     ])('%s is unread', (_name, form, inOption) => {
         expect(evaluate(`snow sql -c acme_prod -q "${form}"`).action).toBe(inOption);
@@ -495,6 +504,14 @@ describe('SQL whose statement the shell may begin is read as SQL wholly from a v
         expect(evaluate(PG + ' -c "select 1 union all select 2"').action).toBe('allow');
         expect(evaluate(PG + ' -f PROJECT/count.sql').action).toBe('allow');
         expect(evaluate('snow sql -c acme_prod -q "show tables"').action).toBe('allow');
+    });
+
+    test.each([
+        ['a ! line, then a write', 'snow sql -c acme_prod -q "select $(cat q.sql);\n!set x=1\ninsert into t values (1)"'],
+        ['the same with nothing before the substitution', 'snow sql -c acme_prod -q "$(cat q.sql);\n!set x=1\ninsert into t values (1)"'],
+        ['a write in another -c', PG + ' -c "select $(cat q.sql)" -c "delete from t where id = 1"'],
+    ])('unread SQL in -c or -q is refused over a write card: %s', (_name, command) => {
+        expect(evaluate(command).action).toBe('block');
     });
 
     test('each -c is read on its own, as psql runs it', () => {
