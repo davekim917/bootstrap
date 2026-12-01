@@ -392,8 +392,9 @@ dispatch, and agy would load its Claude effort shims as subagents. `comment-rule
 `scripts/sync-agy-plugins.mjs` generates the manifests and rule copies from `.codex-plugin/plugin.json` and
 `always-on.md`. Its `--check`, part of `check-parity`, also fails when a Codex plugin has no agy manifest, when a plugin
 ships something agy would load by accident (`hooks.json`, MCP config, `agents/`, a stray rule), when two plugins share a
-skill name, when anything under `plugins/` is a link, when a skill's frontmatter does not parse as YAML with a string
-`name` and `description`, and when the rules outgrow agy's limits.
+skill name, when anything under `plugins/` is a link (outside a plugin's
+`node_modules` and `hooks/node_modules`, which it neither reads nor writes), when a skill's frontmatter does not parse as YAML with a string
+`name` and `description` or a top-level key is not a plain word at the start of its line, used once, and when the rules outgrow agy's limits.
 
 ### Reaching NanoClaw containers
 
@@ -426,9 +427,7 @@ test-audit 1.2.0 needs that re-approval for each of the three**; no other plugin
 verifying the installed version (local-path marketplace installs read the local checkout directly
 and do not need `codex plugin marketplace upgrade davekim917-bootstrap`). Then, in an interactive
 `codex` session, select **Review hooks** at startup (or run `/hooks`) and trust every entry of each
-upgraded plugin; reused managed homes whose trust writer refreshes only per-hook declaration hashes
-(without updating Codex's saved plugin bundle fingerprint) likewise require an explicit re-trust
-or a verified bundle-fingerprint refresh before relying on the upgraded hooks. (In Codex,
+upgraded plugin. An environment that writes Codex hook trust itself must refresh it after this release. (In Codex,
 `SessionStart` runs for top-level sessions; `spawn_agent` workers dispatch `SubagentStart`, not
 `SessionStart`.)
 
@@ -612,7 +611,8 @@ marker-owned retired agents still active in Claude, Codex sibling-home, or OpenC
 
 - Claude Code for `bootstrap-workflow` and `bootstrap-orchestrate`
 - Codex with native plugin support for `bootstrap-workflow-agents` and `bootstrap-orchestrate`
-- Bun for TypeScript hooks
+- Bun 1.3+ for TypeScript hooks, and on Git's `PATH` for every commit to this repository: the pre-commit hook's
+  `check-parity` parses skill frontmatter with `Bun.YAML`
 - Node 22+ and `python3` for `comment-rule`
 
 ## License

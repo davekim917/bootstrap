@@ -101,8 +101,13 @@ export function frontmatterProblems(skills) {
     const { value, error } = parsed[i];
     if (error !== undefined) return [`frontmatter does not parse: ${error}`];
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return ['frontmatter is not a mapping'];
-    const keys = [...blocks[i].matchAll(/^["']?([\w-]+)["']?[ \t]*:/gm)].map((match) => match[1]);
+    // YAML keeps the last of a repeated key, so each top-level key has to be a plain word at the start of its line.
+    const lines = blocks[i].split('\n').filter((line, at) => at === 0 || (line.trim() && !/^[ \t]/.test(line)));
+    const keys = lines.map((line) => /^([\w-]+):(?:[ \t]|$)/.exec(line)?.[1]);
+    const odd = keys.indexOf(undefined);
+    if (odd >= 0) return [`frontmatter line is not a plain "key:" at column zero: ${lines[odd]}`];
     const problems = [...new Set(keys.filter((key, at) => keys.indexOf(key) !== at))].map((key) => `frontmatter repeats ${key}`);
+    if (problems.length === 0 && Object.keys(value).length !== keys.length) problems.push('frontmatter has a line that only looks like a key');
     for (const field of ['name', 'description']) {
       if (typeof value[field] !== 'string' || !value[field].trim()) problems.push(`frontmatter ${field} is not a non-empty string`);
     }
@@ -117,7 +122,7 @@ export function planAgyPlugins(repo) {
   const files = new Map();
   const links = linksIn(repo);
   if (links.length > 0) {
-    return { files, problems: links.map((link) => `${link} is a link; nothing under plugins/ may be, so nothing was read or written`) };
+    return { files, problems: links.map((link) => `${link} is a link; nothing under plugins/ may be outside node_modules, so nothing was read or written`) };
   }
   const problems = [];
   const skillTexts = [];
@@ -211,8 +216,7 @@ export function staleFiles(repo, files) {
   }).map(([relative]) => relative);
 }
 
-/** Write the stale files. `files` comes from a plan, which is empty when plugins/ holds a link. */
-export function writeFiles(repo, files, stale) {
+function writeFiles(repo, files, stale) {
   for (const relative of stale) {
     const file = path.join(repo, relative);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -222,16 +226,23 @@ export function writeFiles(repo, files, stale) {
   }
 }
 
-function main() {
-  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+/** Check, or write unless the plan found a problem: a checkout agy loads in place must not get a file that fails. */
+export function syncAgyPlugins(repo, { check }) {
   const { files, problems } = planAgyPlugins(repo);
   const stale = staleFiles(repo, files);
-  if (process.argv.includes('--check')) {
+  if (check) {
     problems.push(...stale.map((relative) => `${relative} is stale or missing; run node scripts/sync-agy-plugins.mjs`));
-  } else {
-    writeFiles(repo, files, stale);
-    for (const relative of stale) console.log(`wrote ${relative}`);
+    return { files, problems, written: [] };
   }
+  if (problems.length > 0) return { files, problems, written: [] };
+  writeFiles(repo, files, stale);
+  return { files, problems, written: stale };
+}
+
+function main() {
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const { files, problems, written } = syncAgyPlugins(repo, { check: process.argv.includes('--check') });
+  for (const relative of written) console.log(`wrote ${relative}`);
   for (const problem of problems) console.error(`✗ ${problem}`);
   if (problems.length > 0) process.exit(1);
   console.log(`sync-agy-plugins: ${files.size} generated files in sync`);

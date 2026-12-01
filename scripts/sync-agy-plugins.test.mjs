@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
-import { NOT_FOR_AGY, frontmatterProblems, planAgyPlugins, staleFiles, writeFiles } from './sync-agy-plugins.mjs';
+import { NOT_FOR_AGY, frontmatterProblems, planAgyPlugins, staleFiles, syncAgyPlugins } from './sync-agy-plugins.mjs';
 
 let repo;
 const put = (relative, content = '{}') => {
@@ -43,14 +43,14 @@ test('only portable Codex plugins get a manifest, and only a directive becomes a
 
 test('a missing or edited generated file is stale until written', () => {
   const { files } = planAgyPlugins(repo);
-  writeFiles(repo, files, staleFiles(repo, files));
+  syncAgyPlugins(repo, { check: false });
   assert.deepEqual(staleFiles(repo, files), []);
   fs.rmSync(path.join(repo, 'plugins/two/.antigravity-plugin/plugin.json'));
   fs.rmSync(path.join(repo, 'plugins/one/rules/AGENTS.md'));
   put('elsewhere.md', '# Old\n');
   fs.linkSync(path.join(repo, 'elsewhere.md'), path.join(repo, 'plugins/one/rules/AGENTS.md'));
   assert.deepEqual(staleFiles(repo, files), ['plugins/one/rules/AGENTS.md', 'plugins/two/.antigravity-plugin/plugin.json']);
-  writeFiles(repo, files, staleFiles(repo, files));
+  syncAgyPlugins(repo, { check: false });
   assert.deepEqual(staleFiles(repo, files), []);
   assert.equal(fs.readFileSync(path.join(repo, 'elsewhere.md'), 'utf8'), '# Old\n');
 });
@@ -81,7 +81,7 @@ for (const [label, link, replaces] of [
     fs.symlinkSync(outside(), target);
     const { files, problems } = planAgyPlugins(repo);
     assert.deepEqual([...files], []);
-    assert.deepEqual(problems, [`${link} is a link; nothing under plugins/ may be, so nothing was read or written`]);
+    assert.deepEqual(problems, [`${link} is a link; nothing under plugins/ may be outside node_modules, so nothing was read or written`]);
   });
 }
 
@@ -126,6 +126,28 @@ test('fails when the rules together exceed the aggregate budget, each file being
   assert.deepEqual(planAgyPlugins(repo).problems, ["agy rules total 20001 bytes, over the 20000 that keep them inside agy's rules budget"]);
 });
 
+for (const [label, directive] of [
+  ['over the file cap', 'x'.repeat(24_001)],
+  ['over the total', 'x'.repeat(20_001)],
+]) {
+  test(`write mode changes nothing when a rule is ${label}`, () => {
+    syncAgyPlugins(repo, { check: false });
+    put('plugins/one/always-on.md', directive);
+    fs.rmSync(path.join(repo, 'plugins/two/.antigravity-plugin/plugin.json'));
+    const { problems, written } = syncAgyPlugins(repo, { check: false });
+    assert.notEqual(problems.length, 0);
+    assert.deepEqual(written, []);
+    assert.equal(fs.readFileSync(path.join(repo, 'plugins/one/rules/AGENTS.md'), 'utf8'), '# Rule\n');
+    assert.equal(fs.existsSync(path.join(repo, 'plugins/two/.antigravity-plugin/plugin.json')), false);
+  });
+}
+
+test('check mode reports drift and writes nothing', () => {
+  const { problems } = syncAgyPlugins(repo, { check: true });
+  assert.equal(problems.filter((problem) => /is stale or missing/.test(problem)).length, 3);
+  assert.equal(fs.existsSync(path.join(repo, 'plugins/one/rules')), false);
+});
+
 test('fails on an exemption for a plugin that is not a Codex plugin', () => {
   fs.rmSync(path.join(repo, 'plugins/comment-rule/.codex-plugin/plugin.json'));
   assert.match(planAgyPlugins(repo).problems.join('\n'), /NOT_FOR_AGY lists comment-rule/);
@@ -142,7 +164,11 @@ for (const [label, frontmatter, expected] of [
   ['boolean description', 'name: alpha\ndescription: true', /description is not a non-empty string/],
   ['no description', 'name: alpha', /description is not a non-empty string/],
   ['repeated field', 'name: alpha\ndescription: a\ndescription: b', /repeats description/],
-  ['quoted repeated field', 'name: alpha\ndescription: a\n"description": b', /repeats description/],
+  ['quoted repeated field', 'name: alpha\ndescription: a\n"description": b', /not a plain "key:"/],
+  ['escaped repeated field', 'name: alpha\ndescription: a\n"descript\\x69on": b', /not a plain "key:"/],
+  ['indented mapping with a repeated field', '  name: alpha\n  description: a\n  description: b', /not a plain "key:"/],
+  ['flow mapping with a repeated field', '{name: alpha, description: a, description: b}', /not a plain "key:"/],
+  ['key inside a quoted string', 'name: alpha\ndescription: "a\nextra: b"', /does not parse|only looks like a key/],
   ['name that is not the directory', 'name: other\ndescription: x', /is not its directory name/],
 ]) {
   test(`frontmatter: ${label}`, () => {
