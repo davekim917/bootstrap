@@ -1,0 +1,10 @@
+{
+  "name": "instruction-audit",
+  "version": "1.1.0",
+  "displayName": "Instruction Audit",
+  "description": "Read-only audit of the always-on instruction surface — host and container — for context waste, dead rules, cross-layer contradictions, and unclear authority.",
+  "author": {
+    "name": "David Kim"
+  },
+  "repository": "https://github.com/davekim917/bootstrap"
+}

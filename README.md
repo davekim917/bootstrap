@@ -1,6 +1,6 @@
 # bootstrap
 
-A risk-scaled delivery workflow for Claude Code, Codex, and OpenCode:
+A risk-scaled delivery workflow for Claude Code, Codex, OpenCode, and agy (Antigravity CLI):
 
 ```text
 /team-plan → /team-build → /team-review → /team-ship
@@ -14,16 +14,16 @@ receives security, rollback, and verification depth.
 | Runtime | Plugin | Version | What it provides |
 |---|---|---:|---|
 | Claude Code | `bootstrap-workflow` | 5.55.0 | The seven `team-*` skills, the safety gates, and the always-on operating-model directive |
-| Codex / OpenCode | `bootstrap-workflow-agents` | 2.58.0 | The same, runtime-neutral |
+| Codex / OpenCode / agy | `bootstrap-workflow-agents` | 2.60.0 | The same, runtime-neutral |
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
-| Claude Code / Codex | `wwbd` | 1.6.0 | Boris Cherny-inspired engineering-judgment advisory skill, invoked by name or description |
-| Claude Code / Codex | `wwed` | 1.2.0 | Musk's five-step algorithm as a subtraction and cycle-time advisory skill, invoked by name or description; pairs with `wwbd` |
-| Claude Code / Codex | `audacious` | 1.0.0 | Bold framing skills (starting with `delulu`) for order-of-magnitude escalation and practitioner depth locked to hard invariants and external verification, invoked by name or description |
-| Claude Code / Codex | `analytics-verify` | 1.5.0 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
-| Claude Code / Codex | `test-audit` | 1.1.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT) |
+| Claude Code / Codex / agy | `wwbd` | 1.7.0 | Boris Cherny-inspired engineering-judgment advisory skill, invoked by name or description |
+| Claude Code / Codex / agy | `wwed` | 1.3.0 | Musk's five-step algorithm as a subtraction and cycle-time advisory skill, invoked by name or description; pairs with `wwbd` |
+| Claude Code / Codex / agy | `audacious` | 1.1.0 | Bold framing skills (starting with `delulu`) for order-of-magnitude escalation and practitioner depth locked to hard invariants and external verification, invoked by name or description |
+| Claude Code / Codex / agy | `analytics-verify` | 1.6.0 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
+| Claude Code / Codex / agy | `test-audit` | 1.2.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT) |
 | Claude Code / Codex / OpenCode | `comment-rule` | 2.0.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge |
-| Claude Code / Codex / NanoClaw | `concise` | 1.0.1 | Session-only concise, grammatical chat mode |
-| Claude Code / Codex / NanoClaw | `slack-humanizer` | 1.0.2 | Slack messages drafted in the user's voice and posted as rich text, so lists render as real Slack lists |
+| Claude Code / Codex / agy / NanoClaw | `concise` | 1.1.0 | Session-only concise, grammatical chat mode |
+| Claude Code / Codex / agy / NanoClaw | `slack-humanizer` | 1.1.0 | Slack messages drafted in the user's voice and posted as rich text, so lists render as real Slack lists |
 
 ### Delegation is the agent's choice; how it delegates is not
 
@@ -349,6 +349,54 @@ skills or agent definitions into a user home.
 existing Codex install does not pick up `bootstrap-orchestrate` when the marketplace gains
 it — run the `add` above (or add the stanza by hand) once per host.
 
+### agy (Antigravity CLI)
+
+Every Codex plugin except `orchestrate` and `comment-rule` is also a native agy plugin: `.antigravity-plugin/plugin.json`
+beside the other manifests, its `skills/`, and `rules/AGENTS.md` where the plugin ships `always-on.md`. Register the
+checkout once, by creating `~/.gemini/config/plugins.json` yourself (an agent cannot: the agy guard protects that
+directory):
+
+```json
+{
+  "entries": [
+    { "path": "/path/to/operator-owned/bootstrap/plugins" }
+  ]
+}
+```
+
+**Register a checkout agy sessions cannot write or replace**: mounted read-only where they run, or with no file or
+directory in it, and no directory on its path, that they can write (renaming a parent would swap the tree). agy
+loads any `hooks.json`, `mcp_config.json`, rule or subagent that appears under a registered path, committed or not, and
+the guard protects neither that path nor the scripts it runs from. Whoever can change it can run commands in, or remove
+the guard from, every later agy session. The same holds for the checkout your `hooks.json` runs `agy-guard.sh` from.
+
+Use the global `plugins.json`: a project's `.agents/plugins.json` cannot point outside its workspace. `agy plugin list`
+shows only plugins agy installed, not these; an agy session lists their skills.
+
+agy loads the plugins in place, so a `git pull` by the owner updates them; start a new session afterwards. It skips the
+three directories with no agy manifest. `workflow` is the Claude copy of the same seven skills. `orchestrate` has no agy
+dispatch, and agy would load its Claude effort shims as subagents. `comment-rule` is hooks only.
+
+- **Disable one plugin:** switch it off in agy's plugin settings, or set `{"plugins":{"<directory>":{"enabled":false}}}` in
+  `~/.gemini/config/config.json`, keeping what is already there (agy's `docs/plugins.md`, "Turning Plugins On and Off"). agy
+  keys the choice on the directory name, so it is `workflow-agents`, not `bootstrap-workflow-agents`. Neither way has been
+  verified yet on plugins loaded through `plugins.json`: start a new session and check the plugin's skills and rule are gone.
+- **The guard is separate.** No plugin here ships an agy hook. `agy-guard.sh` stays registered in
+  `~/.gemini/config/hooks.json`, because a plugin can be disabled and the guard must not go with it.
+- **Remove what the plugins replace:** an `AGENTS.md` in `~/.gemini/config/` or `~/.gemini/` (agy loads both) linked to a
+  plugin's `always-on.md` (agy deduplicates rules by resolved path, so the link and the plugin's copy load twice), and any `~/.gemini/config/skills/` link into
+  this repository (the global skill outranks the plugin's, and stays when the plugin is disabled). To be
+  sure the plugin has taken over, move the link aside, start a new session outside the checkout, and find the rule (or
+  skill) in the system prompt agy stored for that session. Being listed is not proof, since agy lists disabled plugins
+  too, nor is an agent quoting the rule, since it can read the file. Delete the link only once it is there; otherwise put it back.
+
+`scripts/sync-agy-plugins.mjs` generates the manifests and rule copies from `.codex-plugin/plugin.json` and
+`always-on.md`. Its `--check`, part of `check-parity`, also fails when a Codex plugin has no agy manifest, when a plugin
+ships something agy would load by accident (`hooks.json`, MCP config, `agents/`, a stray rule), when two plugins share a
+skill name, when anything under `plugins/` is a link (outside a plugin's
+`node_modules` and `hooks/node_modules`, which it neither reads nor writes), when a skill's frontmatter does not parse as YAML with a string
+`name` and `description` or a top-level key is not a plain word at the start of its line, used once, and when the rules outgrow agy's limits.
+
 ### Reaching NanoClaw containers
 
 Container Claude agents need no NanoClaw change. `discoverPlugins` walks `~/plugins` three levels
@@ -366,23 +414,21 @@ installing one, start a new Codex session so its skill is available. Verify inst
 `codex plugin list`.
 
 `bootstrap-workflow` / `bootstrap-workflow-agents`, `analytics-verify`, and `test-audit` are the plugins here that ship a standing directive, and they
-show how one is delivered: **the runtime's own plugin declares a `SessionStart` command hook that
+show how one is delivered to Claude Code and Codex (agy reads the plugin's `rules/AGENTS.md` instead): **the runtime's own plugin declares a `SessionStart` command hook that
 cats the `always-on.md` in its own plugin root**, and the hook's stdout is injected into the model's
 context. Claude's `hooks/test-audit-hooks.json` resolves `${CLAUDE_PLUGIN_ROOT}`; the Codex manifest
 declares a second file, `hooks/test-audit-codex-hooks.json`, resolving `${PLUGIN_ROOT}` — Codex does not
 expand the Claude token. Nothing outside a plugin delivers a directive, so disabling the plugin
-removes it on every runtime at once. Codex fingerprints each plugin's hook bundle, so adding a
-hook or changing an existing plugin's hook manifest on upgrade invalidates the prior trust
-approval and marks the bundle's hooks `modified`: until re-trusted, Codex skips all hooks in that
-plugin bundle — including both the new `SessionStart` directive and any existing `PreToolUse`
-guard. For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with
+removes it on every runtime at once. Codex ties a hook approval to a fingerprint of the
+whole installed plugin, every file but `__pycache__`, `.venv`, `*.pyc` and `*.egg-info`, so an upgrade that
+changes one (a version bump or a new manifest included) invalidates it: until re-trusted, Codex runs none of that plugin's hooks, neither its
+`SessionStart` directive nor its `PreToolUse` guard. **Upgrading to workflow-agents 2.60.0, analytics-verify 1.6.0 or
+test-audit 1.2.0 needs that re-approval for each of the three**; no other plugin with Codex hooks changed in that release. For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with
 `codex plugin marketplace upgrade davekim917-bootstrap` before reinstalling the plugin and
 verifying the installed version (local-path marketplace installs read the local checkout directly
 and do not need `codex plugin marketplace upgrade davekim917-bootstrap`). Then, in an interactive
-`codex` session, select **Review hooks** at startup (or run `/hooks`) and trust both workflow
-entries; reused managed homes whose trust writer refreshes only per-hook declaration hashes
-(without updating Codex's saved plugin bundle fingerprint) likewise require an explicit re-trust
-or a verified bundle-fingerprint refresh before relying on the upgraded hooks. (In Codex,
+`codex` session, select **Review hooks** at startup (or run `/hooks`) and trust every entry of each
+upgraded plugin. An environment that writes Codex hook trust itself must refresh it after this release. (In Codex,
 `SessionStart` runs for top-level sessions; `spawn_agent` workers dispatch `SubagentStart`, not
 `SessionStart`.)
 
@@ -501,7 +547,8 @@ Claude, Codex/NanoClaw, or OpenCode sessions after cleanup so cached definitions
 - Claude's workflow plugin installs from `plugins/workflow`.
 - Codex/OpenCode's workflow plugin installs from `plugins/workflow-agents`. Its `hooks/agy-guard.sh` is the same
   policy for agy (Antigravity CLI), registered in agy's own `hooks.json` by the host install rather than by a plugin manifest.
-- `/orchestrate` installs from `plugins/orchestrate` on every runtime — one directory with both
+- agy loads the same plugin directories through `.antigravity-plugin/plugin.json`, skills and rules only.
+- `/orchestrate` installs from `plugins/orchestrate` on Claude Code, Codex and OpenCode — one directory with both
   manifests, the `wwbd` shape. It is invoke-only, with no standing directive, no hooks and no
   scripts, so it can be disabled without touching the `team-*` skills or any safety guard.
 - `skills/shared/` is carried by BOTH workflow plugins, not shared by reference: an installed
@@ -548,6 +595,7 @@ bootstrap/
 node --test scripts/retire-bootstrap-agents.test.mjs
 node --test scripts/plugin-enablement.test.mjs
 node --test evals/harness/*.test.mjs
+node --test scripts/sync-agy-plugins.test.mjs
 node scripts/check-plugin-boundaries.mjs
 node scripts/check-parity.mjs
 node --test plugins/comment-rule/test/comment-rule.test.mjs
@@ -564,7 +612,8 @@ marker-owned retired agents still active in Claude, Codex sibling-home, or OpenC
 
 - Claude Code for `bootstrap-workflow` and `bootstrap-orchestrate`
 - Codex with native plugin support for `bootstrap-workflow-agents` and `bootstrap-orchestrate`
-- Bun for TypeScript hooks
+- Bun 1.3.3 or newer for TypeScript hooks, and on Git's `PATH` for every commit to this repository: the pre-commit hook's
+  `check-parity` parses skill frontmatter with `Bun.YAML`
 - Node 22+ and `python3` for `comment-rule`
 
 ## License
