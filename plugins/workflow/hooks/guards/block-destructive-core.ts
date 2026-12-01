@@ -8705,12 +8705,9 @@ function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string
     const sources: CodeSource[] = [];
     let unread = false;
     const said = (where: string) => (text: string) => sources.push({ text, where });
-    // A file is named as the line writes it, which the card's directory completes; by its path when the word holds an
-    // expansion or names more than one file.
     const fromFiles = (word: string) => {
         const read = readSqlFiles(word, cmd);
-        const name = (path: string) => (read.length === 1 && !/[$`]/.test(word) ? word : path);
-        for (const r of read) if (typeof r.content === 'string') sources.push({ text: r.content, where: name(r.path) });
+        for (const r of read) if (typeof r.content === 'string') sources.push({ text: r.content, where: read.length === 1 ? fileName(word, r.path, cmd) : r.path });
         return read;
     };
     // What reaches stdin (a heredoc, a pipe, a `<` file) is the program only when the line gives no script or inline
@@ -8761,6 +8758,18 @@ function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string
         if (!read.length && !written?.length) unread = true;
     }
     return { sources, unread };
+}
+
+/**
+ * How a card names a file a step reads: as the line writes it when the card's directory, joined with that, is the file;
+ * otherwise by its path. The card's directory is where the line starts, so a line that changes directory anywhere, or
+ * a step that runs elsewhere, shows the path.
+ */
+function fileName(word: string, path: string, cmd: ResolvedCommand): string {
+    const line = cmd.script?.command ?? cmd.raw;
+    const cwd = cmd.script?.cwd;
+    const moves = (cmd.script?.cds.length ?? 0) > 0 || cmd.chdir !== undefined || /(?:^|[^\w.-])(?:cd|pushd|popd)(?![\w.-])/.test(line);
+    return !moves && cwd !== undefined && !/[$`~]/.test(word) && pathResolve(cwd, word) === path ? word : path;
 }
 
 /** Line starts of `code`, for turning an offset into a line number. */
@@ -8892,7 +8901,7 @@ function readInterpreterDb(cmd: ResolvedCommand): InterpreterDbVerdict {
     const sql = [...all, ...all.flatMap(l => clientCommandSql(l.body).map(body => ({ body, at: l.at })))];
     for (const f of all.filter(l => /^[\w./~-]+\.sql$/.test(l.body))) {
         const files = readSqlFiles(expandPath(f.body), cmd);
-        for (const r of files) if (typeof r.content === 'string') sql.push({ body: r.content, at: { name: files.length === 1 ? f.body : r.path, line: 1 } });
+        for (const r of files) if (typeof r.content === 'string') sql.push({ body: r.content, at: { name: files.length === 1 ? fileName(f.body, r.path, cmd) : r.path, line: 1 } });
     }
     for (const { body, at } of sql) {
         if (!SQL_STATEMENT_SHAPE.test(body)) continue;

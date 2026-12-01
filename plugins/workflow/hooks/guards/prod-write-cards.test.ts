@@ -1721,6 +1721,26 @@ describe('a program the guard reads as reaching a database keeps its card, and t
         }
     });
 
+    test.each([
+        ['pushd', 'pushd sub && node w.mjs'],
+        ['a cd in a subshell', '(cd sub && node w.mjs)'],
+        ['env --chdir', 'env --chdir=sub node w.mjs'],
+    ])('a step that %s moves names the file by its path, since the card\'s directory does not follow', (_name, command) => {
+        const base = mkdtempSync(join(tmpdir(), 'moved-'));
+        const script = join(base, 'sub', 'w.mjs');
+        try {
+            mkdirSync(join(base, 'sub'));
+            writeFileSync(script, "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query('CREATE TABLE widgets (id int)');\n");
+            for (const [evaluateFn, card] of [[evaluateBashCommand, describeGate], [vendoredEvaluate, vendoredDescribeGate]] as const) {
+                const reason = evaluateFn(command, { cwd: base }).reason ?? '';
+                expect(reason).toContain(`near line 3 of ${shown(script)}`);
+                expect(card(command, reason, base).summary).not.toContain('near line 3 of w.mjs');
+            }
+        } finally {
+            rmSync(base, { recursive: true, force: true });
+        }
+    });
+
     test('a card for a script with a long path keeps the line and both ends of the name', () => {
         const deep = join(dir, 'project', 'services', 'billing', 'workers', 'nightly', 'reconciliation', 'adapters', 'warehouse', 'migrations');
         const wide = join(dir, 'project', 'd'.repeat(250));
