@@ -39,7 +39,7 @@ import { basename, dirname, join, normalize as pathNormalize, resolve as pathRes
 import { parse } from 'unbash';
 import { fileURLToPath } from 'url';
 import { accountChangedSince, draftChangedSince, type AccountBinding, type DraftBinding, type EmailCard } from './email-gate-core';
-import { filePathsFromPatch, firstProtectedPath } from './file-protection-core';
+import { editRefusal, filePathsFromPatch, firstProtectedPath } from './file-protection-core';
 import { CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, evalWord, fitLines, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
 
 // ── NanoClaw detection ──────────────────────────────────────────────────────
@@ -7126,11 +7126,11 @@ function commandDirs(cmd: Pick<ResolvedCommand, 'chdir' | 'pos' | 'script'>): Ar
     return directoriesAt(cmd.script, cmd.chdir ?? cmd.script?.cwd, cmd.pos);
 }
 
-/** The first of `paths` that is protected in any of `dirs`. */
+/** The refusal for the first of `paths` that is protected in any of `dirs`. */
 function protectedIn(paths: string[], dirs: Array<string | undefined>): string | null {
     for (const dir of dirs) {
         const path = firstProtectedPath(paths, dir);
-        if (path) return path;
+        if (path) return editRefusal(path, dir);
     }
     return null;
 }
@@ -7160,13 +7160,11 @@ function applyPatchProtectionReason(cmd: ResolvedCommand): string | null {
     }
     const paths = filePathsFromPatch(patch);
     if (paths.length === 0 || (expanded && (cmd.args.length === 1 || paths.some(p => /[$`\\]/.test(p))))) return unreadable;
-    const protectedPath = protectedIn(paths, commandDirs(cmd));
-    return protectedPath ? `file-protection — '${protectedPath}' is protected from automated edits.` : null;
+    return protectedIn(paths, commandDirs(cmd));
 }
 
 // ── File protection for shell writes ────────────────────────────────────────
 
-const PROTECTED_WRITE = (path: string) => `file-protection — '${path}' is protected from automated edits.`;
 const UNREADABLE_WRITES = "file-protection — the guard can't read which files this command line writes, so it is refused. Run it as simpler separate commands.";
 
 // util-linux 2.39.3's su and procps-ng 4.0.4's watch options, from their --help. watch stops at its command.
@@ -7267,8 +7265,7 @@ function operandWrites(cmd: ResolvedCommand, dir: string | undefined): string[] 
 function shellWriteProtectionReason(cmd: ResolvedCommand): string | null {
     if (process.env.SKIP_FILE_PROTECTION === '1' || !OPERAND_WRITERS.has(cmd.name)) return null;
     const dirs = commandDirs(cmd);
-    const path = protectedIn(operandWrites(cmd, dirs[0]).filter(Boolean), dirs);
-    return path ? PROTECTED_WRITE(path) : null;
+    return protectedIn(operandWrites(cmd, dirs[0]).filter(Boolean), dirs);
 }
 
 const WRITING_REDIRECTS = new Set(['>', '>>', '>|', '&>', '&>>', '<>', '>&']);
@@ -7355,8 +7352,8 @@ function redirectProtectionReason(command: string, commands: ResolvedCommand[], 
     // In source order, so a line of many cds and redirects costs their sum, not their product.
     const ordered = [...writes.filter(w => w.pos === undefined), ...writes.filter(w => w.pos !== undefined).sort((a, b) => a.pos! - b.pos!)];
     for (const write of ordered) {
-        const path = protectedIn([write.target], directoriesAt(script, cwd, write.pos, at));
-        if (path) return PROTECTED_WRITE(path);
+        const refusal = protectedIn([write.target], directoriesAt(script, cwd, write.pos, at));
+        if (refusal) return refusal;
     }
     return null;
 }

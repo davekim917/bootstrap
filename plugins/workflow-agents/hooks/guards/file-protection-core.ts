@@ -3,8 +3,9 @@
 // Regenerate: node scripts/vendor-guards.mjs   (CI/pre-commit gate: --check)
 
 /**
- * Shared decision logic for the file-protection guard. PURE: no I/O, no stdin,
- * no process.exit, no self-execution at import time.
+ * Shared decision logic for the file-protection guard. No stdin, no
+ * process.exit, no self-execution at import time; the only I/O is resolving
+ * paths against the checkout this copy runs from.
  *
  * This is the SINGLE SOURCE OF TRUTH for "which edit targets are protected".
  * Each runtime ships a thin adapter that owns its own I/O surface and reuses
@@ -19,7 +20,9 @@
  * Vendored into workflow-agents by scripts/vendor-guards.mjs (--check gated).
  */
 
-import { posix } from 'path';
+import { existsSync, realpathSync } from 'fs';
+import { dirname, join, posix } from 'path';
+import { fileURLToPath } from 'url';
 
 // Explicitly allowed files (template files that look like protected ones).
 // Checked BEFORE the protected patterns.
@@ -84,18 +87,61 @@ export function normalizeEditPath(path: string, cwd?: string): string {
     return posix.normalize(cwd && !absolute ? `${cwd.replace(/\\/g, '/')}/${p}` : p);
 }
 
+// Linux opens no path longer than this, so a longer one names no file.
+const PATH_MAX = 4096;
+
+/** `path` with the symlinks of its existing part resolved. */
+function realTarget(path: string): string {
+    if (path.length > PATH_MAX) return path;
+    const parts = path.split('/').filter(Boolean);
+    let real = '/';
+    for (const [i, part] of parts.entries()) {
+        try {
+            real = realpathSync(join(real, part));
+        } catch {
+            return join(real, ...parts.slice(i));
+        }
+    }
+    return real;
+}
+
+/** The checkout this guard runs from, or the installed plugin when it is a copy outside one. */
+export const GUARD_ROOT = ((): string => {
+    const here = dirname(realTarget(fileURLToPath(import.meta.url)));
+    for (let dir = here; dir !== dirname(dir); dir = dirname(dir)) {
+        if (existsSync(join(dir, '.claude-plugin', 'marketplace.json'))) return dir;
+    }
+    return dirname(dirname(here));
+})();
+
+// The owner's settings at the checkout's root, which git ignores; PROTECTED_SEGMENTS names the ones agents may not edit.
+const OWNER_LOCAL_FILE = /^[\w-]+\.local\.json[^/]*$/;
+
+/** Whether an edit to the resolved path changes the guard that is judging it. */
+function isLiveGuardPath(resolved: string, root: string): boolean {
+    if (!resolved.startsWith('/')) return false;
+    return [resolved, realTarget(resolved)].some(p => p === root || (p.startsWith(`${root}/`) && !OWNER_LOCAL_FILE.test(p.slice(root.length + 1))));
+}
+
+/** Why an edit to `path`, which isProtectedEditPath refuses, is refused. */
+export function editRefusal(path: string, cwd?: string, root = GUARD_ROOT): string {
+    return isLiveGuardPath(normalizeEditPath(path, cwd), root)
+        ? `file-protection — '${path}' is in the live guard. Edit a worktree and open a PR.`
+        : `file-protection — '${path}' is protected from automated edits.`;
+}
+
 /**
  * Returns true if an edit to `path` should be blocked. `cwd` places a
  * relative path for the directory rules (.git, terraform) only: the name rules
  * match substrings, so a working directory such as `.envs/` must not block
  * every file under it.
  */
-export function isProtectedEditPath(path: string, cwd?: string): boolean {
+export function isProtectedEditPath(path: string, cwd?: string, root = GUARD_ROOT): boolean {
     if (!path) return false;
 
     const normalizedPath = normalizeEditPath(path);
     const resolvedPath = cwd ? normalizeEditPath(path, cwd) : normalizedPath;
-    if (GIT_METADATA.test(resolvedPath)) return true;
+    if (GIT_METADATA.test(resolvedPath) || isLiveGuardPath(resolvedPath, root)) return true;
 
     // Allowlist first (template files that look like protected files).
     for (const allowed of ALLOWED_FILES) {

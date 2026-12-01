@@ -1,8 +1,14 @@
-import { describe, it, expect } from 'bun:test';
+import { afterAll, describe, it, expect } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { evaluateBashCommand } from './block-destructive-core';
 import {
     isProtectedEditPath,
     editPathsFromToolInput,
     checkEditProtection,
+    editRefusal,
+    GUARD_ROOT,
 } from './file-protection-core';
 
 describe('isProtectedEditPath', () => {
@@ -47,6 +53,81 @@ describe('isProtectedEditPath', () => {
         for (const p of ['src/index.ts', 'README.md', 'lib/foo/bar.js', '']) {
             expect(isProtectedEditPath(p)).toBe(false);
         }
+    });
+});
+
+describe('the checkout the guard runs from', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'guard-root-')));
+    mkdirSync(join(root, 'plugins'));
+    const link = join(realpathSync(tmpdir()), `guard-link-${process.pid}`);
+    symlinkSync(join(root, 'plugins'), link);
+    afterAll(() => {
+        rmSync(link, { force: true });
+        rmSync(root, { recursive: true, force: true });
+    });
+    const LIVE = /is in the live guard\. Edit a worktree and open a PR\.$/;
+
+    it.each([
+        ['a file in it', join(root, 'plugins/a.ts'), undefined],
+        ['a new file in a new directory', join(root, 'plugins/new/a.ts'), undefined],
+        ['a relative path from inside it', 'a.ts', join(root, 'plugins')],
+        ['a path that leaves and returns', join(root, 'plugins/../../', root.split('/').at(-1)!, 'a.ts'), undefined],
+        ['a path through a symlink', join(link, 'a.ts'), undefined],
+        ['a template name in it', join(root, '.env.example'), undefined],
+        ['the checkout itself', root, undefined],
+    ])('refuses %s', (_name, path, cwd) => {
+        expect(isProtectedEditPath(path, cwd, root)).toBe(true);
+        expect(editRefusal(path, cwd, root)).toMatch(LIVE);
+    });
+
+    it.each([
+        ['a sibling whose name starts the same', `${root}-worktree/plugins/a.ts`],
+        ['a local settings file at its root', join(root, 'example.local.json')],
+        ['a file elsewhere', join(tmpdir(), 'a.ts')],
+    ])('leaves %s as it was', (_name, path) => {
+        expect(isProtectedEditPath(path, undefined, root)).toBe(false);
+    });
+
+    it('keeps an owner file that was protected, protected', () => {
+        expect(isProtectedEditPath(join(root, 'dev-scope.local.json'), undefined, root)).toBe(true);
+        expect(editRefusal(join(root, 'dev-scope.local.json'), undefined, root)).toContain('is protected from automated edits');
+    });
+
+    it('is found from this file', () => {
+        expect(existsSync(join(GUARD_ROOT, 'plugins/workflow/hooks/guards/file-protection-core.ts'))).toBe(true);
+        expect(checkEditProtection('Write', { file_path: join(GUARD_ROOT, 'README.md') })).toBe(join(GUARD_ROOT, 'README.md'));
+    });
+
+    it('is refused by the Claude hook', () => {
+        const hook = Bun.spawnSync(['bun', join(import.meta.dir, 'file-protection.ts')], { stdin: Buffer.from(JSON.stringify({ tool_name: 'Write', tool_input: { file_path: import.meta.path } })) });
+        expect(hook.exitCode).toBe(2);
+        expect(hook.stderr.toString()).toContain('is in the live guard. Edit a worktree and open a PR.');
+    });
+
+    const target = join(GUARD_ROOT, 'plugins/x.ts');
+    it.each([
+        ['a redirect', `echo a > ${target}`],
+        ['a redirect after cd', `cd ${GUARD_ROOT}/plugins && echo a >> x.ts`],
+        ['tee', `echo a | tee ${target}`],
+        ['cp', `cp /tmp/a.ts ${target}`],
+        ['cp into its directory', `cp /tmp/a.ts ${GUARD_ROOT}/plugins`],
+        ['mv', `mv /tmp/a.ts ${target}`],
+        ['sed -i', `sed -i s/a/b/ ${target}`],
+        ['a shell apply_patch', `apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: ${target}\n+a\n*** End Patch\nEOF`],
+    ])('refuses a shell write by %s', (_name, command) => {
+        const verdict = evaluateBashCommand(command, { cwd: tmpdir() });
+        expect(verdict.action).toBe('block');
+        expect(verdict.reason).toMatch(LIVE);
+    });
+
+    it.each([
+        ['a read', `cat ${target}`],
+        ['a copy out of it', `cp ${target} /tmp/a.ts`],
+        ['git status in it', `git -C ${GUARD_ROOT} status`],
+        ['a redirect elsewhere from inside it', `cd ${GUARD_ROOT} && git log > /tmp/log.txt`],
+        ['a pull, which no parser names a write for', `git -C ${GUARD_ROOT} pull --ff-only`],
+    ])('allows %s', (_name, command) => {
+        expect(evaluateBashCommand(command, { cwd: tmpdir() }).action).toBe('allow');
     });
 });
 

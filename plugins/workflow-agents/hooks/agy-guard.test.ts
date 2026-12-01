@@ -29,10 +29,14 @@ function reasonOf(payload: unknown): string {
 }
 
 describe('agy tool calls reach the shared policy under the names the cores read', () => {
+    test('an edit of the checkout the guard runs from is denied', () => {
+        expect(reasonOf(call('write_file', { Path: GUARD, Content: 'x' }, tmpdir()))).toContain('is in the live guard. Edit a worktree and open a PR.');
+    });
+
     test.each([
         ['a safe shell command', call('run_command', { CommandLine: 'git status' })],
-        ['a shell write to an ordinary file', call('run_command', { CommandLine: 'echo note > notes.txt' })],
-        ['a source write', call('write_file', { Path: 'src/app.ts', Content: 'x' })],
+        ['a shell write to an ordinary file', call('run_command', { CommandLine: 'echo note > notes.txt' }, tmpdir())],
+        ['a source write', call('write_file', { Path: 'src/app.ts', Content: 'x' }, tmpdir())],
         ['an MCP call that sends nothing', call('call_mcp_tool', { ServerName: 'docs', ToolName: 'search', Arguments: { q: 'x' } })],
         ['a read-only tool', call('read_file', { Path: 'README.md' })],
         ['a question with no /team-auto run active', call('ask_question', { Question: 'Which branch?' }, tmpdir())],

@@ -43,6 +43,7 @@ import * as emailCore from './email-gate-core';
 import {
   checkEditProtection,
   editPathsFromToolInput,
+  editRefusal,
   EDIT_TOOLS,
   firstProtectedPath,
   UNREADABLE_EDIT_TARGET,
@@ -350,7 +351,7 @@ export const NanoclawGuard = async (ctx?: GuardContext) => {
         }
         if (blocked) {
           throw new Error(
-            `BLOCKED: file-protection — '${blocked}' is protected from automated edits. Set SKIP_FILE_PROTECTION=1 to bypass.`,
+            `BLOCKED: ${editRefusal(blocked, ctx?.directory)} Set SKIP_FILE_PROTECTION=1 to bypass.`,
           );
         }
       }

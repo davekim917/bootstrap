@@ -22,7 +22,7 @@ import {
     runSendGate,
 } from './guards/block-destructive-core';
 import { evaluateEmailSend, evaluateEmailToolCall, type AccountBinding, type DraftBinding, type EmailCard } from './guards/email-gate-core';
-import { checkEditProtection, EDIT_TOOLS } from './guards/file-protection-core';
+import { checkEditProtection, EDIT_TOOLS, editRefusal } from './guards/file-protection-core';
 
 export const SHELL_TOOLS = new Set(['exec_command', 'local_shell_call', 'shell', 'Bash']);
 const TEAM_AUTO_SENTINEL = '.team-auto-active';
@@ -192,14 +192,11 @@ function decide(input: ToolCall, handoff: string): Verdict {
 
         if (input.tool_name && EDIT_TOOLS.has(input.tool_name)) {
             if (process.env.SKIP_FILE_PROTECTION !== '1') {
-                const protectedPath = checkEditProtection(
-                    input.tool_name,
-                    input.tool_input ?? {},
-                    typeof input.cwd === 'string' ? input.cwd : undefined,
-                );
+                const cwd = typeof input.cwd === 'string' ? input.cwd : undefined;
+                const protectedPath = checkEditProtection(input.tool_name, input.tool_input ?? {}, cwd);
                 if (protectedPath) {
                     return deny(
-                        `file-protection — '${protectedPath}' is protected from automated edits.`,
+                        editRefusal(protectedPath, cwd),
                         'Protected file edit blocked.',
                     );
                 }
