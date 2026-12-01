@@ -18,9 +18,10 @@ shutdown; those stay the repository owner's call.
 ## 1. Baseline before changing anything
 
 Pull these from the CI provider's and the forge's records for a stated window,
-with the sample size. Fix the cohort from the forge's events: every head that
-became eligible for the gate in the window (the forge event that makes it so:
-its normal PR opened or marked ready, or a push to the open PR), superseded,
+with the sample size. First read the required gate's triggers from the
+repository's workflow files (for example PR opened, reopened, marked ready, or
+pushed); those events make a head eligible. Fix the cohort from the forge's
+record of them: every head that became eligible in the window, superseded,
 unmerged and merged heads alike, whether or not its gate started. Set one
 cutoff before the baseline, a fixed time after the head became eligible (or
 when a newer head replaces it, if sooner), and use it for the baseline and
@@ -28,12 +29,17 @@ every keep signal. Count every same-head attempt that started before the
 cutoff; one still running at it, or a gate that never started, counts as not
 green. Wait for heads short of their cutoff, never drop them.
 
-- **Gate time:** from the head becoming eligible to every required check
-  green, on that head. Median and p95.
+One timing rule holds for every figure and trial in this skill: time runs from
+the trigger (the eligibility event, or a trial's dispatch) to every required
+check green, on the same cohort or set of pairs. A failure, cancellation, or a
+gate that never started counts as not green against its side, never as a fast
+run.
+
+- **Gate time:** by that rule, per head. Median and p95.
 - **Never-green rate:** heads in the cohort that never went green, divided by
   all heads in the cohort.
-- **Attempt time:** each attempt's elapsed time, from its first job queuing to
-  green or to its failure or cancellation. Same-head trials compare this.
+- **Attempt time:** each attempt's elapsed time, to green or to its failure or
+  cancellation. It sizes wait for ranking only, never a speed comparison.
 - **PR cycle:** opened to merged. Median and p95. Count PRs still open and PRs
   closed unmerged separately; never fold them into the merged figures.
 - **Attempts per head:** gate runs and reruns of any of their jobs started
@@ -69,22 +75,30 @@ fires, open the revert PR. Too few PRs yet means pending, not keep.
 
 ## Checks by change
 
+A same-head trial (sharding, runner size, a provider move) runs pairs: both
+sides dispatched together at the same head. Before it, set the pair count, a
+gate-success threshold (the candidate goes green on at least as many pairs as
+the control), and the speed threshold. Compare speed only on pairs green on
+both sides; every pair, failed ones included, stays in the success tally. The
+trial passes when every declared pair ran and both thresholds hold; fewer pairs
+means pending.
+
 ### Sharding
 
 Each shard pays setup again: checkout, install, cache restore, build. Compare N
 shards with in-job parallelism (more test workers on one machine) before adding one.
 
-PASS: at the same head, both sides go green and attempt time drops, the slowest
-shard (which the gate waits for) is named with its setup share, and billed
+PASS: the paired trial passes, the slowest shard (which the gate waits for) is
+named with its setup share, and billed
 minutes per attempt stay within budget.
 
 ### Bigger runner
 
 A runner with twice the cores at twice the per-minute rate is cost-flat only if
-it halves the minutes. Measure both sizes at the same head.
+it halves the minutes.
 
-PASS: both sizes go green at the same head and attempt time drops; and cost
-per attempt does not rise, or the owner accepts that rise for the wait it saves.
+PASS: the paired trial passes; and cost per attempt does not rise, or the owner
+accepts that rise for the wait it saves.
 
 ### Test selection
 
@@ -136,8 +150,6 @@ and each test fix is scoped to one subsystem.
 
 ### Runner or provider move
 
-- Paired runs: dispatch both sides together, at the same head. Set the stop
-  condition (number of pairs) and the acceptance threshold before the trial.
 - Price: confirm which price tier the actual invoice matches, not the list page.
 - Spend: cap billable attempts per billing period, retries included, with a
   cumulative stop the provider or the workflow enforces (a spend limit or an
@@ -147,11 +159,9 @@ and each test fix is scoped to one subsystem.
   increment, plus fixed or minimum fees for the period. Compare it and the
   expected cost for the same period with the owner's spend line.
 
-PASS: every predeclared pair ran and the paired results meet the threshold
-(fewer pairs means pending, and no pair is dropped), the invoice tier is
-confirmed, the period cap is shown in configuration with what happens when it is
-reached, and both worst case and expected cost sit under the spend line or the
-owner approved them.
+PASS: the paired trial passes, the invoice tier is confirmed, the period cap is
+shown in configuration with what happens when it is reached, and both worst
+case and expected cost sit under the spend line or the owner approved them.
 
 ### Closing a CI vendor or runner pool
 
