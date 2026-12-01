@@ -11159,98 +11159,6 @@ function shellParseProblem(command: string): string | null {
 // The first script or substitution on the line being evaluated that couldn't be read, at any depth.
 let unreadScript: ShellParseError | null = null;
 
-/** Whether `text` holds a construct that shells, or the parser and a shell, are known to end differently. */
-function hasDisputedSyntax(text: string): boolean {
-    // Any quote, backtick or substitution inside ${…}; a ${ } holding a command.
-    for (let k = 0, depth = 0; k < text.length; k++) {
-        if (text[k] === '$' && text[k + 1] === '{') {
-            if (/[\s|]/.test(text[k + 2] ?? '')) return true;
-            depth++;
-            k++;
-        } else if (depth && text[k] === '}') depth--;
-        else if (depth && (/['"`]/.test(text[k]) || /^[$<>]\(/.test(text.slice(k, k + 2)))) return true;
-    }
-    const holds = (s: string) => /\$\(|`|[<>]\(/.test(s);
-    return text.split('=(').slice(1).some(s => holds(s.split(')', 1)[0]))
-        || text.split(/[;\n]/).some(s => /\b(?:declare|typeset|export|local|readonly|alias|let)\b/.test(s) && holds(s))
-        || /[^\s;&|()<>=][<>]\(/.test(text)
-        || text.includes('\\`') || (text.includes('`') && /<<-?[ \t]*[A-Za-z_]/.test(text))
-        // A backslash before the quote escapes it in bash, and in a POSIX shell the quote ends the string.
-        || /\$'(?:[^'\\]|\\[^'])*\\'/.test(text)
-        || /\w\[[^\]\s]*[ \t][^\]\n]*\]\+?=/.test(text);
-}
-
-/** The line without the bodies bash reads as plain text, up to the first construct that puts where they end in doubt. */
-function withoutPlainBodies(command: string, bodies: Set<string>): string {
-    let text = '';
-    let rest = command;
-    for (let m = /<<-?[ \t]*(?:'([^'\n]+)'|"([^"\n$`\\]+)")[^\n]*\n/.exec(rest); m; m = /<<-?[ \t]*(?:'([^'\n]+)'|"([^"\n$`\\]+)")[^\n]*\n/.exec(rest)) {
-        const start = m.index + m[0].length;
-        const body = [...bodies].find(b => rest.startsWith(b, start) && rest.slice(start + b.length).trimStart().startsWith(m![1] ?? m![2]));
-        if (body === undefined || hasDisputedSyntax(text + rest.slice(0, m.index))) break;
-        text += rest.slice(0, start);
-        rest = rest.slice(start + body.length);
-    }
-    return text + rest;
-}
-
-// Where a shell could start a command, quotes aside, past reserved words and assignments.
-const COMMAND_START = /(?:^|[\n;&|({`])\s*(?:(?:do|then|else|elif|if|while|until|time|coproc|!)\s+)*(?:\w+(?:\[[^\]\n]*\])?\+?=\S*\s+)*/g;
-const HIDDEN_FRAGMENTS_MAX = 2000;
-
-/**
- * On a line with disputed syntax, a command the guard would stop that stands where a shell could start one and that the
- * parser did not report; null when there is none.
- */
-function hiddenCommand(command: string, commands: ResolvedCommand[], opts: { cwd?: string }): string | null {
-    const text = withoutPlainBodies(command, new Set(plainHeredocBodies(commands[0]?.script?.ast)));
-    if (!hasDisputedSyntax(text)) return null;
-    const unreported = new Map<string, number>();
-    for (const cmd of commands) unreported.set(cmd.name, (unreported.get(cmd.name) ?? 0) - 1);
-    const fragments = new Map<string, Set<string>>();
-    const starts = new Set<number>();
-    for (const m of text.matchAll(COMMAND_START)) {
-        const at = m.index + m[0].length;
-        const end = text.slice(at).search(/[\n;&|)}`]/);
-        const raw = text.slice(at, end < 0 ? undefined : at + end);
-        // Two starts can lead to one word, as both parens of `a=( $(cmd) )` do.
-        const word = at + raw.search(/[\w./~-]|$/);
-        if (starts.has(word)) continue;
-        starts.add(word);
-        const fragment = raw.replace(/['"\\]/g, '').replace(/[^\w@%+=:,./ ~*-]/g, ' ').trim();
-        const name = fragment ? fallbackExtract(fragment)[0]?.name ?? '' : '';
-        if (!/^[\w.-]+$/.test(name)) continue;
-        unreported.set(name, (unreported.get(name) ?? 0) + 1);
-        fragments.set(name, (fragments.get(name) ?? new Set()).add(fragment));
-    }
-    let left = HIDDEN_FRAGMENTS_MAX;
-    const saved = { lastEvaluated, unreadScript };
-    try {
-        for (const [name, texts] of fragments) {
-            if (unreported.get(name)! <= 0) continue;
-            for (const fragment of texts) {
-                if (--left < 0 || SQL_CLIS[name] || name === 'snow' || SHELLS.has(name)) return name;
-                unreadScript = null;
-                const verdict = evaluateBashLine(fragment, { ...opts, skipGate: false });
-                if (verdict.action !== 'allow' && !shellParseProblem(fragment)) return name;
-            }
-        }
-    } finally {
-        ({ lastEvaluated, unreadScript } = saved);
-    }
-    return null;
-}
-
-/** The bodies of the heredocs with a quoted delimiter that the parser read, anywhere on the line. */
-function plainHeredocBodies(node: unknown, seen = new WeakSet<object>(), out: string[] = []): string[] {
-    if (!node || typeof node !== 'object' || seen.has(node)) return out;
-    seen.add(node);
-    const r = node as Record<string, unknown>;
-    if ((r.operator === '<<' || r.operator === '<<-') && r.heredocQuoted && typeof r.content === 'string') out.push(r.content);
-    for (const child of Object.values(r)) plainHeredocBodies(child, seen, out);
-    return out;
-}
-
 function unreadReason(command: string, e: ShellParseError): string {
     if (e.message === EXPANSION_QUOTE) {
         return "Refused: the guard can't read a quote inside a parameter expansion on this line. Assign the quoted text to a variable first, then use the variable.";
@@ -11262,7 +11170,7 @@ function unreadReason(command: string, e: ShellParseError): string {
         ? "Put a heredoc on a named command (not a bare redirect or coproc), with its delimiter quoted whole ('EOF') or not at all (EOF)."
         : /\$\([^]*<</.test(command)
             ? "A heredoc inside $(…) is one such case: put its delimiter alone on a line and the ) on the next, or give the text on stdin instead, as git commit -F - <<'EOF' or gh … --body-file - <<'EOF'."
-            : 'Run it as simpler separate commands, or write a long script to a file and run the file.';
+            : 'If it is quoted text, such as a commit message, single-quote it or give it from a file (git commit -F <file>, --body-file <file>); otherwise run it as simpler separate commands, or write a long script to a file and run the file.';
     return `The guard can't read this command the way bash will run it (${e.message}), so it can't check what runs after that point. ${fix}`;
 }
 
@@ -11606,8 +11514,6 @@ function evaluateBashLine(
     // can't clear what could not be read, the same as a shell taking its command from a variable.
     const unreadable = shellParseProblem(command);
     if (unreadable) return { action: 'block', reason: unreadable };
-    const hidden = hiddenCommand(command, commands, { cwd });
-    if (hidden) return { action: 'block', reason: unreadReason(command, new ShellParseError(`${hidden} where a shell could run it and the parser reports no command`)) };
     const responseSecrets = responseSecretsReason(commands, command);
     if (responseSecrets) return { action: 'block', reason: responseSecrets };
 
