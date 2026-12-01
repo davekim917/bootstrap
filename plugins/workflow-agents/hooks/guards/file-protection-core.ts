@@ -155,6 +155,7 @@ function marketplaceSource(here: string): { source: string } | { unread: string 
             if (entry === undefined) return undefined;
             if (entry.source_type !== undefined && entry.source_type !== 'local') return undefined;
             if (entry.source_type === 'local') return typeof entry.source === 'string' ? entry.source : null;
+            if (typeof entry.source === 'string' && /^file:/i.test(entry.source)) return null;
             return typeof entry.source === 'string' && !/^[a-z][\w+.-]*:\/\//i.test(entry.source) ? entry.source : undefined;
         }],
     ];

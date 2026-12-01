@@ -142,6 +142,7 @@ describe('the checkout the guard runs from', () => {
             [() => '[marketplaces.shop]\nsource_type = "local"\nsource = "~/marketplaces/shop"\n', 'unread'],
             [() => '[marketplaces.shop]\nsource_type = "local"\n', 'unread'],
             [() => '[marketplaces.shop]\nsource_type = "local"\nsource = "file:///srv/example/shop"\n', 'unread'],
+            [() => '[marketplaces.shop]\nsource = "file:///srv/example/shop"\n', 'unread'],
         ]],
     ] as const)('is the source too for a copy %s installed, as its record names it', (name, record, rows) => {
         const home = join(root, name);
@@ -216,6 +217,7 @@ describe('the checkout the guard runs from', () => {
         ['a pull --rebase', 'pull --rebase'],
         ['a pull whose remote -c points elsewhere', '-c url./tmp/other.insteadOf=https://example.test/shop.git pull --ff-only'],
         ['a pull with --config-env', '--config-env=url./tmp/other.insteadOf=OTHER pull --ff-only'],
+        ['a pull with --git-dir', `--git-dir=/tmp/other/.git --work-tree=${GUARD_ROOT} pull --ff-only`],
     ])('refuses an update that may land unreviewed code, saying what to run: %s', (_name, update) => {
         const verdict = evaluateBashCommand(`git -C ${GUARD_ROOT} ${update}`, { cwd: tmpdir() });
         expect([verdict.action, verdict.reason]).toEqual(['block', expect.stringContaining('Run plain `git pull --ff-only` in it')]);
@@ -223,7 +225,8 @@ describe('the checkout the guard runs from', () => {
 
     it('refuses the allowed update when the line gives git configuration in the environment', () => {
         for (const line of [`GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url./tmp/other.insteadOf GIT_CONFIG_VALUE_0=https://example.test/shop.git git -C ${GUARD_ROOT} pull --ff-only`,
-            `export GIT_CONFIG_GLOBAL=/tmp/other.gitconfig; git -C ${GUARD_ROOT} pull`]) {
+            `export GIT_CONFIG_GLOBAL=/tmp/other.gitconfig; git -C ${GUARD_ROOT} pull`, `export "GIT_CONFIG_GLOBAL=/tmp/other.gitconfig"; git -C ${GUARD_ROOT} pull`,
+            `HOME=/tmp/other git -C ${GUARD_ROOT} pull --ff-only`]) {
             expect([line, evaluateBashCommand(line, { cwd: tmpdir() }).action]).toEqual([line, 'block']);
         }
     });
@@ -232,8 +235,18 @@ describe('the checkout the guard runs from', () => {
         ['a glob', `echo x > ${dirname(GUARD_ROOT)}/${basename(GUARD_ROOT).slice(0, -1)}?/README.md`],
         ['a value set earlier on the line', `D=${GUARD_ROOT}; echo x > $D/README.md`],
         ['an exported value set earlier on the line', `export D=${GUARD_ROOT}; echo x > "$D"/README.md`],
+        ['a directory set on the line and a name a loop sets', `OUT=${GUARD_ROOT}; for n in a b; do echo x > "$OUT/$n.txt"; done`],
     ])('refuses a redirect into it through %s', (_name, command) => {
         expect(evaluateBashCommand(command, { cwd: tmpdir() }).action).toBe('block');
+    });
+
+    it.each([
+        ['a redirect into a directory set on the line, with a name a loop sets', 'OUT=/tmp/o; for n in a b; do echo x > "$OUT/$n.json"; done', 'allow'],
+        ['a redirect into a directory a substitution prints, with a name a loop sets', 'D=$(mktemp -d); for n in a b; do echo x > "$D/$n.json"; done', 'allow'],
+        ['a copy to an unknown name in an unknown directory', 'cp /tmp/x "$D/$f"', 'allow'],
+        ['a glob that may name a gate\'s settings in an unknown directory', 'cp /tmp/x $D/*.local.json', 'block'],
+    ])('away from it, %s', (_name, command, action) => {
+        expect(evaluateBashCommand(command, { cwd: tmpdir() }).action).toBe(action);
     });
 
     it.each([
@@ -244,6 +257,10 @@ describe('the checkout the guard runs from', () => {
         ['cp -r of what a directory holds', `cp -r /tmp/p/. ${dirname(GUARD_ROOT)}/`, 'block'],
         ['cp -r of a directory with its name', `cp -r /tmp/${basename(GUARD_ROOT)} ${dirname(GUARD_ROOT)}/`, 'block'],
         ['cp -r of a directory with another name', `cp -r /tmp/other ${dirname(GUARD_ROOT)}/`, 'allow'],
+        ['cp -rT onto it', `cp -rT /tmp/p ${dirname(GUARD_ROOT)}`, 'block'],
+        ['cp -r --no-target-directory onto it', `cp -r --no-target-directory /tmp/p ${dirname(GUARD_ROOT)}`, 'block'],
+        ['cp -r of a glob two levels up', `cp -r /tmp/p/* ${dirname(dirname(GUARD_ROOT))}/`, 'block'],
+        ['rsync of a glob two levels up', `rsync -a /tmp/p/* ${dirname(dirname(GUARD_ROOT))}/`, 'block'],
         ['a move of a file into it', `mv /tmp/report.pdf ${dirname(GUARD_ROOT)}/`, 'allow'],
         ['a move of a file two levels up', `mv /tmp/notes.md ${dirname(dirname(GUARD_ROOT))}/`, 'allow'],
     ])('into the directory above it, %s', (_name, command, action) => {

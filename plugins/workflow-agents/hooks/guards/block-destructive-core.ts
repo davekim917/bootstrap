@@ -7294,14 +7294,14 @@ const UPDATE_QUIET = /^(?:-q|--quiet|-v|--verbose|--stat|-n|--no-stat|--no-edit|
  * point the remote or the branch elsewhere.
  */
 function landsUpstream(cmd: ResolvedCommand, at: number, sub: string, rest: string[]): boolean {
-    if (cmd.args.slice(0, at).some(a => a === '-c' || a.startsWith('--config-env')) || (cmd.env ?? []).some(e => e.startsWith('GIT_'))
-        || /(?:^|[\s;&|(])(?:export\s+|env\s+)?GIT_\w*=/.test(cmd.script?.command ?? cmd.raw)) return false;
+    if (cmd.args.slice(0, at).some(a => a === '-c' || /^--(?:config-env|git-dir|work-tree)\b/.test(a)) || (cmd.env ?? []).some(e => /^(?:GIT_|HOME=|XDG_CONFIG_HOME=)/.test(e))
+        || /(?:^|[\s;&|("'])(?:GIT_\w*|HOME|XDG_CONFIG_HOME)["']?=/.test(cmd.script?.command ?? cmd.raw)) return false;
     const named = rest.filter(a => !a.startsWith('-'));
     if (rest.some(a => a.startsWith('-') && !UPDATE_QUIET.test(a))) return false;
     if (sub === 'pull') return named.length === 0;
     return rest.includes('--ff-only') && named.length === 1 && /^(?:origin\/main|@\{u(?:pstream)?\})$/.test(named[0]);
 }
-const UPDATE_REFUSAL = 'file-protection — the live guard takes only the upstream that was reviewed. Run plain `git pull --ff-only` in it, with no remote, branch or -c option; for anything else, edit a worktree and open a PR.';
+const UPDATE_REFUSAL = 'file-protection — the live guard takes only the upstream that was reviewed. Run plain `git pull --ff-only` in it, with no remote or branch, no -c, --git-dir or --work-tree option, and no GIT_* or HOME setting on the line; for anything else, edit a worktree and open a PR.';
 // find's options that act on what it finds.
 const FIND_ACTIONS = /^-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/;
 
@@ -7395,7 +7395,9 @@ function operandWrites(cmd: ResolvedCommand, dir: string | undefined): OperandWr
     if (cmd.name === 'cp' || cmd.name === 'install') {
         const { dest, into } = copyMoveWrites({ ...cmd, name: 'cp' }, dir);
         const recursive = cmd.name === 'cp' && cmd.args.some(a => a === '--recursive' || a === '--archive' || (/^-[a-zA-Z]*[rRa]/.test(a) && !a.startsWith('--')));
-        return [...writes(dest), ...into.map(path => ({ path, fills: recursive }))];
+        // -T copies into the destination itself, which then holds what the source held.
+        const noTarget = cmd.args.some(a => a === '--no-target-directory' || (/^-[a-zA-Z]*T/.test(a) && !a.startsWith('--')));
+        return [...dest.map(path => ({ path, fills: recursive && noTarget })), ...into.map(path => ({ path, fills: recursive }))];
     }
     if (cmd.name === 'ln') {
         // A link is a way to write its source later, so the source counts as written through it.
@@ -7495,10 +7497,10 @@ function mayReachGuarded(write: OperandWrite, dir: string | undefined, locations
     if (GUARD_ROOTS.unread) return true;
     const segments = (s: string) => s.split('/').filter(Boolean);
     const pattern = segments(normalizeEditPath(full.replace(SHELL_FILLED, '*')));
-    if (locations.some(l => segmentsReach(pattern, segments(l), !!write.removes))) return true;
-    // In a directory the guard can't name, a name that may be a gate's settings may be the real one.
+    if (locations.some(l => segmentsReach(pattern, segments(l), !!write.removes || !!write.fills))) return true;
+    // In a directory the guard can't name, a name written out or globbed that may be a gate's settings may be the real one.
     const name = path.slice(path.lastIndexOf('/') + 1);
-    return OPEN_WORD.test(path.slice(0, path.lastIndexOf('/') + 1)) && GATE_SETTING_FILES.some(f => segmentPattern(name).test(f));
+    return !/[$`]/.test(name) && OPEN_WORD.test(path.slice(0, path.lastIndexOf('/') + 1)) && GATE_SETTING_FILES.some(f => segmentPattern(name).test(f));
 }
 
 /** Whether a link to `source` would let a later write through it reach a gate's settings, or the checkout for a hard link. */
@@ -7649,7 +7651,7 @@ function redirectProtectionReason(command: string, commands: ResolvedCommand[], 
         let target = write.target;
         if (script && write.pos !== undefined && /[$`]/.test(target)) {
             const read = evalWord(target, (script.view ??= viewShell(script.command)), write.pos);
-            if (!read.unresolved.length) target = read.value;
+            target = read.value;
         }
         const refusal = protectedIn([target], dirs);
         if (refusal) return refusal;
