@@ -283,8 +283,8 @@ function readOperands(step: Step): { reads: Map<number, string>; writes: string[
     if ((step.env?.length ?? 0) > 0 || !step.raw.startsWith(step.name) || !/\s/.test(step.raw[step.name.length] ?? '')) return none;
     if (step.name === 'cat') return { reads: new Map(args.map((arg, i) => [i, arg])), writes: [] };
     if (step.name === 'cp') {
-        // An expansion or a glob can become an option, such as one that links instead of copying.
-        if (args.some((arg) => /[$`*?[\]{}]/.test(arg))) return none;
+        // A glob can expand to a file named like an option, such as one that links instead of copying.
+        if (args.some((arg) => /[*?[\]{}]/.test(arg))) return none;
         const operands: number[] = [];
         let endOfOptions = false;
         for (const [i, arg] of args.entries()) {
@@ -302,7 +302,7 @@ function readOperands(step: Step): { reads: Map<number, string>; writes: string[
         const dest = args[operands[operands.length - 1]];
         return { reads: out, writes: sources.map((i) => join(dest, basename(args[i]))) };
     } else if (step.name === 'curl') {
-        if (args.some((arg, i) => /[*[\]{}]/.test(arg) || (/[$`]/.test(arg) && args[i - 1] !== '-H' && args[i - 1] !== '--header'))) return none;
+        if (args.some((arg) => /[*[\]{}]/.test(arg))) return none;
         for (let i = 0; i < args.length; i++) {
             const kind = CURL_READ_FLAGS.get(args[i]);
             if (kind !== undefined) {
@@ -329,49 +329,76 @@ function isBrainConversationFile(path: string, home: string, runtime: RuntimeRoo
     return inside(resolve(sep, expanded)) && inside(physicalPath(expanded, sep));
 }
 
+const CURL_NAME_PRINTERS = ['verbose', 'trace', 'trace-ascii', 'trace-config', 'libcurl', 'stderr', 'write-out', 'dump-header', 'config'];
+/** Word parts a plain command may hold; anything else (a substitution, a subshell, a group) can run another command. */
+const PLAIN_WORD_NODES = new Set(['Command', 'Literal', 'SingleQuoted', 'DoubleQuoted', 'SimpleExpansion', 'ParameterExpansion']);
+
+function onlyPlainWords(node: unknown): boolean {
+    if (!node || typeof node !== 'object') return true;
+    if (Array.isArray(node)) return node.every(onlyPlainWords);
+    const type = (node as AstNode).type;
+    if (typeof type === 'string' && !PLAIN_WORD_NODES.has(type)) return false;
+    return Object.values(node).every(onlyPlainWords);
+}
+
+/** The line's command when the line is exactly one simple command whose only redirect is at most one stdout write. */
+function soleCommand(steps: Step[]): Step | null {
+    if (steps.length !== 1) return null;
+    const ast = steps[0].script?.ast as AstNode | undefined;
+    const statements = ast?.commands;
+    if (ast?.type !== 'Script' || !Array.isArray(statements) || statements.length !== 1) return null;
+    const statement = statements[0] as AstNode;
+    if (statement?.type !== 'Statement' || statement.background || (Array.isArray(statement.redirects) && statement.redirects.length > 0)) return null;
+    const body = statement.command as AstNode | undefined;
+    if (body?.type !== 'Command' || !onlyPlainWords(body)) return null;
+    const redirects = (Array.isArray(body.redirects) ? body.redirects : []) as AstNode[];
+    const stdoutOnly = redirects.every((r) => (r.operator === '>' || r.operator === '>>') && (r.fileDescriptor === undefined || r.fileDescriptor === 1));
+    return redirects.length <= 1 && stdoutOnly ? steps[0] : null;
+}
+
+/** True when curl is asked to print a local file name or to take options from a file. */
+function curlPrintsNames(args: string[]): boolean {
+    return args.some((arg) => {
+        if (arg.startsWith('--')) {
+            const name = arg.slice(2).split('=')[0];
+            return name !== '' && CURL_NAME_PRINTERS.some((option) => option.startsWith(name));
+        }
+        const cluster = /^-([^-].*)$/.exec(arg)?.[1] ?? '';
+        const flags = cluster.slice(0, cluster.search(/[FTdHoXuAebcxmrCEUyYztPQ]|$/));
+        return /[vwDK]/.test(flags);
+    });
+}
+
 /**
  * Brain files the command line only reads. agy saves generated images and user uploads in the conversation's brain
- * directory, which also holds files this guard trusts (the swarm roster), so writes there stay refused while reads pass.
- * A path is exempt only when every place it appears in the line's text is a read operand, since the text check that
- * follows cannot tell a read from a write. Only readers that never print an operand's name are exempt, since a printed
- * name piped or captured on the line can reach a writer without appearing in the text again. `skip` holds those
- * operands' step and argument indexes.
+ * directory, which also holds files this guard trusts (the swarm roster), so a line naming one is exempt only in a shape
+ * where nothing but the reader runs: one plain `cat`, `cp` or `curl` with no expansion outside a curl header, and
+ * at most one stdout redirect. A second command, a job, a trap or xtrace could otherwise carry the printed or remembered
+ * name to a writer. A path is exempt only when every place it appears in the line's text is a read operand, since the
+ * text check that follows cannot tell a read from a write. `skip` holds those operands' step and argument indexes.
  */
 function brainReads(command: string, home: string, runtime: RuntimeRoots): { literals: string[]; skip: Set<string>; writes: string[] } {
     const found = { literals: [] as string[], skip: new Set<string>(), writes: [] as string[] };
     if (runtime.brainRoots.length === 0) return found;
     const steps = stepsOf(command);
-    if (steps === null || NAME_LEAKS.test(command)
-        || steps.some((step) => SHELL_STATE_COMMANDS.has(step.name) || definesFunction(step.script?.ast))) return found;
+    const step = steps === null ? null : soleCommand(steps);
+    if (step === null || (step.name === 'curl' && curlPrintsNames(step.args))) return found;
+    const headers = step.name === 'curl' ? step.args.filter((_, i) => step.args[i - 1] === '-H' || step.args[i - 1] === '--header') : [];
+    const expansions = (text: string) => text.match(/[$`]/g)?.length ?? 0;
+    if (expansions(command) !== headers.reduce((sum, header) => sum + expansions(header), 0)) return found;
+    const { reads, writes } = readOperands(step);
     const positions = new Map<string, string[]>();
-    steps.forEach((step, si) => {
-        const { reads, writes } = readOperands(step);
-        let exempts = false;
-        for (const [ai, path] of reads) {
-            if (!isBrainConversationFile(path, home, runtime)) continue;
-            positions.set(path, [...(positions.get(path) ?? []), `${si}:${ai}`]);
-            exempts = true;
-        }
-        if (exempts) found.writes.push(...writes);
-    });
+    for (const [ai, path] of reads) {
+        if (isBrainConversationFile(path, home, runtime)) positions.set(path, [...(positions.get(path) ?? []), `0:${ai}`]);
+    }
     for (const [path, at] of positions) {
         if (command.split(path).length - 1 !== at.length) continue;
         found.literals.push(path);
         for (const key of at) found.skip.add(key);
     }
+    if (found.literals.length > 0) found.writes.push(...writes);
     found.literals.sort((a, b) => b.length - a.length);
     return found;
-}
-
-/** Commands that can change what a later command name runs, or make the shell print the command lines it runs. */
-const SHELL_STATE_COMMANDS = new Set(['alias', 'unalias', 'eval', 'source', '.', 'enable', 'hash', 'builtin', 'set', 'exec']);
-/** A PATH change, which a bare assignment makes without a step of its own, or a redirect of error output, which names the file a reader failed on. */
-const NAME_LEAKS = /\bPATH\+?=|2>|&>|>&|\|&/;
-
-function definesFunction(node: unknown): boolean {
-    if (!node || typeof node !== 'object') return false;
-    if ((node as AstNode).type === 'Function') return true;
-    return Object.values(node).some((child) => Array.isArray(child) ? child.some(definesFunction) : definesFunction(child));
 }
 
 function withoutLiterals(command: string, literals: string[]): string {
