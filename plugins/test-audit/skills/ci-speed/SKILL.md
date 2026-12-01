@@ -83,8 +83,8 @@ minutes per attempt stay within budget.
 A runner with twice the cores at twice the per-minute rate is cost-flat only if
 it halves the minutes. Measure both sizes at the same head.
 
-PASS: both sizes go green at the same head, attempt time drops, and cost per
-attempt does not rise, or the owner accepts the rise for the wait it saves.
+PASS: both sizes go green at the same head and attempt time drops; and cost
+per attempt does not rise, or the owner accepts that rise for the wait it saves.
 
 ### Test selection
 
