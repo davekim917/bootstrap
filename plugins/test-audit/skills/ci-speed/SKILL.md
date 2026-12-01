@@ -18,26 +18,26 @@ shutdown; those stay the repository owner's call.
 ## 1. Baseline before changing anything
 
 Pull these from the CI provider's and the forge's records for a stated window,
-with the sample size. Fix the cohort from the forge's events: every head
-pushed to a normal PR in the window (opened or updated), superseded, unmerged
-and merged heads alike, whether or not its gate started. Set one cutoff before
-the baseline, a fixed time after the push (or when a newer head replaces it, if
-sooner), and use it for the baseline and every keep signal. Count every
+with the sample size. Fix the cohort from the forge's events: every head that
+became eligible for the gate in the window (its normal PR opened, or a push to
+the open PR), superseded, unmerged and merged heads alike, whether or not its
+gate started. Set one cutoff before the baseline, a fixed time after the head
+became eligible (or when a newer head replaces it, if sooner), and use it for the baseline and every keep signal. Count every
 same-head attempt that started before the cutoff; one still running at it, or
 a gate that never started, counts as not green. Wait for heads short of their
 cutoff, never drop them.
 
-- **Gate time:** from the head's push to every required check green, on that
-  head. Median and p95.
+- **Gate time:** from the head becoming eligible to every required check
+  green, on that head. Median and p95.
 - **Never-green rate:** heads in the cohort that never went green, divided by
   all heads in the cohort.
-- **Attempt time:** each attempt's elapsed time, to green or to its failure or
-  cancellation.
+- **Attempt time:** each attempt's elapsed time, from its first job queuing to
+  green or to its failure or cancellation. Same-head trials compare this.
 - **PR cycle:** opened to merged. Median and p95. Count PRs still open and PRs
   closed unmerged separately; never fold them into the merged figures.
-- **Attempts per head:** gate runs started before the cutoff, full reruns and
-  reruns of failed jobs alike, failed and cancelled ones included, divided by
-  heads in the cohort.
+- **Attempts per head:** gate runs and reruns of any of their jobs started
+  before the cutoff, failed and cancelled ones included, divided by heads in
+  the cohort.
 - **Cost:** billed minutes and spend for the window, where CI is billed.
 
 PASS: every figure comes from those records, not an estimate. No baseline, no change.
@@ -73,7 +73,7 @@ few PRs yet means pending, not keep.
 Each shard pays setup again: checkout, install, cache restore, build. Compare N
 shards with in-job parallelism (more test workers on one machine) before adding one.
 
-PASS: at the same head, end-to-end gate time drops, the slowest shard (which the
+PASS: at the same head, attempt time drops, the slowest shard (which the
 gate waits for) is named with its setup share, and billed minutes per attempt
 stay within budget.
 
@@ -82,7 +82,7 @@ stay within budget.
 A runner with twice the cores at twice the per-minute rate is cost-flat only if
 it halves the minutes. Measure both sizes at the same head.
 
-PASS: gate time drops and cost per attempt does not rise, or the owner accepts
+PASS: attempt time drops and cost per attempt does not rise, or the owner accepts
 the rise for the wait it saves.
 
 ### Test selection
@@ -93,8 +93,8 @@ Running fewer tests per PR is one of two trades; say which the repository makes.
 (a merge queue or an equivalent required run). Validate the selector by replay:
 take confirmed regressions (failures a later commit fixed, not flakes), check
 the full suite fails at the revision that introduced each, then run the
-selected lane itself there and check it fails. A test that fails only inside
-the full suite is a miss. Screening past failures by file name is
+selected lane itself there and check it fails on the same test with the same
+failure. Any other outcome is a miss. Screening past failures by file name is
 not a backtest.
 
 PASS: the full pre-merge run is required, and the replay catches every
