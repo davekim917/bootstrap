@@ -8765,57 +8765,94 @@ function lineStarts(code: string): number[] {
     return starts;
 }
 
-/** Where an offset into code joined from `sources` lies: the source's name and the 1-based line. */
-function codeLocation(sources: CodeSource[], offset: number): string {
+/** A place in interpreter code: the source's name, the 1-based line, and whether that is a file. */
+type CodePlace = { name: string; line: number; file: boolean };
+
+/** Where an offset into code joined from `sources` lies. */
+function codeLocation(sources: CodeSource[], offset: number): CodePlace {
     let start = 0;
     for (const s of sources) {
         const end = start + s.text.length;
-        if (offset <= end) {
-            const starts = lineStarts(s.text);
-            const at = offset - start;
-            let lo = 0;
-            let hi = starts.length - 1;
-            while (lo < hi) {
-                const mid = (lo + hi + 1) >> 1;
-                if (starts[mid] <= at) lo = mid;
-                else hi = mid - 1;
-            }
-            return s.file ? `${s.where} line ${lo + 1}` : `${s.where}, line ${lo + 1}`;
-        }
+        if (offset <= end) return { name: s.where, line: lineAt(lineStarts(s.text), offset - start) + 1, file: s.file };
         start = end + 1;
     }
-    return 'the code';
+    return { name: 'the code', line: 1, file: false };
+}
+
+/** The 0-based line holding `offset`, given the line starts. */
+function lineAt(starts: number[], offset: number): number {
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (starts[mid] <= offset) lo = mid;
+        else hi = mid - 1;
+    }
+    return lo;
 }
 
 /**
- * Newlines before `statement` in `body`, so a card can point at the statement's own line: its first word after any
- * leading comment, at a place in `body` that is not itself inside a comment.
+ * Spans of SQL text that a statement can't start in: comments, and quoted strings and names. In the order they occur,
+ * so an offset is looked up by binary search.
  */
-function linesBefore(body: string, statement: string): number {
-    const needle = statement.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/, '').slice(0, 40);
-    if (!needle) return 0;
-    const comments: Array<[number, number]> = [];
-    let quote = '';
+function sqlQuietSpans(body: string): Array<[number, number]> {
+    const spans: Array<[number, number]> = [];
     for (let i = 0; i < body.length; i++) {
         const c = body[i];
-        if (quote) {
-            if (c === quote) quote = '';
-        } else if (c === "'" || c === '"') {
-            quote = c;
+        let end = -1;
+        if (c === "'" || c === '"') {
+            end = body.indexOf(c, i + 1);
+            end = end < 0 ? body.length : end + 1;
         } else if (c === '-' && body[i + 1] === '-') {
-            const end = body.indexOf('\n', i);
-            comments.push([i, end < 0 ? body.length : end]);
-            i = end < 0 ? body.length : end;
+            end = body.indexOf('\n', i);
+            if (end < 0) end = body.length;
         } else if (c === '/' && body[i + 1] === '*') {
-            const end = body.indexOf('*/', i + 2);
-            comments.push([i, end < 0 ? body.length : end + 2]);
-            i = end < 0 ? body.length : end + 1;
+            end = body.indexOf('*/', i + 2);
+            end = end < 0 ? body.length : end + 2;
+        }
+        if (end >= 0) {
+            spans.push([i, end]);
+            i = end - 1;
         }
     }
-    for (let at = body.indexOf(needle); at >= 0; at = body.indexOf(needle, at + 1)) {
-        if (!comments.some(([s, e]) => at >= s && at < e)) return body.slice(0, at).split('\n').length - 1;
+    return spans;
+}
+
+function inSpans(spans: Array<[number, number]>, at: number): boolean {
+    let lo = 0;
+    let hi = spans.length - 1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (spans[mid][1] <= at) lo = mid + 1;
+        else if (spans[mid][0] > at) hi = mid - 1;
+        else return true;
     }
-    return 0;
+    return false;
+}
+
+/**
+ * The lines before `statement` in `body`, and whether that is its own line: true when its opening words occur exactly
+ * once outside comments and quotes. Otherwise the first such place, or the start of `body`, is only near it.
+ */
+function statementLine(body: string, statement: string): { lines: number; exact: boolean } {
+    const words = statement.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/, '').split(/\s+/).filter(Boolean).slice(0, 6);
+    if (!words.length) return { lines: 0, exact: false };
+    const needle = new RegExp(words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'), 'g');
+    const quiet = sqlQuietSpans(body);
+    const found: number[] = [];
+    for (const m of body.matchAll(needle)) {
+        if (inSpans(quiet, m.index!)) continue;
+        found.push(m.index!);
+        if (found.length > 1) break;
+    }
+    return { lines: found.length ? lineAt(lineStarts(body), found[0]) : 0, exact: found.length === 1 };
+}
+
+/** How a card names a place: the line first, and a long path cut to its last two parts, so a clipped card keeps both. */
+function placeText(place: CodePlace, exact: boolean): string {
+    const parts = place.name.split('/');
+    const name = place.file && place.name.length > 40 && parts.length > 3 ? `…/${parts.slice(-2).join('/')}` : place.name;
+    return `${exact ? 'line' : 'near line'} ${place.line} of ${name}`;
 }
 
 /** Why an interpreter step that reaches a database needs approval, or null when it reaches none or only reads. */
@@ -8830,20 +8867,20 @@ function interpreterDbReason(cmd: ResolvedCommand): string | null {
     if (!importsDbDriver(run.name, code) && !launchesDbClient(code)) return null;
     // Each literal keeps the offset it starts at; only the statement a card quotes is located.
     const outer = [...code.matchAll(CODE_LITERAL)];
-    const literals: Array<{ body: string; at: number | string }> = codeLiteralsAt(code).map(l => ({ body: l.body, at: l.index }));
+    const literals: Array<{ body: string; at: number | CodePlace }> = codeLiteralsAt(code).map(l => ({ body: l.body, at: l.index }));
     const nested = outer.flatMap(m => codeLiteralsAt(m[0].slice(1, -1)).map(l => ({ body: l.body, at: m.index! + 1 + l.index })));
     const all = [...literals, ...nested];
     // A .sql file the code opens by a written path is read like one psql or snow is given.
     const sql = [...all, ...all.flatMap(l => clientCommandSql(l.body).map(body => ({ body, at: l.at })))];
     for (const f of all.filter(l => /^[\w./~-]+\.sql$/.test(l.body))) {
-        for (const r of readSqlFiles(expandPath(f.body), cmd)) if (typeof r.content === 'string') sql.push({ body: r.content, at: `${r.path} line 1` });
+        for (const r of readSqlFiles(expandPath(f.body), cmd)) if (typeof r.content === 'string') sql.push({ body: r.content, at: { name: r.path, line: 1, file: true } });
     }
     for (const { body, at } of sql) {
         if (!SQL_STATEMENT_SHAPE.test(body)) continue;
         const where = (statement: string) => {
-            const lines = linesBefore(body, statement);
+            const { lines, exact } = statementLine(body, statement);
             const place = typeof at === 'number' ? codeLocation(read.sources, at) : at;
-            return `, found in ${place.replace(/line (\d+)$/, (_m, n) => `line ${Number(n) + lines}`)}`;
+            return `, ${placeText({ ...place, line: place.line + lines }, exact)}`;
         };
         const egress = egressIn(body);
         if (egress && egress !== 'unreadable') return `${SQL_EGRESS}: ${how} sends data out (${egress.pattern})${where(egress.statement)} — ${egress.statement}. ${fix}`;

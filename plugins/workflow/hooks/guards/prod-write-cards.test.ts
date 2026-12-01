@@ -1511,7 +1511,7 @@ describe('a program the guard reads as reaching a database keeps its card, and t
         "import { spawnSync } from 'node:child_process';",
         '',
         "test('the plan writes the ledger table first', () => {",
-        "    const plan = ['CREATE TABLE ledger (id int)', 'INSERT INTO ledger VALUES (1)'];",
+        "    const plan = ['ledger', 'rows'];",
         "    assert.equal(plan[0], 'CREATE TABLE ledger (id int)');",
         '});',
         '',
@@ -1574,7 +1574,7 @@ describe('a program the guard reads as reaching a database keeps its card, and t
         'ledger-eager.test.mjs': LEDGER_TEST + "test('eager', { skip: liveSkip }, resetLedger());\n",
         'ledger-override.test.mjs': LEDGER_TEST.replace('{ skip: liveSkip }', '{ skip: liveSkip, skip: false }'),
         'ledger-spread.test.mjs': LEDGER_TEST.replace('{ skip: liveSkip }', '{ skip: liveSkip, ...{ skip: false } }'),
-        'ledger-local-runner.test.mjs': LEDGER_TEST.replace("import { test } from 'node:test';", 'const test = (name, options, fn) => fn();'),
+        'ledger-local-runner.test.mjs': LEDGER_TEST.replace("import { test } from 'node:test';", 'const test = (name, ...rest) => rest[rest.length - 1]();'),
         'ledger-comma.test.mjs': LEDGER_TEST.replace('{ skip: liveSkip }', "{ skip: (liveSkip, false) }"),
         'ledger-param.test.mjs': LEDGER_TEST.replace("test('on a real database", "function register(liveSkip) {\ntest('on a real database").replace("assert.equal(livePsql('insert into ledger values (1)').status, 0);\n});", "assert.equal(livePsql('insert into ledger values (1)').status, 0);\n});\n}\nregister(false);"),
         'ledger-named-callback.test.mjs': LEDGER_TEST + "test('named', function live() {\n    livePsql('CREATE TABLE t (id int)');\n});\n",
@@ -1599,6 +1599,9 @@ describe('a program the guard reads as reaching a database keeps its card, and t
         writeFileSync(join(dir, 'project', 'scripts', 'cli.mjs'), CLI_MJS);
         writeFileSync(join(dir, 'project', 'scripts', 'multiline.mjs'), "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query(`\n    -- refresh the table\n    insert into widgets values (1)\n`);\n");
         writeFileSync(join(dir, 'project', 'scripts', 'quoted.mjs'), "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query(`\n    -- was: insert into widgets values (1)\n    insert into widgets values (1)\n`);\n");
+        writeFileSync(join(dir, 'project', 'scripts', 'copy.mjs'), "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query(`\n    copy widgets\n        from '/srv/widgets.csv' csv\n`);\n");
+        writeFileSync(join(dir, 'project', 'scripts', 'sample.mjs'), "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query(`\n    select 'insert into widgets values (1)' as sample;\n    insert into widgets values (1);\n`);\n");
+        writeFileSync(join(dir, 'project', 'scripts', 'twice.mjs'), "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query(`\n    insert into widgets values (1);\n    insert into widgets values (1);\n`);\n");
         writeFileSync(join(dir, 'project', 'scripts', 'nested.mjs'), "import pg from 'pg';\nconst client = new pg.Client();\nconst script = `\n  step(\n    \"insert into widgets values (2)\"\n  )`;\nawait client.query(script);\n");
         writeFileSync(join(dir, 'project', 'scripts', 'publish_top.py'), PUBLISH_TOP_PY);
         writeFileSync(join(dir, 'project', 'scripts', 'hostflag.mjs'), HOST_FLAG_MJS);
@@ -1674,14 +1677,29 @@ describe('a program the guard reads as reaching a database keeps its card, and t
     });
 
     test.each([
-        ['a test file', `${GATE_VAR}=postgres://db.example/app node --test PROJECT/test/ledger.test.mjs`, 'test/ledger.test.mjs line 6'],
-        ['a test file run with nothing set, whose SQL is an assertion', 'node --test PROJECT/test/ledger.test.mjs', 'test/ledger.test.mjs line 6'],
-        ['a statement on a later line of a multi-line literal, after a comment', 'node PROJECT/scripts/multiline.mjs', 'scripts/multiline.mjs line 5'],
-        ['a literal inside another literal', 'node PROJECT/scripts/nested.mjs', 'scripts/nested.mjs line 5'],
-        ['a statement an earlier comment in the same literal quotes', 'node PROJECT/scripts/quoted.mjs', 'scripts/quoted.mjs line 5'],
-        ['a deploy script', 'python3 PROJECT/scripts/publish_schemas.py --profile acme_dev --database DEV_DB', 'scripts/publish_schemas.py line 5'],
-        ['inline code', 'node -e "const { Client } = require(\'pg\');\nnew Client().query(\'update orders set a = 1 where id = 2\')"', 'the code on the command line, line 2'],
+        ['a test file', `${GATE_VAR}=postgres://db.example/app node --test PROJECT/test/ledger.test.mjs`, 'line 7 of …/test/ledger.test.mjs'],
+        ['a test file run with nothing set, whose SQL is an assertion', 'node --test PROJECT/test/ledger.test.mjs', 'line 7 of …/test/ledger.test.mjs'],
+        ['a statement on a later line of a multi-line literal, after a comment', 'node PROJECT/scripts/multiline.mjs', 'line 5 of …/scripts/multiline.mjs'],
+        ['a literal inside another literal', 'node PROJECT/scripts/nested.mjs', 'line 5 of …/scripts/nested.mjs'],
+        ['a statement an earlier comment in the same literal quotes', 'node PROJECT/scripts/quoted.mjs', 'line 5 of …/scripts/quoted.mjs'],
+        ['a statement split across lines', 'node PROJECT/scripts/copy.mjs', 'line 4 of …/scripts/copy.mjs'],
+        ['a statement an earlier statement quotes as a string', 'node PROJECT/scripts/sample.mjs', 'line 5 of …/scripts/sample.mjs'],
+        ['a statement written twice, which the lookup cannot tell apart', 'node PROJECT/scripts/twice.mjs', 'near line 4 of …/scripts/twice.mjs'],
+        ['a deploy script', 'python3 PROJECT/scripts/publish_schemas.py --profile acme_dev --database DEV_DB', 'line 5 of …/scripts/publish_schemas.py'],
+        ['inline code', 'node -e "const { Client } = require(\'pg\');\nnew Client().query(\'update orders set a = 1 where id = 2\')"', 'line 2 of the code on the command line'],
     ])('the reason for %s names the file and line the SQL came from', (_name, command, where) => {
         for (const [, evaluateFn] of cores) expect(verdict(evaluateFn, command).reason).toContain(where);
+    });
+
+    test('a card for a script deep in the tree keeps the line, with the path cut to its last two parts', () => {
+        const deep = join(dir, 'project', 'services', 'billing', 'workers', 'nightly', 'reconciliation', 'adapters', 'warehouse', 'migrations');
+        mkdirSync(deep, { recursive: true });
+        const script = join(deep, 'apply_reconciliation_ledger_schema_changes.mjs');
+        writeFileSync(script, "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query('CREATE TABLE reconciliation_ledger (id int)');\n");
+        const command = `node ${script}`;
+        for (const [, evaluateFn] of cores) {
+            const summary = describeGate(command, evaluateFn(command, { cwd: dir }).reason ?? '', dir).summary.split('\nStep needing approval')[0];
+            expect(summary).toContain('line 3 of …/migrations/apply_reconciliation_ledger_schema_changes.mjs');
+        }
     });
 });
