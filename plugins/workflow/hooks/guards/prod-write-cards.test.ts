@@ -387,7 +387,7 @@ describe('snow SQL the shell fills in in -q', () => {
 describe('SQL whose statement the shell may begin is read as SQL wholly from a variable is', () => {
     const FORMS = ['${SQL:-select 1}', '${SQL-select 1}', '${SQL:=select 1}', '${SQL:+select 1}', '${SQL:?unset}', '${SQL#x}', '${SQL%%x}', '${SQL//x/y}',
         '${SQL^^}', '${SQL,,}', '${SQL@E}', '${SQL:0:9}', '${SQL: -9}', '${SQL:-${OTHER:-select 1}}', '${SQL:-$(cat q.sql)}', '${1:-select 1}', '${@:1}',
-        '${SQLS[0]}', '${SQLS[0]:-select 1}', '${!SQL}', '${!SQL:-select 1}', '${#SQL}', '$1', '$@', '$SQL;', '$A$B', '${A}_${B}', '$SQL where 1 = 1', ' $SQL', '; $SQL',
+        '${SQLS[0]}', '${SQLS[0]:-select 1}', '${A[B[0]]:-x}', '${A[${i[0]}]:-x}', '${SQL:-select 1\nfrom t}', '${SQL:-a\\}b}', '${!SQL}', '${!SQL:-select 1}', '${#SQL}', '$1', '$@', '$SQL;', '$A$B', '${A}_${B}', '$SQL where 1 = 1', ' $SQL', '; $SQL',
         '/* c */ $SQL', '-- c\n$SQL', '-- $SQL\nselect 1', 'select 1; $SQL', 'select $A$B; $SQL', 'select 1; -- $SQL', "select '${D:-2024}'; $SQL", 'select ${A:-x;y}; $SQL',
         "select ${A:-it's}; $SQL", 'sel$SQL', 'select$SQL t', 'begin $SQL', 'explain analyze $SQL', 'with d as ($SQL) select 1', 'if (1 = 1) then $SQL end if'];
     for (const form of FORMS) {
@@ -400,6 +400,31 @@ describe('SQL whose statement the shell may begin is read as SQL wholly from a v
             expect(evaluate(`cat <<EOF | ${PG}\n${form}\nEOF`).action).toBe('gate');
         });
     }
+
+    // A refusal main gives on the same line stays one, whichever side of it the expansion is.
+    test.each([
+        ['psql "$DATABASE_URL" -c "@" -c "\\password bob"'],
+        ['psql "$DATABASE_URL" -c "\\password bob" -c "@"'],
+        ['psql -h "$H" -c "@" -c "alter role bob superuser"'],
+        ['psql -X -h 127.0.0.1 -p 5433 -d app -c "@" -c "\\password bob"'],
+        ['psql -c "@" -c "grant x to y"'],
+    ])('%s stays refused', (command) => {
+        for (const form of ['${V:-select 1}', '$V;', '$1']) expect(evaluate(command.replace('@', () => form)).action).toBe('block');
+    });
+    test.each([
+        ['a default that holds a role change', 'psql "$DATABASE_URL" -c "${V:-\\password bob}"', 'block'],
+        ['a here-string whose default holds one', 'psql -d app <<<"${V:-x; \\password bob}"', 'block'],
+        ['a plain variable beside a role change, as before', 'psql "$DATABASE_URL" -c "$V" -c "\\password bob"', 'gate'],
+        ['an unread expansion alone, on a server the guard cannot name', 'psql "$DATABASE_URL" -c "${V:-select 1}"', 'gate'],
+        ['a command substitution inside an expansion after a verb, as before', 'snow sql -c acme_prod -q "select ${A:-${B}$(cat q.sql)}"', 'block'],
+        ['a here-string in single quotes, which nothing expands', PG + " <<<'${V:-select 1}'", 'allow'],
+        ['a here-string with an escaped expansion', PG + ' <<<"\\${V:-x}"', 'allow'],
+        ['a value spliced into a here-string over two lines', PG + ' <<<"select *\nfrom t where id = $ID"', 'allow'],
+        ['echo text that opens with a comment', 'echo "-- c\n$A$B" | ' + PG, 'gate'],
+        ['a variable the line sets, unquoted', 'Q="select 1"; snow sql -c acme_prod -q $Q', 'allow'],
+    ])('%s', (_name, command, action) => {
+        expect(evaluate(command).action).toBe(action);
+    });
 
     const SPLICED = ['select * from t where id = $ID', 'select * from t where d = ${DAY:-1}', "select ${D:-'2024'} from t", "select '$X'; select 2", 'select $A from $B.$C', 'select ${A:-{x}} from t',
         'SELECT * FROM $T;', '(select $X)', 'with a as (select $X) select 1', 'use role $R', 'set x = $Y', 'show tables in $DB', 'describe table $T', 'list @$STAGE',
