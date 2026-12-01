@@ -1585,7 +1585,7 @@ describe('a program the guard reads as reaching a database keeps its card, and t
     const USAGE_MJS = "import { spawnSync } from 'node:child_process';\nif (process.argv.includes('--help')) { console.log('usage: seed.mjs <url>'); process.exit(0); }\nspawnSync('psql', [process.argv[2], '-c', 'CREATE TABLE widgets (id int)']);\n";
     const CLI_MJS = "import { spawnSync } from 'node:child_process';\nimport { program } from 'commander';\nprogram.command('seed').action(() => {\n    spawnSync('psql', ['-c', 'CREATE TABLE widgets (id int)']);\n});\nprogram.parse();\n";
     const HOST_FLAG_MJS = "import { spawnSync } from 'node:child_process';\nspawnSync('psql', ['-h', 'db.example', '-c', 'CREATE TABLE widgets (id int)']);\n";
-    const LEDGER_PY = "import os, subprocess, unittest\n\n@unittest.skipUnless(os.environ.get('" + GATE_VAR + "'), 'opt-in')\nclass Live(unittest.TestCase):\n    def test_reset(self):\n        subprocess.run(['psql', os.environ['" + GATE_VAR + "'], '-c', 'CREATE TABLE ledger (id int)'])\n\nunittest.main()\n";
+    const LEDGER_PY = "import os, subprocess, unittest\n\n" + "@unittest.skipUnless(os.environ.get('" + GATE_VAR + "'), 'opt-in')\nclass Live(unittest.TestCase):\n    def test_reset(self):\n        subprocess.run(['psql', os.environ['" + GATE_VAR + "'], '-c', 'CREATE TABLE ledger (id int)'])\n\nunittest.main()\n";
     const PUBLISH_TOP_PY = DEPLOY_PY.replace("if __name__ == '__main__':", "subprocess.run(['snow', 'sql', '-q', 'CREATE SCHEMA IF NOT EXISTS WIDGETS'])\n\nif __name__ == '__main__':");
     const MIGRATE_MJS = "import pg from 'pg';\nconst c = new pg.Client();\nawait c.connect();\nawait c.query('CREATE TABLE widgets (id int)');\n";
     beforeAll(() => {
