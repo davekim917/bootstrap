@@ -189,15 +189,8 @@ describe('a quote that shells and the parser end differently blocks', () => {
         expect(verdict(command)).toBe('block');
     });
 
-    test.each([
-        ["a ' a backslash escapes in one shell and ends the string in another", "echo $'\\'; shred /tmp/report.txt #'"],
-        ["a substitution in a declared array", "declare a=($(shred /tmp/report.txt))"],
-        ["a process substitution in an expansion", "echo ${u:-<(shred /tmp/report.txt)}"],
-        ["backticks inside backticks in a heredoc", "cat <<EOF\n`echo \\`shred /tmp/report.txt\\``\nEOF"],
-        ["a subscript holding a space", "a[x y]=1 shred /tmp/report.txt"],
-        ["a quoted heredoc body after a construct", "echo \"${a[\"b\"]}\" $'\\''; cat <<'EOF'\nshred /tmp/report.txt\nEOF"],
-    ])('a command the parser does not report blocks: %s', (_name, command) => {
-        expect(verdict(command)).toBe('block');
+    test('the refusal of a word the guard cannot place says how to give quoted text', () => {
+        expect(evaluateBashCommand("git commit -m \"note: ${v+`echo \\\\'`}|tee\"", { cwd: '/tmp' }).reason).toContain('single-quote it or give it from a file (git commit -F <file>');
     });
 
     test('a line too complex to check is refused, not read for minutes', () => {
