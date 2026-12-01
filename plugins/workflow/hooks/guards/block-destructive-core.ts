@@ -7280,8 +7280,21 @@ const OPERAND_WRITERS = new Set(['tee', 'sponge', 'dd', 'sed', 'cp', 'mv', 'ln',
     'shred', 'truncate', 'chmod', 'chown', 'chgrp', 'git', 'find', 'tar', 'unzip', 'patch', 'perl', 'awk', 'gawk', 'less']);
 const REMOVERS = new Set(['rm', 'rmdir', 'trash', 'trash-put', 'unlink', 'shred']);
 // git subcommands that rewrite files in the work tree.
-const GIT_TREE_WRITERS = new Set(['checkout', 'switch', 'restore', 'rm', 'clean', 'stash', 'reset', 'apply', 'am', 'merge', 'rebase', 'cherry-pick',
-    'revert', 'mv', 'checkout-index', 'read-tree']);
+const GIT_TREE_WRITERS = new Set(['checkout', 'switch', 'restore', 'rm', 'clean', 'stash', 'reset', 'apply', 'am', 'merge', 'pull', 'rebase',
+    'cherry-pick', 'revert', 'mv', 'checkout-index', 'read-tree']);
+// Options that change neither what a pull or merge brings in nor how.
+const UPDATE_QUIET = /^(?:-q|--quiet|-v|--verbose|--stat|-n|--no-stat|--no-edit|--ff-only)$/;
+
+/**
+ * Whether a pull or merge only lands the upstream that was reviewed: a pull naming no remote or refspec, or a
+ * fast-forward merge of origin/main or the branch's upstream.
+ */
+function landsUpstream(sub: string, rest: string[]): boolean {
+    const named = rest.filter(a => !a.startsWith('-'));
+    if (rest.some(a => a.startsWith('-') && !UPDATE_QUIET.test(a))) return false;
+    if (sub === 'pull') return named.length === 0;
+    return rest.includes('--ff-only') && named.length === 1 && /^(?:origin\/main|@\{u(?:pstream)?\})$/.test(named[0]);
+}
 // find's options that act on what it finds.
 const FIND_ACTIONS = /^-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/;
 
@@ -7336,6 +7349,7 @@ function gitWrites(cmd: ResolvedCommand): OperandWrite[] {
     if (sub === 'clean' && rest.some(a => a === '--dry-run' || /^-[a-z]*n/.test(a))) return out;
     if (sub === 'apply' && rest.some(a => /^--(?:check|stat|numstat|summary)$/.test(a))) return out;
     if (sub === 'read-tree' && !rest.includes('-u')) return out;
+    if ((sub === 'pull' || sub === 'merge') && landsUpstream(sub, rest)) return out;
     // A pathspec limits what clean, checkout, restore and rm change; without one, and for the rest, they take the whole tree.
     const valued = /^(?:-e|--exclude|-s|--source|-b|-B|--orphan|-m|--message)$/;
     const named = sub === 'checkout' ? (rest.includes('--') ? rest.slice(rest.indexOf('--') + 1) : [])
