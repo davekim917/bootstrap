@@ -101,6 +101,8 @@ function walk(node: unknown, visit: (n: any, nested: boolean) => void, nested = 
 export class ShellParseError extends Error {
     /** What unbash read of the line, when its own parse finished. */
     script?: any;
+    /** Where the character that stopped the reading is in the line, when that is known. */
+    at?: number;
 }
 
 // ShellParseErrors with a refusal of their own.
@@ -263,23 +265,32 @@ function canonicalDelimiter(delimiter: string, quoted: boolean, length: number):
  * own text), so the caller blocks instead of trusting a parse that hides commands.
  */
 export function parseShell(command: string): any {
-    // Bash 5.2 rejects this as a bad substitution, and unbash can loop forever on it.
+    // Bash 5.2 rejects this as a bad substitution, and unbash reads a command in it.
     if (/\$\{[\s|]/.test(command)) throw new ShellParseError('a ${ } holding a command');
     unreadSubstitution = false;
     parseBudget = PARSE_BUDGET;
     const read: { script?: any } = {};
+    let src = command;
     try {
-        const script = readShell(command, read);
-        if (unreadSubstitution) throw new ShellParseError('a $( ) the guard cannot read the way bash does');
-        return script;
-    } catch (e) {
-        if (e instanceof ShellParseError) e.script = read.script;
-        throw e;
+        for (let round = 0; ; round++) {
+            try {
+                const script = readShell(src, read);
+                if (unreadSubstitution) throw new ShellParseError('a $( ) the guard cannot read the way bash does');
+                return script;
+            } catch (e) {
+                if (!(e instanceof ShellParseError)) throw e;
+                e.script = read.script;
+                if (e.message !== DOLLAR_QUOTE || e.at === undefined || round >= DOLLAR_REWRITES_MAX) throw e;
+                // The $ is text, and unbash opens a string at it, so it reads a text character of the same length.
+                src = `${src.slice(0, e.at)}¤${src.slice(e.at + 1)}`;
+            }
+        }
     } finally {
         parseBudget = Infinity;
     }
 }
 
+const DOLLAR_REWRITES_MAX = 32;
 // Nodes and characters one line's checks may visit; a real command spends a small part of it.
 const PARSE_BUDGET = 20_000_000;
 let parseBudget = Infinity;
@@ -338,7 +349,9 @@ function wholeParse(script: any, src: string): any {
                 const raw = !nested ? src.slice(n.pos, n.end) : targets.has(n) ? (n.parts?.map((p: any) => p.text).join('') ?? text) : text;
                 const substitutions = (n.parts ?? []).filter((p: any) => p.type === 'ProcessSubstitution').length;
                 const misread = misreadWord(raw, n.type === undefined && !patterns.has(n), substitutions);
-                if (misread) throw new ShellParseError(misread);
+                if (misread) {
+                    throw Object.assign(new ShellParseError(misread.why), nested || misread.at === undefined ? {} : { at: n.pos + misread.at });
+                }
             }
             // unbash can end an expansion's text early and lose what follows; bash's own reading ends it at the last `))`.
             if (n.type === 'ArithmeticExpansion' && text.startsWith('$((') && !(readsAsArithmetic(text, 2) && text.endsWith('))') && closesAt(text, 2) === text.length - 2)) {
@@ -398,7 +411,7 @@ function misreadAcrossLines(text: string, checkQuoted: boolean): boolean {
  * they agree. Bash reads a `'` in a double-quoted `${…}` as a quote and a POSIX shell reads it as text, a backslash
  * escapes a quote inside `$'…'`, and `$'` inside double quotes opens nothing.
  */
-function misreadWord(text: string, word: boolean, substitutions: number): string | null {
+function misreadWord(text: string, word: boolean, substitutions: number): { why: string; at?: number } | null {
     const open: Array<{ closer: '"' | '}'; quoted: boolean }> = [];
     for (let k = 0; k < text.length; k++) {
         const c = text[k];
@@ -417,28 +430,28 @@ function misreadWord(text: string, word: boolean, substitutions: number): string
             k = next === text[k + 2] && readsAsArithmetic(text.slice(k + 1), 1)
                 ? k + 1 + closesAt(text.slice(k + 1), 1) + 1
                 : substitutionClose(text, k + 2);
-            if (k < 0 || k >= text.length) return UNREAD_WORD;
+            if (k < 0 || k >= text.length) return { why: UNREAD_WORD };
         } else if (!top && next === '(' && '<>=?*+@!'.includes(c)) {
-            if ((c === '<' || c === '>') && --substitutions < 0) return UNREAD_WORD;
+            if ((c === '<' || c === '>') && --substitutions < 0) return { why: UNREAD_WORD };
             k = substitutionClose(text, k + 2);
-            if (k < 0 || k >= text.length) return UNREAD_WORD;
+            if (k < 0 || k >= text.length) return { why: UNREAD_WORD };
         } else if (c === '$' && next === '[') {
             k = bracketEnd(text, k + 1, [], 0);
-            if (k < 0) return UNREAD_WORD;
+            if (k < 0) return { why: UNREAD_WORD };
         } else if (word && !top && SHELL_METACHARS.includes(c)) {
-            return UNREAD_WORD;
+            return { why: UNREAD_WORD };
         } else if (c === '`') {
             k = backtickEnd(text, k);
-            if (k < 0) return UNREAD_WORD;
+            if (k < 0) return { why: UNREAD_WORD };
         } else if (c === "'" || (c === '$' && next === "'")) {
-            if (open.some(o => o.closer === '}' && (o.quoted || c === '$'))) return EXPANSION_QUOTE;
-            if (top?.quoted && c === '$') return DOLLAR_QUOTE;
+            if (open.some(o => o.closer === '}' && (o.quoted || c === '$'))) return { why: EXPANSION_QUOTE };
+            if (top?.quoted && c === '$') return { why: DOLLAR_QUOTE, at: k };
             if (top?.quoted) continue;
             k = c === '$' ? ansiCQuoteEnd(text, k + 1) : text.indexOf("'", k + 1);
-            if (k < 0) return UNREAD_WORD;
+            if (k < 0) return { why: UNREAD_WORD };
         }
     }
-    return open.length ? UNREAD_WORD : null;
+    return open.length ? { why: UNREAD_WORD } : null;
 }
 
 /** The text of the subscript opening at `start`, up to its matching `]`; nested brackets and quoted text don't close it. */
@@ -611,7 +624,16 @@ async function readSubstitutionsPastHeredocBodies(): Promise<void> {
         return;
     }
     const scan = lexer?.prototype?.extractBalanced;
-    if (typeof scan !== 'function') return;
+    const ansi = lexer?.prototype?.readAnsiCQuoted;
+    if (typeof scan !== 'function' || typeof ansi !== 'function') return;
+    // unbash never returns from a $' that a backslash at the end of the text leaves open.
+    lexer.prototype.readAnsiCQuoted = function (this: { src: string; pos: number }): string {
+        if (!this.src.endsWith('\\') || ansiCQuoteEnd(this.src, this.pos - 1) >= 0) return ansi.call(this);
+        unreadSubstitution = true;
+        const text = this.src.slice(this.pos);
+        this.pos = this.src.length;
+        return text;
+    };
     lexer.prototype.extractBalanced = function (this: { src: string; pos: number }): string {
         const src = this.src;
         const start = this.pos;
