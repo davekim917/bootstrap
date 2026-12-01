@@ -19,13 +19,14 @@ shutdown; those stay the repository owner's call.
 
 Pull these from the CI provider's and the forge's records for a stated window,
 with the sample size. Fix the cohort from the forge's events: every head that
-became eligible for the gate in the window (its normal PR opened, or a push to
-the open PR), superseded, unmerged and merged heads alike, whether or not its
-gate started. Set one cutoff before the baseline, a fixed time after the head
-became eligible (or when a newer head replaces it, if sooner), and use it for the baseline and every keep signal. Count every
-same-head attempt that started before the cutoff; one still running at it, or
-a gate that never started, counts as not green. Wait for heads short of their
-cutoff, never drop them.
+became eligible for the gate in the window (the forge event that makes it so:
+its normal PR opened or marked ready, or a push to the open PR), superseded,
+unmerged and merged heads alike, whether or not its gate started. Set one
+cutoff before the baseline, a fixed time after the head became eligible (or
+when a newer head replaces it, if sooner), and use it for the baseline and
+every keep signal. Count every same-head attempt that started before the
+cutoff; one still running at it, or a gate that never started, counts as not
+green. Wait for heads short of their cutoff, never drop them.
 
 - **Gate time:** from the head becoming eligible to every required check
   green, on that head. Median and p95.
@@ -63,8 +64,8 @@ per head rise, or the never-green rate rises". After merge, measure on
 normal PRs only (not the change's own PR, not dispatched trial runs).
 
 PASS: every figure in the signal, guardrail included, is judged on the heads of
-the predeclared PRs, by the baseline's cohort rule, once all are settled. If it fires, open the revert PR. Too
-few PRs yet means pending, not keep.
+the predeclared PRs, by the baseline's cohort rule, once all are settled. If it
+fires, open the revert PR. Too few PRs yet means pending, not keep.
 
 ## Checks by change
 
@@ -73,17 +74,17 @@ few PRs yet means pending, not keep.
 Each shard pays setup again: checkout, install, cache restore, build. Compare N
 shards with in-job parallelism (more test workers on one machine) before adding one.
 
-PASS: at the same head, attempt time drops, the slowest shard (which the
-gate waits for) is named with its setup share, and billed minutes per attempt
-stay within budget.
+PASS: at the same head, both sides go green and attempt time drops, the slowest
+shard (which the gate waits for) is named with its setup share, and billed
+minutes per attempt stay within budget.
 
 ### Bigger runner
 
 A runner with twice the cores at twice the per-minute rate is cost-flat only if
 it halves the minutes. Measure both sizes at the same head.
 
-PASS: attempt time drops and cost per attempt does not rise, or the owner accepts
-the rise for the wait it saves.
+PASS: both sizes go green at the same head, attempt time drops, and cost per
+attempt does not rise, or the owner accepts the rise for the wait it saves.
 
 ### Test selection
 
