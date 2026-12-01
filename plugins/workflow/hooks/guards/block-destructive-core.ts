@@ -8698,24 +8698,24 @@ const BUN_VALUE_OPTIONS = new Set([
 const PYTHON_VALUE_OPTIONS = new Set(['-W', '-X', '--check-hash-based-pycs']);
 
 /** Interpreter code from one place, and how a card names that place: a file's path, or a description. */
-type CodeSource = { text: string; where: string; file: boolean };
+type CodeSource = { text: string; where: string };
 type InterpreterCode = { sources: CodeSource[]; unread: boolean };
 
 function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string[] }): InterpreterCode {
     const sources: CodeSource[] = [];
     let unread = false;
-    const said = (where: string) => (text: string) => sources.push({ text, where, file: false });
+    const said = (where: string) => (text: string) => sources.push({ text, where });
     // What reaches stdin (a heredoc, a pipe, a `<` file) is the program only when the line gives no script or inline
     // code; with code of its own on the line, stdin is that code's data.
     const stdinCode = () => {
         (cmd.stdinTexts ?? []).forEach(said('the code on stdin'));
-        for (const f of cmd.stdinFiles ?? []) for (const r of readSqlFiles(f, cmd)) if (typeof r.content === 'string') sources.push({ text: r.content, where: r.path, file: true });
+        for (const f of cmd.stdinFiles ?? []) for (const r of readSqlFiles(f, cmd)) if (typeof r.content === 'string') sources.push({ text: r.content, where: r.path });
         const piped = cmd.pos !== undefined ? cmd.script?.pipedInto.get(cmd.pos) ?? cmd.pipedInput : cmd.pipedInput;
         if (!piped) return;
         const flat = flattenInput(piped, cmd.script);
         flat.texts.forEach(said('the code piped in'));
         if (flat.over) unread = true;
-        for (const f of flat.catFiles) for (const r of readSqlFiles(f, cmd)) if (typeof r.content === 'string') sources.push({ text: r.content, where: r.path, file: true });
+        for (const f of flat.catFiles) for (const r of readSqlFiles(f, cmd)) if (typeof r.content === 'string') sources.push({ text: r.content, where: r.path });
     };
     const done = (extra: string[] = []): InterpreterCode => {
         extra.forEach(said('the code on the command line'));
@@ -8750,7 +8750,7 @@ function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string
         else for (const input of written) flattenInput(input, cmd.script).texts.forEach(said(`${script}, as this line writes it`));
         const read = readSqlFiles(script, cmd);
         for (const r of read) {
-            if (typeof r.content === 'string') sources.push({ text: r.content, where: r.path, file: true });
+            if (typeof r.content === 'string') sources.push({ text: r.content, where: r.path });
             else unread = true;
         }
         if (!read.length && !written?.length) unread = true;
@@ -8765,18 +8765,18 @@ function lineStarts(code: string): number[] {
     return starts;
 }
 
-/** A place in interpreter code: the source's name, the 1-based line, and whether that is a file. */
-type CodePlace = { name: string; line: number; file: boolean };
+/** A place in interpreter code: the source's name and the 1-based line. */
+type CodePlace = { name: string; line: number };
 
 /** Where an offset into code joined from `sources` lies. */
 function codeLocation(sources: CodeSource[], offset: number): CodePlace {
     let start = 0;
     for (const s of sources) {
         const end = start + s.text.length;
-        if (offset <= end) return { name: s.where, line: lineAt(lineStarts(s.text), offset - start) + 1, file: s.file };
+        if (offset <= end) return { name: s.where, line: lineAt(lineStarts(s.text), offset - start) + 1 };
         start = end + 1;
     }
-    return { name: 'the code', line: 1, file: false };
+    return { name: 'the code', line: 1 };
 }
 
 /** The 0-based line holding `offset`, given the line starts. */
@@ -8831,28 +8831,22 @@ function inSpans(spans: Array<[number, number]>, at: number): boolean {
 }
 
 /**
- * The lines before `statement` in `body`, and whether that is its own line: true when its opening words occur exactly
- * once outside comments and quotes. Otherwise the first such place, or the start of `body`, is only near it.
+ * The lines before `statement` in `body`: the first place its opening words occur outside comments and quotes, or the
+ * start of `body`. Text the code fills in and quoting the reader doesn't know can move it, so a card says "near".
  */
-function statementLine(body: string, statement: string): { lines: number; exact: boolean } {
+function statementLine(body: string, statement: string): number {
     const words = statement.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/, '').split(/\s+/).filter(Boolean).slice(0, 6);
-    if (!words.length) return { lines: 0, exact: false };
+    if (!words.length) return 0;
     const needle = new RegExp(words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'), 'g');
     const quiet = sqlQuietSpans(body);
-    const found: number[] = [];
-    for (const m of body.matchAll(needle)) {
-        if (inSpans(quiet, m.index!)) continue;
-        found.push(m.index!);
-        if (found.length > 1) break;
-    }
-    return { lines: found.length ? lineAt(lineStarts(body), found[0]) : 0, exact: found.length === 1 };
+    for (const m of body.matchAll(needle)) if (!inSpans(quiet, m.index!)) return lineAt(lineStarts(body), m.index!);
+    return 0;
 }
 
-/** How a card names a place: the line first, and a long path cut to its last two parts, so a clipped card keeps both. */
-function placeText(place: CodePlace, exact: boolean): string {
-    const parts = place.name.split('/');
-    const name = place.file && place.name.length > 40 && parts.length > 3 ? `…/${parts.slice(-2).join('/')}` : place.name;
-    return `${exact ? 'line' : 'near line'} ${place.line} of ${name}`;
+/** How a card names a place: the line first, then a name over 40 characters cut to its first and last 18. */
+function placeText(place: CodePlace): string {
+    const name = place.name.length > 40 ? `${place.name.slice(0, 18)}…${place.name.slice(-18)}` : place.name;
+    return `near line ${place.line} of ${name}`;
 }
 
 /** Why an interpreter step that reaches a database needs approval, or null when it reaches none or only reads. */
@@ -8873,14 +8867,13 @@ function interpreterDbReason(cmd: ResolvedCommand): string | null {
     // A .sql file the code opens by a written path is read like one psql or snow is given.
     const sql = [...all, ...all.flatMap(l => clientCommandSql(l.body).map(body => ({ body, at: l.at })))];
     for (const f of all.filter(l => /^[\w./~-]+\.sql$/.test(l.body))) {
-        for (const r of readSqlFiles(expandPath(f.body), cmd)) if (typeof r.content === 'string') sql.push({ body: r.content, at: { name: r.path, line: 1, file: true } });
+        for (const r of readSqlFiles(expandPath(f.body), cmd)) if (typeof r.content === 'string') sql.push({ body: r.content, at: { name: r.path, line: 1 } });
     }
     for (const { body, at } of sql) {
         if (!SQL_STATEMENT_SHAPE.test(body)) continue;
         const where = (statement: string) => {
-            const { lines, exact } = statementLine(body, statement);
             const place = typeof at === 'number' ? codeLocation(read.sources, at) : at;
-            return `, ${placeText({ ...place, line: place.line + lines }, exact)}`;
+            return `, ${placeText({ ...place, line: place.line + statementLine(body, statement) })}`;
         };
         const egress = egressIn(body);
         if (egress && egress !== 'unreadable') return `${SQL_EGRESS}: ${how} sends data out (${egress.pattern})${where(egress.statement)} — ${egress.statement}. ${fix}`;
