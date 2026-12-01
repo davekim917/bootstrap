@@ -60,17 +60,18 @@ function renderManifest(codexManifest) {
   return `${JSON.stringify({ name, displayName: codexManifest.interface?.displayName, description, author, repository }, null, 2)}\n`;
 }
 
-/** Every link in plugins/, itself included, outside the dependencies installed beside a package.json. */
+/** Where dependencies are installed; the plan reads nothing there. */
+const DEPENDENCIES = /^plugins\/[^/]+\/(?:hooks\/)?node_modules$/;
+
+/** Every link in plugins/, itself included, outside installed dependencies. */
 function linksIn(repo) {
   const links = [];
   const visit = (file) => {
+    const relative = path.relative(repo, file);
     const info = fs.lstatSync(file);
-    if (info.isSymbolicLink()) links.push(path.relative(repo, file));
-    else if (info.isDirectory()) {
-      const entries = fs.readdirSync(file);
-      for (const entry of entries) {
-        if (entry !== 'node_modules' || !entries.includes('package.json')) visit(path.join(file, entry));
-      }
+    if (info.isSymbolicLink()) links.push(relative);
+    else if (info.isDirectory() && !DEPENDENCIES.test(relative)) {
+      for (const entry of fs.readdirSync(file)) visit(path.join(file, entry));
     }
   };
   visit(path.join(repo, 'plugins'));

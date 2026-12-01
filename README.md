@@ -364,8 +364,8 @@ directory):
 }
 ```
 
-**Register a checkout agy sessions cannot write or replace**: mounted read-only where they run, or owned by another user
-with no directory on its path that they can write, since renaming one would swap the tree. agy
+**Register a checkout agy sessions cannot write or replace**: mounted read-only where they run, or with no file or
+directory in it, and no directory on its path, that they can write (renaming a parent would swap the tree). agy
 loads any `hooks.json`, `mcp_config.json`, rule or subagent that appears under a registered path, committed or not, and
 the guard protects neither that path nor the scripts it runs from. Whoever can change it can run commands in, or remove
 the guard from, every later agy session. The same holds for the checkout your `hooks.json` runs `agy-guard.sh` from.
@@ -383,7 +383,7 @@ its Claude effort shims as subagents. `comment-rule` is hooks only.
   rules by resolved path, so the link and the plugin's copy are two rules), and any `~/.gemini/config/skills/` link into
   this repository (the global skill outranks the plugin's, and stays when the plugin is disabled). Being
   listed proves nothing, since agy lists disabled plugins too: see that the plugin is enabled, move the link aside, start
-  a new session, and find the rule (or skill) in the system prompt agy stored for that session. An agent quoting the rule
+  a new session outside the checkout, and find the rule (or skill) in the system prompt agy stored for that session. An agent quoting the rule
   is not proof, since it can read the file. Delete the link only once it is there; otherwise put it back.
 
 `scripts/sync-agy-plugins.mjs` generates the manifests and rule copies from `.codex-plugin/plugin.json` and
@@ -415,7 +415,7 @@ context. Claude's `hooks/test-audit-hooks.json` resolves `${CLAUDE_PLUGIN_ROOT}`
 declares a second file, `hooks/test-audit-codex-hooks.json`, resolving `${PLUGIN_ROOT}` — Codex does not
 expand the Claude token. Nothing outside a plugin delivers a directive, so disabling the plugin
 removes it on every runtime at once. Codex ties a hook approval to a fingerprint of the
-whole installed plugin, every file but Python caches, virtual environments and package metadata, so an upgrade that
+whole installed plugin, every file but `__pycache__`, `.venv`, `*.pyc` and `*.egg-info`, so an upgrade that
 changes one (a version bump or a new manifest included) invalidates it: until re-trusted, Codex runs none of that plugin's hooks, neither its
 `SessionStart` directive nor its `PreToolUse` guard. **Upgrading to workflow-agents 2.60.0, analytics-verify 1.6.0 or
 test-audit 1.2.0 needs that re-approval for each of the three**; no other plugin with Codex hooks changed in that release. For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with

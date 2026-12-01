@@ -59,7 +59,7 @@ const outside = () => path.join(repo, 'outside');
 for (const [label, link, replaces] of [
   ['plugins/ itself', 'plugins'],
   ['a plugin', 'plugins/one'],
-  ['a manifest directory', 'plugins/one/.codex-plugin'],
+  ['a manifest directory', 'plugins/one/.codex-plugin', 'unreadable'],
   ['the Codex manifest', 'plugins/one/.codex-plugin/plugin.json', 'unreadable'],
   ['the directive', 'plugins/one/always-on.md', 'unreadable'],
   ['a directory named node_modules', 'plugins/node_modules/rules', 'new'],
@@ -73,7 +73,10 @@ for (const [label, link, replaces] of [
     if (replaces === undefined) fs.renameSync(target, outside());
     else if (replaces !== 'dangling') fs.mkdirSync(outside());
     // Reading a directory as a file throws, so a read before the link check fails the test.
-    if (replaces === 'unreadable') fs.rmSync(target);
+    if (replaces === 'unreadable') {
+      fs.mkdirSync(path.join(outside(), 'plugin.json'));
+      fs.rmSync(target, { recursive: true });
+    }
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.symlinkSync(outside(), target);
     const { files, problems } = planAgyPlugins(repo);
@@ -83,7 +86,6 @@ for (const [label, link, replaces] of [
 }
 
 test("a package manager's links are not a plugin's", () => {
-  put('plugins/one/hooks/package.json');
   fs.mkdirSync(path.join(repo, 'plugins/one/hooks/node_modules/.bin'), { recursive: true });
   fs.symlinkSync('../x', path.join(repo, 'plugins/one/hooks/node_modules/.bin/x'));
   assert.deepEqual(planAgyPlugins(repo).problems, []);
