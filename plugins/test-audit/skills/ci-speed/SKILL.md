@@ -29,6 +29,8 @@ became eligible (or when a newer head replaces it, if sooner), and use it for
 the baseline and every keep signal. Count every same-head attempt that started
 before the cutoff; one still running at it, or a gate that never started,
 counts as not green. Wait for heads short of their cutoff, never drop them.
+Known limit: a PR reopened at a head that already went green is not re-counted,
+so a gate that fails to start on that reopen does not show in these figures.
 
 One timing rule holds for gate time and every trial: time runs from the trigger
 (the eligibility event, or a trial's dispatch) to every required check green,
@@ -79,7 +81,8 @@ fires, open the revert PR. Too few PRs yet means pending, not keep.
 A same-head trial (sharding, runner size, a provider move) runs pairs: both
 sides dispatched together at the same head, each with the baseline's cutoff
 counted from its dispatch; a side not green by then has failed. Before it, set
-the pair count and the speed threshold. The candidate must go green on every
+the pair count, the speed threshold, and the minimum number of pairs green on
+both sides; below that minimum the speed result is inconclusive. The candidate must go green on every
 pair the control went green on; compare speed only on pairs green on both
 sides, and keep every pair, failed ones included, in the tally. The trial
 passes when every declared pair reached its cutoff or went green and both
@@ -189,8 +192,9 @@ When self-hosted runners share a machine with production:
 - run jobs that execute branch code as a separate user that holds no secrets and
   cannot read production files, credentials, or the trusted lane's files;
 - keep the PR lane small (typecheck, lint on changed files, targeted tests);
-  moving the full suite out of it is the Scheduled full suite trade under
-  Test selection, and passes only on that trade's check;
+  a required merge queue that runs the full suite before merge meets the Full
+  run before merge option; moving it past merge is the Scheduled full suite
+  trade and passes only on that trade's check;
 - throttle local test runs and cap how many run at once. CI is not the author's test run.
 
 ## Triggers
