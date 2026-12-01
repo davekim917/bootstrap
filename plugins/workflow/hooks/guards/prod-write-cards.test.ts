@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { DBT_WRITE, DEV_SCOPE_FILE_ENV, SQL_EGRESS, SQL_WRITE, describeGate, devLoginTestHooks, evaluateBashCommand } from './block-destructive-core';
-import { evaluateBashCommand as vendoredEvaluate } from '../../../workflow-agents/hooks/guards/block-destructive-core';
+import { DBT_WRITE, DEV_SCOPE_FILE_ENV, RENDER_CHANGE_REASON, SQL_EGRESS, SQL_WRITE, changesProduction, describeGate, devLoginTestHooks, evaluateBashCommand } from './block-destructive-core';
+import { changesProduction as vendoredChangesProduction, evaluateBashCommand as vendoredEvaluate } from '../../../workflow-agents/hooks/guards/block-destructive-core';
 
 /**
  * PRODUCTION WRITES AND DATA LEAVING THE ACCOUNT. Off a target proven dev, SQL that writes at all takes a card, not only
@@ -1700,6 +1700,23 @@ describe('a program the guard reads as reaching a database keeps its card, and t
     test('the reason for inline code says which line of the command line it is near', () => {
         const command = 'node -e "const { Client } = require(\'pg\');\nnew Client().query(\'update orders set a = 1 where id = 2\')"';
         for (const [, evaluateFn] of cores) expect(verdict(evaluateFn, command).reason).toContain('near line 2 of the code on the command line');
+    });
+
+    test('a script under a directory named like a production reason routes as any other script, and its card still says where', () => {
+        // Short enough to be shown whole, so the directory's name is in the card's text.
+        const parent = join('/tmp', RENDER_CHANGE_REASON);
+        const script = join(parent, 'w.mjs');
+        mkdirSync(parent, { recursive: true });
+        writeFileSync(script, "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query('CREATE TABLE widgets (id int)');\n");
+        try {
+            const command = `node '${script}'`;
+            for (const [routes, evaluateFn] of [[changesProduction, evaluateBashCommand], [vendoredChangesProduction, vendoredEvaluate]] as const) {
+                expect(routes(command, dir)).toBe(false);
+                expect(evaluateFn(command, { cwd: dir }).reason).toContain(`near line 3 of ${script}`);
+            }
+        } finally {
+            rmSync(parent, { recursive: true, force: true });
+        }
     });
 
     test('a card for a script with a long path keeps the line and both ends of the name', () => {

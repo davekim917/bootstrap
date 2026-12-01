@@ -8851,14 +8851,33 @@ function placeText(place: CodePlace): string {
 
 /** Why an interpreter step that reaches a database needs approval, or null when it reaches none or only reads. */
 function interpreterDbReason(cmd: ResolvedCommand): string | null {
+    return interpreterDbVerdict(cmd).reason;
+}
+
+// One reading per step. The checks that route a card read `reason`, so a file name in it must not steer them;
+// `placed` adds where the SQL is, for the card and the verdict only.
+type InterpreterDbVerdict = { reason: string | null; placed: string | null };
+const interpreterDbVerdicts = new WeakMap<ResolvedCommand, InterpreterDbVerdict>();
+
+function interpreterDbVerdict(cmd: ResolvedCommand): InterpreterDbVerdict {
+    let verdict = interpreterDbVerdicts.get(cmd);
+    if (verdict === undefined) {
+        verdict = readInterpreterDb(cmd);
+        interpreterDbVerdicts.set(cmd, verdict);
+    }
+    return verdict;
+}
+
+function readInterpreterDb(cmd: ResolvedCommand): InterpreterDbVerdict {
+    const none = { reason: null, placed: null };
     const run = interpreterOf(cmd);
-    if (!run) return null;
+    if (!run) return none;
     const read = interpreterCode(cmd, run);
     const code = read.sources.map(s => s.text).join('\n');
     const how = `${run.name} code that reaches a database`;
     const fix = 'The guard reads SQL only from psql and snow sql: run the SQL through one of them, with the host or connection written out, and a listed dev target runs without approval.';
     // Only SQL the code spells out is judged: SQL it builds, loads from a computed path or can't be read is left alone.
-    if (!importsDbDriver(run.name, code) && !launchesDbClient(code)) return null;
+    if (!importsDbDriver(run.name, code) && !launchesDbClient(code)) return none;
     // Each literal keeps the offset it starts at; only the statement a card quotes is located.
     const outer = [...code.matchAll(CODE_LITERAL)];
     const literals: Array<{ body: string; at: number | CodePlace }> = codeLiteralsAt(code).map(l => ({ body: l.body, at: l.index }));
@@ -8871,18 +8890,25 @@ function interpreterDbReason(cmd: ResolvedCommand): string | null {
     }
     for (const { body, at } of sql) {
         if (!SQL_STATEMENT_SHAPE.test(body)) continue;
-        const where = (statement: string) => {
+        const both = (statement: string, reason: (where: string) => string): InterpreterDbVerdict => {
             const place = typeof at === 'number' ? codeLocation(read.sources, at) : at;
-            return `, ${placeText({ ...place, line: place.line + statementLine(body, statement) })}`;
+            return { reason: reason(''), placed: reason(`, ${placeText({ ...place, line: place.line + statementLine(body, statement) })}`) };
         };
         const egress = egressIn(body);
-        if (egress && egress !== 'unreadable') return `${SQL_EGRESS}: ${how} sends data out (${egress.pattern})${where(egress.statement)} — ${egress.statement}. ${fix}`;
+        if (egress && egress !== 'unreadable') return both(egress.statement, where => `${SQL_EGRESS}: ${how} sends data out (${egress.pattern})${where} — ${egress.statement}. ${fix}`);
         const destructive = findDestructiveSqlStatement(body);
-        if (destructive) return `Destructive SQL in ${how} (${destructive.pattern})${where(destructive.statement)} — ${destructive.statement}. ${fix}`;
+        if (destructive) return both(destructive.statement, where => `Destructive SQL in ${how} (${destructive.pattern})${where} — ${destructive.statement}. ${fix}`);
         const write = writeStatements(body)[0];
-        if (write) return `${how} runs ${SQL_WRITE} (${write.pattern})${where(write.statement)} — ${oneLine(write.statement).slice(0, STATEMENT_PREVIEW_CHARS)}. ${fix}`;
+        if (write) return both(write.statement, where => `${how} runs ${SQL_WRITE} (${write.pattern})${where} — ${oneLine(write.statement).slice(0, STATEMENT_PREVIEW_CHARS)}. ${fix}`);
     }
-    return null;
+    return none;
+}
+
+/** A step's reason with where its SQL is, when the reason is the one interpreterDbReason gives the step. */
+function placedReason(cmd: ResolvedCommand, reason: string): string {
+    if (!/code that reaches a database/.test(reason)) return reason;
+    const verdict = interpreterDbVerdict(cmd);
+    return verdict.reason === reason ? verdict.placed ?? reason : reason;
 }
 
 /** The SQL a psql or snow command written as one string passes with -c, --command, -q or --query. */
@@ -11542,7 +11568,7 @@ export function describeGate(command: string, reason: string, cwd: string = curr
                 : cmd.name === 'git' && [GIT_EXEC_PATH_MOVED, GIT_NOT_OWN_COMMAND, GIT_RISKY_CONFIG].some(r => why.includes(r)) ? genericStep(cmd, why)
                 : cmd.name === 'git' ? (cmd.args[gitSubcommandIndex(cmd.args)] === 'clean' ? gitCleanStep(cmd) : gitPushStep(cmd))
                 : cmd.name === 'aws' ? awsStep(cmd)
-                : genericStep(cmd, why);
+                : genericStep(cmd, placedReason(raw, why));
             const dir = step.dir === undefined ? dirBefore
                 : step.dir.startsWith('/') || dirBefore === undefined || !dirBefore.startsWith('/') ? step.dir
                 : join(dirBefore, step.dir);
@@ -12060,7 +12086,7 @@ function evaluateBashLine(
         let first: string | undefined;
         for (const step of gatedSteps(commands, command, cwd, lab, true, opts.localPg)) {
             if (step.fix) return { action: 'block', reason: step.fix };
-            first ??= step.reason;
+            first ??= placedReason(step.cmd, step.reason);
         }
         if (first !== undefined) return { action: 'gate', reason: first };
     }
