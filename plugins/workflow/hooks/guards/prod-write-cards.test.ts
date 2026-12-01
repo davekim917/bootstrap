@@ -4,7 +4,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 
 import { DBT_WRITE, DEV_SCOPE_FILE_ENV, RENDER_CHANGE_REASON, SQL_EGRESS, SQL_WRITE, changesProduction, describeGate, devLoginTestHooks, evaluateBashCommand } from './block-destructive-core';
-import { changesProduction as vendoredChangesProduction, evaluateBashCommand as vendoredEvaluate } from '../../../workflow-agents/hooks/guards/block-destructive-core';
+import { changesProduction as vendoredChangesProduction, describeGate as vendoredDescribeGate, evaluateBashCommand as vendoredEvaluate } from '../../../workflow-agents/hooks/guards/block-destructive-core';
 
 /**
  * PRODUCTION WRITES AND DATA LEAVING THE ACCOUNT. Off a target proven dev, SQL that writes at all takes a card, not only
@@ -1703,19 +1703,19 @@ describe('a program the guard reads as reaching a database keeps its card, and t
     });
 
     test('a script under a directory named like a production reason routes as any other script, and its card still says where', () => {
-        // Short enough to be shown whole, so the directory's name is in the card's text.
-        const parent = join('/tmp', RENDER_CHANGE_REASON);
-        const script = join(parent, 'w.mjs');
-        mkdirSync(parent, { recursive: true });
-        writeFileSync(script, "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query('CREATE TABLE widgets (id int)');\n");
+        const base = mkdtempSync(join(tmpdir(), 'route-'));
+        const script = join(base, RENDER_CHANGE_REASON, 'w.mjs');
         try {
+            mkdirSync(join(base, RENDER_CHANGE_REASON));
+            writeFileSync(script, "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query('CREATE TABLE widgets (id int)');\n");
             const command = `node '${script}'`;
-            for (const [routes, evaluateFn] of [[changesProduction, evaluateBashCommand], [vendoredChangesProduction, vendoredEvaluate]] as const) {
+            for (const [routes, card] of [[changesProduction, describeGate], [vendoredChangesProduction, vendoredDescribeGate]] as const) {
                 expect(routes(command, dir)).toBe(false);
-                expect(evaluateFn(command, { cwd: dir }).reason).toContain(`near line 3 of ${script}`);
+                const summary = card(command, evaluateBashCommand(command, { cwd: dir }).reason ?? '', dir).summary.split('\nStep needing approval')[0];
+                expect(summary).toContain(`near line 3 of ${shown(script)}`);
             }
         } finally {
-            rmSync(parent, { recursive: true, force: true });
+            rmSync(base, { recursive: true, force: true });
         }
     });
 
