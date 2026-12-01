@@ -8702,18 +8702,23 @@ const BUN_VALUE_OPTIONS = new Set([
 const PYTHON_VALUE_OPTIONS = new Set(['-W', '-X', '--check-hash-based-pycs']);
 
 /** Interpreter code from one place, and how a card names that place: a file's path, or a description. */
-type CodeSource = { text: string; where: string };
+type CodeSource = { text: string; where: string; path?: string };
 type InterpreterCode = { sources: CodeSource[]; unread: boolean };
 
 function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string[] }): InterpreterCode {
     const sources: CodeSource[] = [];
     let unread = false;
     const said = (where: string) => (text: string) => sources.push({ text, where });
-    // A card names a file only when the guard read exactly one; several candidates are named by `several`.
-    const fromFiles = (word: string, several: string) => {
+    const fromFiles = (word: string, where: string) => {
         const read = readSqlFiles(word, cmd);
-        for (const r of read) if (typeof r.content === 'string') sources.push({ text: r.content, where: read.length === 1 ? r.path : several });
+        for (const r of read) if (typeof r.content === 'string') sources.push({ text: r.content, where, path: r.path });
         return read;
+    };
+    // A card names a file only when the step reads exactly one; otherwise each keeps its description.
+    const named = (): InterpreterCode => {
+        const files = sources.filter(s => s.path !== undefined);
+        if (files.length === 1) files[0].where = files[0].path!;
+        return { sources, unread };
     };
     // What reaches stdin (a heredoc, a pipe, a `<` file) is the program only when the line gives no script or inline
     // code; with code of its own on the line, stdin is that code's data.
@@ -8729,7 +8734,7 @@ function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string
     };
     const done = (extra: string[] = []): InterpreterCode => {
         extra.forEach(said('the code on the command line'));
-        return { sources, unread };
+        return named();
     };
     const python = /^python|^pypy/.test(run.name);
     const valueOptions = python ? PYTHON_VALUE_OPTIONS : run.name === 'bun' ? BUN_VALUE_OPTIONS : /^(?:node(?:js)?|tsx|ts-node(?:-esm)?)$/.test(run.name) ? NODE_VALUE_OPTIONS : null;
@@ -8762,7 +8767,7 @@ function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string
         if (read.some(r => typeof r.content !== 'string')) unread = true;
         if (!read.length && !written?.length) unread = true;
     }
-    return { sources, unread };
+    return named();
 }
 
 /** Line starts of `code`, for turning an offset into a line number. */
@@ -8838,18 +8843,18 @@ function inSpans(spans: Array<[number, number]>, at: number): boolean {
 }
 
 /**
- * The lines before `statement` in `body`: the first place its opening words occur outside comments and quotes, or the
- * start of `body`. Text the code fills in and quoting the reader doesn't know can move it, so a card says "near".
+ * The lines before `statement` in `body`: the first place its opening words occur outside comments and quotes, or null
+ * when they occur nowhere. Text the code fills in and quoting the reader doesn't know can move it, so a card says "near".
  */
-function statementLine(body: string, statement: string): number {
+function statementLine(body: string, statement: string): number | null {
     // The preview's length and a short prefix of each word bound the pattern, so a long value can't make it too large.
     const preview = statement.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/, '').slice(0, STATEMENT_PREVIEW_CHARS);
-    const words = preview.split(/\s+/).filter(Boolean).slice(0, 6).map(w => w.slice(0, 60));
-    if (!words.length) return 0;
-    const needle = new RegExp(words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'), 'g');
+    const words = preview.split(/\s+/).filter(Boolean).slice(0, 6);
+    if (!words.length) return null;
+    const needle = new RegExp(words.map(w => w.slice(0, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (w.length > 60 ? '\\S*' : '')).join('\\s+'), 'g');
     const quiet = sqlQuietSpans(body);
     for (const m of body.matchAll(needle)) if (!inSpans(quiet, m.index!)) return lineAt(lineStarts(body), m.index!);
-    return 0;
+    return null;
 }
 
 /** How a card names a place: the line first, then a name over 40 characters cut to its first and last 18. */
@@ -8905,7 +8910,8 @@ function readInterpreterDb(cmd: ResolvedCommand): InterpreterDbVerdict {
             let where: string;
             try {
                 const place = typeof at === 'number' ? codeLocation(read.sources, at) : at;
-                where = `, ${placeText({ ...place, line: place.line + statementLine(body, statement) })}`;
+                const lines = statementLine(body, statement);
+                where = lines === null ? '' : `, ${placeText({ ...place, line: place.line + lines })}`;
             } catch {
                 where = '';
             }

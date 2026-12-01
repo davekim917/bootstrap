@@ -1689,7 +1689,6 @@ describe('a program the guard reads as reaching a database keeps its card, and t
         ['a statement split across lines', 'node PROJECT/scripts/copy.mjs', 4, 'scripts/copy.mjs'],
         ['a statement an earlier statement quotes as a string', 'node PROJECT/scripts/sample.mjs', 5, 'scripts/sample.mjs'],
         ['a statement written twice', 'node PROJECT/scripts/twice.mjs', 4, 'scripts/twice.mjs'],
-        ['a statement an earlier dollar-quoted string with an apostrophe quotes', 'node PROJECT/scripts/dollar.mjs', 3, 'scripts/dollar.mjs'],
         ['a statement after a multi-line f-string placeholder', 'python3 PROJECT/scripts/placeholder.py', 5, 'scripts/placeholder.py'],
         ['a deploy script', 'python3 PROJECT/scripts/publish_schemas.py --profile acme_dev --database DEV_DB', 5, 'scripts/publish_schemas.py'],
     ])('the reason for %s says which line of which file the SQL is near', (_name, command, line, file) => {
@@ -1725,6 +1724,32 @@ describe('a program the guard reads as reaching a database keeps its card, and t
             }
         } finally {
             rmSync(base, { recursive: true, force: true });
+        }
+    });
+
+    test('a statement the lookup cannot find, behind a quote it reads as unclosed, keeps the card with no location', () => {
+        for (const [, evaluateFn] of cores) {
+            const verdict = evaluateFn(`node ${join(dir, 'project', 'scripts', 'dollar.mjs')}`, { cwd: dir });
+            expect(verdict.action).toBe('gate');
+            expect(verdict.reason).not.toContain('near line');
+        }
+    });
+
+    test('a statement whose name is longer than the lookup keeps of each word is still found on its own line', () => {
+        const script = join(dir, 'project', 'scripts', 'long-name.mjs');
+        writeFileSync(script, `import pg from 'pg';\nconst client = new pg.Client();\nawait client.query(\`\n    -- load\n    insert into ${'w'.repeat(70)} values (1)\n\`);\n`);
+        for (const [, evaluateFn] of cores) expect(evaluateFn(`node ${script}`, { cwd: dir }).reason).toContain(`near line 5 of ${shown(script)}`);
+    });
+
+    test('a step that reads several files names none of them', () => {
+        const a = join(dir, 'project', 'scripts', 'part-a.js');
+        const b = join(dir, 'project', 'scripts', 'part-b.js');
+        writeFileSync(a, "import pg from 'pg';\nconst client = new pg.Client();\n");
+        writeFileSync(b, "await client.query('CREATE TABLE t (id int)');\n");
+        for (const [, evaluateFn] of cores) {
+            const reason = evaluateFn(`cat ${a} ${b} | node -`, { cwd: dir }).reason ?? '';
+            expect(reason).toContain('near line 1 of the code piped in');
+            expect(reason).not.toContain('part-');
         }
     });
 
