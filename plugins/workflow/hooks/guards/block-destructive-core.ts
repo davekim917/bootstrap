@@ -8705,22 +8705,23 @@ function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string
     const sources: CodeSource[] = [];
     let unread = false;
     const said = (where: string) => (text: string) => sources.push({ text, where });
-    const fromFiles = (word: string) => {
+    // A card names a file only when the guard read exactly one; several candidates are named by `several`.
+    const fromFiles = (word: string, several: string) => {
         const read = readSqlFiles(word, cmd);
-        for (const r of read) if (typeof r.content === 'string') sources.push({ text: r.content, where: read.length === 1 ? fileName(word, r.path, cmd) : r.path });
+        for (const r of read) if (typeof r.content === 'string') sources.push({ text: r.content, where: read.length === 1 ? r.path : several });
         return read;
     };
     // What reaches stdin (a heredoc, a pipe, a `<` file) is the program only when the line gives no script or inline
     // code; with code of its own on the line, stdin is that code's data.
     const stdinCode = () => {
         (cmd.stdinTexts ?? []).forEach(said('the code on stdin'));
-        for (const f of cmd.stdinFiles ?? []) fromFiles(f);
+        for (const f of cmd.stdinFiles ?? []) fromFiles(f, 'the code on stdin');
         const piped = cmd.pos !== undefined ? cmd.script?.pipedInto.get(cmd.pos) ?? cmd.pipedInput : cmd.pipedInput;
         if (!piped) return;
         const flat = flattenInput(piped, cmd.script);
         flat.texts.forEach(said('the code piped in'));
         if (flat.over) unread = true;
-        for (const f of flat.catFiles) fromFiles(f);
+        for (const f of flat.catFiles) fromFiles(f, 'the code piped in');
     };
     const done = (extra: string[] = []): InterpreterCode => {
         extra.forEach(said('the code on the command line'));
@@ -8752,24 +8753,12 @@ function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string
     if (script !== undefined && script !== '-') {
         const written = writesTo(script, cmd);
         if (written === null) unread = true;
-        else for (const input of written) flattenInput(input, cmd.script).texts.forEach(said(`${script}, as this line writes it`));
-        const read = fromFiles(script);
+        else for (const input of written) flattenInput(input, cmd.script).texts.forEach(said('the code this line writes'));
+        const read = fromFiles(script, 'the script this line runs');
         if (read.some(r => typeof r.content !== 'string')) unread = true;
         if (!read.length && !written?.length) unread = true;
     }
     return { sources, unread };
-}
-
-/**
- * How a card names a file a step reads: as the line writes it when the card's directory, joined with that, is the file;
- * otherwise by its path. The card's directory is where the line starts, so a line that changes directory anywhere, or
- * a step that runs elsewhere, shows the path.
- */
-function fileName(word: string, path: string, cmd: ResolvedCommand): string {
-    const line = cmd.script?.command ?? cmd.raw;
-    const cwd = cmd.script?.cwd;
-    const moves = (cmd.script?.cds.length ?? 0) > 0 || cmd.chdir !== undefined || /(?:^|[^\w.-])(?:cd|pushd|popd)(?![\w.-])/.test(line);
-    return !moves && cwd !== undefined && !/[$`~]/.test(word) && pathResolve(cwd, word) === path ? word : path;
 }
 
 /** Line starts of `code`, for turning an offset into a line number. */
@@ -8849,7 +8838,9 @@ function inSpans(spans: Array<[number, number]>, at: number): boolean {
  * start of `body`. Text the code fills in and quoting the reader doesn't know can move it, so a card says "near".
  */
 function statementLine(body: string, statement: string): number {
-    const words = statement.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/, '').split(/\s+/).filter(Boolean).slice(0, 6);
+    // The preview's length and a short prefix of each word bound the pattern, so a long value can't make it too large.
+    const preview = statement.replace(/^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/, '').slice(0, STATEMENT_PREVIEW_CHARS);
+    const words = preview.split(/\s+/).filter(Boolean).slice(0, 6).map(w => w.slice(0, 60));
     if (!words.length) return 0;
     const needle = new RegExp(words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+'), 'g');
     const quiet = sqlQuietSpans(body);
@@ -8901,13 +8892,20 @@ function readInterpreterDb(cmd: ResolvedCommand): InterpreterDbVerdict {
     const sql = [...all, ...all.flatMap(l => clientCommandSql(l.body).map(body => ({ body, at: l.at })))];
     for (const f of all.filter(l => /^[\w./~-]+\.sql$/.test(l.body))) {
         const files = readSqlFiles(expandPath(f.body), cmd);
-        for (const r of files) if (typeof r.content === 'string') sql.push({ body: r.content, at: { name: files.length === 1 ? fileName(f.body, r.path, cmd) : r.path, line: 1 } });
+        for (const r of files) if (typeof r.content === 'string') sql.push({ body: r.content, at: { name: files.length === 1 ? r.path : 'the SQL file the code opens', line: 1 } });
     }
     for (const { body, at } of sql) {
         if (!SQL_STATEMENT_SHAPE.test(body)) continue;
+        // A location that can't be worked out leaves the reason as it is: the card stays, without the location.
         const both = (statement: string, reason: (where: string) => string): InterpreterDbVerdict => {
-            const place = typeof at === 'number' ? codeLocation(read.sources, at) : at;
-            return { reason: reason(''), placed: reason(`, ${placeText({ ...place, line: place.line + statementLine(body, statement) })}`) };
+            let where: string;
+            try {
+                const place = typeof at === 'number' ? codeLocation(read.sources, at) : at;
+                where = `, ${placeText({ ...place, line: place.line + statementLine(body, statement) })}`;
+            } catch {
+                where = '';
+            }
+            return { reason: reason(''), placed: reason(where) };
         };
         const egress = egressIn(body);
         if (egress && egress !== 'unreadable') return both(egress.statement, where => `${SQL_EGRESS}: ${how} sends data out (${egress.pattern})${where} — ${egress.statement}. ${fix}`);

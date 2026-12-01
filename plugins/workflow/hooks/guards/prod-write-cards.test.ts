@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { DBT_WRITE, DEV_SCOPE_FILE_ENV, RENDER_CHANGE_REASON, SQL_EGRESS, SQL_WRITE, changesProduction, describeGate, devLoginTestHooks, evaluateBashCommand } from './block-destructive-core';
-import { changesProduction as vendoredChangesProduction, describeGate as vendoredDescribeGate, evaluateBashCommand as vendoredEvaluate } from '../../../workflow-agents/hooks/guards/block-destructive-core';
+import { DBT_WRITE, DEV_SCOPE_FILE_ENV, RENDER_CHANGE_REASON, SQL_EGRESS, SQL_WRITE, changesProduction, checkGatedCommand, describeGate, devLoginTestHooks, evaluateBashCommand, extractCommands } from './block-destructive-core';
+import { changesProduction as vendoredChangesProduction, checkGatedCommand as vendoredCheckGatedCommand, describeGate as vendoredDescribeGate, evaluateBashCommand as vendoredEvaluate, extractCommands as vendoredExtractCommands } from '../../../workflow-agents/hooks/guards/block-destructive-core';
 
 /**
  * PRODUCTION WRITES AND DATA LEAVING THE ACCOUNT. Off a target proven dev, SQL that writes at all takes a card, not only
@@ -1702,19 +1702,47 @@ describe('a program the guard reads as reaching a database keeps its card, and t
         for (const [, evaluateFn] of cores) expect(verdict(evaluateFn, command).reason).toContain('near line 2 of the code on the command line');
     });
 
-    test('a script under a directory named like a production reason routes as any other script, and its card still says where', () => {
+    test('the reason that routes a card holds no location, so a directory named like a production reason routes as on main', () => {
         const base = mkdtempSync(join(tmpdir(), 'route-'));
-        // Written relative to the directory it runs in, the name is short enough to be shown whole.
         const relative = join(RENDER_CHANGE_REASON, 'w.mjs');
         try {
             mkdirSync(join(base, RENDER_CHANGE_REASON));
             writeFileSync(join(base, relative), "import pg from 'pg';\nconst client = new pg.Client();\nawait client.query('CREATE TABLE widgets (id int)');\n");
             const command = `node '${relative}'`;
-            for (const [routes, evaluateFn, card] of [[changesProduction, evaluateBashCommand, describeGate], [vendoredChangesProduction, vendoredEvaluate, vendoredDescribeGate]] as const) {
+            const cores = [
+                [changesProduction, checkGatedCommand, extractCommands, evaluateBashCommand, describeGate],
+                [vendoredChangesProduction, vendoredCheckGatedCommand, vendoredExtractCommands, vendoredEvaluate, vendoredDescribeGate],
+            ] as const;
+            for (const [routes, check, extract, evaluateFn, card] of cores) {
+                const [step] = extract(command);
+                step.script!.cwd = base;
+                const routed = check(step) ?? '';
+                expect(routed).toContain('code that reaches a database');
+                expect(routed).not.toContain('near line');
                 expect(routes(command, base)).toBe(false);
                 const reason = evaluateFn(command, { cwd: base }).reason ?? '';
-                expect(reason).toContain(`near line 3 of ${relative}`);
-                expect(card(command, reason, base).summary.split('\nStep needing approval')[0]).toContain(`near line 3 of ${relative}`);
+                expect(card(command, reason, base).summary).toContain(`near line 3 of ${shown(join(base, relative))}`);
+            }
+        } finally {
+            rmSync(base, { recursive: true, force: true });
+        }
+    });
+
+    test('a long unbroken value in the statement keeps the card', () => {
+        const script = join(dir, 'project', 'scripts', 'long-value.mjs');
+        writeFileSync(script, `import pg from 'pg';\nconst client = new pg.Client();\nawait client.query('insert into ${'w'.repeat(100_000)} values (1)');\n`);
+        for (const [, evaluateFn] of cores) expect(evaluateFn(`node ${script}`, { cwd: dir }).action).toBe('gate');
+    });
+
+    test('a script the line writes is named as the code this line writes, never by a file name', () => {
+        const base = mkdtempSync(join(tmpdir(), 'written-'));
+        try {
+            mkdirSync(join(base, 'sub'));
+            const command = "pushd sub && cat > w.py <<'EOF'\nimport psycopg2\npsycopg2.connect().cursor().execute('create table t (id int)')\nEOF\npython3 w.py";
+            for (const [evaluateFn, card] of [[evaluateBashCommand, describeGate], [vendoredEvaluate, vendoredDescribeGate]] as const) {
+                const reason = evaluateFn(command, { cwd: base }).reason ?? '';
+                expect(reason).toContain('near line 2 of the code this line writes');
+                expect(card(command, reason, base).summary).not.toContain('of w.py');
             }
         } finally {
             rmSync(base, { recursive: true, force: true });
