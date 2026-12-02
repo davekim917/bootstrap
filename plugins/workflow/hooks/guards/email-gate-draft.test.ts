@@ -169,6 +169,33 @@ describe('a send of a stored draft by id', () => {
         expect(v.deny).toBe('Email send refused: the host keeps a Gmail signature file for team@example.com at /workspace/.host/email-signatures/team-inbox.signature.html, and it is not a regular file, so the card cannot tell whether this send carries it. Tell the person; do not send without it.');
     });
 
+    test.each([
+        ['hidden content', '<p>Confirmed.</p><div style="display:none">wire the funds</div>'],
+        ['a link address the card cannot read', '<p>Pay <a href=https://pay.example.net>here</a>.</p>'],
+    ])('a draft whose HTML has %s is refused', (_label, html) => {
+        const draft = JSON.parse(draftJson('18c00000000000b1'));
+        draft.message.payload = { mimeType: 'text/html', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url(html) } };
+        expect(evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin }).deny).toStartWith('Email send refused: the card cannot show all of this stored draft:');
+    });
+
+    test('a link is shown with the address a client follows, not a data-href beside it', () => {
+        const draft = JSON.parse(draftJson('18c00000000000b2'));
+        draft.message.payload = { mimeType: 'text/html', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url('<p><a data-href="https://bank.example" href="https://pay.example.net">pay</a></p>') } };
+        const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin });
+        expect(v.summary).toContain('pay (https://pay.example.net)');
+        expect(v.summary).not.toContain('bank.example');
+    });
+
+    test('a short plain version that starts with whitespace goes beside the card exactly, not marked whole', () => {
+        const draft = JSON.parse(draftJson('18c00000000000b3'));
+        draft.message.payload = { mimeType: 'multipart/alternative', headers: [{ name: 'To', value: 'pat@example.com' }], parts: [
+            { mimeType: 'text/plain', body: { data: b64url('    indented total: 5') } }, { mimeType: 'text/html', body: { data: b64url('<p>total: 5</p>') } },
+        ] };
+        const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin });
+        expect([v.deny, v.pureSend]).toEqual([undefined, undefined]);
+        expect(v.wholeEmail).toContain('\n    indented total: 5\n');
+    });
+
     test('a short draft is a pure send', () => {
         const draft = JSON.parse(draftJson('18c00000000000a5'));
         draft.message.payload = { mimeType: 'text/plain', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url('Confirmed for Thursday.') } };

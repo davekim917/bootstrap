@@ -1492,7 +1492,8 @@ export function htmlToText(html: string): string {
         .replace(/<(script|style|head)\b[\s\S]*?<\/\1>/gi, '')
         .replace(/<!--[\s\S]*?-->/g, '')
         .replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (_w, attrs: string, label: string) => {
-            const href = attrs.match(/\bhref=["']([^"']*)["']/i)?.[1] ?? '';
+            // The attribute itself, not one whose name ends in href (`data-href`); the first one is the one a client follows.
+            const href = attrs.match(/(?:^|\s)href\s*=\s*["']([^"']*)["']/i)?.[1] ?? '';
             const inner = label.replace(/<[^>]*>/g, '').trim();
             return href && inner !== href ? `${inner} (${href})` : inner || href;
         })

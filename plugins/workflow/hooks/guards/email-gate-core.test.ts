@@ -218,7 +218,6 @@ describe('evaluateEmailSend — gate decision', () => {
             'gws gmail +send --to a@example.com --body "cost is $5" --dry-run',
             `gws gmail +send --to a@example.com --body $'cost is 5' --dry-run`,
             `gws gmail +send --dry'-'run --to a@example.com --body x`,
-            `gws gmail +send '--dry-run' --to a@example.com --body x`,
             'command gws gmail +send --to a@example.com --body x --dry-run',
             'gws gmail +send --to a@example.com --body x -- --dry-run',
             'gws gmail +send --to a@example.com --body x "--" --dry-run',
@@ -1423,13 +1422,26 @@ describe('a send in the skill\'s shape that saves a draft or makes a dry run sen
             "gws gmail +send --to a@example.com --body '$((1 + 1))' --dry-run",
             'gws gmail +send --to a@example.com --body "a;b" --dry-run',
             'gws gmail +send --to a@example.com --subject "a > b" --dry-run',
+            `gws gmail +send '--dry-run' --to a@example.com --body x`,
         ]) {
             expect([command, evaluateEmailSend(command, env).action]).toEqual([command, 'allow']);
         }
     });
 
-    test('--draft taken as another option\'s value still sends, so it is gated', () => {
-        expect(evaluateEmailSend(DRAFT.replace('--subject "Spring budget"', '--subject --draft').replace(' --draft --format', ' --format'), env).action).toBe('gate');
+    test('a --draft that is part of another option\'s value is not taken for the option', () => {
+        const v = evaluateEmailSend(DRAFT.replace('--subject "Spring budget"', '--subject=--draft').replace(' --draft --format', ' --format'), env);
+        expect(v.action).toBe('gate');
+        expect(v.deny).toStartWith('Email send refused: `--subject=--draft` is not an option the card shows.');
+    });
+
+    test('--draft quoted is the same option to gws, so it is read as one', () => {
+        expect(evaluateEmailSend(DRAFT.replace(' --draft ', " '--draft' "), env).action).toBe('allow');
+    });
+
+    test('any refusal of a command holding --draft or --dry-run says to keep it', () => {
+        const v = evaluateEmailSend(`mkdir -p out && ${DRAFT.split('\n').at(-1)}`, env);
+        expect(v.deny).toStartWith('Email send refused: run it as its own Bash command.');
+        expect(v.deny).toEndWith('Whatever you change, keep --draft: it is what makes gws send nothing.');
     });
 
     test('a refusal for another option says to keep --draft, never to drop it', () => {
