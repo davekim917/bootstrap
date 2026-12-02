@@ -137,6 +137,11 @@ describe('a send of a stored draft by id', () => {
         // Gmail wraps a signature it inserts in its own markup; the words are what count.
         const v = withBody('<p>Confirmed for Thursday.</p><div class="gmail_signature"><div dir="ltr"><b>Team Inbox</b><br>Example Co</div></div>');
         expect([v.deny, v.pureSend]).toEqual([undefined, true]);
+        // Words run into the signature's first one are not the signature.
+        expect(withBody('<p>Confirmed for Thursday. TheTeam Inbox Example Co</p>').deny).toContain('does not end with it');
+        // A signature that is an image alone has no words to find, so no draft is taken as carrying it.
+        writeFileSync(join(signed, 'team-inbox.signature.html'), '<div><img src="https://img.example.com/logo.png"></div>\n');
+        expect(withBody('<p>Confirmed for Thursday.</p>').deny).toContain('does not end with it');
     });
 
     test('a short draft is a pure send', () => {

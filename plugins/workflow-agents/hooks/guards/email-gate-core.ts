@@ -594,8 +594,11 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
         // Gmail writes its own markup around a signature it inserts, so a draft is held to the signature's words.
         const words = (text: string) => text.replace(/\s+/g, ' ').trim();
         const draftFrom = draft.envelope.from ? addressList(draft.envelope.from)[0] : undefined;
+        const signatureWords = signature === null ? '' : words(htmlToText(signature));
+        const draftWords = words(draft.text);
+        // A signature with no words (an image alone) cannot be checked in a draft's text, so it is never taken as present.
         const unsigned = signature !== null && sender !== null && (!draftFrom || draftFrom.toLowerCase() === sender.mailbox.toLowerCase())
-            && !words(draft.text).endsWith(words(htmlToText(signature)));
+            && !(signatureWords && (draftWords === signatureWords || draftWords.endsWith(` ${signatureWords}`)));
         const unreadable = sender === null ? NO_MAILBOX(shape.credentialsFile ?? 'the credentials file')
             : draft.warnings.length ? refused(`the card cannot show all of this stored draft: ${draft.warnings.map(w => w.replace(/^⚠️ /, '')).join(' ')} ${DRAFT_INSTEAD}`)
             : draft.length === null ? refused(`this stored draft is longer than the card reads. ${DRAFT_INSTEAD}`)
