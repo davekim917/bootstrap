@@ -44,7 +44,7 @@ import { parse } from 'unbash';
 import { fileURLToPath } from 'url';
 import { accountChangedSince, draftChangedSince, type AccountBinding, type DraftBinding, type EmailCard } from './email-gate-core';
 import { editRefusal, expandHome, filePathsFromPatch, firstProtectedPath, GATE_SETTING_FILES, GUARD_ROOTS, normalizeEditPath, realTarget } from './file-protection-core';
-import { CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, defuse, DOLLAR_QUOTE, evalWord, EXPANSION_QUOTE, fitLines, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
+import { BREAKS_CODE_BLOCK, CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, defuse, DOLLAR_QUOTE, evalWord, EXPANSION_QUOTE, fitLines, messageBlock, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
 
 // ── NanoClaw detection ──────────────────────────────────────────────────────
 // When running inside a NanoClaw v2 container, gated commands request approval
@@ -14573,7 +14573,9 @@ function blocksText(blocks: unknown): string | null {
         let out = '';
         for (const el of elements as Part[]) {
             const s = (k: string) => (typeof el?.[k] === 'string' ? el[k] as string : null);
-            const piece = el?.type === 'text' ? s('text')
+            // Code styling is written back as the backticks the post was drafted with, so the card shows which text it marks.
+            const style = el?.style as Part | undefined;
+            const piece = el?.type === 'text' ? (style?.code === true && s('text') !== null ? `\`${s('text')}\`` : s('text'))
                 : el?.type === 'link' ? (s('url') === null ? null : s('text') === null ? s('url') : `${s('text')} (${s('url')})`)
                 : el?.type === 'user' ? (s('user_id') && `<@${s('user_id')}>`)
                 : el?.type === 'channel' ? (s('channel_id') && `<#${s('channel_id')}>`)
@@ -14834,6 +14836,8 @@ export function evaluateSlackPost(
         : 'notShown' in message.destination ? `the destination is not shown: ${message.destination.notShown}`
         : [message.text, message.notification ?? ''].some(t => t.includes('‹')) && [message.text, message.notification ?? ''].some(t => defuse(t) !== t)
             ? 'the message holds a ‹ beside a mention or link, which the card shows as ‹ too'
+        : [message.text, message.notification ?? ''].some(t => BREAKS_CODE_BLOCK.test(t))
+            ? 'the message holds three backticks or tildes in a row, or an {{emoji:…}} placeholder, which would end the card\'s code block early, so the card could not show it as written'
         : !plainSimpleCommand(line) ? 'the line is more than one plainly written curl call (a second command, a loop, a redirect, a variable or a joined quote)'
         : !message.alone ? 'the line does more than the post: no cd and no --output'
         : null;
@@ -14850,9 +14854,9 @@ export function evaluateSlackPost(
             destinationLine(message.destination),
             '',
             ...(message.simplified ? ['Message text (formatting simplified):'] : []),
-            quoteBlock(shown),
+            messageBlock(shown),
             ...cutNote,
-            ...(message.notification !== undefined ? ['', 'Notification text (shown in alerts and search):', quoteBlock(notification)] : []),
+            ...(message.notification !== undefined ? ['', 'Notification text (shown in alerts and search):', messageBlock(notification)] : []),
             ...(angled ? ['', ANGLE_NOTE] : []),
         ].join('\n');
         const textCut = message.text.length > SLACK_TEXT_MAX_CHARS;
@@ -14883,7 +14887,8 @@ export function evaluateSlackPost(
 
 // Reading the response is the one step a post may share its line with: a pipe into head, tail or jq, none of which
 // writes a file or runs a program.
-const RESPONSE_READER = /\s*(?:2>&1\s*)?\|\s*(?:(?:head|tail)\s+(?:-n\s*\d+|-\d+)|jq(?:\s+-[rcejMS]+)*(?:\s+'[^']*')?)\s*$/;
+const JQ_OUTPUT_OPTION = String.raw`(?:-[rcejMSaC]+|--(?:raw-output|compact-output|exit-status|join-output|monochrome-output|color-output|sort-keys|ascii-output))`;
+const RESPONSE_READER = new RegExp(String.raw`\s*(?:2>&1\s*)?\|\s*(?:(?:head|tail)(?:\s+(?:-n\s*\d+|-\d+))?|jq(?:\s+${JQ_OUTPUT_OPTION})*(?:\s+(?:'[^']*'|\.[\w.]*))?(?:\s+${JQ_OUTPUT_OPTION})*)\s*$`);
 const SLACK_NOTIFICATION_MAX_CHARS = 300;
 // Mentions and links in the post would ping or link in the approval chat, so the card shows their `<` as `‹`.
 const ANGLE_NOTE = 'Each ‹ above is a < in the post (a mention or link), shown so this card pings and links no one.';

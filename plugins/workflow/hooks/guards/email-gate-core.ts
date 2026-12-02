@@ -38,7 +38,7 @@
  */
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
-import { CARD_SUMMARY_MAX_CHARS, HTML_MAX_CHARS, clip, code, defaultGwsConfigDir, defuse, evalWord, fitLines, freshDirProblem, gwsCachesFor, gwsCredentials, gwsProxySet, type GwsCredentials, htmlToText, inEmptyDir, inline, quoteBlock, readBodyFile, senderOnFile, signatureOnFile, soleVariable, viewShell, type ShellView, withoutStoredHeredocs } from './gate-card-core';
+import { BREAKS_CODE_BLOCK, CARD_SUMMARY_MAX_CHARS, HTML_MAX_CHARS, clip, code, defaultGwsConfigDir, defuse, evalWord, fitLines, freshDirProblem, gwsCachesFor, gwsCredentials, gwsProxySet, type GwsCredentials, htmlToText, inEmptyDir, inline, messageBlock, quoteBlock, readBodyFile, senderOnFile, signatureOnFile, soleVariable, viewShell, type ShellView, withoutStoredHeredocs } from './gate-card-core';
 import { readAttachments } from './gws-attachments-core';
 
 // `gws gmail +send|+reply|+reply-all|+forward` (helper verbs) OR
@@ -374,7 +374,10 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
 /** A `--draft` or `--dry-run` among the words a gws gmail call on the line passes, as the shell reads them. */
 function noSendOption(command: string): string | undefined {
     const shape = sendShape(command);
-    if (shape) return shape.namesNoSend === '--draft' || shape.namesNoSend === '--dry-run' ? shape.namesNoSend : undefined;
+    if (shape) {
+        const kept = shape.namesNoSend.filter(w => w === '--draft' || w === '--dry-run');
+        return kept.length ? kept.join(' and ') : undefined;
+    }
     // Outside the one shape the gate can't tell an option from text, so any such word may be one; naming one that is
     // not costs nothing, and dropping one that is sends.
     const named = [...new Set(command.match(/(?<=^|[\s'"])--(?:draft|dry-run)(?=[\s'";|&)]|$)/g) ?? [])];
@@ -431,11 +434,11 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
     // --dry-run, --help and -h make no request. --draft does, to the address gws reads from its cached API description,
     // which the agent can write in any config directory it used before, so only a fresh one shows it saves a draft.
     if (shape?.sendsNothing && shape.verb !== null) {
-        if (shape.namesNoSend !== '--draft') return { action: 'allow' };
+        if (shape.namesNoSend.some(w => w !== '--draft')) return { action: 'allow' };
         const freshConfig = account !== null && refusedAccount === null && shape.configDir !== null
             && shape.configDir !== account.defaultConfigDir && freshDirProblem(shape.configDir) === null;
         if (freshConfig) return { action: 'allow' };
-        if (!env.nativeApproval) return { action: 'gate', label: 'Email draft', summary: '', deny: DRAFT_NEEDS_FRESH_CONFIG };
+        if (!env.nativeApproval) return { action: 'gate', label: 'Email draft', summary: '', deny: refusedAccount ?? DRAFT_NEEDS_FRESH_CONFIG };
     }
     // A send of a stored draft names no envelope, so the card reads the draft. A failed read keeps the card and the
     // gate as they were.
@@ -481,7 +484,8 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
     // Anchor to the four allowed helper verbs only — the prior `\+(\w[\w-]*)`
     // could capture spurious `+ABC` substrings from a base64 payload in the
     // raw-API form. Falls back to "send" for the raw form (which has no +verb).
-    const action = send?.verb ?? command.match(/\+(send|reply|reply-all|forward)\b/)?.[1] ?? 'send';
+    // `\b` falls between "reply" and "-all", so the longer verb is tried first.
+    const action = send?.verb ?? shape?.verb ?? command.match(/\+(send|reply-all|reply|forward)\b/)?.[1] ?? 'send';
     const isRawApi = send ? send.verb === 'send' && !send.helper : !/\+(send|reply|reply-all|forward)\b/.test(command);
 
     const isReply = action === 'reply' || action === 'reply-all';
@@ -672,7 +676,7 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
         if (shape.verb === 'forward') return FORWARD_SEND;
         if (!shape.complete) {
             return refused(`${code(inline(shape.unshown ?? 'an option'))} is not an option the card shows. It shows only ${SHOWN_OPTIONS}, each once (-a and --attach may repeat); leave the rest off` +
-                (shape.namesNoSend ? `, but keep ${shape.namesNoSend}: once nothing else is in its way, the gate lets a ${shape.namesNoSend} call run without a card.` : '.'));
+                (noSendOption(command) ? `, but keep ${noSendOption(command)}: it is what makes gws send nothing.` : '.'));
         }
         if (isReply && exactOption('--subject') !== undefined) return refused('gws +reply and +reply-all take no --subject: a reply keeps the thread\'s subject, which the card reads from the original. Leave --subject off.');
         if (shape.verb === 'send' && messageId) return refused('--message-id belongs to +reply and +reply-all; +send starts a new thread. Reply with +reply or +reply-all, or leave --message-id off.');
@@ -807,15 +811,7 @@ function roomForBody(lines: string[], blockAt: number, cut: BodyCut): string[] {
 }
 
 
-// The card reaches the approver as chat Markdown. A code block shows the body literally; a line that opens or closes a
-// fence would end it early, so such a body is shown quoted instead and never stands in for the command.
-// Slack's mrkdwn also ends a block at backticks mid-line, and the adapter rewrites `{{emoji:…}}` placeholders anywhere.
-const BREAKS_CODE_BLOCK = /^\s*(?:`{3,}|~{3,})|`{3,}|\{\{emoji:/im;
 const EMOJI_PLACEHOLDER = /\{\{emoji:/i;
-
-function messageBlock(text: string): string {
-    return BREAKS_CODE_BLOCK.test(text) ? quoteBlock(text) : ['```', defuse(text), '```'].join('\n');
-}
 
 /**
  * The card shows the body as written: no edge whitespace trimmed, no fence line, no `<` defused against chat pings, and
@@ -1091,8 +1087,8 @@ interface SendShape {
     unshown: string | null;
     /** A `--draft`, `--dry-run`, `--help` or `-h` read as gws's own option, so the call sends nothing. */
     sendsNothing: boolean;
-    /** Such a word anywhere in the call, even where the shape cannot confirm it is an option. */
-    namesNoSend: string | null;
+    /** Each such word in the call, in order, even where the shape cannot confirm it is an option. */
+    namesNoSend: string[];
     /** The words after `users <resource> send` in the raw API form; null for a helper verb. */
     raw: { resource: string; words: ShapeWord[] } | null;
 }
@@ -1266,7 +1262,7 @@ function sendShape(command: string): SendShape | null {
     let complete = verb !== null;
     let unshown: string | null = null;
     let bypass = false;
-    let noSendWord: string | null = null;
+    const noSendWords: string[] = [];
     const notShown = (word: ShapeWord) => {
         if (complete) unshown = word.value;
         complete = false;
@@ -1282,7 +1278,7 @@ function sendShape(command: string): SendShape | null {
         // Read by its value, as gws gets it; a word another option takes as its value never reaches here.
         if (EMAIL_BYPASS_FLAGS.has(word.value)) {
             if (complete) bypass = true;
-            noSendWord ??= word.value;
+            if (!noSendWords.includes(word.value)) noSendWords.push(word.value);
             continue;
         }
         if (!complete) continue;
@@ -1308,7 +1304,7 @@ function sendShape(command: string): SendShape | null {
     return {
         verb, options, html, account: creds?.account ?? null, credentialsFile: creds?.file ?? null, configDir, complete, unshown, raw,
         sendsNothing: bypass && complete,
-        namesNoSend: noSendWord,
+        namesNoSend: noSendWords,
         body: options.get('--body')?.[0],
     };
 }
@@ -1647,7 +1643,8 @@ function draftContent(draft: StoredDraft): DraftView {
     const isInlineImage = (part: DraftPart) => !children(part) && mimeOf(part).startsWith('image/')
         && /^\s*inline\b/i.test(partHeader(part, 'content-disposition')) && partHeader(part, 'content-id') !== '';
     const relatedBody = (part: DraftPart | undefined): DraftPart | null => {
-        const kids = part && mimeOf(part) === 'multipart/related' ? children(part) : null;
+        // A container marked an attachment is opened apart from the message, body and all.
+        const kids = part && mimeOf(part) === 'multipart/related' && !/^\s*attachment\b/i.test(partHeader(part, 'content-disposition')) ? children(part) : null;
         if (!kids || /;\s*start\s*=/i.test(partHeader(part!, 'content-type')) || !isBody(kids[0]) || mimeOf(kids[0]) !== 'text/html') return null;
         if (!kids.slice(1).every(isInlineImage)) return null;
         attachments.push(...kids.slice(1).map(k => `${nameOf(k) || 'unnamed image'} (shown in the message)`));

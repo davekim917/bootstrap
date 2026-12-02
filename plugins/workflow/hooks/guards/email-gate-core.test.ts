@@ -1437,13 +1437,16 @@ describe('a send in the skill\'s shape that saves a draft or makes a dry run sen
         const NEEDS = 'Email send refused: a --draft call runs without a card only with GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE exported and GOOGLE_WORKSPACE_CLI_CONFIG_DIR exported beside it';
         const used = mkdtempSync(join(tmpdir(), 'gws-draft-used-'));
         try {
-            for (const command of [
-                DRAFT.replace(`export GOOGLE_WORKSPACE_CLI_CONFIG_DIR=${FRESH}\n`, ''),
-                DRAFT.replace(FRESH, used),
-                'gws gmail +send --to a@example.com --body hi --draft',
-                'gws gmail +send --draft --to a@example.com --body hi | tail -5',
+            // A default config directory with no login in it, so what decides is the draft's own config directory.
+            const noLogin = { ...env, gwsConfigDir: join(tmpdir(), `gws-draft-default-${process.pid}-never-made`) };
+            const USED = `Email send refused: GOOGLE_WORKSPACE_CLI_CONFIG_DIR ${used} already exists`;
+            for (const [command, refusal] of [
+                [DRAFT.replace(`export GOOGLE_WORKSPACE_CLI_CONFIG_DIR=${FRESH}\n`, ''), NEEDS],
+                [DRAFT.replace(FRESH, used), USED],
+                ['gws gmail +send --to a@example.com --body hi --draft', NEEDS],
+                ['gws gmail +send --draft --to a@example.com --body hi | tail -5', NEEDS],
             ]) {
-                expect([command, evaluateEmailSend(command, env).deny?.startsWith(NEEDS)]).toEqual([command, true]);
+                expect([command, evaluateEmailSend(command, noLogin).deny?.startsWith(refusal)]).toEqual([command, true]);
                 // A native prompt shows the command, so there it is weighed as before.
                 expect([command, evaluateEmailSend(command, { ...env, nativeApproval: true }).deny?.startsWith(NEEDS) ?? false]).toEqual([command, false]);
             }
@@ -1476,6 +1479,25 @@ describe('a send in the skill\'s shape that saves a draft or makes a dry run sen
         const v = evaluateEmailSend(`mkdir -p out && ${DRAFT.split('\n').at(-1)}`, env);
         expect(v.deny).toStartWith('Email send refused: run it as its own Bash command.');
         expect(v.deny).toEndWith('Whatever you change, keep --draft on each gws call that has it as an option: it is what makes gws send nothing.');
+    });
+
+    test('with --dry-run before --draft, a refusal says to keep both', () => {
+        const v = evaluateEmailSend(DRAFT.replace('--html --draft', '--html --dry-run --priority high --draft'), env);
+        expect(v.deny).toContain('but keep --dry-run and --draft: it is what makes gws send nothing.');
+        expect(v.deny).not.toContain('Whatever you change');
+    });
+
+    test('a fresh-dir draft blocked by an inherited token is told about the token, not to add the export it has', () => {
+        const before = process.env.GOOGLE_WORKSPACE_CLI_TOKEN;
+        process.env.GOOGLE_WORKSPACE_CLI_TOKEN = 'inherited-example';
+        try {
+            const v = evaluateEmailSend(DRAFT, env);
+            expect(v.deny).toStartWith('Email send refused: GOOGLE_WORKSPACE_CLI_TOKEN is set in the environment');
+            expect(v.deny).toContain('keep --draft');
+        } finally {
+            if (before === undefined) delete process.env.GOOGLE_WORKSPACE_CLI_TOKEN;
+            else process.env.GOOGLE_WORKSPACE_CLI_TOKEN = before;
+        }
     });
 
     test('a refusal for another option says to keep --draft, never to drop it', () => {

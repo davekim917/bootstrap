@@ -274,6 +274,9 @@ describe('a send of a stored draft by id', () => {
             ['a part not marked an attachment', { mimeType: 'multipart/mixed', parts: [part('text/plain', 'hello'), part('application/pdf', '%PDF', 'terms.pdf')] }],
             ['a related part that is not an inline image', { mimeType: 'multipart/related', parts: [part('text/html', '<p>a</p>'), part('text/plain', 'b')] }],
             ['a body marked an attachment', { mimeType: 'multipart/mixed', parts: [{ ...part('text/plain', 'hello'), headers: [{ name: 'Content-Disposition', value: 'attachment' }] }] }],
+            ['a related part marked an attachment', { mimeType: 'multipart/mixed', parts: [
+                { mimeType: 'multipart/related', headers: [{ name: 'Content-Disposition', value: 'attachment; filename="page.html"' }], parts: [part('text/html', '<p>a</p>')] },
+            ] }],
             ['flowed plain text', { mimeType: 'text/plain', headers: [{ name: 'Content-Type', value: 'text/plain; charset=utf-8; format=flowed' }], body: { data: b64url('hi') } }],
         ])('a layout gws does not save is flagged: %s', (_label, payload) => {
             expect(withPayload({ ...payload, headers: [...TO, ...((payload as { headers?: unknown[] }).headers ?? [])] })).toStartWith(NOT_GWS);

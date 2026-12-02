@@ -503,6 +503,29 @@ describe('the message a card shows', () => {
     const MESSAGE = JSON.stringify({ channel: 'CEXAMPLE1', text: 'Numbers are in.' });
     const SEND = `curl -s https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data @payload.json`;
 
+    test('the card shows the characters the post sends, in a code block chat reads literally', () => {
+        const literal = '**approved** _now_ ~struck~ `code` 2*3';
+        inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: literal }) }, cwd => {
+            const v = shown(SEND, cwd);
+            expect([v.deny, v.pureSend]).toEqual([undefined, true]);
+            expect(v.summary).toContain(['```', literal, '```'].join('\n'));
+        });
+        // Rich text styled as code shows the backticks it was drafted with, inside the same literal block.
+        const blocks = [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [
+            { type: 'text', text: 'Status: ' }, { type: 'text', text: '**approved**', style: { code: true } },
+        ] }] }];
+        inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'Status: **approved**', blocks }) }, cwd => {
+            const v = shown(SEND, cwd);
+            expect(v.summary).toContain(['Message text (formatting simplified):', '```', 'Status: `**approved**`', '```'].join('\n'));
+        });
+    });
+
+    test('a post with a fence of its own, which would end the card\'s code block, is refused', () => {
+        inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'Run:\n```\nmake\n```' }) }, cwd => {
+            expect(shown(SEND, cwd).deny).toContain('three backticks or tildes in a row');
+        });
+    });
+
     test.each([
         ['a lone JSON post', POST, ['Numbers are in.']],
         ['a lone post through curl -q', `curl -q -s https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"Numbers are in."}'`, ['Numbers are in.']],
@@ -511,25 +534,25 @@ describe('the message a card shows', () => {
         ['a post whose text names a Slack API URL', `curl https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"See https://slack.com/api/chat.update"}'`, ['See https://slack.com/api/chat.update']],
     ] as Array<[string, string, string[]]>)('%s shows its text and hands it to the host', (_label, command, parts) => {
         const v = shown(command);
-        expect(v.summary).toContain(`> ${parts[0].split('\n')[0]}`);
+        expect(v.summary).toContain(['```', parts[0], '```'].join('\n'));
         expect(v.sendParts).toEqual([...parts, 'channel=CEXAMPLE1']);
         expect(v.textFlattened).toBeUndefined();
     });
 
     test('a post followed by a call to another host shows its text', () => {
         const v = shown(`${POST} > resp.json; curl -s https://api.example.com/v1/notify`);
-        expect(v.summary).toContain('> Numbers are in.');
+        expect(v.summary).toContain('```\nNumbers are in.\n```');
         expect(v.sendParts).toBeUndefined();
     });
 
     test('a post read back after it shows its text', () => {
         const v = shown(`${POST} > resp.json; curl -s 'https://slack.com/api/conversations.replies?channel=CEXAMPLE1&ts=1'`);
-        expect(v.summary).toContain('> Numbers are in.');
+        expect(v.summary).toContain('```\nNumbers are in.\n```');
     });
 
     test('a post beside a cd shows its text, but offers none to the host, and in NanoClaw is refused', () => {
         const v = shown(`cd /tmp && ${POST}`);
-        expect(v.summary).toContain('> Numbers are in.');
+        expect(v.summary).toContain('```\nNumbers are in.\n```');
         expect(v.sendParts).toBeUndefined();
         expect(v.deny).toContain('the line is more than one plainly written curl call');
     });
@@ -572,7 +595,7 @@ describe('the message a card shows', () => {
         inDir({ 'payload.json': MESSAGE }, cwd => {
             const v = shown(command, cwd);
             expect(v.summary).toContain('read from `payload.json`');
-            expect(v.summary).toContain('> Numbers are in.');
+            expect(v.summary).toContain('```\nNumbers are in.\n```');
             expect(v.sendParts).toEqual(['Numbers are in.', 'channel=CEXAMPLE1']);
             expect(v.payload).toMatchObject({ path: join(cwd, 'payload.json'), real: realpathSync(join(cwd, 'payload.json')) });
         });
@@ -636,7 +659,7 @@ describe('the message a card shows', () => {
             const v = post({ channel: CHANNEL, text });
             expect(v.sendParts).toEqual([text, `channel=${CHANNEL}`]);
             expect(v.summary).toContain(`Destination: the channel \`${CHANNEL}\`.`);
-            expect(v.summary).toContain(`> ${text}`);
+            expect(v.summary).toContain(['```', text, '```'].join('\n'));
         });
 
         test('a payload the guard cannot read shows no destination either', () => {
@@ -649,7 +672,7 @@ describe('the message a card shows', () => {
 
     test('a payload in a directory an &&-chain cds to is read from there', () => {
         inDir({ 'out/payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'From the subdirectory.' }) }, cwd => {
-            expect(shown(`cd out && ${SEND}`, cwd).summary).toContain('> From the subdirectory.');
+            expect(shown(`cd out && ${SEND}`, cwd).summary).toContain('```\nFrom the subdirectory.\n```');
         });
     });
 
@@ -715,7 +738,7 @@ describe('the message a card shows', () => {
         inDir({ 'payload.json': MESSAGE }, cwd => {
             const post = `curl -s https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data @${cwd}/payload.json`;
             const v = shown(`R=$(${post}); echo "$R" | jq .ok; TS=$(echo "$R" | jq -r .ts); curl -s "https://slack.com/api/conversations.replies?channel=CEXAMPLE1&ts=$TS"`, cwd);
-            expect(v.summary).toContain('> Numbers are in.');
+            expect(v.summary).toContain('```\nNumbers are in.\n```');
         });
     });
 
@@ -744,7 +767,7 @@ describe('the message a card shows', () => {
         ] }];
         inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'Third step Fourth step', blocks }) }, cwd => {
             const v = shown(SEND, cwd);
-            expect(v.summary).toContain('> 3. Third step\n> 4. Fourth step');
+            expect(v.summary).toContain('```\n3. Third step\n4. Fourth step\n```');
             expect(v.sendParts).toEqual(['3. Third step\n4. Fourth step', 'channel=CEXAMPLE1']);
         });
     });
@@ -766,10 +789,10 @@ describe('the message a card shows', () => {
         inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'Something else entirely', blocks }) }, cwd => {
             const v = shown(SEND, cwd);
             expect(v.summary).toContain('Two updates for ‹@U1>:');
-            expect(v.summary).toContain('> • Report is live');
-            expect(v.summary).toContain('> • details (https://example.com/r)');
-            expect(v.summary).toContain('Message text (formatting simplified):\n> Two updates for');
-            expect(v.summary).toContain('Notification text (shown in alerts and search):\n> Something else entirely');
+            expect(v.summary).toContain('\n• Report is live\n');
+            expect(v.summary).toContain('\n• details (https://example.com/r)\n```');
+            expect(v.summary).toContain('Message text (formatting simplified):\n```\nTwo updates for');
+            expect(v.summary).toContain('Notification text (shown in alerts and search):\n```\nSomething else entirely\n```');
             // A block payload goes to a background card as the text its blocks show.
             expect(v.sendParts).toEqual(['Two updates for <@U1>:\n\n• Report is live\n• details (https://example.com/r)', 'channel=CEXAMPLE1']);
             expect(v.textFlattened).toBe(true);
@@ -840,9 +863,15 @@ describe('in NanoClaw a post card needs no command', () => {
     const post = (text: string, tail = '') => `curl -sS https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data '${JSON.stringify({ channel: 'CEXAMPLE1', text })}'${tail}`;
 
     test('a post the card shows whole is marked so, with its response read by jq, head or tail', () => {
-        for (const tail of ['', " | jq -r '.ok'", ' | head -5', ' 2>&1 | tail -3']) {
+        for (const tail of ['', " | jq -r '.ok'", ' | head -5', ' 2>&1 | tail -3', ' | jq .ok', " | jq --raw-output '.ok'", ' | jq -r .ts', ' | tail', ' | head']) {
             const v = evaluateSlackPost(post('Numbers are in.', tail), 'acme', { nanoclaw: true });
             expect([tail, v.deny, v.pureSend, v.fullSummary]).toEqual([tail, undefined, true, undefined]);
+        }
+    });
+
+    test('a response reader that could run or write something is not one', () => {
+        for (const tail of [" | jq -f prog.jq", " | jq --rawfile x /etc/passwd '.'", ' | jq .ok > out.json', ' | tail -f', ' | jq .[0]']) {
+            expect([tail, evaluateSlackPost(post('Hi.', tail), 'acme', { nanoclaw: true }).pureSend]).toEqual([tail, undefined]);
         }
     });
 
