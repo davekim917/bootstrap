@@ -853,6 +853,18 @@ describe('in NanoClaw a post card needs no command', () => {
         expect(evaluateSlackPost(post('No mentions here.'), 'acme', { nanoclaw: true }).summary).not.toContain('Each ‹ above');
     });
 
+    test('a mention only in the notification text gets the note too, and a literal ‹ beside one refuses the post', () => {
+        const blocks = [{ type: 'section', text: { type: 'mrkdwn', text: 'Short.' } }];
+        const command = (text: string) => `curl -sS https://slack.com/api/chat.postMessage --json '${JSON.stringify({ channel: 'CEXAMPLE1', text, blocks })}'`;
+        expect(evaluateSlackPost(command('Ping <@UEXAMPLE1>'), 'acme', { nanoclaw: true }).summary).toContain('Each ‹ above is a < in the post');
+        expect(evaluateSlackPost(post('Use ‹this› with <@UEXAMPLE1>'), 'acme', { nanoclaw: true }).deny).toContain('the message holds a ‹ beside a mention or link');
+    });
+
+    test('the refusal ends with the command to run, so nothing sticks to the payload path', () => {
+        const deny = evaluateSlackPost(`cd /tmp && ${post('Hi.')}`, 'acme', { nanoclaw: true }).deny!;
+        expect(deny.split('\n').at(-1)).toBe("curl -s -X POST https://slack.com/api/chat.postMessage -H 'Content-Type: application/json; charset=utf-8' --data @/absolute/path/to/payload.json");
+    });
+
     test('a post the card shows whole names where it goes', () => {
         const v = evaluateSlackPost(post('Numbers are in.'), 'acme', { nanoclaw: true });
         expect(v.summary).toContain('Destination: the channel `CEXAMPLE1`');

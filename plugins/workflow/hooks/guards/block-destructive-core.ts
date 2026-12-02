@@ -14828,6 +14828,8 @@ export function evaluateSlackPost(
     const unshown = 'notShown' in message ? message.notShown
         : !message.exact ? `the message names no channel, or carries a field the card does not show (it shows ${[...EXACT_SLACK_FIELDS].join(', ')} and blocks)`
         : 'notShown' in message.destination ? `the destination is not shown: ${message.destination.notShown}`
+        : [message.text, message.notification ?? ''].some(t => t.includes('‹')) && [message.text, message.notification ?? ''].some(t => defuse(t) !== t)
+            ? 'the message holds a ‹ beside a mention or link, which the card shows as ‹ too'
         : !plainSimpleCommand(line) ? 'the line is more than one plainly written curl call (a second command, a loop, a redirect, a variable or a joined quote)'
         : !message.alone ? 'the line does more than the post: no cd and no --output'
         : null;
@@ -14836,6 +14838,7 @@ export function evaluateSlackPost(
     if ('notShown' in message) {
         summary = `The agent wants to post to Slack${as} (${first.why}). Message text not shown: ${message.notShown}. Destination not shown, for the same reason. Check the full command before approving.`;
     } else {
+        const angled = [message.text, message.notification ?? ''].some(t => defuse(t) !== t);
         const cut = message.text.length > SLACK_TEXT_MAX_CHARS || (message.notification?.length ?? 0) > SLACK_NOTIFICATION_MAX_CHARS;
         const lines = (shown: string, cutNote: string[], notification = clip(message.notification ?? '', SLACK_NOTIFICATION_MAX_CHARS)) => [
             `The agent wants to post this to Slack${as}${message.from ? ` (read from ${code(message.from)}; the post goes ahead only if the file still holds this)` : ''}:`,
@@ -14844,7 +14847,7 @@ export function evaluateSlackPost(
             '',
             ...(message.simplified ? ['Message text (formatting simplified):'] : []),
             quoteBlock(shown),
-            ...(defuse(message.text) === message.text ? [] : [ANGLE_NOTE]),
+            ...(angled ? [ANGLE_NOTE] : []),
             ...cutNote,
             ...(message.notification !== undefined ? ['', 'Notification text (shown in alerts and search):', quoteBlock(notification)] : []),
         ].join('\n');
@@ -14909,11 +14912,13 @@ function plainSimpleCommand(line: string): boolean {
 
 function slackPostRefusal(why: string, method: string | undefined): string {
     const update = method === 'chat.update';
-    return `Slack post refused: the approval card cannot show this post: ${why}. Run the post as its own Bash command, with nothing before it: ` +
-        `write the message to a JSON file (${update ? 'channel, ts of the message to edit, and text' : 'channel, text, and thread_ts for a reply'}) in an earlier Bash call, then run curl -s -X POST https://slack.com/api/${update ? 'chat.update' : 'chat.postMessage'} ` +
-        "-H 'Content-Type: application/json; charset=utf-8' --data @/absolute/path/to/payload.json, optionally piped into jq, head or tail to read the response. " +
+    // The command comes last, so nothing a reader copies with it sticks to the payload path.
+    return `Slack post refused: the approval card cannot show this post: ${why}. ` +
         'Write every word plainly, with no variables: the gateway adds the Authorization header. A webhook post cannot be shown on a card; use chat.postMessage. ' +
-        'To read Slack, call a read method with its name written in the URL, such as https://slack.com/api/conversations.history?channel=C0123.';
+        'To read Slack, call a read method with its name in the URL, such as https://slack.com/api/conversations.history?channel=C0123 (no card needed). ' +
+        `To post, write the message to a JSON file (${update ? 'channel, ts of the message to edit, and text' : 'channel, text, and thread_ts for a reply'}) in an earlier Bash call, ` +
+        'then run this as its own Bash command, optionally piped into jq, head or tail to read the response:\n' +
+        `curl -s -X POST https://slack.com/api/${update ? 'chat.update' : 'chat.postMessage'} -H 'Content-Type: application/json; charset=utf-8' --data @/absolute/path/to/payload.json`;
 }
 
 // The one Slack spelling whose text the guard offers: `curl` to a literal posting URL, options that add no request or
