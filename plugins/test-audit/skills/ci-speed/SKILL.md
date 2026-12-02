@@ -34,8 +34,10 @@ miss, and fix that list for the round; those events make a head eligible. Fix
 the cohort from the forge's record of them: every head that became eligible in
 the window, superseded, unmerged and merged heads alike, whether or not its
 gate started. Where the forge no longer holds those events for the window, still
-list the heads from the PRs' commits, independent of CI runs, so a head whose
-gate never started stays in the cohort as never green; take each other head's
+list the heads from the PRs' commits and their force-push history, independent
+of CI runs, so a head whose gate never started stays in the cohort as never
+green (where that history is unavailable for part of the window, that part is
+inconclusive); take each other head's
 earliest recorded run as its eligibility time and label the timings
 reconstructed: they miss any wait before a first run, so they compare only with
 timings reconstructed the same way. Set one cutoff before the baseline, a fixed time after the head
