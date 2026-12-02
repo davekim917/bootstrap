@@ -1444,7 +1444,7 @@ describe('a send in the skill\'s shape that saves a draft or makes a dry run sen
         expect(v.deny).toStartWith('Email send refused: `--priority`');
         expect(v.deny).not.toContain('keep --draft');
         const chained = evaluateEmailSend(`gws gmail +send --to a@example.com --body hi --draft; echo done`, env);
-        expect(chained.deny).toEndWith('Whatever you change, keep --draft: it is what makes gws send nothing.');
+        expect(chained.deny).toEndWith('Whatever you change, keep --draft where gws reads it as an option: it is what makes gws send nothing.');
     });
 
     test('--draft quoted is the same option to gws, so it is read as one', () => {
@@ -1454,7 +1454,7 @@ describe('a send in the skill\'s shape that saves a draft or makes a dry run sen
     test('any refusal of a command holding --draft or --dry-run says to keep it', () => {
         const v = evaluateEmailSend(`mkdir -p out && ${DRAFT.split('\n').at(-1)}`, env);
         expect(v.deny).toStartWith('Email send refused: run it as its own Bash command.');
-        expect(v.deny).toEndWith('Whatever you change, keep --draft: it is what makes gws send nothing.');
+        expect(v.deny).toEndWith('Whatever you change, keep --draft where gws reads it as an option: it is what makes gws send nothing.');
     });
 
     test('a refusal for another option says to keep --draft, never to drop it', () => {

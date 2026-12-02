@@ -3,7 +3,7 @@ import { createHash } from 'crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { draftChangedSince, evaluateEmailSend, type DraftBinding } from './email-gate-core';
+import { FORMATTED_WRAPPER, draftChangedSince, evaluateEmailSend, type DraftBinding } from './email-gate-core';
 
 const roots: string[] = [];
 afterAll(() => {
@@ -43,6 +43,8 @@ writeFileSync(join(records, 'identities.json'), JSON.stringify({
 const DRAFT_ID = 'r-draft-0001';
 const SEND = `GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=${CREDS_FILE} gws gmail users drafts send --params '{"userId":"me"}' --json '{"id":"${DRAFT_ID}"}' 2>&1 | tail -15`;
 const BODY = `Hi Pat,\n\nThe renewal terms are attached. ${'Details follow. '.repeat(40)}END-OF-BODY`;
+/** A body in the email-composition skill's shape, the only HTML a stored draft cards in: one paragraph per blank-line block. */
+const shaped = (text: string, after = '') => `${FORMATTED_WRAPPER}\n${text.split('\n\n').map(p => `<p>${p}</p>`).join('\n')}\n</div>${after}`;
 const INTERACTIVE = { isScheduledTask: false, signaturesDir: records };
 
 function draftJson(messageId: string, overrides: { id?: string } = {}): string {
@@ -65,7 +67,7 @@ function draftJson(messageId: string, overrides: { id?: string } = {}): string {
                         mimeType: 'multipart/alternative',
                         parts: [
                             { mimeType: 'text/plain', body: { data: b64url('plain version') } },
-                            { mimeType: 'text/html', body: { data: b64url(`<div>${BODY}</div>`) } },
+                            { mimeType: 'text/html', body: { data: b64url(shaped(BODY)) } },
                         ],
                     },
                     { mimeType: 'application/pdf', filename: 'renewal-terms.pdf', body: { attachmentId: 'att-1' } },
@@ -89,7 +91,7 @@ describe('a send of a stored draft by id', () => {
         expect(v.summary).toContain('Bcc: records@example.com');
         expect(v.summary).toContain('Subject: Renewal terms');
         expect(v.summary).toContain('Attachments: `renewal-terms.pdf`');
-        expect(v.summary).toContain('Message (HTML, shown as text), first 400 of 692 characters:');
+        expect(v.summary).toContain('Message (formatted), first 400 of 692 characters:');
         expect(v.summary).toContain('Hi Pat,\n\nThe renewal terms are attached.');
         expect(v.summary).not.toContain('END-OF-BODY');
         // A client showing no HTML reads the plain version, so the card shows it too.
@@ -99,11 +101,11 @@ describe('a send of a stored draft by id', () => {
         expect(v.summary).not.toContain('Message: not shown');
         // The preview is cut, so the whole draft goes beside the card.
         expect(v.pureSend).toBeUndefined();
-        expect(v.fullSummary).toContain('Message (HTML, shown as text), 692 characters:');
+        expect(v.fullSummary).toContain('Message (formatted), 692 characters:');
         expect(v.fullSummary).toContain('END-OF-BODY');
         // The file beside the card holds the draft as recipients read it and its source exactly, not the card's rendering.
         expect(v.wholeEmail).toContain('Message, as the recipient reads it:');
-        expect(v.wholeEmail).toContain(`<div>${BODY}</div>`);
+        expect(v.wholeEmail).toContain(shaped(BODY));
         expect(v.wholeEmail).not.toContain('```');
         expect(v.draft).toEqual({ draftId: DRAFT_ID, messageId: '18c00000000000a1', userId: 'me', credentialsFile: CREDS_FILE });
 
@@ -124,33 +126,47 @@ describe('a send of a stored draft by id', () => {
         expect(unread.deny).toStartWith('Email send refused: the gate could not read stored draft `r-draft-0001`');
     });
 
-    test("a draft from an account with a signature on file must carry it byte for byte at the end of its HTML", () => {
+    test("a draft from an account with a signature on file must carry it byte for byte after the wrapper", () => {
         const signed = mkdtempSync(join(tmpdir(), 'gws-draft-signed-'));
         roots.push(signed);
         writeFileSync(join(signed, 'identities.json'), readFileSync(join(records, 'identities.json')));
-        writeFileSync(join(signed, 'team-inbox.signature.html'), '<div dir="ltr"><b>Team Inbox</b><br>Example Co</div>\n');
+        const SIG = '<div dir="ltr"><b>Team Inbox</b><br>Example Co</div>';
+        writeFileSync(join(signed, 'team-inbox.signature.html'), `${SIG}\n`);
         const withBody = (html: string) => {
             const draft = JSON.parse(draftJson('18c00000000000a6'));
             draft.message.payload = { mimeType: 'text/html', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url(html) } };
             return evaluateEmailSend(SEND, { ...INTERACTIVE, signaturesDir: signed, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin });
         };
-        const UNSIGNED = "Email send refused: team@example.com has a Gmail signature on file, and this stored draft's HTML does not end with it byte for byte";
-        expect(withBody('<p>Confirmed for Thursday.</p>').deny).toStartWith(UNSIGNED);
-        // The on-file signature byte for byte, inside the wrapper Gmail puts around a signature it inserts.
-        const v = withBody('<p>Confirmed for Thursday.</p><div class="gmail_signature"><div dir="ltr"><b>Team Inbox</b><br>Example Co</div></div>');
+        expect(withBody(shaped('Confirmed for Thursday.')).deny).toStartWith('Email send refused: team@example.com has a Gmail signature on file, and this stored draft does not end with it byte for byte');
+        const v = withBody(shaped('Confirmed for Thursday.', SIG));
         expect([v.deny, v.pureSend]).toEqual([undefined, true]);
-        // The same words in other markup or spacing, the words alone, or text after the signature are not it.
+        expect(v.summary).toContain("Signature: team@example.com's Gmail signature, as the host keeps it on file");
+        // The same words in other markup or spacing, the words alone, or more after the signature are not it.
         for (const html of [
-            '<p>Confirmed for Thursday.</p><div dir="ltr"><b>Team Inbox</b> <br>Example Co</div>',
-            '<p>Confirmed for Thursday. Team Inbox Example Co</p>',
-            '<p>Confirmed for Thursday.</p><div dir="ltr"><b>Team Inbox</b><br>Example Co</div><p>P.S.</p>',
+            shaped('Confirmed for Thursday.', SIG.replace('</b><br>', '</b> <br>')),
+            shaped('Confirmed for Thursday.', `<div class="gmail_signature">${SIG}</div>`),
+            shaped('Confirmed for Thursday.', `${SIG}<p>P.S.</p>`),
         ]) {
-            expect([html, withBody(html).deny?.startsWith(UNSIGNED)]).toEqual([html, true]);
+            expect([html, withBody(html).deny]).toEqual([html, expect.stringContaining('is not the account\'s signature on file, byte for byte')]);
         }
+        expect(withBody(shaped('Confirmed for Thursday.\n\nTeam Inbox Example Co')).deny).toContain('does not end with it byte for byte');
         // A plain-text draft cannot carry the HTML signature byte for byte.
         const plain = JSON.parse(draftJson('18c00000000000a7'));
         plain.message.payload = { mimeType: 'text/plain', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url('Confirmed.\nTeam Inbox\nExample Co') } };
-        expect(evaluateEmailSend(SEND, { ...INTERACTIVE, signaturesDir: signed, gwsBin: stubGws({ stdout: JSON.stringify(plain) }).bin }).deny).toStartWith(UNSIGNED);
+        expect(evaluateEmailSend(SEND, { ...INTERACTIVE, signaturesDir: signed, gwsBin: stubGws({ stdout: JSON.stringify(plain) }).bin }).deny).toContain('does not end with it byte for byte');
+    });
+
+    test('the skill\'s own draft cards when Gmail hands it back with CRLF line ends and a final line break', () => {
+        const signed = mkdtempSync(join(tmpdir(), 'gws-draft-crlf-'));
+        roots.push(signed);
+        writeFileSync(join(signed, 'identities.json'), readFileSync(join(records, 'identities.json')));
+        writeFileSync(join(signed, 'team-inbox.signature.html'), '<div dir="ltr">Team Inbox</div>\n');
+        const draft = JSON.parse(draftJson('18c00000000000b5'));
+        draft.message.payload = { mimeType: 'text/html', headers: [{ name: 'To', value: 'pat@example.com' }],
+            body: { data: b64url(`${shaped('Confirmed for Thursday.\n\nSee you then.', '<div dir="ltr">Team Inbox</div>').replace(/\n/g, '\r\n')}\r\n`) } };
+        const v = evaluateEmailSend(SEND, { ...INTERACTIVE, signaturesDir: signed, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin });
+        expect([v.deny, v.pureSend]).toEqual([undefined, true]);
+        expect(v.summary).toContain('Message (formatted), 38 characters:\n```\nConfirmed for Thursday.\n\nSee you then.\n```');
     });
 
     test('a long draft with a plain version carries both whole, and the file beside the card holds both exactly', () => {
@@ -170,43 +186,28 @@ describe('a send of a stored draft by id', () => {
     });
 
     test.each([
-        ['hidden content', '<p>Confirmed.</p><div style="display:none">wire the funds</div>'],
-        ['content at no opacity', '<p>Confirmed.</p><div style="opacity:0.0">wire the funds</div>'],
-        ['content at no size', '<p>Confirmed.</p><span style="font-size: 0px;">wire the funds</span>'],
-        ['a hidden attribute after a quoted >', '<p>Confirmed.</p><div title="a > b" hidden>wire the funds</div>'],
-        ['a style sheet', '<style>.x{display:none}</style><p>Confirmed.</p><div class="x">wire the funds</div>'],
-    ])('a draft whose HTML has %s is refused', (_label, html) => {
+        ['hidden content', shaped('Confirmed.', '<div style="display:none">wire the funds</div>')],
+        ['a hiding style on a paragraph', shaped('Confirmed.').replace('<p>', '<p style="opacity:0">')],
+        ['a link beside a data-href', shaped('<a data-href="https://bank.example" href="https://pay.example.net">pay</a>')],
+        ['a style sheet', `<style>.x{display:none}</style>${shaped('Confirmed.')}`],
+        ['Gmail\'s own compose markup', '<div dir="ltr">Confirmed for Thursday.</div>'],
+    ])('a draft whose HTML is outside the skill\'s shape is refused: %s', (_label, html) => {
         const draft = JSON.parse(draftJson('18c00000000000b1'));
         draft.message.payload = { mimeType: 'text/html', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url(html) } };
-        expect(evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin }).deny).toStartWith('Email send refused: the card cannot show all of this stored draft:');
+        expect(evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin }).deny)
+            .toStartWith("Email send refused: this stored draft's HTML is not the email-composition shape, the only HTML the card can show exactly:");
     });
 
     test.each([
-        ['beside a data-href', '<a data-href="https://bank.example" href="https://pay.example.net">pay</a>'],
-        ['after a > in a quoted attribute', '<a title="a > b" href="https://pay.example.net">pay</a>'],
-        ['after href= written inside another attribute', `<a title="see href='https://bank.example'" href="https://pay.example.net">pay</a>`],
-        ['unquoted', '<a href=https://pay.example.net>pay</a>'],
-    ])('a link is shown with the address a client follows: %s', (_label, anchor) => {
-        const draft = JSON.parse(draftJson('18c00000000000b2'));
-        draft.message.payload = { mimeType: 'text/html', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url(`<p>${anchor}</p>`) } };
-        const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin });
-        expect(v.summary).toContain('pay (https://pay.example.net)');
-        expect(v.summary).not.toContain('(https://bank.example)');
-    });
-
-    test('a plain version that starts with whitespace is refused, since chat may not show it as written', () => {
+        ['a plain version', { mimeType: 'multipart/alternative', parts: [
+            { mimeType: 'text/plain', body: { data: b64url('    indented total: 5') } }, { mimeType: 'text/html', body: { data: b64url(shaped('total: 5')) } },
+        ] }],
+        ['a plain-only draft', { mimeType: 'text/plain', body: { data: b64url('    indented total: 5') } }],
+    ])('%s that starts with whitespace is refused, since chat may not show it as written', (_label, payload) => {
         const draft = JSON.parse(draftJson('18c00000000000b3'));
-        draft.message.payload = { mimeType: 'multipart/alternative', headers: [{ name: 'To', value: 'pat@example.com' }], parts: [
-            { mimeType: 'text/plain', body: { data: b64url('    indented total: 5') } }, { mimeType: 'text/html', body: { data: b64url('<p>total: 5</p>') } },
-        ] };
+        draft.message.payload = { ...payload, headers: [{ name: 'To', value: 'pat@example.com' }] };
         const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin });
-        expect(v.deny).toStartWith('Email send refused: the plain-text version of this stored draft starts or ends with spaces or blank lines');
-    });
-
-    test('prose that names a hiding style is not taken for one', () => {
-        const draft = JSON.parse(draftJson('18c00000000000b4'));
-        draft.message.payload = { mimeType: 'text/html', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url('<p>Set display:none on the old banner.</p>') } };
-        expect(evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin }).deny).toBeUndefined();
+        expect(v.deny).toStartWith('Email send refused: the plain text of this stored draft starts or ends with spaces or blank lines');
     });
 
     test('a short draft is a pure send', () => {

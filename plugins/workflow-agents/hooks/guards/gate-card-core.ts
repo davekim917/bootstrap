@@ -1506,7 +1506,7 @@ export function htmlToText(html: string): string {
     const text = html.slice(0, HTML_MAX_CHARS)
         .replace(/<(script|style|head)\b[\s\S]*?<\/\1>/gi, '')
         .replace(/<!--[\s\S]*?-->/g, '')
-        .replace(/<a\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/a>/gi, (_w, attrs: string, label: string) => {
+        .replace(/<a\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/a\s*>/gi, (_w, attrs: string, label: string) => {
             const href = hrefOf(attrs);
             const inner = label.replace(/<[^>]*>/g, '').trim();
             return href && inner !== href ? `${inner} (${href})` : inner || href;
