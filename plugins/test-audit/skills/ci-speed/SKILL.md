@@ -33,10 +33,12 @@ pushed), adding any event the owner means the gate to run on that the files
 miss, and fix that list for the round; those events make a head eligible. Fix
 the cohort from the forge's record of them: every head that became eligible in
 the window, superseded, unmerged and merged heads alike, whether or not its
-gate started. Where the forge no longer holds those events for the window, take
-each head's earliest recorded run as its eligibility time and label the figures
-reconstructed: they miss heads whose gate never started and any wait before a
-first run, so they compare only with figures reconstructed the same way. Set one cutoff before the baseline, a fixed time after the head
+gate started. Where the forge no longer holds those events for the window, still
+list the heads from the PRs' commits, independent of CI runs, so a head whose
+gate never started stays in the cohort as never green; take each other head's
+earliest recorded run as its eligibility time and label the timings
+reconstructed: they miss any wait before a first run, so they compare only with
+timings reconstructed the same way. Set one cutoff before the baseline, a fixed time after the head
 became eligible (or when a newer head replaces it, if sooner), and use it for
 the baseline and every keep signal. Count every same-head attempt that started
 before the cutoff; one still running at it, or a gate that never started,
@@ -81,7 +83,8 @@ other work on the same triggers (a dead job, a duplicate step, a job that runs
 twice per head), removing no test coverage. Each goes in its own PR with a
 light keep-check in place of section 4's signal: one figure it must not worsen
 plus the never-green guardrail, judged by section 1's cohort rule on a number
-of normal PRs set in advance, pending until they settle, reverted if it fires.
+of normal PRs set in advance that includes at least one run of every trigger
+the deletion affects, pending until they settle, reverted if it fires.
 Then stop: a light round runs no paired trial and no further rounds. Rounds for
 flaky CI, a runner or provider move, or closing a vendor or pool are not sized
 this way.
