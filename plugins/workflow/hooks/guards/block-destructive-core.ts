@@ -14551,8 +14551,8 @@ function payloadMessage(raw: string): { text: string; notification?: string; exa
     if (fields.blocks !== undefined) {
         const text = blocksText(fields.blocks);
         if (text === null) return null;
-        const collapse = (t: string) => t.replace(/\s+/g, ' ').trim();
-        const notification = typeof fields.text === 'string' && collapse(fields.text) !== collapse(text) ? fields.text : undefined;
+        // The notification text is shown unless it is exactly the blocks' own characters, with no styling marks added.
+        const notification = typeof fields.text === 'string' && fields.text !== blocksText(fields.blocks, false) ? fields.text : undefined;
         const exact = typeof fields.channel === 'string' && Object.keys(fields).every(k => k === 'blocks' || EXACT_SLACK_FIELDS.has(k));
         return { text, exact, simplified: true, destination: payloadDestination(fields), ...(notification !== undefined ? { notification } : {}) };
     }
@@ -14561,7 +14561,7 @@ function payloadMessage(raw: string): { text: string; notification?: string; exa
 }
 
 /** Slack blocks as the text a reader sees; null for a block or element this doesn't render. */
-function blocksText(blocks: unknown): string | null {
+function blocksText(blocks: unknown, codeTicks = true): string | null {
     if (!Array.isArray(blocks)) return null;
     type Part = Record<string, unknown>;
     const inline = (elements: unknown): string | null => {
@@ -14571,7 +14571,7 @@ function blocksText(blocks: unknown): string | null {
             const s = (k: string) => (typeof el?.[k] === 'string' ? el[k] as string : null);
             // Code styling is written back as the backticks the post was drafted with, so the card shows which text it marks.
             const style = el?.style as Part | undefined;
-            const piece = el?.type === 'text' ? (style?.code === true && s('text') !== null ? `\`${s('text')}\`` : s('text'))
+            const piece = el?.type === 'text' ? (codeTicks && style?.code === true && s('text') !== null ? `\`${s('text')}\`` : s('text'))
                 : el?.type === 'link' ? (s('url') === null ? null : s('text') === null ? s('url') : `${s('text')} (${s('url')})`)
                 : el?.type === 'user' ? (s('user_id') && `<@${s('user_id')}>`)
                 : el?.type === 'channel' ? (s('channel_id') && `<#${s('channel_id')}>`)
@@ -14832,8 +14832,7 @@ export function evaluateSlackPost(
         : 'notShown' in message.destination ? `the destination is not shown: ${message.destination.notShown}`
         : [message.text, message.notification ?? ''].some(t => t.includes('‹')) && [message.text, message.notification ?? ''].some(t => defuse(t) !== t)
             ? 'the message holds a ‹ beside a mention or link, which the card shows as ‹ too'
-        : [message.text, message.notification ?? ''].some(t => BREAKS_CODE_BLOCK.test(t))
-            ? 'the message holds three backticks or tildes in a row, or an {{emoji:…}} placeholder, which would end the card\'s code block early, so the card could not show it as written'
+        : [message.text, message.notification ?? ''].some(t => BREAKS_CODE_BLOCK.test(t)) ? FENCE_UNSHOWN
         : !plainSimpleCommand(line) ? 'the line is more than one plainly written curl call (a second command, a loop, a redirect, a variable or a joined quote)'
         : !message.alone ? 'the line does more than the post: no cd and no --output'
         : null;
@@ -14868,7 +14867,9 @@ export function evaluateSlackPost(
         }
     }
     // A NanoClaw card never shows the command, so a post the card cannot show whole, alone on its line, is refused.
-    if (nanoclaw && unshown !== null) return { action: 'gate', label, summary, deny: slackPostRefusal(unshown, method) };
+    if (nanoclaw && unshown !== null) {
+        return { action: 'gate', label, summary, deny: unshown === FENCE_UNSHOWN ? `Slack post refused: the approval card cannot show this post: ${FENCE_UNSHOWN}. Rewrite that part of the message (indent code instead of fencing it, or attach it as a file), or ask the person to post it themselves.` : slackPostRefusal(unshown, method) };
+    }
     const exact = unshown === null;
     return {
         action: 'gate',
@@ -14886,6 +14887,7 @@ export function evaluateSlackPost(
 const JQ_OUTPUT_OPTION = String.raw`(?:-[rcejMSaC]+|--(?:raw-output|compact-output|exit-status|join-output|monochrome-output|color-output|sort-keys|ascii-output))`;
 const RESPONSE_READER = new RegExp(String.raw`\s*(?:2>&1\s*)?\|\s*(?:(?:head|tail)(?:\s+(?:-n\s*\d+|-\d+))?|jq(?:\s+${JQ_OUTPUT_OPTION})*(?:\s+(?:'[^']*'|\.[\w.]*))?(?:\s+${JQ_OUTPUT_OPTION})*)\s*$`);
 const SLACK_NOTIFICATION_MAX_CHARS = 300;
+const FENCE_UNSHOWN = 'the message holds three backticks or tildes in a row, or an {{emoji:…}} placeholder, which would end the card\'s code block early, so the card could not show it as written';
 // Mentions and links in the post would ping or link in the approval chat, so the card shows their `<` as `‹`.
 const ANGLE_NOTE = 'Each ‹ above is a < in the post (a mention or link), shown so this card pings and links no one.';
 

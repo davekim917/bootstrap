@@ -1487,6 +1487,11 @@ describe('a send in the skill\'s shape that saves a draft or makes a dry run sen
         expect(v.deny).not.toContain('Whatever you change');
     });
 
+    test('a refusal keeps a --help it would otherwise tell the agent to leave off', () => {
+        const v = evaluateEmailSend(DRAFT.replace('--html --draft', '--html --priority high --help'), env);
+        expect(v.deny).toContain('but keep --help: it is what makes gws send nothing.');
+    });
+
     test('a fresh-dir draft blocked by an inherited token is told about the token, not to add the export it has', () => {
         const before = process.env.GOOGLE_WORKSPACE_CLI_TOKEN;
         process.env.GOOGLE_WORKSPACE_CLI_TOKEN = 'inherited-example';

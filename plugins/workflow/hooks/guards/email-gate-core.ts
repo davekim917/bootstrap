@@ -371,16 +371,15 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
         : verdict;
 }
 
-/** A `--draft` or `--dry-run` among the words a gws gmail call on the line passes, as the shell reads them. */
+/** Each `--draft`, `--dry-run`, `--help` or `-h` among the words a gws gmail call on the line passes, as the shell reads them. */
 function noSendOption(command: string): string | undefined {
     const shape = sendShape(command);
     if (shape) {
-        const kept = shape.namesNoSend.filter(w => w === '--draft' || w === '--dry-run');
-        return kept.length ? kept.join(' and ') : undefined;
+        return shape.namesNoSend.length ? shape.namesNoSend.join(' and ') : undefined;
     }
     // Outside the one shape the gate can't tell an option from text, so any such word may be one; naming one that is
     // not costs nothing, and dropping one that is sends.
-    const named = [...new Set(command.match(/(?<=^|[\s'"])--(?:draft|dry-run)(?=[\s'";|&)]|$)/g) ?? [])];
+    const named = [...new Set(command.match(/(?<=^|[\s'"])--(?:draft|dry-run|help)(?=[\s'";|&)]|$)/g) ?? [])];
     return named.length ? named.join(' and ') : undefined;
 }
 

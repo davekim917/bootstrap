@@ -520,9 +520,24 @@ describe('the message a card shows', () => {
         });
     });
 
+    test('a notification text that differs from the blocks only by code styling is still shown', () => {
+        const blocks = [{ type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [
+            { type: 'text', text: 'Run ' }, { type: 'text', text: 'npm test', style: { code: true } },
+        ] }] }];
+        inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'Run `npm test`', blocks }) }, cwd => {
+            expect(shown(SEND, cwd).summary).toContain('Notification text (shown in alerts and search):\n```\nRun `npm test`\n```');
+        });
+        inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'Run npm test', blocks }) }, cwd => {
+            expect(shown(SEND, cwd).summary).not.toContain('Notification text');
+        });
+    });
+
     test('a post with a fence of its own, which would end the card\'s code block, is refused', () => {
         inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'Run:\n```\nmake\n```' }) }, cwd => {
-            expect(shown(SEND, cwd).deny).toContain('three backticks or tildes in a row');
+            const deny = shown(SEND, cwd).deny!;
+            expect(deny).toContain('three backticks or tildes in a row');
+            // A retry from a payload file would meet the same refusal, so the advice is to change the text or hand it over.
+            expect(deny).toEndWith('Rewrite that part of the message (indent code instead of fencing it, or attach it as a file), or ask the person to post it themselves.');
         });
     });
 
