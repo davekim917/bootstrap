@@ -20,7 +20,7 @@ receives security, rollback, and verification depth.
 | Claude Code / Codex / agy | `wwed` | 1.3.0 | Musk's five-step algorithm as a subtraction and cycle-time advisory skill, invoked by name or description; pairs with `wwbd` |
 | Claude Code / Codex / agy | `audacious` | 1.1.0 | Bold framing skills (starting with `delulu`) for order-of-magnitude escalation and practitioner depth locked to hard invariants and external verification, invoked by name or description |
 | Claude Code / Codex / agy | `analytics-verify` | 1.6.0 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
-| Claude Code / Codex / agy | `test-audit` | 1.3.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-speed`, loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
+| Claude Code / Codex / agy | `test-audit` | 1.3.1 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-speed`, loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
 | Claude Code / Codex / OpenCode | `comment-rule` | 2.0.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge |
 | Claude Code / Codex / agy / NanoClaw | `concise` | 1.1.0 | Session-only concise, grammatical chat mode |
 | Claude Code / Codex / agy / NanoClaw | `slack-humanizer` | 1.1.0 | Slack messages drafted in the user's voice and posted as rich text, so lists render as real Slack lists |

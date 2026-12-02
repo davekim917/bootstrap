@@ -10,10 +10,19 @@ description: >
 
 # CI speed
 
-A round is: baseline, profile, rank, one change per PR, a post-merge keep or
-revert, a report. Every check below is pass or fail. A failed check stops that
-change, not the round. This skill authorizes no spend, runner move or vendor
-shutdown; those stay the repository owner's call.
+A round is: baseline, size, profile, rank, one change per PR, a post-merge
+keep or revert, a report. Every check below is pass or fail. A failed check stops that
+change, not the round.
+
+The owner decides only: spend above their spend line, changes that can block a
+merge (a required check added, removed or moved, test selection's trade), a
+runner or provider move, closing a CI vendor or runner pool, and product calls.
+The spend line is the owner's standing rule when they have one (an invented
+example: "under $20/month with no new gate is the agent's call"); a cost rise
+within that rule's conditions is the agent's call. With no standing rule, any
+cost rise goes to the owner. Measurement is the agent's call: the window, the sample, the
+cutoff and whether a sample is enough are chosen, stated in the report, and
+never put to the owner as a decision.
 
 ## 1. Baseline before changing anything
 
@@ -52,7 +61,23 @@ never started counts as not green against its side, never as a fast run.
 
 PASS: every figure comes from those records, not an estimate. No baseline, no change.
 
-## 2. Profile, then rank
+## 2. Size the round
+
+A round opened for speed or cost is sized from the baseline before profiling.
+Set three thresholds and state them in the report (an invented example: median
+gate time under a tenth of median PR cycle, cost under the owner's spend line
+or, with none, a few dollars a month, and a never-green rate under 5%). When
+all three hold, the round is light: make only the obvious deletions (a dead
+job, a duplicate step, a job that runs twice per head), each in its own PR with
+a keep-check in place of section 4's revert signal: one figure it must not
+worsen, read once on a number of normal PRs set in advance; then stop. A light
+round runs no paired trial, keep window or further rounds. Rounds for flaky CI,
+a runner or provider move, or closing a vendor or pool are not sized this way.
+
+PASS: the report states the thresholds and the figures the size rests on, and a
+light round stops after its deletions.
+
+## 3. Profile, then rank
 
 - Profile the slow job's steps from its run timings before sizing a fix.
 - When the CI bill is small, rank candidates by the wait they remove, not by
@@ -62,7 +87,7 @@ PASS: every figure comes from those records, not an estimate. No baseline, no ch
 PASS: each candidate names the steps it targets, their share of the job's time,
 the attempts it affects, and its estimated cut.
 
-## 3. One change per PR
+## 4. One change per PR
 
 The PR body states the one change, the figure it should move, the expected
 size, and a revert signal with its sample size, set in advance. The signal
@@ -102,8 +127,8 @@ named with its setup share, and billed minutes per attempt stay within budget.
 A runner with twice the cores at twice the per-minute rate is cost-flat only if
 it halves the minutes.
 
-PASS: the paired trial passes; and cost per attempt does not rise, or the owner
-accepts that rise for the wait it saves.
+PASS: the paired trial passes; and cost per attempt does not rise, or the rise
+sits under the owner's spend line, or the owner accepts it for the wait it saves.
 
 ### Test selection
 
@@ -210,4 +235,5 @@ workflow completing or the project's own schedule.
 Every figure that goes to the owner passes the `analytics-verify` skill with a
 verifier from another model family. Report the baseline, the change, the
 measured effect with its window and sample size, the keep or revert decision,
-the cost change, and what was not measured.
+the cost change, and what was not measured. A light round reports only the
+figures its size rests on and each deletion's keep-check.
