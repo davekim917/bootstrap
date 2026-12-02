@@ -12,6 +12,7 @@ import {
     evaluateSnowflakeConnector,
     gateReceiptOf,
     gateRequestContent,
+    hostRefusal,
     peerReceipt,
     pollDeliveredTable,
 } from './block-destructive-core';
@@ -170,6 +171,14 @@ describe('an approval releases only the request this hook staged', () => {
         expect(deliveredDecision(row, gateReceiptOf(staged))).toBe(decision);
     });
 
+    test('a refusal the host made before posting any card is told apart from a person declining', () => {
+        const text = 'Email send refused before any card: this card could not show the send without its shell command. Send it again in the skill shape.';
+        expect(hostRefusal({ status: 'failed', error: text })).toBe(text);
+        expect(hostRefusal({ status: 'failed', error: 'declined' })).toBeNull();
+        expect(hostRefusal({ status: 'failed' })).toBeNull();
+        expect(hostRefusal({ status: 'delivered', error: text })).toBeNull();
+    });
+
     test("the receipt matches the host's on its pinned vector", () => {
         const request = {
             action: 'request_bash_gate',
@@ -210,6 +219,27 @@ describe('an approval releases only the request this hook staged', () => {
             expect(() => pollDeliveredTable('gate-1', 1000, gateReceiptOf(staged), refusal => {
                 throw new Error(`BLOCKED: ${refusal}`);
             })).toThrow("BLOCKED: Refused: the host's approval does not name the request this hook staged");
+        } finally {
+            mock.module('bun:sqlite', () => sqlite);
+        }
+    });
+
+    test("a host refusal made before any card reaches the caller's refusal hook as written", async () => {
+        const sqlite = await import('bun:sqlite');
+        const text = 'Email send refused before any card: this card could not show the send without its shell command. Send it again in the skill shape.';
+        mock.module('bun:sqlite', () => ({
+            Database: class {
+                exec(): void {}
+                prepare() {
+                    return { get: () => ({ status: 'failed', gate_receipt: null, error: text }) };
+                }
+                close(): void {}
+            },
+        }));
+        try {
+            const heard: string[] = [];
+            expect(pollDeliveredTable('gate-1', 1000, gateReceiptOf(staged), refusal => heard.push(refusal))).toBe('denied');
+            expect(heard).toEqual([text]);
         } finally {
             mock.module('bun:sqlite', () => sqlite);
         }

@@ -100,7 +100,10 @@ describe('a send of a stored draft by id', () => {
         expect(v.pureSend).toBeUndefined();
         expect(v.fullSummary).toContain('Message (HTML, shown as text), 692 characters:');
         expect(v.fullSummary).toContain('END-OF-BODY');
-        expect(v.wholeEmail).toBe(v.fullSummary);
+        // The file beside the card holds the draft as recipients read it and its source exactly, not the card's rendering.
+        expect(v.wholeEmail).toContain('Message, as the recipient reads it:');
+        expect(v.wholeEmail).toContain(`<div>${BODY}</div>`);
+        expect(v.wholeEmail).not.toContain('```');
         expect(v.draft).toEqual({ draftId: DRAFT_ID, messageId: '18c00000000000a1', userId: 'me', credentialsFile: CREDS_FILE });
 
         expect(gws.calls()).toEqual([`gmail users drafts get --params {"userId":"me","id":"${DRAFT_ID}","format":"full"}`]);
@@ -118,6 +121,22 @@ describe('a send of a stored draft by id', () => {
         expect(unknown.deny).toStartWith('Email send refused: the host has no mailbox on file for the credentials in');
         const unread = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: '/nonexistent/gws' });
         expect(unread.deny).toStartWith('Email send refused: the gate could not read stored draft `r-draft-0001`');
+    });
+
+    test("a draft from an account with a signature on file must end with that signature's words", () => {
+        const signed = mkdtempSync(join(tmpdir(), 'gws-draft-signed-'));
+        roots.push(signed);
+        writeFileSync(join(signed, 'identities.json'), readFileSync(join(records, 'identities.json')));
+        writeFileSync(join(signed, 'team-inbox.signature.html'), '<div dir="ltr"><b>Team Inbox</b><br>Example Co</div>\n');
+        const withBody = (html: string) => {
+            const draft = JSON.parse(draftJson('18c00000000000a6'));
+            draft.message.payload = { mimeType: 'text/html', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url(html) } };
+            return evaluateEmailSend(SEND, { ...INTERACTIVE, signaturesDir: signed, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin });
+        };
+        expect(withBody('<p>Confirmed for Thursday.</p>').deny).toBe("Email send refused: team@example.com has a Gmail signature on file, and this stored draft does not end with it. Add the signature to the draft, or send the message with +send in the email-composition skill's shape instead.");
+        // Gmail wraps a signature it inserts in its own markup; the words are what count.
+        const v = withBody('<p>Confirmed for Thursday.</p><div class="gmail_signature"><div dir="ltr"><b>Team Inbox</b><br>Example Co</div></div>');
+        expect([v.deny, v.pureSend]).toEqual([undefined, true]);
     });
 
     test('a short draft is a pure send', () => {

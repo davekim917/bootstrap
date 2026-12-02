@@ -12504,6 +12504,14 @@ export function deliveredDecision(
 }
 
 /**
+ * The host's refusal of a request it posted no card for, which says how to send again rather than that a person
+ * declined; null for any other row.
+ */
+export function hostRefusal(row: { status?: string; error?: string | null } | undefined | null): string | null {
+    return row?.status === 'failed' && typeof row.error === 'string' && row.error.startsWith('Email send refused before any card:') ? row.error : null;
+}
+
+/**
  * The receipt to expect for a peer's request this hook would wait on: the stored request's own, when it matches the one
  * this hook would file, field for field apart from its id; null otherwise, so the hook stages its own card.
  */
@@ -12568,11 +12576,13 @@ export function pollDeliveredTable(
         const db = new Database(NANOCLAW_INBOUND_DB, { readonly: true });
         db.exec('PRAGMA busy_timeout = 2000');
         let decision: ReturnType<typeof deliveredDecision>;
+        let refusedBeforeCard: string | null;
         try {
             const row = db
-                .prepare('SELECT status, gate_receipt FROM delivered WHERE message_out_id = ?')
-                .get(requestId) as { status?: string; gate_receipt?: string | null } | undefined;
+                .prepare('SELECT * FROM delivered WHERE message_out_id = ?')
+                .get(requestId) as { status?: string; gate_receipt?: string | null; error?: string | null } | undefined;
             decision = deliveredDecision(row, receipt);
+            refusedBeforeCard = hostRefusal(row);
         } catch {
             // Schema mismatch (old session DB, table missing) — treat as
             // denied rather than busy-loop forever against a broken surface.
@@ -12581,9 +12591,10 @@ export function pollDeliveredTable(
         } finally {
             db.close();
         }
-        if (decision === 'refused') {
-            if (onRefused) onRefused(RECEIPT_REFUSAL);
-            else process.stderr.write(`${RECEIPT_REFUSAL}\n`);
+        if (decision === 'refused' || refusedBeforeCard !== null) {
+            const refusal = refusedBeforeCard ?? RECEIPT_REFUSAL;
+            if (onRefused) onRefused(refusal);
+            else process.stderr.write(`${refusal}\n`);
             return 'denied';
         }
         if (decision) return decision;

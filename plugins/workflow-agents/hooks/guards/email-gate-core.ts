@@ -591,9 +591,15 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
     if (attachmentsRead.refusal) return { action: 'gate', label, summary, deny: attachmentsRead.refusal };
     if (draftTarget && draftRead && draft) {
         const binding = { draft: { ...draftTarget, messageId: draftRead.message.id }, ...recheck };
+        // Gmail writes its own markup around a signature it inserts, so a draft is held to the signature's words.
+        const words = (text: string) => text.replace(/\s+/g, ' ').trim();
+        const draftFrom = draft.envelope.from ? addressList(draft.envelope.from)[0] : undefined;
+        const unsigned = signature !== null && sender !== null && (!draftFrom || draftFrom.toLowerCase() === sender.mailbox.toLowerCase())
+            && !words(draft.text).endsWith(words(htmlToText(signature)));
         const unreadable = sender === null ? NO_MAILBOX(shape.credentialsFile ?? 'the credentials file')
             : draft.warnings.length ? refused(`the card cannot show all of this stored draft: ${draft.warnings.map(w => w.replace(/^⚠️ /, '')).join(' ')} ${DRAFT_INSTEAD}`)
             : draft.length === null ? refused(`this stored draft is longer than the card reads. ${DRAFT_INSTEAD}`)
+            : unsigned ? refused(`${sender.mailbox} has a Gmail signature on file, and this stored draft does not end with it. Add the signature to the draft, or send the message with +send in the email-composition skill's shape instead.`)
             : null;
         if (unreadable !== null && !env.nativeApproval) return { action: 'gate', label, summary, deny: unreadable, ...binding };
         // The whole draft, for a card with room for it or a file beside a cut one.
@@ -606,7 +612,8 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
             '',
             ...lines,
         ], CARD_SUMMARY_MAX_CHARS);
-        return { action: 'gate', label, summary: fitted, fullSummary: whole, wholeEmail: whole, ...binding };
+        const exactDraft = lines.flatMap((line, k) => k === draftBlockAt! - 1 ? [] : k === draftBlockAt ? exactBody(draft.html ? draft.text : null, draft.source) : [line]).join('\n');
+        return { action: 'gate', label, summary: fitted, fullSummary: whole, wholeEmail: exactDraft, ...binding };
     }
     const viewAgrees = !send || (viewRead.to === exactOption('--to') && viewRead.subject === exactOption('--subject')
         && viewRead.cc === exactOption('--cc') && viewRead.bcc === exactOption('--bcc') && viewRead.removed === exactOption('--remove')
@@ -1525,6 +1532,8 @@ interface DraftView {
     /** The text's length in characters; null when the body is too long to measure. */
     length: number | null;
     html: boolean;
+    /** The shown part as the draft holds it, before any reading as text. */
+    source: string;
     attachments: string[];
     /** What the card can't show faithfully, listed first on the card so a cut summary can't drop it. */
     warnings: string[];
@@ -1595,7 +1604,7 @@ function draftContent(draft: StoredDraft): DraftView {
     if (fields.some(v => FIELD_MARKUP.test(v) || CHAT_MENTION.test(v))) {
         warnings.push('⚠️ A header in this draft holds characters chat formatting may change, so it may not read here exactly as sent.');
     }
-    return { envelope, text, length, html: shown?.mime === 'text/html', attachments, warnings };
+    return { envelope, text, length, html: shown?.mime === 'text/html', source: shown?.text ?? '', attachments, warnings };
 }
 
 /**
