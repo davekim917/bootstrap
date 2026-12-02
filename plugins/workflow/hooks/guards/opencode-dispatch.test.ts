@@ -69,6 +69,7 @@ async function loadEntrypoint(decision: 'approved' | 'denied' | 'timeout' = 'app
   const stagedActions: string[] = [];
   const stagedSummaries: Array<string | undefined> = [];
   const stagedSendParts: Array<string[] | undefined> = [];
+  const stagedCards: Array<{ pureSend?: boolean } | undefined> = [];
   mock.module(CORE, () => ({
     ...REAL_CORE,
     // The destructive gate path is guarded by `else if (IS_NANOCLAW)`; force it
@@ -110,11 +111,12 @@ async function loadEntrypoint(decision: 'approved' | 'denied' | 'timeout' = 'app
       _onStagingError?: (error: unknown) => void,
       _summary?: string,
       _toolUseId?: string,
-      send?: { sendParts?: string[] },
+      send?: { sendParts?: string[]; pureSend?: boolean },
       payload?: { onChanged: (refusal: string) => void },
     ): 'approved' | 'denied' | 'timeout' => {
       stagedActions.push('request_send_gate');
       stagedSendParts.push(send?.sendParts);
+      stagedCards.push(send);
       return refuse(payload?.onChanged);
     },
     // Belt-and-suspenders: never let a real DB poll run.
@@ -130,7 +132,7 @@ async function loadEntrypoint(decision: 'approved' | 'denied' | 'timeout' = 'app
     before({ tool, sessionID: 's', callID: 'c' }, { args: { path } });
   const runTool = (tool: string, args: Record<string, unknown> = {}) =>
     before({ tool, sessionID: 's', callID: 'c' }, { args });
-  return { hooks: hooks as typeof hooks & { config: (cfg: { mcp?: Record<string, unknown> }) => Promise<void> }, before, runBash, runEdit, runTool, stagedActions, stagedSummaries, stagedSendParts };
+  return { hooks: hooks as typeof hooks & { config: (cfg: { mcp?: Record<string, unknown> }) => Promise<void> }, before, runBash, runEdit, runTool, stagedActions, stagedSummaries, stagedSendParts, stagedCards };
 }
 
 // Representative input per guard class, with its expected outcome at the
@@ -314,11 +316,21 @@ describe('test_oc_dispatch_action_per_gate', () => {
     });
   });
 
-  test('the same post with its token in a variable stages its card', async () => {
+  test('the same post with its token in a variable is refused for a card that could not show it, not as a written-out token', async () => {
     await withSendScope({ slack: { workgroups: ['acme'] } }, 'acme', async () => {
       const { runBash, stagedActions } = await loadEntrypoint('approved');
-      await runBash(`curl -H "Authorization: Bearer $SLACK_TOKEN" https://slack.com/api/chat.postMessage --json '{"channel":"C1","text":"hi"}'`);
+      await expect(runBash(`curl -H "Authorization: Bearer $SLACK_TOKEN" https://slack.com/api/chat.postMessage --json '{"channel":"C1","text":"hi"}'`))
+        .rejects.toThrow('BLOCKED: Slack post refused: the approval card cannot show this post: a word on the call is only known when it runs.');
+      expect(stagedActions).toEqual([]);
+    });
+  });
+
+  test('a Slack post the card shows whole is staged with the mark that the card needs no command', async () => {
+    await withSendScope({ slack: { workgroups: ['acme'] } }, 'acme', async () => {
+      const { runBash, stagedActions, stagedCards } = await loadEntrypoint('approved');
+      await runBash(`${SLACK_POST} | jq -r '.ok'`);
       expect(stagedActions).toEqual(['request_send_gate']);
+      expect(stagedCards[0]?.pureSend).toBe(true);
     });
   });
 

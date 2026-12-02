@@ -276,10 +276,12 @@ describe('a call whose Slack API method the guard cannot read', () => {
         ['a webhook variable before a call to another host', `curl "$SLACK_WEBHOOK" --json @payload.json; curl https://example.com --request-target "$PATH_INFO"`],
         ['a webhook variable beside a method held in a variable', `curl "$SLACK_WEBHOOK" -d x; curl "https://slack.com/api/$M"`],
         ['a method held in a variable beside a webhook variable', `curl "https://slack.com/api/$M"; curl "$SLACK_WEBHOOK" -d x`],
-    ])('%s keeps its card', (_label, command) => {
+    ])('%s is refused before any card in NanoClaw, and asked about with its command at a terminal', (_label, command) => {
         const v = evaluateSlackPost(command, 'acme', { nanoclaw: true });
-        expect([v.action, v.deny]).toEqual(['gate', undefined]);
-        expect(v.summary).toContain('Check the full command before approving.');
+        expect([v.action, v.deny?.startsWith('Slack post refused: the approval card cannot show this post: ')]).toEqual(['gate', true]);
+        const native = evaluateSlackPost(command, 'acme', { nanoclaw: false });
+        expect([native.action, native.deny]).toEqual(['gate', undefined]);
+        expect(native.summary).toContain('Check the full command before approving.');
     });
 });
 
@@ -315,7 +317,7 @@ describe('a Slack post that writes out a credential', () => {
 
     test('a write joined to a base a variable named for Slack holds is one call, decided at its use', () => {
         const v = evaluateSlackPost(`SLACK_API=https://slack.com/api/; curl -X POST "\${SLACK_API}chat.postMessage" -d text=hi`, 'acme', { nanoclaw: true });
-        expect([v.action, v.deny, v.label]).toEqual(['gate', undefined, 'Slack post in your name (chat.postMessage)']);
+        expect([v.action, v.deny === LITERAL_CREDENTIAL_REASON, v.label]).toEqual(['gate', false, 'Slack post in your name (chat.postMessage)']);
         expect(v.summary).not.toContain('more than one Slack call');
     });
 
@@ -340,15 +342,19 @@ describe('a Slack post that writes out a credential', () => {
         expect([v.action, v.deny, v.sendParts]).toEqual(['gate', undefined, ['The --api-key flag is optional.']]);
     });
 
-    test('message text that names the token prefix still gets a card', () => {
-        const v = evaluateSlackPost(`curl -s -X POST https://slack.com/api/chat.postMessage -d channel=C1 -d 'text=Paste your xoxp- token, the one that looks like xoxp-…'`, 'acme', { nanoclaw: true });
-        expect([v.action, v.deny]).toEqual(['gate', undefined]);
+    // Neither is a written-out credential. In NanoClaw both are refused for a card that could not show them, never as one.
+    test('message text that names the token prefix is not taken for a token', () => {
+        const command = `curl -s -X POST https://slack.com/api/chat.postMessage -d channel=C1 -d 'text=Paste your xoxp- token, the one that looks like xoxp-…'`;
+        expect(evaluateSlackPost(command, 'acme', { nanoclaw: true }).deny).toStartWith('Slack post refused: the approval card cannot show this post: ');
+        expect([evaluateSlackPost(command, 'acme', { nanoclaw: false }).deny]).toEqual([undefined]);
     });
 
-    test('a token held in a variable still gets a card', () => {
-        const v = evaluateSlackPost(`curl -s -X POST https://slack.com/api/chat.postMessage -H "Authorization: Bearer $SLACK_TOKEN" -d @payload.json`, 'acme', { nanoclaw: true });
-        expect([v.action, v.deny]).toEqual(['gate', undefined]);
-        expect(v.summary).toContain('The agent wants to post');
+    test('a token held in a variable is not taken for a written-out one', () => {
+        const command = `curl -s -X POST https://slack.com/api/chat.postMessage -H "Authorization: Bearer $SLACK_TOKEN" -d @payload.json`;
+        expect(evaluateSlackPost(command, 'acme', { nanoclaw: true }).deny).toContain('a word on the call is only known when it runs');
+        const native = evaluateSlackPost(command, 'acme', { nanoclaw: false });
+        expect([native.action, native.deny]).toEqual(['gate', undefined]);
+        expect(native.summary).toContain('The agent wants to post');
     });
 });
 
@@ -421,10 +427,10 @@ describe('a post made as a listed OneCLI identity', () => {
         });
     });
 
-    test('in NanoClaw a session-identity post after a listed identity\'s read gets a card, not that identity\'s refusal', () => {
+    test('in NanoClaw a session-identity post after a listed identity\'s read is not that identity\'s refusal', () => {
         const v = evaluateSlackPost(`onecli run --agent ag-acme -- curl -s https://slack.com/api/conversations.list; ${POST}`, 'acme', { nanoclaw: true });
         expect(v.action).toBe('gate');
-        expect(v.deny).toBeUndefined();
+        expect(v.deny).toStartWith('Slack post refused: the approval card cannot show this post: a Slack call runs before the post');
         expect(v.summary).toContain('wants to post to Slack as you (');
     });
 
@@ -516,10 +522,10 @@ describe('the message a card shows', () => {
         expect(v.summary).toContain('> Numbers are in.');
     });
 
-    test('a post beside another command shows its text, but offers none to the host', () => {
+    test('a post after a cd is still the post alone: its text is shown and offered to the host', () => {
         const v = shown(`cd /tmp && ${POST}`);
         expect(v.summary).toContain('> Numbers are in.');
-        expect(v.sendParts).toBeUndefined();
+        expect(v.sendParts?.[0]).toBe('Numbers are in.');
     });
 
     test.each([
@@ -847,5 +853,46 @@ describe('send-scope files', () => {
         [{}, false],
     ])('%j parses: %p', (scope, ok) => {
         expect(parseSendScope(JSON.stringify(scope)) !== null).toBe(ok);
+    });
+});
+
+describe('in NanoClaw a post card needs no command', () => {
+    const LONG = 'Numbers are in. '.repeat(80).trim();
+    const post = (text: string, tail = '') => `curl -sS https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data '${JSON.stringify({ channel: 'C1', text })}'${tail}`;
+
+    test('a post the card shows whole is marked so, with its response read by jq, head or tail', () => {
+        for (const tail of ['', " | jq -r '.ok'", ' | head -5', ' 2>&1 | tail -3']) {
+            const v = evaluateSlackPost(post('Numbers are in.', tail), 'acme', { nanoclaw: true });
+            expect([tail, v.deny, v.pureSend, v.fullSummary]).toEqual([tail, undefined, true, undefined]);
+        }
+    });
+
+    test('a post longer than the card shows carries the whole post instead', () => {
+        const v = evaluateSlackPost(post(LONG), 'acme', { nanoclaw: true });
+        expect([v.deny, v.pureSend]).toEqual([undefined, undefined]);
+        expect(v.summary).toContain('Text truncated');
+        expect(v.fullSummary).toContain(LONG);
+        expect(v.fullSummary).not.toContain('Text truncated');
+        expect(v.wholeEmail).toContain(LONG);
+    });
+
+    test.each([
+        ['a cd that may not run before a relative payload', `cd /nowhere; curl -s -X POST https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data @payload.json`, 'which directory the file is read from depends on a cd that may not run'],
+        ['a step after the post', `${post('Hi.')} > out.json; python3 -c "print(1)"`, 'the line does more than the post'],
+        ['a pipe into a program', `${post('Hi.')} | python3 -c "import sys; print(sys.stdin.read())"`, 'the line does more than the post'],
+        ['a method the card does not show', `curl -s -X POST https://slack.com/api/reactions.add --json '{"channel":"C1","name":"thumbsup","timestamp":"1.2"}'`, 'the guard shows text only for chat.postMessage and chat.update'],
+        ['a field the card does not show', `curl -s https://slack.com/api/chat.postMessage --json '{"channel":"C1","text":"Hi.","icon_emoji":":x:"}'`, 'carries a field the card does not show'],
+    ])('%s is refused before any card, saying why and how to post', (_label, command, why) => {
+        const v = evaluateSlackPost(command, 'acme', { nanoclaw: true });
+        expect(v.deny).toStartWith(`Slack post refused: the approval card cannot show this post: `);
+        expect(v.deny).toContain(why);
+        expect(v.deny).toContain('--data @/absolute/path/to/payload.json');
+        expect([v.pureSend, v.fullSummary]).toEqual([undefined, undefined]);
+    });
+
+    test('the refusal\'s own read example is not gated, and a terminal still asks with the command', () => {
+        expect(evaluateSlackPost('curl -s "https://slack.com/api/conversations.history?channel=C0123"', 'acme', { nanoclaw: true })).toEqual({ action: 'allow' });
+        const native = evaluateSlackPost(`${post('Hi.')} > out.json; python3 -c "print(1)"`, 'acme', { nanoclaw: false });
+        expect([native.action, native.deny, native.pureSend]).toEqual(['gate', undefined, undefined]);
     });
 });

@@ -12512,7 +12512,7 @@ export function deliveredDecision(
  * declined; null for any other row.
  */
 export function hostRefusal(row: { status?: string; error?: string | null } | undefined | null): string | null {
-    return row?.status === 'failed' && typeof row.error === 'string' && row.error.startsWith('Email send refused before any card:') ? row.error : null;
+    return row?.status === 'failed' && typeof row.error === 'string' && /^(?:Email send|Slack post) refused before any card:/.test(row.error) ? row.error : null;
 }
 
 /**
@@ -12778,10 +12778,15 @@ export function runSendGate(
     onStageError?: (err: unknown) => void,
     summary?: string,
     toolUseId?: string,
-    send: { sendParts?: string[]; textFlattened?: boolean } = {},
+    send: { sendParts?: string[]; textFlattened?: boolean } & EmailCard = {},
     payload?: { binding?: PayloadBinding; onChanged: (refusal: string) => void },
 ): GateDecision {
-    const card = send.sendParts ? { sendParts: send.sendParts, ...(send.textFlattened ? { textFlattened: true } : {}) } : {};
+    const card: GateRequestCard = {
+        ...(send.sendParts ? { sendParts: send.sendParts, ...(send.textFlattened ? { textFlattened: true } : {}) } : {}),
+        ...(send.pureSend ? { pureSend: true } : {}),
+        ...(send.fullSummary !== undefined ? { fullSummary: send.fullSummary } : {}),
+        ...(send.wholeEmail !== undefined ? { wholeEmail: send.wholeEmail } : {}),
+    };
     const decision = runGateRequest(command, reason, { action: 'request_send_gate', onStageError, summary, toolUseId, card, onRefused: payload?.onChanged });
     if (decision !== 'approved' || !payload?.binding) return decision;
     const refusal = payloadChangedSince(payload.binding);
@@ -14755,7 +14760,7 @@ function statementPlaces(command: string, commands: ResolvedCommand[]): Map<Reso
 
 /** What a card can show of a post's message, or why it shows none: only text that binds exactly to what is sent. */
 function postMessage(command: string, method: string, opts: { cwd?: string; nanoclaw: boolean }):
-    { text: string; notification?: string; exact: boolean; simplified?: boolean; from?: string; written?: boolean; payload?: PayloadBinding; body: string; destination: SlackDestination } | { notShown: string } {
+    { text: string; notification?: string; exact: boolean; simplified?: boolean; from?: string; written?: boolean; payload?: PayloadBinding; body: string; destination: SlackDestination; alone: boolean } | { notShown: string } {
     const notShown = (reason: string) => ({ notShown: reason });
     if (!EXACT_SLACK_METHODS.has(method)) return notShown(`the guard shows text only for ${[...EXACT_SLACK_METHODS].join(' and ')}`);
     let commands: ResolvedCommand[];
@@ -14790,6 +14795,8 @@ function postMessage(command: string, method: string, opts: { cwd?: string; nano
         return notShown('another command runs before the post and may change what it sends; post it in a command of its own');
     }
     if (commands[0]?.script && opts.cwd !== undefined) commands[0].script.cwd = opts.cwd;
+    // Nothing runs on the line but the post, the payload writes checked below, and cds.
+    const alone = commands.every(c => c === cmd || c.name === 'cd' || ahead.includes(c));
     if (cmd.args.some(a => a === '--next' || a === '-:')) return notShown('the call makes more than one request');
     if (cmd.args.some(a => /[$`]/.test(a))) return notShown('a word on the call is only known when it runs');
     const setup = curlSetupUnproven(cmd, command);
@@ -14807,7 +14814,7 @@ function postMessage(command: string, method: string, opts: { cwd?: string; nano
         if (ahead.length) return notShown('another command runs before the post and may change what it sends; post it in a command of its own');
         const written = [...cmd.raw.matchAll(/'([^']*)'/g)].map(m => m[1]);
         const message = written.includes(body.value!) ? payloadMessage(body.value!) : null;
-        return message ? { ...message, body: body.value! } : notShown('the body is not one single-quoted Slack message the guard can read');
+        return message ? { ...message, body: body.value!, alone } : notShown('the body is not one single-quoted Slack message the guard can read');
     }
     const named = body.value!.slice(1);
     if (named === '-' || !named) return notShown('the body is read from stdin');
@@ -14831,13 +14838,13 @@ function postMessage(command: string, method: string, opts: { cwd?: string; nano
         }
         const message = payloadMessage(written.text);
         if (message === null) return notShown(`the text the line writes to ${code(named)} has blocks or attachments the guard can't show, or isn't JSON`);
-        return { ...message, body: written.text, from: named, written: true, payload: { path, real: canonical, sha256: createHash('sha256').update(written.text).digest('hex'), written: true } };
+        return { ...message, alone, body: written.text, from: named, written: true, payload: { path, real: canonical, sha256: createHash('sha256').update(written.text).digest('hex'), written: true } };
     }
     const raw = readBodyFile(path, dir, PAYLOAD_EXTENSIONS);
     if (raw === null) return notShown(`${code(named)} is missing, not a .json or .txt file, or outside the working directories`);
     const message = payloadMessage(raw);
     if (message === null) return notShown(`${code(named)} holds blocks or attachments the guard can't show as text`);
-    return { ...message, body: raw, from: named, payload: { path, real: realpathSync(path), sha256: createHash('sha256').update(raw).digest('hex') } };
+    return { ...message, alone, body: raw, from: named, payload: { path, real: realpathSync(path), sha256: createHash('sha256').update(raw).digest('hex') } };
 }
 
 /**
@@ -14873,6 +14880,12 @@ export interface SlackGateVerdict {
     deny?: string;
     /** The exact text the post delivers, when the command is that one post stated literally. */
     sendParts?: string[];
+    /** In NanoClaw, the summary shows the whole post, so the card needs nothing else. */
+    pureSend?: boolean;
+    /** Set instead of `pureSend` when `summary` cut the text: the whole post, for a card with room for it. */
+    fullSummary?: string;
+    /** With `fullSummary`: the whole post as plain text, for a host to post beside a card with no room for it. */
+    wholeEmail?: string;
     /** Set when `sendParts` is text rendered from Slack blocks, whose formatting the rendering drops. */
     textFlattened?: boolean;
     /** The payload file the card shows: once approved, the post goes ahead only if the file still holds that version. */
@@ -14911,7 +14924,7 @@ export function evaluateSlackPost(
     const token = posts.some(p => p.userToken) ? ', with a Slack user token the line sends' : '';
     const as = (agents.length ? ` as you, through ${agents.map(who).join(' and ')}` : ' as you') + token;
     const message = posts.length > 1 ? { notShown: 'the line makes more than one Slack call' }
-        : method ? postMessage(command, method, { cwd: opts.cwd, nanoclaw }) : { notShown: 'the shell fills in the method' };
+        : method ? postMessage(command.replace(RESPONSE_READER, ''), method, { cwd: opts.cwd, nanoclaw }) : { notShown: 'the shell fills in the method' };
     // The text the card would show, and the payload it comes from, are prose: no shell option or SQL is read in them.
     if (!('notShown' in message) && [message.text, message.notification, message.body].some(t => t !== undefined && proseHoldsCredential(t))) {
         return { action: 'gate', label, deny: LITERAL_CREDENTIAL_REASON };
@@ -14923,32 +14936,55 @@ export function evaluateSlackPost(
             deny: "Refused: the guard can't read whether this calls the Slack API, or which method. If it does, write the method in the URL, as in https://slack.com/api/conversations.history; if not, write its URL out. Either way: no -K/--config file, curl flags written out, variables only inside quoted data, search text with -G --data-urlencode. Never write a secret or a proxy password into the line: the gateway adds the Authorization header. If the URL is a webhook or anything else secret, or the line already does all this, stop and ask.",
         };
     }
+    const unshown = 'notShown' in message ? message.notShown
+        : !message.exact ? `the message names no channel, or carries a field the card does not show (it shows ${[...EXACT_SLACK_FIELDS].join(', ')} and blocks)`
+        : !message.alone ? 'the line does more than the post'
+        : null;
     let summary: string;
+    let whole: { summary: string; text: string } | null = null;
     if ('notShown' in message) {
         summary = `The agent wants to post to Slack${as} (${first.why}). Message text not shown: ${message.notShown}. Destination not shown, for the same reason. Check the full command before approving.`;
     } else {
         const cut = message.text.length > SLACK_TEXT_MAX_CHARS;
-        const lines = [
+        const lines = (shown: string, cutNote: string[]) => [
             `The agent wants to post this to Slack${as}${message.from ? message.written ? ` (the line writes it to ${code(message.from)} before posting)` : ` (read from ${code(message.from)}; the post goes ahead only if the file still holds this)` : ''}:`,
             '',
             destinationLine(message.destination),
             '',
             ...(message.simplified ? ['Message text (formatting simplified):'] : []),
-            quoteBlock(cut ? message.text.slice(0, SLACK_TEXT_MAX_CHARS) : message.text),
-            ...(cut ? ['', `Text truncated: the first ${SLACK_TEXT_MAX_CHARS} of ${message.text.length} characters are shown.`] : []),
+            quoteBlock(shown),
+            ...cutNote,
             ...(message.notification !== undefined ? ['', 'Notification text (shown in alerts and search):', quoteBlock(clip(message.notification, 300))] : []),
-        ];
-        summary = lines.join('\n');
+        ].join('\n');
+        summary = cut
+            ? lines(message.text.slice(0, SLACK_TEXT_MAX_CHARS), ['', `Text truncated: the first ${SLACK_TEXT_MAX_CHARS} of ${message.text.length} characters are shown.`])
+            : lines(message.text, []);
+        if (cut) whole = { summary: lines(message.text, []), text: [destinationLine(message.destination), '', message.text].join('\n') };
     }
-    const exact = !('notShown' in message) && message.exact && soleCommand(command);
+    // A NanoClaw card never shows the command, so a post the card cannot show whole, alone on its line, is refused.
+    if (nanoclaw && unshown !== null) return { action: 'gate', label, summary, deny: slackPostRefusal(unshown) };
+    const exact = unshown === null;
     return {
         action: 'gate',
         label,
         summary,
-        ...(exact ? { sendParts: [message.text, ...destinationParts(message.destination)] } : {}),
+        ...(exact ? { sendParts: [(message as { text: string }).text, ...destinationParts((message as { destination: SlackDestination }).destination)] } : {}),
         ...(exact && (message as { simplified?: boolean }).simplified ? { textFlattened: true } : {}),
+        ...(exact && nanoclaw ? whole ? { fullSummary: whole.summary, wholeEmail: whole.text } : { pureSend: true } : {}),
         ...(!('notShown' in message) && message.payload ? { payload: message.payload } : {}),
     };
+}
+
+// Reading the response is the one step a post may share its line with: a pipe into head, tail or jq, none of which
+// writes a file or runs a program.
+const RESPONSE_READER = /\s*(?:2>&1\s*)?\|\s*(?:(?:head|tail)\s+(?:-n\s*)?-?\d+|jq(?:\s+-[a-zA-Z]+)*(?:\s+'[^']*')?)\s*$/;
+
+function slackPostRefusal(why: string): string {
+    return `Slack post refused: the approval card cannot show this post: ${why}. Run the post as its own Bash command, with nothing before it: ` +
+        "write the message to a JSON file (channel, text, and thread_ts for a reply) in an earlier Bash call, then run curl -s -X POST https://slack.com/api/chat.postMessage " +
+        "-H 'Content-Type: application/json; charset=utf-8' --data @/absolute/path/to/payload.json, optionally piped into jq, head or tail to read the response. " +
+        'Write every word plainly, with no variables: the gateway adds the Authorization header. A webhook post cannot be shown on a card; use chat.postMessage. ' +
+        'To read Slack, call a read method with its name written in the URL, such as https://slack.com/api/conversations.history?channel=C0123.';
 }
 
 // The one Slack spelling whose text the guard offers: `curl` to a literal posting URL, options that add no request or

@@ -174,6 +174,7 @@ describe('an approval releases only the request this hook staged', () => {
     test('a refusal the host made before posting any card is told apart from a person declining', () => {
         const text = 'Email send refused before any card: this card could not show the send without its shell command. Send it again in the skill shape.';
         expect(hostRefusal({ status: 'failed', error: text })).toBe(text);
+        expect(hostRefusal({ status: 'failed', error: `Slack post${text.slice('Email send'.length)}` })).toBe(`Slack post${text.slice('Email send'.length)}`);
         expect(hostRefusal({ status: 'failed', error: 'declined' })).toBeNull();
         expect(hostRefusal({ status: 'failed' })).toBeNull();
         expect(hostRefusal({ status: 'delivered', error: text })).toBeNull();
@@ -354,6 +355,21 @@ describe('A2 runGateRequest action parameterization', () => {
         } finally {
             rmSync(dir, { recursive: true, force: true });
         }
+    });
+
+    test("runSendGate stages the verdict's pure-send mark, whole summary and whole text beside its text, and none it lacks", async () => {
+        const { mod, staged } = await loadWithSpies();
+        const post = (send: Record<string, unknown>) => mod.runSendGate('curl --data @payload.json', 'Slack post', undefined, 's', undefined, send);
+        post({ sendParts: ['Hi.'], pureSend: true });
+        post({ sendParts: ['Hi.'], fullSummary: 'whole', wholeEmail: 'all of it' });
+        post({ sendParts: ['Hi.'], textFlattened: true });
+        post({});
+        expect(staged.map(s => s.card as unknown)).toEqual([
+            { sendParts: ['Hi.'], pureSend: true },
+            { sendParts: ['Hi.'], fullSummary: 'whole', wholeEmail: 'all of it' },
+            { sendParts: ['Hi.'], textFlattened: true },
+            {},
+        ]);
     });
 
     test("runEmailGate stages the verdict's pure-send mark and whole summary as given, and none when it has none", async () => {
