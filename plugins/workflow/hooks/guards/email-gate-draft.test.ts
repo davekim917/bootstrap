@@ -111,7 +111,7 @@ describe('a send of a stored draft by id', () => {
             { mimeType: 'text/plain', body: { data: b64url('hello') } }, { mimeType: 'text/plain', body: { data: b64url('second part') } },
         ] };
         const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(flagged) }).bin });
-        expect(v.deny).toBe("Email send refused: the card cannot show all of this stored draft: This draft is not laid out the way gws saves one, so the card cannot tell which of its parts a mail client shows. Check the draft before approving. Send the message with +send in the email-composition skill's shape instead, or ask the person to send the draft from Gmail.");
+        expect(v.deny).toBe("Email send refused: the card cannot show all of this stored draft: This draft is not laid out the way gws saves one, so the card cannot tell which of its parts a mail client shows. Check the draft before approving. Tell the person, so they send the draft from Gmail; compose it again with +send in the email-composition skill's shape, which gets its own card, only if they ask you to.");
         const unknown = evaluateEmailSend(SEND, { isScheduledTask: false, gwsBin: stubGws({ stdout: draftJson('18c00000000000a4') }).bin });
         expect(unknown.deny).toStartWith('Email send refused: the host has no mailbox on file for the credentials in');
         const unread = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: '/nonexistent/gws' });
@@ -273,6 +273,7 @@ describe('a send of a stored draft by id', () => {
             ['a second text part', { mimeType: 'multipart/mixed', parts: [part('text/plain', 'hello'), part('text/plain', 'second part')] }],
             ['a part not marked an attachment', { mimeType: 'multipart/mixed', parts: [part('text/plain', 'hello'), part('application/pdf', '%PDF', 'terms.pdf')] }],
             ['a related part that is not an inline image', { mimeType: 'multipart/related', parts: [part('text/html', '<p>a</p>'), part('text/plain', 'b')] }],
+            ['a body marked an attachment', { mimeType: 'multipart/mixed', parts: [{ ...part('text/plain', 'hello'), headers: [{ name: 'Content-Disposition', value: 'attachment' }] }] }],
             ['flowed plain text', { mimeType: 'text/plain', headers: [{ name: 'Content-Type', value: 'text/plain; charset=utf-8; format=flowed' }], body: { data: b64url('hi') } }],
         ])('a layout gws does not save is flagged: %s', (_label, payload) => {
             expect(withPayload({ ...payload, headers: [...TO, ...((payload as { headers?: unknown[] }).headers ?? [])] })).toStartWith(NOT_GWS);

@@ -717,7 +717,7 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
 
 const refused = (why: string): string => `Email send refused: ${why}`;
 const NO_MAILBOX = (credentialsFile: string): string => refused(`the host has no mailbox on file for the credentials in ${credentialsFile}, so the card cannot name who the email is from. Use the account's file under /home/node/.config/gws/accounts/ as it is mounted, unchanged; if it already is, tell the person the host has not recorded that account's mailbox.`);
-const DRAFT_INSTEAD = 'Send the message with +send in the email-composition skill\'s shape instead, or ask the person to send the draft from Gmail.';
+const DRAFT_INSTEAD = 'Tell the person, so they send the draft from Gmail; compose it again with +send in the email-composition skill\'s shape, which gets its own card, only if they ask you to.';
 const SHOWN_OPTIONS = '--to, --cc, --bcc, --subject, --body, --from, --message-id, --remove, -a/--attach, --format and --html';
 const CREDENTIALS_EXPORT = 'export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=/home/node/.config/gws/accounts/<account>.json';
 const RAW_SEND = refused('the raw Gmail API form carries an encoded message the approval card cannot show. Send with gws gmail +send (or +reply, +reply-all) and --to, --subject and --body instead.');
@@ -1644,7 +1644,9 @@ function draftContent(draft: StoredDraft): DraftView {
     const children = (part: DraftPart): DraftPart[] | null =>
         Array.isArray(part.parts) && part.parts.length ? part.parts.filter((c): c is DraftPart => !!c && typeof c === 'object') : null;
     const nameOf = (part: DraftPart) => (typeof part.filename === 'string' ? part.filename : '');
-    const isBody = (part: DraftPart | undefined) => !!part && !children(part) && !nameOf(part) && (mimeOf(part) === 'text/plain' || mimeOf(part) === 'text/html');
+    // gws marks no disposition on the body; one marked an attachment is opened apart from the message (RFC 2183).
+    const isBody = (part: DraftPart | undefined) => !!part && !children(part) && !nameOf(part) && (mimeOf(part) === 'text/plain' || mimeOf(part) === 'text/html')
+        && !/^\s*attachment\b/i.test(partHeader(part, 'content-disposition'));
     const isAttachment = (part: DraftPart) => !children(part) && !!nameOf(part) && /^\s*attachment\b/i.test(partHeader(part, 'content-disposition'));
     const isInlineImage = (part: DraftPart) => !children(part) && mimeOf(part).startsWith('image/')
         && /^\s*inline\b/i.test(partHeader(part, 'content-disposition')) && partHeader(part, 'content-id') !== '';
