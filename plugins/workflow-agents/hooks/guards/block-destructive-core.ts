@@ -44,7 +44,7 @@ import { parse } from 'unbash';
 import { fileURLToPath } from 'url';
 import { accountChangedSince, draftChangedSince, type AccountBinding, type DraftBinding, type EmailCard } from './email-gate-core';
 import { editRefusal, expandHome, filePathsFromPatch, firstProtectedPath, GATE_SETTING_FILES, GUARD_ROOTS, normalizeEditPath, realTarget } from './file-protection-core';
-import { CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, DOLLAR_QUOTE, evalWord, EXPANSION_QUOTE, fitLines, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
+import { CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, defuse, DOLLAR_QUOTE, evalWord, EXPANSION_QUOTE, fitLines, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
 
 // ── NanoClaw detection ──────────────────────────────────────────────────────
 // When running inside a NanoClaw v2 container, gated commands request approval
@@ -14848,6 +14848,7 @@ export function evaluateSlackPost(
             '',
             ...(message.simplified ? ['Message text (formatting simplified):'] : []),
             quoteBlock(shown),
+            ...(defuse(message.text) === message.text ? [] : [ANGLE_NOTE]),
             ...cutNote,
             ...(message.notification !== undefined ? ['', 'Notification text (shown in alerts and search):', quoteBlock(notification)] : []),
         ].join('\n');
@@ -14881,6 +14882,8 @@ export function evaluateSlackPost(
 // writes a file or runs a program.
 const RESPONSE_READER = /\s*(?:2>&1\s*)?\|\s*(?:(?:head|tail)\s+(?:-n\s*\d+|-\d+)|jq(?:\s+-[rcejMS]+)*(?:\s+'[^']*')?)\s*$/;
 const SLACK_NOTIFICATION_MAX_CHARS = 300;
+// Mentions and links in the post would ping or link in the approval chat, so the card shows their `<` as `‹`.
+const ANGLE_NOTE = 'Each ‹ above is a < in the post (a mention or link), shown so this card pings and links no one.';
 
 /**
  * True when the line is one simple command written plainly: words of safe characters, single-quoted text, or

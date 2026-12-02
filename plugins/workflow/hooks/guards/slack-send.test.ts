@@ -846,6 +846,13 @@ describe('in NanoClaw a post card needs no command', () => {
         }
     });
 
+    test('a post whose mentions or links the card shows with ‹ says so', () => {
+        const v = evaluateSlackPost(post('Thanks <@UEXAMPLE1>, see <https://example.com|the doc>.'), 'acme', { nanoclaw: true });
+        expect(v.pureSend).toBe(true);
+        expect(v.summary).toContain('Each ‹ above is a < in the post (a mention or link), shown so this card pings and links no one.');
+        expect(evaluateSlackPost(post('No mentions here.'), 'acme', { nanoclaw: true }).summary).not.toContain('Each ‹ above');
+    });
+
     test('a post the card shows whole names where it goes', () => {
         const v = evaluateSlackPost(post('Numbers are in.'), 'acme', { nanoclaw: true });
         expect(v.summary).toContain('Destination: the channel `CEXAMPLE1`');
