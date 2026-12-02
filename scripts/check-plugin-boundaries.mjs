@@ -603,7 +603,7 @@ for (const file of [
   'skills/test-audit/SKILL.md',
   'skills/test-audit/references/campaign.md',
   'skills/test-audit/references/stacks.md',
-  'skills/ci-speed/SKILL.md',
+  'skills/ci-audit/SKILL.md',
   'always-on.md',
   'NOTICE.md',
   'LICENSE-OPENCLAW',
