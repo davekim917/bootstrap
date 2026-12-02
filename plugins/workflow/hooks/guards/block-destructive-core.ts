@@ -14885,7 +14885,7 @@ export function evaluateSlackPost(
 // Reading the response is the one step a post may share its line with: a pipe into head, tail or jq, none of which
 // writes a file or runs a program.
 const JQ_OUTPUT_OPTION = String.raw`(?:-[rcejMSaC]+|--(?:raw-output|compact-output|exit-status|join-output|monochrome-output|color-output|sort-keys|ascii-output))`;
-const RESPONSE_READER = new RegExp(String.raw`\s*(?:2>&1\s*)?\|\s*(?:(?:head|tail)(?:\s+(?:-n\s*\d+|-\d+))?|jq(?:\s+${JQ_OUTPUT_OPTION})*(?:\s+(?:'[^']*'|\.[\w.]*))?(?:\s+${JQ_OUTPUT_OPTION})*)\s*$`);
+const RESPONSE_READER = new RegExp(String.raw`\s*(?:2>&1\s*)?\|\s*(?:(?:head|tail)(?:\s+(?:-n\s*\d+|-\d+))?|jq(?:\s+${JQ_OUTPUT_OPTION})*(?:\s+(?:'[^']*'|"[^"$\`\\!]*"|\.[\w.]*))?(?:\s+${JQ_OUTPUT_OPTION})*)\s*$`);
 const SLACK_NOTIFICATION_MAX_CHARS = 300;
 const FENCE_UNSHOWN = 'the message holds three backticks or tildes in a row, or an {{emoji:…}} placeholder, which would end the card\'s code block early, so the card could not show it as written';
 // Mentions and links in the post would ping or link in the approval chat, so the card shows their `<` as `‹`.

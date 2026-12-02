@@ -1657,7 +1657,9 @@ function draftContent(draft: StoredDraft): DraftView {
     let body: DraftPart | null = null;
     if (isBody(root)) body = root;
     else if (mimeOf(root) === 'multipart/related') body = relatedBody(root);
-    else if (mimeOf(root) === 'multipart/mixed' && top && top.slice(1).every(isAttachment)) {
+    // A root marked an attachment is opened apart from the message, whatever it holds.
+    else if (mimeOf(root) === 'multipart/mixed' && top && top.slice(1).every(isAttachment)
+        && !/^\s*attachment\b/i.test(partHeader(root, 'content-disposition'))) {
         body = isBody(top[0]) ? top[0] : relatedBody(top[0]);
         if (body) attachments.push(...top.slice(1).map(nameOf));
     }

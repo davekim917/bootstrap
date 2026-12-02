@@ -878,14 +878,14 @@ describe('in NanoClaw a post card needs no command', () => {
     const post = (text: string, tail = '') => `curl -sS https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data '${JSON.stringify({ channel: 'CEXAMPLE1', text })}'${tail}`;
 
     test('a post the card shows whole is marked so, with its response read by jq, head or tail', () => {
-        for (const tail of ['', " | jq -r '.ok'", ' | head -5', ' 2>&1 | tail -3', ' | jq .ok', " | jq --raw-output '.ok'", ' | jq -r .ts', ' | tail', ' | head']) {
+        for (const tail of ['', " | jq -r '.ok'", ' | head -5', ' 2>&1 | tail -3', ' | jq .ok', " | jq --raw-output '.ok'", ' | jq --raw-output ".ok"', ' | jq -r ".ts"', ' | jq -r .ts', ' | tail', ' | head']) {
             const v = evaluateSlackPost(post('Numbers are in.', tail), 'acme', { nanoclaw: true });
             expect([tail, v.deny, v.pureSend, v.fullSummary]).toEqual([tail, undefined, true, undefined]);
         }
     });
 
     test('a response reader that could run or write something is not one', () => {
-        for (const tail of [" | jq -f prog.jq", " | jq --rawfile x /etc/passwd '.'", ' | jq .ok > out.json', ' | tail -f', ' | jq .[0]']) {
+        for (const tail of [" | jq -f prog.jq", " | jq --rawfile x /etc/passwd '.'", ' | jq .ok > out.json', ' | tail -f', ' | jq .[0]', ' | jq "$FILTER"', ' | jq ".ok" | sh']) {
             expect([tail, evaluateSlackPost(post('Hi.', tail), 'acme', { nanoclaw: true }).pureSend]).toEqual([tail, undefined]);
         }
     });
