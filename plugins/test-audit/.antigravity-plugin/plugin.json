@@ -1,8 +1,8 @@
 {
   "name": "test-audit",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "displayName": "Test audit",
-  "description": "Authoring gate and evidence-first audit workflow for tests: junk patterns, retention bar, containment before pruning, and preservation proof before any deletion, with an always-on nudge. Adapted from OpenClaw (MIT). Plus ci-speed, a measured round for slow, flaky or costly CI.",
+  "description": "Authoring gate and evidence-first audit workflow for tests: junk patterns, retention bar, containment before pruning, and preservation proof before any deletion, with an always-on nudge. Adapted from OpenClaw (MIT). Plus ci-audit, a measured round for slow, flaky or costly CI.",
   "author": {
     "name": "David Kim"
   },

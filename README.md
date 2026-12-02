@@ -20,7 +20,7 @@ receives security, rollback, and verification depth.
 | Claude Code / Codex / agy | `wwed` | 1.3.0 | Musk's five-step algorithm as a subtraction and cycle-time advisory skill, invoked by name or description; pairs with `wwbd` |
 | Claude Code / Codex / agy | `audacious` | 1.1.0 | Bold framing skills (starting with `delulu`) for order-of-magnitude escalation and practitioner depth locked to hard invariants and external verification, invoked by name or description |
 | Claude Code / Codex / agy | `analytics-verify` | 1.6.0 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
-| Claude Code / Codex / agy | `test-audit` | 1.3.1 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-speed`, loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
+| Claude Code / Codex / agy | `test-audit` | 1.4.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-audit` (named `ci-speed` before 1.4.0), loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
 | Claude Code / Codex / OpenCode | `comment-rule` | 2.0.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge |
 | Claude Code / Codex / agy / NanoClaw | `concise` | 1.1.0 | Session-only concise, grammatical chat mode |
 | Claude Code / Codex / agy / NanoClaw | `slack-humanizer` | 1.1.0 | Slack messages drafted in the user's voice and posted as rich text, so lists render as real Slack lists |
@@ -423,7 +423,7 @@ removes it on every runtime at once. Codex ties a hook approval to a fingerprint
 whole installed plugin, every file but `__pycache__`, `.venv`, `*.pyc` and `*.egg-info`, so an upgrade that
 changes one (a version bump or a new manifest included) invalidates it: until re-trusted, Codex runs none of that plugin's hooks, neither its
 `SessionStart` directive nor its `PreToolUse` guard. **Upgrading to workflow-agents 2.60.0, analytics-verify 1.6.0 or
-test-audit 1.2.0 needs that re-approval for each of the three**; no other plugin with Codex hooks changed in that release. **Upgrading to test-audit 1.3.0, and again to 1.3.1, needs it again.** For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with
+test-audit 1.2.0 needs that re-approval for each of the three**; no other plugin with Codex hooks changed in that release. **Upgrading to test-audit 1.3.0, 1.3.1 and 1.4.0 needs it again.** For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with
 `codex plugin marketplace upgrade davekim917-bootstrap` before reinstalling the plugin and
 verifying the installed version (local-path marketplace installs read the local checkout directly
 and do not need `codex plugin marketplace upgrade davekim917-bootstrap`). Then, in an interactive

@@ -1,14 +1,14 @@
 ---
-name: ci-speed
+name: ci-audit
 description: >
-  A measured CI-speed round for any repository: baseline two clocks, profile,
+  A measured CI audit round for any repository: baseline two clocks, profile,
   ship one change per PR with a revert signal, then keep or revert on data.
   Load it to diagnose CI that is repeatedly slow, flaky or costly, to evaluate
   a CI change (shards, a bigger runner, test selection), to move CI to another
   runner or provider, and before shutting down a CI vendor or runner pool.
 ---
 
-# CI speed
+# CI audit
 
 A round is: baseline, size, profile, rank, one change per PR, a post-merge
 keep or revert, a report. Every check below is pass or fail. A failed check stops that
