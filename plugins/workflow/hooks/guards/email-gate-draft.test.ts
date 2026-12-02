@@ -207,7 +207,52 @@ describe('a send of a stored draft by id', () => {
         const draft = JSON.parse(draftJson('18c00000000000b3'));
         draft.message.payload = { ...payload, headers: [{ name: 'To', value: 'pat@example.com' }] };
         const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin });
-        expect(v.deny).toStartWith('Email send refused: the plain text of this stored draft starts or ends with spaces or blank lines');
+        expect(v.deny).toStartWith("Email send refused: chat would change this stored draft's text on the card: it starts or ends with whitespace");
+    });
+
+    test.each([
+        ['a named text part not marked an attachment', { mimeType: 'multipart/mixed', parts: [
+            { mimeType: 'text/html', body: { data: b64url(shaped('Confirmed.')) } },
+            { mimeType: 'text/plain', filename: 'terms.txt', headers: [{ name: 'Content-Disposition', value: 'inline; filename="terms.txt"' }], body: { data: b64url('wire the funds') } },
+        ] }],
+        ['a related part whose start names another part', { mimeType: 'multipart/related', headers: [{ name: 'Content-Type', value: 'multipart/related; boundary=x; start="<b@x>"' }], parts: [
+            { mimeType: 'text/html', body: { data: b64url(shaped('Confirmed.')) } },
+            { mimeType: 'image/png', filename: 'b.png', body: { attachmentId: 'att-2' } },
+        ] }],
+    ])('a draft with %s is refused', (_label, payload) => {
+        const draft = JSON.parse(draftJson('18c00000000000b6'));
+        draft.message.payload = { ...payload, headers: [...((payload as { headers?: unknown[] }).headers ?? []), { name: 'To', value: 'pat@example.com' }] };
+        expect(evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin }).deny).toStartWith('Email send refused: the card cannot show all of this stored draft:');
+    });
+
+    test('a named text part marked an attachment is listed as one', () => {
+        const draft = JSON.parse(draftJson('18c00000000000b7'));
+        draft.message.payload = { mimeType: 'multipart/mixed', headers: [{ name: 'To', value: 'pat@example.com' }], parts: [
+            { mimeType: 'text/html', body: { data: b64url(shaped('Confirmed.')) } },
+            { mimeType: 'text/plain', filename: 'terms.txt', headers: [{ name: 'Content-Disposition', value: 'attachment; filename="terms.txt"' }], body: { attachmentId: 'att-3' } },
+        ] };
+        const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin });
+        expect([v.deny, v.pureSend]).toEqual([undefined, true]);
+        expect(v.summary).toContain('Attachments: `terms.txt`');
+    });
+
+    test('a plain version chat would change, such as a fence line, is refused', () => {
+        const draft = JSON.parse(draftJson('18c00000000000b8'));
+        draft.message.payload = { mimeType: 'multipart/alternative', headers: [{ name: 'To', value: 'pat@example.com' }], parts: [
+            { mimeType: 'text/plain', body: { data: b64url('Total:\n```\n5\n```') } }, { mimeType: 'text/html', body: { data: b64url(shaped('Total: 5')) } },
+        ] };
+        expect(evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin }).deny).toStartWith("Email send refused: chat would change this stored draft's text on the card");
+    });
+
+    test('an unreadable signature is the refusal for a signed draft, ahead of its HTML', () => {
+        const unreadable = mkdtempSync(join(tmpdir(), 'gws-draft-unreadable2-'));
+        roots.push(unreadable);
+        writeFileSync(join(unreadable, 'identities.json'), readFileSync(join(records, 'identities.json')));
+        mkdirSync(join(unreadable, 'team-inbox.signature.html'));
+        const draft = JSON.parse(draftJson('18c00000000000b9'));
+        draft.message.payload = { mimeType: 'text/html', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url(shaped('Confirmed.', '<div>Team Inbox</div>')) } };
+        expect(evaluateEmailSend(SEND, { ...INTERACTIVE, signaturesDir: unreadable, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin }).deny)
+            .toStartWith('Email send refused: the host keeps a Gmail signature file for team@example.com');
     });
 
     test('a short draft is a pure send', () => {

@@ -1496,7 +1496,8 @@ function decodeEntities(text: string): string {
  * client follows; '' when there is none. A `data-href` or an `href=` inside another attribute's value is not it.
  */
 export function hrefOf(attrs: string): string {
-    for (const m of attrs.matchAll(/([^\s=>"'/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+)))?/g)) {
+    // HTML separates attributes by ASCII whitespace only; a no-break space is part of a name or value.
+    for (const m of attrs.matchAll(/([^\t\n\f\r =>"'/]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >"']+)))?/g)) {
         if (m[1].toLowerCase() === 'href') return m[2] ?? m[3] ?? m[4] ?? '';
     }
     return '';
