@@ -309,9 +309,9 @@ describe('the two cards of the same afternoon now follow one rule', () => {
     });
 
     test('a --from with text after the address, or a quote in the name, is refused before any card', () => {
-        for (const from of ["'Team <team@example.com> x'", "'Te\"am <team@example.com>'"]) {
+        for (const from of ["'Team <team@example.com> x'", "'Te\"am <team@example.com>'", "','", "'team@example.com,'", "'Doe, Pat <team@example.com>'"]) {
             expect([from, signedCard(replyWith(`${BODY}${SIGNATURE}`, ` --from ${from}`), gws({ headers: THREAD })).deny]).toEqual([from,
-                'Email send refused: --from must be an address, or a name and an address written Name <address>, with no quotes, < or > in the name and nothing after the >.']);
+                'Email send refused: --from must be one address, or a name and an address written Name <address>, with no quotes, commas, < or > in the name and nothing after the >.']);
         }
     });
 });
@@ -322,6 +322,7 @@ describe('a reply card shows the subject gws gives the reply, read from the orig
         ['RE: Spring test plan', 'Subject: RE: Spring test plan'],
         ['re:budget', 'Subject: re:budget'],
         ['[EXT] spring_plan', 'Subject: `Re: [EXT] spring_plan`'],
+        ['Q3  forecast ', 'Subject: Re: Q3 forecast'],
     ])('%s', (subject, line) => {
         const stub = gws({ headers: [['From', 'alice@example.org'], ['Subject', 'an earlier one'], ['Subject', subject], ['Message-ID', '<m@x>']] });
         const v = card(reply('+reply'), stub);

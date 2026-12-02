@@ -521,7 +521,8 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
     if (shownBcc) lines.push(`Bcc: ${shownField(shownBcc)}`);
     if (removed) lines.push(`Removed from the reply: ${shownField(removed)}`);
     if (subject) lines.push(`Subject: ${shownField(subject)}`);
-    else if (replySubject !== null) lines.push(`Subject: ${replySubject === 'Re: ' ? 'Re: (the original has no subject)' : shownField(replySubject)}`);
+    // A run of spaces in a subject the agent did not write is shown as one: the card's line is the same words.
+    else if (replySubject !== null) lines.push(`Subject: ${replySubject === 'Re: ' ? 'Re: (the original has no subject)' : shownField(replySubject.replace(/\s+/g, ' ').trim())}`);
     else if (isReply) lines.push('Subject: Re: the original subject');
     if (messageId && isReply) lines.push(`In reply to: Gmail message ${code(inline(messageId))}, quoted under the reply${reached ? '; the recipients above are read from it' : ''}`);
     if (attachments.length) lines.push(`Attachments: ${attachments.map(a => code(inline(a))).join(', ')}`);
@@ -539,6 +540,7 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
     let formattedRead: ReturnType<typeof readFormatted> | null = null;
     let formatted: { text: string; signed: boolean } | null = null;
     let wholeMessage: { at: number; block: string; noteAt: number | null; exact: string[]; cut: BodyCut } | null = null;
+    let draftBlockAt: number | null = null;
     if (body.text !== null) {
         formattedRead = isHtml ? readFormatted(body.text, signature) : null;
         formatted = formattedRead && !('problem' in formattedRead) ? formattedRead : null;
@@ -567,6 +569,7 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
             messageBlock(clip(draft.text || '(no text part)', DRAFT_PREVIEW_CHARS)),
             `Draft ${code(inline(draftTarget.draftId))}, version ${code(inline(draftRead.message.id))}. If the draft is edited before the send runs, the send is refused.`,
         );
+        draftBlockAt = lines.length - 2;
     } else if (isRawApi) {
         lines.push('Message: not shown. This send passes a raw MIME message, so the text is only visible inside the encoded payload. Decline and ask the agent to show the draft if you need to read it first.');
     } else {
@@ -586,14 +589,24 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
     if (reached?.leftOff.length) return { action: 'gate', label, summary, deny: leftOffRefusal(reached.leftOff, replyAll) };
     const attachmentsRead = readAttachments([...shape.options.get('-a') ?? [], ...shape.options.get('--attach') ?? []], env.cwd);
     if (attachmentsRead.refusal) return { action: 'gate', label, summary, deny: attachmentsRead.refusal };
-    if (draftTarget && draftRead) {
-        // The command can't stand in for a draft's text, so a cut summary says so first.
+    if (draftTarget && draftRead && draft) {
+        const binding = { draft: { ...draftTarget, messageId: draftRead.message.id }, ...recheck };
+        const unreadable = sender === null ? NO_MAILBOX(shape.credentialsFile ?? 'the credentials file')
+            : draft.warnings.length ? refused(`the card cannot show all of this stored draft: ${draft.warnings.map(w => w.replace(/^⚠️ /, '')).join(' ')} ${DRAFT_INSTEAD}`)
+            : draft.length === null ? refused(`this stored draft is longer than the card reads. ${DRAFT_INSTEAD}`)
+            : null;
+        if (unreadable !== null && !env.nativeApproval) return { action: 'gate', label, summary, deny: unreadable, ...binding };
+        // The whole draft, for a card with room for it or a file beside a cut one.
+        const whole = draftBlockAt === null ? lines.join('\n') : lines.map((line, k) =>
+            k === draftBlockAt! - 1 ? `Message${draft.html ? ' (HTML, shown as text)' : ''}, ${draft.length ?? 'more than 20,000'} characters:`
+                : k === draftBlockAt ? messageBlock(draft.text || '(no text part)') : line).join('\n');
+        if (whole === summary) return { action: 'gate', label, summary, pureSend: true, ...binding };
         const fitted = summary === lines.join('\n') ? summary : fitLines([
-            '⚠️ This draft is longer than the card can show, so lines below are cut. Check the draft before approving.',
+            '⚠️ This draft is longer than the card can show, so lines below are cut. The whole draft is beside the card.',
             '',
             ...lines,
         ], CARD_SUMMARY_MAX_CHARS);
-        return { action: 'gate', label, summary: fitted, pureSend: true, draft: { ...draftTarget, messageId: draftRead.message.id }, ...recheck };
+        return { action: 'gate', label, summary: fitted, fullSummary: whole, wholeEmail: whole, ...binding };
     }
     const viewAgrees = !send || (viewRead.to === exactOption('--to') && viewRead.subject === exactOption('--subject')
         && viewRead.cc === exactOption('--cc') && viewRead.bcc === exactOption('--bcc') && viewRead.removed === exactOption('--remove')
@@ -603,6 +616,7 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
     const agree = exact !== null && viewAgrees && action === exact.verb;
     const sendsAsDefault = !fromAs || (sender !== null && fromAs.address.toLowerCase() === sender.mailbox.toLowerCase());
     const refusal = ((): string | null => {
+        if (draftTarget) return refused(`the gate could not read stored draft ${code(inline(draftTarget.draftId))} with the send's credentials, so the card cannot show it. Check the draft id and the account, or send the message with +send in the email-composition skill's shape.`);
         if (shape.verb === null) return RAW_SEND;
         if (shape.verb === 'forward') return FORWARD_SEND;
         if (!shape.complete) return refused(`${code(inline(shape.unshown ?? 'an option'))} is not an option the card shows. It shows only ${SHOWN_OPTIONS}, each once (-a and --attach may repeat); leave the rest off.`);
@@ -611,14 +625,14 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
         if (!agree || gwsWords !== 1 || generatedWord || probeFlag || unresolved.size) return SEND_ALONE;
         if (!shape.credentialsFile) return refused(`the command names no credentials file, so the card cannot say which mailbox it goes from. Put ${CREDENTIALS_EXPORT} on the line before the gws call.`);
         if (!shape.credentialsFile.startsWith('/')) return refused(`GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE must be an absolute path, as in ${CREDENTIALS_EXPORT}.`);
-        if (sender === null) return refused(`the host has no mailbox on file for the credentials in ${shape.credentialsFile}, so the card cannot name who the email is from. Use the account's file under /home/node/.config/gws/accounts/ as it is mounted, unchanged; if it already is, tell the person the host has not recorded that account's mailbox.`);
+        if (sender === null) return NO_MAILBOX(shape.credentialsFile);
         if (unresolvedWhy) return refused(`the card cannot list who this reply reaches: ${unresolvedWhy}. Check that --message-id is the Gmail id of a message this account can read, or send a new message with +send and explicit --to and --cc.`);
-        if (fromAs && !fromAs.plain) return refused('--from must be an address, or a name and an address written Name <address>, with no quotes, < or > in the name and nothing after the >.');
+        if (fromAs && !fromAs.plain) return refused('--from must be one address, or a name and an address written Name <address>, with no quotes, commas, < or > in the name and nothing after the >.');
         const fields: Array<[string, string | null | undefined]> = [
             ['the From account', fromAccount], ['--to', flagTo], ['--cc', cc], ['--bcc', bcc], ['--remove', removed], ['--subject', subject],
             ['the --from address', fromAs?.address], ['the --from name', fromAs?.name],
             ...(reached ? [['To', reached.to.join(', ')], ['Cc', shownCc], ['Bcc', shownBcc]] as Array<[string, string | undefined]> : []),
-            ['the original message\'s subject', replySubject === 'Re: ' ? null : replySubject],
+            ['the original message\'s subject', replySubject === 'Re: ' ? null : replySubject?.replace(/\s+/g, ' ').trim()],
         ];
         const unshowable = fields.find(([, v]) => v && !fieldFaithful(v));
         if (unshowable) return refused(`${unshowable[0]} (${JSON.stringify(unshowable[1])}) cannot be shown on the card exactly as written: it holds a line break, a bidirectional control character, an emoji placeholder or a backtick, or the reply's recipients do. Write it plainly${unshowable[0].startsWith('the original') ? ', or send a new message with +send and a plain --subject' : ''}.`);
@@ -643,6 +657,8 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
 }
 
 const refused = (why: string): string => `Email send refused: ${why}`;
+const NO_MAILBOX = (credentialsFile: string): string => refused(`the host has no mailbox on file for the credentials in ${credentialsFile}, so the card cannot name who the email is from. Use the account's file under /home/node/.config/gws/accounts/ as it is mounted, unchanged; if it already is, tell the person the host has not recorded that account's mailbox.`);
+const DRAFT_INSTEAD = 'Send the message with +send in the email-composition skill\'s shape instead, or ask the person to send the draft from Gmail.';
 const SHOWN_OPTIONS = '--to, --cc, --bcc, --subject, --body, --from, --message-id, --remove, -a/--attach, --format and --html';
 const CREDENTIALS_EXPORT = 'export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=/home/node/.config/gws/accounts/<account>.json';
 const RAW_SEND = refused('the raw Gmail API form carries an encoded message the approval card cannot show. Send with gws gmail +send (or +reply, +reply-all) and --to, --subject and --body instead.');
@@ -655,10 +671,12 @@ function fromMailbox(raw: string): { name: string | null; address: string; plain
     const text = raw.trim();
     const open = text.lastIndexOf('<');
     const close = open < 0 ? -1 : text.indexOf('>', open);
-    if (close < 0) return { name: null, address: text, plain: !/[<>"]/.test(text) };
+    // gws reads --from as an address list and drops empty entries, so a comma could leave the default sender in place.
+    if (close < 0) return { name: null, address: text, plain: PLAIN_ADDRESS.test(text) };
     const before = text.slice(0, open).trim();
     const name = before.length >= 2 && before.startsWith('"') && before.endsWith('"') ? before.slice(1, -1) : before;
-    return { name: name || null, address: text.slice(open + 1, close).trim(), plain: !/[<>"]/.test(name) && text.slice(close + 1) === '' };
+    const address = text.slice(open + 1, close).trim();
+    return { name: name || null, address, plain: !/[<>",]/.test(name) && PLAIN_ADDRESS.test(address) && text.slice(close + 1) === '' };
 }
 
 function pathResolveFrom(cwd: string | undefined, file: string): string {

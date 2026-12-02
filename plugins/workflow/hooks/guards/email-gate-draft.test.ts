@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { createHash } from 'crypto';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { draftChangedSince, evaluateEmailSend, type DraftBinding } from './email-gate-core';
@@ -30,11 +31,19 @@ function stubGws(opts: { stdout?: string; status?: number; sleepSeconds?: number
 }
 
 const b64url = (text: string) => Buffer.from(text, 'utf8').toString('base64url');
-const CREDS_FILE = '/home/node/.config/gws/accounts/team-inbox.json';
+// Credentials whose mailbox the host has on record, so the card can name the sender.
+const records = mkdtempSync(join(tmpdir(), 'gws-draft-records-'));
+roots.push(records);
+mkdirSync(join(records, 'accounts'));
+const CREDS_FILE = join(records, 'accounts', 'team-inbox.json');
+writeFileSync(CREDS_FILE, '{"refresh_token":"team-inbox"}');
+writeFileSync(join(records, 'identities.json'), JSON.stringify({
+    [createHash('sha256').update('{"refresh_token":"team-inbox"}').digest('hex')]: { account: 'team-inbox', mailbox: 'team@example.com' },
+}));
 const DRAFT_ID = 'r-draft-0001';
 const SEND = `GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=${CREDS_FILE} gws gmail users drafts send --params '{"userId":"me"}' --json '{"id":"${DRAFT_ID}"}' 2>&1 | tail -15`;
 const BODY = `Hi Pat,\n\nThe renewal terms are attached. ${'Details follow. '.repeat(40)}END-OF-BODY`;
-const INTERACTIVE = { isScheduledTask: false };
+const INTERACTIVE = { isScheduledTask: false, signaturesDir: records };
 
 function draftJson(messageId: string, overrides: { id?: string } = {}): string {
     return JSON.stringify({
@@ -87,11 +96,35 @@ describe('a send of a stored draft by id', () => {
         expect(v.summary).not.toContain('⚠️');
         expect(v.summary).toContain('Draft `r-draft-0001`, version `18c00000000000a1`');
         expect(v.summary).not.toContain('Message: not shown');
-        expect(v.pureSend).toBe(true);
+        // The preview is cut, so the whole draft goes beside the card.
+        expect(v.pureSend).toBeUndefined();
+        expect(v.fullSummary).toContain('Message (HTML, shown as text), 692 characters:');
+        expect(v.fullSummary).toContain('END-OF-BODY');
+        expect(v.wholeEmail).toBe(v.fullSummary);
         expect(v.draft).toEqual({ draftId: DRAFT_ID, messageId: '18c00000000000a1', userId: 'me', credentialsFile: CREDS_FILE });
 
         expect(gws.calls()).toEqual([`gmail users drafts get --params {"userId":"me","id":"${DRAFT_ID}","format":"full"}`]);
         expect(gws.creds()).toEqual([CREDS_FILE]);
+    });
+
+    test('a draft the card cannot show all of, or one sent with credentials the host has no mailbox for, is refused', () => {
+        const flagged = JSON.parse(draftJson('18c00000000000a3'));
+        flagged.message.payload = { mimeType: 'multipart/mixed', headers: [{ name: 'To', value: 'pat@example.com' }], parts: [
+            { mimeType: 'text/plain', body: { data: b64url('hello') } }, { mimeType: 'text/plain', body: { data: b64url('second part') } },
+        ] };
+        const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(flagged) }).bin });
+        expect(v.deny).toBe("Email send refused: the card cannot show all of this stored draft: This draft has 2 text parts and the card shows one. Check the draft before approving. Send the message with +send in the email-composition skill's shape instead, or ask the person to send the draft from Gmail.");
+        const unknown = evaluateEmailSend(SEND, { isScheduledTask: false, gwsBin: stubGws({ stdout: draftJson('18c00000000000a4') }).bin });
+        expect(unknown.deny).toStartWith('Email send refused: the host has no mailbox on file for the credentials in');
+        const unread = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: '/nonexistent/gws' });
+        expect(unread.deny).toStartWith('Email send refused: the gate could not read stored draft `r-draft-0001`');
+    });
+
+    test('a short draft is a pure send', () => {
+        const draft = JSON.parse(draftJson('18c00000000000a5'));
+        draft.message.payload = { mimeType: 'text/plain', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url('Confirmed for Thursday.') } };
+        const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin });
+        expect([v.deny, v.pureSend, v.fullSummary]).toEqual([undefined, true, undefined]);
     });
 
     test('an HTML-only draft is shown as text', () => {
