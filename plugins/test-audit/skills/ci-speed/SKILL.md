@@ -65,14 +65,18 @@ PASS: every figure comes from those records, not an estimate. No baseline, no ch
 
 A round opened for speed or cost is sized from the baseline before profiling.
 Set three thresholds and state them in the report (an invented example: median
-gate time under a tenth of median PR cycle, cost under the owner's spend line
-or, with none, a few dollars a month, and a never-green rate under 5%). When
-all three hold, the round is light: make only the obvious deletions (a dead
-job, a duplicate step, a job that runs twice per head), each in its own PR with
-a keep-check in place of section 4's revert signal: one figure it must not
-worsen, read once on a number of normal PRs set in advance; then stop. A light
-round runs no paired trial, keep window or further rounds. Rounds for flaky CI,
-a runner or provider move, or closing a vendor or pool are not sized this way.
+gate time under a tenth of median PR cycle, CI cost under a few dollars a month,
+and a never-green rate under 5%); the cost threshold is its own, not the owner's
+spend line. When all three hold, the round is light: skip profiling and ranking
+and make only the obvious deletions, work shown to do nothing or to repeat
+other work on the same triggers (a dead job, a duplicate step, a job that runs
+twice per head), removing no test coverage. Each goes in its own PR with a
+light keep-check in place of section 4's signal: one figure it must not worsen
+plus the never-green guardrail, judged by section 1's cohort rule on a number
+of normal PRs set in advance, pending until they settle, reverted if it fires.
+Then stop: a light round runs no paired trial and no further rounds. Rounds for
+flaky CI, a runner or provider move, or closing a vendor or pool are not sized
+this way.
 
 PASS: the report states the thresholds and the figures the size rests on, and a
 light round stops after its deletions.
@@ -127,8 +131,9 @@ named with its setup share, and billed minutes per attempt stay within budget.
 A runner with twice the cores at twice the per-minute rate is cost-flat only if
 it halves the minutes.
 
-PASS: the paired trial passes; and cost per attempt does not rise, or the rise
-sits under the owner's spend line, or the owner accepts it for the wait it saves.
+PASS: the paired trial passes; and cost per attempt does not rise, or the
+projected spend for the billing period stays within the owner's standing rule,
+or the owner accepts the rise for the wait it saves.
 
 ### Test selection
 
@@ -235,5 +240,6 @@ workflow completing or the project's own schedule.
 Every figure that goes to the owner passes the `analytics-verify` skill with a
 verifier from another model family. Report the baseline, the change, the
 measured effect with its window and sample size, the keep or revert decision,
-the cost change, and what was not measured. A light round reports only the
-figures its size rests on and each deletion's keep-check.
+the cost change, and what was not measured. A light round's report is just the
+thresholds and the figures its size rests on, and each deletion with its
+keep-check sample and outcome.
