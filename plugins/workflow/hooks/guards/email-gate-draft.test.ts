@@ -63,14 +63,8 @@ function draftJson(messageId: string, overrides: { id?: string } = {}): string {
                     { name: 'Subject', value: 'Renewal terms' },
                 ],
                 parts: [
-                    {
-                        mimeType: 'multipart/alternative',
-                        parts: [
-                            { mimeType: 'text/plain', body: { data: b64url('plain version') } },
-                            { mimeType: 'text/html', body: { data: b64url(shaped(BODY)) } },
-                        ],
-                    },
-                    { mimeType: 'application/pdf', filename: 'renewal-terms.pdf', body: { attachmentId: 'att-1' } },
+                    { mimeType: 'text/html', body: { data: b64url(shaped(BODY)) } },
+                    { mimeType: 'application/pdf', filename: 'renewal-terms.pdf', headers: [{ name: 'Content-Disposition', value: 'attachment; filename="renewal-terms.pdf"' }], body: { attachmentId: 'att-1' } },
                 ],
             },
         },
@@ -94,8 +88,6 @@ describe('a send of a stored draft by id', () => {
         expect(v.summary).toContain('Message (formatted), first 400 of 692 characters:');
         expect(v.summary).toContain('Hi Pat,\n\nThe renewal terms are attached.');
         expect(v.summary).not.toContain('END-OF-BODY');
-        // A client showing no HTML reads the plain version, so the card shows it too.
-        expect(v.summary).toContain('Plain-text version, for mail clients that show no HTML, 13 characters:\n```\nplain version\n```');
         expect(v.summary).not.toContain('⚠️');
         expect(v.summary).toContain('Draft `r-draft-0001`, version `18c00000000000a1`');
         expect(v.summary).not.toContain('Message: not shown');
@@ -119,7 +111,7 @@ describe('a send of a stored draft by id', () => {
             { mimeType: 'text/plain', body: { data: b64url('hello') } }, { mimeType: 'text/plain', body: { data: b64url('second part') } },
         ] };
         const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(flagged) }).bin });
-        expect(v.deny).toBe("Email send refused: the card cannot show all of this stored draft: This draft has 2 text parts and the card shows one. Check the draft before approving. Send the message with +send in the email-composition skill's shape instead, or ask the person to send the draft from Gmail.");
+        expect(v.deny).toBe("Email send refused: the card cannot show all of this stored draft: This draft is not laid out the way gws saves one, so the card cannot tell which of its parts a mail client shows. Check the draft before approving. Send the message with +send in the email-composition skill's shape instead, or ask the person to send the draft from Gmail.");
         const unknown = evaluateEmailSend(SEND, { isScheduledTask: false, gwsBin: stubGws({ stdout: draftJson('18c00000000000a4') }).bin });
         expect(unknown.deny).toStartWith('Email send refused: the host has no mailbox on file for the credentials in');
         const unread = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: '/nonexistent/gws' });
@@ -169,13 +161,6 @@ describe('a send of a stored draft by id', () => {
         expect(v.summary).toContain('Message (formatted), 38 characters:\n```\nConfirmed for Thursday.\n\nSee you then.\n```');
     });
 
-    test('a long draft with a plain version carries both whole, and the file beside the card holds both exactly', () => {
-        const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: draftJson('18c00000000000a8') }).bin });
-        expect(v.fullSummary).toContain('Plain-text version, for mail clients that show no HTML, 13 characters:\n```\nplain version\n```');
-        expect(v.wholeEmail).toContain('Plain-text version, exactly as the send gives it: 13 characters between the two');
-        expect(v.wholeEmail).toContain('\nplain version\n');
-    });
-
     test('a signature file the gate cannot read refuses the draft, never taken for no signature', () => {
         const unreadable = mkdtempSync(join(tmpdir(), 'gws-draft-unreadable-'));
         roots.push(unreadable);
@@ -199,9 +184,6 @@ describe('a send of a stored draft by id', () => {
     });
 
     test.each([
-        ['a plain version', { mimeType: 'multipart/alternative', parts: [
-            { mimeType: 'text/plain', body: { data: b64url('    indented total: 5') } }, { mimeType: 'text/html', body: { data: b64url(shaped('total: 5')) } },
-        ] }],
         ['a plain-only draft', { mimeType: 'text/plain', body: { data: b64url('    indented total: 5') } }],
     ])('%s that starts with whitespace is refused, since chat may not show it as written', (_label, payload) => {
         const draft = JSON.parse(draftJson('18c00000000000b3'));
@@ -236,11 +218,9 @@ describe('a send of a stored draft by id', () => {
         expect(v.summary).toContain('Attachments: `terms.txt`');
     });
 
-    test('a plain version chat would change, such as a fence line, is refused', () => {
+    test('a plain draft chat would change, such as a fence line, is refused', () => {
         const draft = JSON.parse(draftJson('18c00000000000b8'));
-        draft.message.payload = { mimeType: 'multipart/alternative', headers: [{ name: 'To', value: 'pat@example.com' }], parts: [
-            { mimeType: 'text/plain', body: { data: b64url('Total:\n```\n5\n```') } }, { mimeType: 'text/html', body: { data: b64url(shaped('Total: 5')) } },
-        ] };
+        draft.message.payload = { mimeType: 'text/plain', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url('Total:\n```\n5\n```') } };
         expect(evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin }).deny).toStartWith("Email send refused: chat would change this stored draft's text on the card");
     });
 
@@ -281,18 +261,21 @@ describe('a send of a stored draft by id', () => {
             return evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin }).summary!;
         };
         const part = (mimeType: string, text: string, filename?: string) => ({ mimeType, filename, body: { data: b64url(text) } });
+        const attached = (mimeType: string, filename: string) => ({ ...part(mimeType, 'x', filename), headers: [{ name: 'Content-Disposition', value: `attachment; filename="${filename}"` }] });
+        const NOT_GWS = '⚠️ This draft is not laid out the way gws saves one';
         const TO = [{ name: 'To', value: 'pat@example.com' }];
 
-        test('both versions are shown, since a client that shows no HTML reads the plain one', () => {
-            const summary = withPayload({ mimeType: 'multipart/alternative', headers: TO, parts: [part('text/plain', 'Lunch Thursday?'), part('text/html', '<p>Quarterly figures enclosed</p>')] });
-            expect(summary).toContain('Message (HTML, shown as text), 26 characters:\n```\nQuarterly figures enclosed\n```');
-            expect(summary).toContain('Plain-text version, for mail clients that show no HTML, 15 characters:\n```\nLunch Thursday?\n```');
-            expect(summary).not.toContain('⚠️');
-        });
-
-        test('an HTML version before its plain one is flagged, since a client may prefer the last', () => {
-            const summary = withPayload({ mimeType: 'multipart/alternative', headers: TO, parts: [part('text/html', '<p>Lunch Thursday?</p>'), part('text/plain', 'Quarterly figures enclosed')] });
-            expect(summary.startsWith('⚠️ This draft has 2 text parts and the card shows one.')).toBe(true);
+        // gws saves a body alone, never a plain and an HTML version, which could say different things.
+        test.each([
+            ['a plain and an HTML version', { mimeType: 'multipart/alternative', parts: [part('text/plain', 'Lunch Thursday?'), part('text/html', '<p>Quarterly figures enclosed</p>')] }],
+            ['an HTML version before its plain one', { mimeType: 'multipart/alternative', parts: [part('text/html', '<p>Lunch Thursday?</p>'), part('text/plain', 'Quarterly figures enclosed')] }],
+            ['a third version beside the pair', { mimeType: 'multipart/alternative', parts: [part('text/plain', 'a'), part('text/html', '<p>a</p>'), part('text/x-amp-html', '<p>b</p>')] }],
+            ['a second text part', { mimeType: 'multipart/mixed', parts: [part('text/plain', 'hello'), part('text/plain', 'second part')] }],
+            ['a part not marked an attachment', { mimeType: 'multipart/mixed', parts: [part('text/plain', 'hello'), part('application/pdf', '%PDF', 'terms.pdf')] }],
+            ['a related part that is not an inline image', { mimeType: 'multipart/related', parts: [part('text/html', '<p>a</p>'), part('text/plain', 'b')] }],
+            ['flowed plain text', { mimeType: 'text/plain', headers: [{ name: 'Content-Type', value: 'text/plain; charset=utf-8; format=flowed' }], body: { data: b64url('hi') } }],
+        ])('a layout gws does not save is flagged: %s', (_label, payload) => {
+            expect(withPayload({ ...payload, headers: [...TO, ...((payload as { headers?: unknown[] }).headers ?? [])] })).toStartWith(NOT_GWS);
         });
 
         test("a text part is decoded in its own charset, and one that can't be decoded exactly is flagged", () => {
@@ -304,35 +287,25 @@ describe('a send of a stored draft by id', () => {
                 .toStartWith('⚠️ The text of this draft could not be decoded');
         });
 
-        test('a third version beside the pair is flagged', () => {
-            const summary = withPayload({ mimeType: 'multipart/alternative', headers: TO, parts: [part('text/plain', 'a'), part('text/html', '<p>a</p>'), part('text/x-amp-html', '<p>b</p>')] });
-            expect(summary.startsWith('⚠️ This draft has 2 text parts and the card shows one.')).toBe(true);
-        });
-
         test('an ordinary emoji is not flagged, but joiners padding after one are', () => {
             expect(withPayload({ mimeType: 'text/plain', headers: TO, body: { data: b64url('Thanks ❤️ and 👩‍💻') } })).not.toContain('⚠️');
             expect(withPayload({ mimeType: 'text/plain', headers: TO, body: { data: b64url('❤' + '‍'.repeat(50) + 'text') } }))
                 .toStartWith('⚠️ This draft holds invisible or direction-changing characters');
         });
 
-        test('a plain version, then HTML with inline images, is one pair', () => {
-            const summary = withPayload({ mimeType: 'multipart/alternative', headers: TO, parts: [
-                part('text/plain', 'See the chart'),
-                { mimeType: 'multipart/related', parts: [part('text/html', '<p>See the chart</p>'), part('image/png', 'png', 'chart.png')] },
+        test('HTML with the inline images gws keeps beside it, and an attachment after, is the layout gws saves', () => {
+            const image = { ...part('image/png', 'png', 'chart.png'), headers: [{ name: 'Content-Disposition', value: 'inline' }, { name: 'Content-ID', value: '<chart@x>' }] };
+            const summary = withPayload({ mimeType: 'multipart/mixed', headers: TO, parts: [
+                { mimeType: 'multipart/related', parts: [part('text/html', '<p>See the chart</p>'), image] },
+                attached('application/pdf', 'terms.pdf'),
             ] });
             expect(summary).not.toContain('⚠️');
-            expect(summary).toContain('Attachments: `chart.png`');
+            expect(summary).toContain('Attachments: `chart.png (shown in the message)`, `terms.pdf`');
         });
 
         test('an HTML body too long to measure says so', () => {
             const summary = withPayload({ mimeType: 'text/html', headers: TO, body: { data: b64url(`<p>${'word '.repeat(5000)}</p>`) } });
             expect(summary).toContain('Message (HTML, shown as text), first 400 of more than 20,000 characters:');
-        });
-
-        test('a second text part is flagged, and an unnamed part is listed as an attachment', () => {
-            const summary = withPayload({ mimeType: 'multipart/mixed', headers: TO, parts: [part('text/plain', 'hello'), part('text/plain', 'second part'), part('application/pdf', '%PDF', '')] });
-            expect(summary.startsWith('⚠️ This draft has 2 text parts and the card shows one.')).toBe(true);
-            expect(summary).toContain('Attachments: `unnamed application/pdf`');
         });
 
         test('every value of a repeated header is shown', () => {
@@ -350,7 +323,7 @@ describe('a send of a stored draft by id', () => {
         test('invisible characters and chat markup are flagged', () => {
             expect(withPayload({ mimeType: 'text/plain', headers: TO, body: { data: b64url('​'.repeat(50) + 'hidden text') } }))
                 .toStartWith('⚠️ This draft holds invisible or direction-changing characters');
-            expect(withPayload({ mimeType: 'multipart/mixed', headers: TO, parts: [part('text/plain', 'hi'), part('application/octet-stream', 'x', 'invoice‮fdp.exe')] }))
+            expect(withPayload({ mimeType: 'multipart/mixed', headers: TO, parts: [part('text/plain', 'hi'), attached('application/octet-stream', 'invoice‮fdp.exe')] }))
                 .toStartWith('⚠️ This draft holds invisible or direction-changing characters');
             expect(withPayload({ mimeType: 'text/plain', headers: TO, body: { data: b64url('\u{E0041}'.repeat(50) + 'tagged') } }))
                 .toStartWith('⚠️ This draft holds invisible or direction-changing characters');

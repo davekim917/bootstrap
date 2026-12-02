@@ -577,7 +577,6 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
     let formatted: { text: string; signed: boolean } | null = null;
     let wholeMessage: { at: number; block: string; noteAt: number | null; exact: string[]; cut: BodyCut } | null = null;
     let draftBlockAt: number | null = null;
-    let plainBlockAt: number | null = null;
     let draftFormatted: ReturnType<typeof readFormatted> | null = null;
     let draftText = '';
     let draftLabel = 'Message';
@@ -612,16 +611,6 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
         if (draft.warnings.length) lines.unshift(...draft.warnings, '');
         lines.push(`${draftLabel}, ${extent}:`, messageBlock(clip(draftText || '(no text part)', DRAFT_PREVIEW_CHARS)));
         draftBlockAt = lines.length - 1;
-        // A client that shows no HTML reads the plain version, which may say something else, so the card shows it too.
-        if (draft.plain !== null) {
-            const plainShown = asSent(draft.plain);
-            const plainLength = [...plainShown].length;
-            lines.push(
-                `Plain-text version, for mail clients that show no HTML, ${plainLength > DRAFT_PREVIEW_CHARS ? `first ${DRAFT_PREVIEW_CHARS} of ${plainLength}` : plainLength} characters:`,
-                messageBlock(clip(plainShown || '(empty)', DRAFT_PREVIEW_CHARS)),
-            );
-            plainBlockAt = lines.length - 1;
-        }
         if (shaped?.signed) lines.push(`Signature: ${inline(sender!.mailbox)}'s Gmail signature, as the host keeps it on file`);
         lines.push(`Draft ${code(inline(draftTarget.draftId))}, version ${code(inline(draftRead.message.id))}. If the draft is edited before the send runs, the send is refused.`);
     } else if (isRawApi) {
@@ -649,12 +638,11 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
         const fromDefault = sender !== null && (!draftFrom || draftFrom.toLowerCase() === sender.mailbox.toLowerCase());
         const shaped = draftFormatted && !('problem' in draftFormatted) ? draftFormatted : null;
         const unsigned = signature !== null && fromDefault && !shaped?.signed;
-        const plainText = draft.plain === null ? '' : asSent(draft.plain);
-        // Each version the card shows must read on it exactly as the draft holds it, as a +send body must.
-        const unfaithful = (shaped || !draft.html) && [draftText, ...draft.plain === null ? [] : [plainText]].some(t => !bodyShownAsIs(t));
+        // The text must read on the card exactly as the draft holds it, as a +send body must.
+        const unfaithful = (shaped || !draft.html) && !bodyShownAsIs(draftText);
         const unreadable = sender === null ? NO_MAILBOX(shape.credentialsFile ?? 'the credentials file')
-            : draft.warnings.length ? refused(`the card cannot show all of this stored draft: ${draft.warnings.map(w => w.replace(/^⚠️ /, '')).join(' ')} ${DRAFT_INSTEAD}`)
             : fromDefault && signatureUnreadable ? signatureUnreadable
+            : draft.warnings.length ? refused(`the card cannot show all of this stored draft: ${draft.warnings.map(w => w.replace(/^⚠️ /, '')).join(' ')} ${DRAFT_INSTEAD}`)
             : draftFormatted && 'problem' in draftFormatted ? refused(`this stored draft's HTML is not the email-composition shape, the only HTML the card can show exactly: ${draftFormatted.problem}. ${DRAFT_INSTEAD}`)
             : draft.length === null && !shaped ? refused(`this stored draft is longer than the card reads. ${DRAFT_INSTEAD}`)
             : unfaithful ? refused(`chat would change this stored draft's text on the card: it starts or ends with whitespace, or holds a \`\`\` fence, a < before a letter, @ or #, an HTML entity in its text, a bidirectional control character or an emoji placeholder. ${DRAFT_INSTEAD}`)
@@ -664,19 +652,15 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
         // The whole draft, for a card with room for it or a file beside a cut one.
         const whole = draftBlockAt === null ? lines.join('\n') : lines.map((line, k) =>
             k === draftBlockAt! - 1 ? `${draftLabel}, ${[...draftText].length} characters:`
-                : k === draftBlockAt ? messageBlock(draftText || '(no text part)')
-                : k === plainBlockAt! - 1 ? `Plain-text version, for mail clients that show no HTML, ${[...plainText].length} characters:`
-                : k === plainBlockAt ? messageBlock(plainText || '(empty)') : line).join('\n');
+                : k === draftBlockAt ? messageBlock(draftText || '(no text part)') : line).join('\n');
         if (whole === summary) return { action: 'gate', label, summary, pureSend: true, ...binding };
         const fitted = summary === lines.join('\n') ? summary : fitLines([
             '⚠️ This draft is longer than the card can show, so lines below are cut. The whole draft is beside the card.',
             '',
             ...lines,
         ], CARD_SUMMARY_MAX_CHARS);
-        const exactDraft = lines.flatMap((line, k) => k === draftBlockAt! - 1 || k === plainBlockAt! - 1 ? []
-            : k === draftBlockAt ? exactBody(draft.html ? draftText : null, draft.source)
-            : k === plainBlockAt ? ['', ...exactBody(null, draft.plain!, 'Plain-text version')]
-            : [line]).join('\n');
+        const exactDraft = lines.flatMap((line, k) => k === draftBlockAt! - 1 ? []
+            : k === draftBlockAt ? exactBody(draft.html ? draftText : null, draft.source) : [line]).join('\n');
         return { action: 'gate', label, summary: fitted, fullSummary: whole, wholeEmail: exactDraft, ...binding };
     }
     const viewAgrees = !send || (viewRead.to === exactOption('--to') && viewRead.subject === exactOption('--subject')
@@ -767,10 +751,10 @@ function asSent(part: string): string {
     return part.replace(/\r\n/g, '\n').replace(/\n$/, '');
 }
 
-function exactBody(readAs: string | null, given: string, name = 'Message'): string[] {
+function exactBody(readAs: string | null, given: string): string[] {
     // Named by the body's own hash, so no line of the body can pose as the one that ends it.
     const mark = `-- ${createHash('sha256').update(given).digest('hex').slice(0, 16)} --`;
-    const what = readAs === null ? name : `${name} source`;
+    const what = readAs === null ? 'Message' : 'Message source';
     return [
         ...(readAs === null ? [] : ['Message, as the recipient reads it:', readAs, '']),
         `${what}, exactly as the send gives it: ${[...given].length.toLocaleString('en-US')} characters between the two ${mark} lines.`,
@@ -1020,9 +1004,9 @@ export const SEND_ALONE =
     'Bash call first. Write values plainly: no globs, ~, $\'…\', escapes, command substitution or other variables. ' +
     'It may end with 2>&1 | tail -N or | head -N.';
 
-const DRAFT_NEEDS_FRESH_CONFIG = 'Email draft refused before any card: a --draft call runs without a card only with GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE ' +
-    'exported and GOOGLE_WORKSPACE_CLI_CONFIG_DIR set beside it to a path that does not exist yet (for example /tmp/gws-draft-1, a new ' +
-    'one each time), so gws reads where a draft goes from Google and not from a cache. Add that and run it again, keeping --draft.';
+const DRAFT_NEEDS_FRESH_CONFIG = refused('a --draft call runs without a card only with GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE exported and ' +
+    'GOOGLE_WORKSPACE_CLI_CONFIG_DIR exported beside it to a path that does not exist yet (for example /tmp/gws-draft-1, a new one each ' +
+    'time), so gws reads where a draft goes from Google and not from a cache. Add that line and run it again.');
 const FRESH_CONFIG_DIR = 'an absolute path with no symlink in it that does not exist yet, a new one for each send, ' +
     'so gws creates it empty and writes its token cache there';
 
@@ -1614,26 +1598,21 @@ const HIDDEN_OR_BIDI = /[­͏؜ᅟᅠ឴឵᠎​-‏‪-‮⁠-⁯ㅤ︀-️﻿
 const EMOJI_JOINERS = /(\p{Extended_Pictographic})️?(?:‍(?=\p{Extended_Pictographic}))?/gu;
 // What chat Markdown restyles in a one-line field; a "Name <address>" header defused to ‹ is still readable.
 const FIELD_MARKUP = /[`*~|]|\{\{emoji:/i;
-const DRAFT_MAX_PARTS = 500;
-const DRAFT_MAX_DEPTH = 20;
 
 interface DraftView {
     envelope: DraftEnvelope;
-    /** The text recipients read: the HTML part as text when there is one, since mail clients show it first. */
+    /** The text recipients read. */
     text: string;
     /** The text's length in characters; null when the body is too long to measure. */
     length: number | null;
     html: boolean;
     /** The shown part as the draft holds it, before any reading as text. */
     source: string;
-    /** The plain-text version beside the HTML one, which a client showing no HTML reads instead; null when there is none. */
-    plain: string | null;
     attachments: string[];
     /** What the card can't show faithfully, listed first on the card so a cut summary can't drop it. */
     warnings: string[];
 }
 
-/** What the card shows of a draft. Every MIME leaf is either the shown text, an attachment, or the reason for a warning. */
 /** A MIME part's header value, '' when it has none. */
 function partHeader(part: DraftPart, name: string): string {
     const headers = Array.isArray(part.headers) ? part.headers as Array<{ name?: unknown; value?: unknown }> : [];
@@ -1641,11 +1620,17 @@ function partHeader(part: DraftPart, name: string): string {
     return typeof value === 'string' ? value : '';
 }
 
-const isRelated = (part: DraftPart | null): boolean => String(part?.mimeType ?? '').toLowerCase() === 'multipart/related' && Array.isArray(part?.parts);
+const DRAFT_NOT_GWS_SHAPED = '⚠️ This draft is not laid out the way gws saves one, so the card cannot tell which of its parts a mail client shows. Check the draft before approving.';
 
+/**
+ * What the card shows of a draft. It is read only in the layouts gws 0.22.5 builds for a send (finalize_message): the
+ * body alone; the HTML body with inline images under a multipart/related that starts with it; either of those first in
+ * a multipart/mixed whose other parts are all attachments. Any other layout is a warning, since a client may show a part
+ * the card did not read.
+ */
 function draftContent(draft: StoredDraft): DraftView {
     const envelope: DraftEnvelope = {};
-    const root = draft.message.payload ?? {};
+    const root: DraftPart = draft.message.payload ?? {};
     for (const h of Array.isArray(root.headers) ? root.headers as Array<{ name?: unknown; value?: unknown }> : []) {
         const name = typeof h?.name === 'string' ? h.name.toLowerCase() : '';
         const value = typeof h?.value === 'string' ? h.value.trim() : '';
@@ -1653,71 +1638,48 @@ function draftContent(draft: StoredDraft): DraftView {
             envelope[name] = envelope[name] === undefined ? value : `${envelope[name]}, ${value}`;
         }
     }
-    type TextLeaf = { mime: string; text: string | null; parent: DraftPart | null; grandparent: DraftPart | null };
-    const texts: TextLeaf[] = [];
-    const attachments: string[] = [];
     const warnings: string[] = [];
-    // Depth-first, in document order: which version of a multipart/alternative a client prefers depends on order.
-    const pending: Array<{ part: DraftPart; depth: number; parent: DraftPart | null; grandparent: DraftPart | null }> =
-        [{ part: root, depth: 0, parent: null, grandparent: null }];
-    let incomplete = false;
-    for (let seen = 0; pending.length; seen++) {
-        const { part, depth, parent, grandparent } = pending.pop()!;
-        if (seen >= DRAFT_MAX_PARTS) {
-            incomplete = true;
-            break;
-        }
-        const mime = typeof part.mimeType === 'string' ? part.mimeType.toLowerCase() : '';
-        const children = Array.isArray(part.parts) ? part.parts.filter((c): c is DraftPart => !!c && typeof c === 'object') : [];
-        if (children.length) {
-            if (depth >= DRAFT_MAX_DEPTH) {
-                incomplete = true;
-                continue;
-            }
-            for (const child of [...children].reverse()) pending.push({ part: child, depth: depth + 1, parent: part, grandparent: parent });
-            continue;
-        }
-        const filename = typeof part.filename === 'string' ? part.filename : '';
-        // A client shows a named text part in the message unless it is marked an attachment (RFC 2183).
-        if (filename && mime.startsWith('text/') && !/^\s*attachment\b/i.test(partHeader(part, 'content-disposition'))) {
-            warnings.push(`⚠️ The text part ${JSON.stringify(filename.slice(0, 80))} is not marked an attachment, so a mail client may show it in the message. Check the draft before approving.`);
-        }
-        // A multipart/related shows its first part unless its start parameter names another (RFC 2387).
-        if (!filename && isRelated(parent) && ((parent!.parts as unknown[])[0] !== part || /;\s*start\s*=/i.test(partHeader(parent!, 'content-type')))) {
-            warnings.push('⚠️ This draft names another part than its text as the one to show. Check the draft before approving.');
-        }
-        if (!filename && (mime === 'text/plain' || mime === 'text/html')) texts.push({ mime, text: decodedPart(part), parent, grandparent });
-        else attachments.push(filename || `unnamed ${mime || 'part'}`);
+    const attachments: string[] = [];
+    const mimeOf = (part: DraftPart) => String(part.mimeType ?? '').toLowerCase();
+    const children = (part: DraftPart): DraftPart[] | null =>
+        Array.isArray(part.parts) && part.parts.length ? part.parts.filter((c): c is DraftPart => !!c && typeof c === 'object') : null;
+    const nameOf = (part: DraftPart) => (typeof part.filename === 'string' ? part.filename : '');
+    const isBody = (part: DraftPart | undefined) => !!part && !children(part) && !nameOf(part) && (mimeOf(part) === 'text/plain' || mimeOf(part) === 'text/html');
+    const isAttachment = (part: DraftPart) => !children(part) && !!nameOf(part) && /^\s*attachment\b/i.test(partHeader(part, 'content-disposition'));
+    const isInlineImage = (part: DraftPart) => !children(part) && mimeOf(part).startsWith('image/')
+        && /^\s*inline\b/i.test(partHeader(part, 'content-disposition')) && partHeader(part, 'content-id') !== '';
+    const relatedBody = (part: DraftPart | undefined): DraftPart | null => {
+        const kids = part && mimeOf(part) === 'multipart/related' ? children(part) : null;
+        if (!kids || /;\s*start\s*=/i.test(partHeader(part!, 'content-type')) || !isBody(kids[0]) || mimeOf(kids[0]) !== 'text/html') return null;
+        if (!kids.slice(1).every(isInlineImage)) return null;
+        attachments.push(...kids.slice(1).map(k => `${nameOf(k) || 'unnamed image'} (shown in the message)`));
+        return kids[0];
+    };
+    const top = children(root);
+    let body: DraftPart | null = null;
+    if (isBody(root)) body = root;
+    else if (mimeOf(root) === 'multipart/related') body = relatedBody(root);
+    else if (mimeOf(root) === 'multipart/mixed' && top && top.slice(1).every(isAttachment)) {
+        body = isBody(top[0]) ? top[0] : relatedBody(top[0]);
+        if (body) attachments.push(...top.slice(1).map(nameOf));
     }
-    if (incomplete) {
-        warnings.push('⚠️ This draft has more parts than the card reads; some of its content is not described here. Check the draft before approving.');
-    }
-    const html = texts.find(t => t.mime === 'text/html');
-    const shown = html ?? texts.find(t => t.mime === 'text/plain');
-    // The one pair a client may show either side of: a plain part, then its HTML version (alone or with inline images in
-    // a multipart/related), under one multipart/alternative. The last version is the preferred one (RFC 2046).
-    const isType = (part: DraftPart | null, type: string) => String(part?.mimeType ?? '').toLowerCase() === type;
-    const [first, second] = texts;
-    const onePairOfVersions = texts.length === 2 && first.mime === 'text/plain' && second.mime === 'text/html'
-        && isType(first.parent, 'multipart/alternative') && Array.isArray(first.parent?.parts) && first.parent.parts.length === 2
-        && (second.parent === first.parent || (isType(second.parent, 'multipart/related') && second.grandparent === first.parent));
-    if (texts.length > 1 && !onePairOfVersions) {
-        warnings.push(`⚠️ This draft has ${texts.length} text parts and the card shows one. Check the draft before approving.`);
-    }
-    if (shown && shown.text === null) warnings.push('⚠️ The text of this draft could not be decoded, so it is not shown. Check the draft before approving.');
-    const plain = onePairOfVersions ? first.text : null;
-    if (onePairOfVersions && plain === null) warnings.push('⚠️ The plain-text version of this draft could not be decoded, so it is not shown. Check the draft before approving.');
-    const text = shown?.text ? (shown.mime === 'text/html' ? htmlToText(shown.text) : shown.text.trim()) : '';
+    if (!body) warnings.push(DRAFT_NOT_GWS_SHAPED);
+    // A flowed part is rewrapped by the reader's client, so it does not read as the card shows it (RFC 3676).
+    if (body && mimeOf(body) === 'text/plain' && /;\s*format\s*=\s*"?flowed/i.test(partHeader(body, 'content-type'))) warnings.push(DRAFT_NOT_GWS_SHAPED);
+    const source = body ? decodedPart(body) : null;
+    if (body && source === null) warnings.push('⚠️ The text of this draft could not be decoded, so it is not shown. Check the draft before approving.');
+    const html = body !== null && mimeOf(body) === 'text/html';
+    const text = source ? (html ? htmlToText(source) : source.trim()) : '';
     // htmlToText reads only the head of a long body, so its length is a floor.
-    const length = shown?.mime === 'text/html' && (shown.text?.length ?? 0) > HTML_MAX_CHARS ? null : [...text].length;
+    const length = html && (source?.length ?? 0) > HTML_MAX_CHARS ? null : [...text].length;
     const fields = Object.values(envelope);
-    if ([text, plain ?? '', ...fields, ...attachments].some(v => HIDDEN_OR_BIDI.test(v.replace(EMOJI_JOINERS, '$1')))) {
+    if ([text, ...fields, ...attachments].some(v => HIDDEN_OR_BIDI.test(v.replace(EMOJI_JOINERS, '$1')))) {
         warnings.push('⚠️ This draft holds invisible or direction-changing characters, so recipients may read it differently from this card.');
     }
     if (fields.some(v => FIELD_MARKUP.test(v) || CHAT_MENTION.test(v))) {
         warnings.push('⚠️ A header in this draft holds characters chat formatting may change, so it may not read here exactly as sent.');
     }
-    return { envelope, text, length, html: shown?.mime === 'text/html', source: shown?.text ?? '', plain, attachments, warnings };
+    return { envelope, text, length, html, source: source ?? '', attachments, warnings: [...new Set(warnings)] };
 }
 
 /**

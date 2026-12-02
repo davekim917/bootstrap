@@ -1491,24 +1491,12 @@ function decodeEntities(text: string): string {
 }
 
 /** Render an HTML email body as the plain text a recipient would read. */
-/**
- * The value of the first attribute named exactly `href` in a tag's attribute text, quoted or not, which is the one a
- * client follows; '' when there is none. A `data-href` or an `href=` inside another attribute's value is not it.
- */
-export function hrefOf(attrs: string): string {
-    // HTML separates attributes by ASCII whitespace only; a no-break space is part of a name or value.
-    for (const m of attrs.matchAll(/([^\t\n\f\r =>"'/]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >"']+)))?/g)) {
-        if (m[1].toLowerCase() === 'href') return m[2] ?? m[3] ?? m[4] ?? '';
-    }
-    return '';
-}
-
 export function htmlToText(html: string): string {
     const text = html.slice(0, HTML_MAX_CHARS)
         .replace(/<(script|style|head)\b[\s\S]*?<\/\1>/gi, '')
         .replace(/<!--[\s\S]*?-->/g, '')
-        .replace(/<a\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/a\s*>/gi, (_w, attrs: string, label: string) => {
-            const href = hrefOf(attrs);
+        .replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (_w, attrs: string, label: string) => {
+            const href = attrs.match(/\bhref=["']([^"']*)["']/i)?.[1] ?? '';
             const inner = label.replace(/<[^>]*>/g, '').trim();
             return href && inner !== href ? `${inner} (${href})` : inner || href;
         })

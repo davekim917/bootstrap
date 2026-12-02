@@ -251,19 +251,6 @@ describe('destructive approval description', () => {
     });
 });
 
-describe('htmlToText shows the address a mail client follows for each link', () => {
-    test.each([
-        ['beside a data-href', '<a data-href="https://bank.example" href="https://pay.example.net">pay</a>'],
-        ['after a > in a quoted attribute', '<a title="a > b" href="https://pay.example.net">pay</a>'],
-        ['after href= written inside another attribute', `<a title="see href='https://bank.example'" href="https://pay.example.net">pay</a>`],
-        ['unquoted', '<a href=https://pay.example.net>pay</a>'],
-        ['closed with space before >', '<a href="https://pay.example.net">pay</a >'],
-        ['after a no-break space, part of another attribute\'s name', `<a x${String.fromCharCode(0xa0)}href="https://bank.example" href="https://pay.example.net">pay</a>`],
-    ])('%s', (_label, html) => {
-        expect(htmlToText(`<p>${html}</p>`)).toBe('pay (https://pay.example.net)');
-    });
-});
-
 describe('SQL descriptions claim no WHERE only for a statement the guard parsed whole', () => {
     // A psql heredoc writes a dollar-quoted literal as `\$tag\$` so the shell passes `$tag$` through.
     const heredocUpdate = String.raw`psql -h db.example "$DB_URL" <<SQL

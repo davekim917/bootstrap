@@ -1434,7 +1434,7 @@ describe('a send in the skill\'s shape that saves a draft or makes a dry run sen
     });
 
     test('in NanoClaw a --draft call runs without a card only with a fresh config directory, so gws reads where it goes from Google', () => {
-        const NEEDS = 'Email draft refused before any card: a --draft call runs without a card only with GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE exported and GOOGLE_WORKSPACE_CLI_CONFIG_DIR set beside it';
+        const NEEDS = 'Email send refused: a --draft call runs without a card only with GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE exported and GOOGLE_WORKSPACE_CLI_CONFIG_DIR exported beside it';
         const used = mkdtempSync(join(tmpdir(), 'gws-draft-used-'));
         try {
             for (const command of [
