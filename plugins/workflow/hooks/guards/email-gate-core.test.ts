@@ -1434,6 +1434,19 @@ describe('a send in the skill\'s shape that saves a draft or makes a dry run sen
         expect(v.deny).toStartWith('Email send refused: `--subject=--draft` is not an option the card shows.');
     });
 
+    test('a --draft taken as the value of the option before it is not read as the option', () => {
+        expect(evaluateEmailSend(DRAFT.replace('--subject "Spring budget"', '--subject --draft').replace(' --draft --format', ' --format'), env).action).toBe('gate');
+    });
+
+    test('a refusal names --draft to keep only when a gws call on the line passes it, not when the body mentions it', () => {
+        const mention = DRAFT.replace('<p>Hi Dana,</p>', '<p>Hi Dana, I used --draft first.</p>').replace(' --draft --format', ' --priority high --format');
+        const v = evaluateEmailSend(mention, env);
+        expect(v.deny).toStartWith('Email send refused: `--priority`');
+        expect(v.deny).not.toContain('keep --draft');
+        const chained = evaluateEmailSend(`gws gmail +send --to a@example.com --body hi --draft; echo done`, env);
+        expect(chained.deny).toEndWith('Whatever you change, keep --draft: it is what makes gws send nothing.');
+    });
+
     test('--draft quoted is the same option to gws, so it is read as one', () => {
         expect(evaluateEmailSend(DRAFT.replace(' --draft ', " '--draft' "), env).action).toBe('allow');
     });

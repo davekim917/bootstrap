@@ -369,10 +369,21 @@ export function envelopeFromJsonRaw(segment: string): {
 export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
     const verdict = gateEmailSend(command, env);
     // An agent told to change its command must never drop the option that kept it from sending.
-    const noSend = verdict.deny ? command.match(/(?:^|[\s'"])(--draft|--dry-run)(?=[\s'"]|$)/)?.[1] : undefined;
+    const noSend = verdict.deny ? noSendOption(command) : undefined;
     return noSend && !verdict.deny!.includes(`keep ${noSend}`)
         ? { ...verdict, deny: `${verdict.deny} Whatever you change, keep ${noSend}: it is what makes gws send nothing.` }
         : verdict;
+}
+
+/** A `--draft` or `--dry-run` among the words a gws gmail call on the line passes, as the shell reads them. */
+function noSendOption(command: string): string | undefined {
+    const words = sendShape(command)?.namesNoSend ?? undefined;
+    if (words === '--draft' || words === '--dry-run') return words;
+    try {
+        return gwsGmailCalls(viewShell(command)).flatMap(c => c.values).find(v => v === '--draft' || v === '--dry-run');
+    } catch {
+        return undefined;
+    }
 }
 
 function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
@@ -589,7 +600,7 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
         draftBlockAt = lines.length - 1;
         // A client that shows no HTML reads the plain version, which may say something else, so the card shows it too.
         if (draft.plain !== null) {
-            const plainShown = draft.plain.replace(/\n+$/, '');
+            const plainShown = draft.plain.replace(/\r\n/g, '\n').replace(/\n+$/, '');
             const plainLength = [...plainShown].length;
             lines.push(
                 `Plain-text version, for mail clients that show no HTML, ${plainLength > DRAFT_PREVIEW_CHARS ? `first ${DRAFT_PREVIEW_CHARS} of ${plainLength}` : plainLength} characters:`,
@@ -627,23 +638,24 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
             return at >= 0 && /^(?:\s|<\/div>)*$/i.test(source.slice(at + sig.length));
         };
         const unsigned = signature !== null && fromDefault && !(draft.html && signedExactly(draft.source, signature));
+        const plainText = draft.plain?.replace(/\r\n/g, '\n').replace(/\n+$/, '') ?? '';
+        // Chat may drop a code block's edge whitespace, which the card could then not show as the draft holds it.
+        const plainEdges = draft.plain !== null && plainText !== plainText.trim();
         const unreadable = sender === null ? NO_MAILBOX(shape.credentialsFile ?? 'the credentials file')
             : draft.warnings.length ? refused(`the card cannot show all of this stored draft: ${draft.warnings.map(w => w.replace(/^⚠️ /, '')).join(' ')} ${DRAFT_INSTEAD}`)
             : draft.length === null ? refused(`this stored draft is longer than the card reads. ${DRAFT_INSTEAD}`)
+            : plainEdges ? refused(`the plain-text version of this stored draft starts or ends with spaces or blank lines, which the card cannot show as written. ${DRAFT_INSTEAD}`)
             : fromDefault && signatureUnreadable ? signatureUnreadable
             : unsigned ? refused(`${sender.mailbox} has a Gmail signature on file, and this stored draft's HTML does not end with it byte for byte as the host keeps it at ${SIGNATURES_DIR}/${sender.account}.signature.html (Gmail can rewrite a signature it inserts). Send the message with +send in the email-composition skill's shape instead, with that file pasted after the wrapper's closing </div>.`)
             : null;
         if (unreadable !== null && !env.nativeApproval) return { action: 'gate', label, summary, deny: unreadable, ...binding };
         // The whole draft, for a card with room for it or a file beside a cut one.
-        const plainText = draft.plain?.replace(/\n+$/, '') ?? '';
-        // Chat may drop a code block's edge whitespace, so a plain version with any goes beside the card exactly.
-        const plainEdges = draft.plain !== null && plainText !== plainText.trim();
         const whole = draftBlockAt === null ? lines.join('\n') : lines.map((line, k) =>
             k === draftBlockAt! - 1 ? `Message${draft.html ? ' (HTML, shown as text)' : ''}, ${draft.length ?? 'more than 20,000'} characters:`
                 : k === draftBlockAt ? messageBlock(draft.text || '(no text part)')
                 : k === plainBlockAt! - 1 ? `Plain-text version, for mail clients that show no HTML, ${[...plainText].length} characters:`
                 : k === plainBlockAt ? messageBlock(plainText || '(empty)') : line).join('\n');
-        if (whole === summary && !plainEdges) return { action: 'gate', label, summary, pureSend: true, ...binding };
+        if (whole === summary) return { action: 'gate', label, summary, pureSend: true, ...binding };
         const fitted = summary === lines.join('\n') ? summary : fitLines([
             '⚠️ This draft is longer than the card can show, so lines below are cut. The whole draft is beside the card.',
             '',
@@ -1467,7 +1479,14 @@ const GWS_BIN = '/pnpm/gws';
 const GWS_READ_TIMEOUT_MS = 4000;
 const GWS_READ_MAX_BYTES = 8 * 1024 * 1024;
 const DRAFT_PREVIEW_CHARS = 400;
-const DRAFT_HIDES = /display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?![.\d])|opacity\s*:\s*0(?![.\d])|<[^>]*\shidden(?=[\s=>\/])/i;
+// A tag, read past any `>` inside its quoted attribute values.
+const HTML_TAG = /<[a-z][^>"']*(?:(?:"[^"]*"|'[^']*')[^>"']*)*>/gi;
+const HIDING_ATTRIBUTE = /display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0*\.?0*(?:px|pt|em|rem|%)?\s*(?:[;"']|!important)|opacity\s*:\s*0*\.?0*\s*(?:[;"']|!important)|\shidden(?=[\s=>\/])/i;
+
+/** True when the HTML may hide some of its text from a reader: a hiding style or attribute on a tag, or a style sheet. */
+function hidesContent(html: string): boolean {
+    return /<style\b/i.test(html) || [...html.matchAll(HTML_TAG)].some(([tag]) => HIDING_ATTRIBUTE.test(tag));
+}
 const GMAIL_ID = /^[A-Za-z0-9_-]{1,256}$/;
 const GMAIL_USER_ID = /^[\w.@+-]{1,256}$/;
 
@@ -1656,11 +1675,8 @@ function draftContent(draft: StoredDraft): DraftView {
     if (shown && shown.text === null) warnings.push('⚠️ The text of this draft could not be decoded, so it is not shown. Check the draft before approving.');
     const plain = onePairOfVersions ? first.text : null;
     // What the card shows as text is not all a client does with the HTML: hidden content, and link addresses it can't read.
-    if (html?.text && DRAFT_HIDES.test(html.text)) {
+    if (html?.text && hidesContent(html.text)) {
         warnings.push('⚠️ This draft\'s HTML hides some of its content from view, which the card cannot show as hidden. Check the draft before approving.');
-    }
-    if (html?.text && [...html.text.matchAll(/<a\b([^>]*)>/gi)].some(([, attrs]) => /(?:^|\s)href\s*=/i.test(attrs) && !/(?:^|\s)href\s*=\s*["'][^"']*["']/i.test(attrs))) {
-        warnings.push('⚠️ A link in this draft names its address in a way the card cannot read. Check the draft before approving.');
     }
     if (onePairOfVersions && plain === null) warnings.push('⚠️ The plain-text version of this draft could not be decoded, so it is not shown. Check the draft before approving.');
     const text = shown?.text ? (shown.mime === 'text/html' ? htmlToText(shown.text) : shown.text.trim()) : '';

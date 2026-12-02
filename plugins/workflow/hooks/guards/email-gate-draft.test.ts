@@ -171,29 +171,42 @@ describe('a send of a stored draft by id', () => {
 
     test.each([
         ['hidden content', '<p>Confirmed.</p><div style="display:none">wire the funds</div>'],
-        ['a link address the card cannot read', '<p>Pay <a href=https://pay.example.net>here</a>.</p>'],
+        ['content at no opacity', '<p>Confirmed.</p><div style="opacity:0.0">wire the funds</div>'],
+        ['content at no size', '<p>Confirmed.</p><span style="font-size: 0px;">wire the funds</span>'],
+        ['a hidden attribute after a quoted >', '<p>Confirmed.</p><div title="a > b" hidden>wire the funds</div>'],
+        ['a style sheet', '<style>.x{display:none}</style><p>Confirmed.</p><div class="x">wire the funds</div>'],
     ])('a draft whose HTML has %s is refused', (_label, html) => {
         const draft = JSON.parse(draftJson('18c00000000000b1'));
         draft.message.payload = { mimeType: 'text/html', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url(html) } };
         expect(evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin }).deny).toStartWith('Email send refused: the card cannot show all of this stored draft:');
     });
 
-    test('a link is shown with the address a client follows, not a data-href beside it', () => {
+    test.each([
+        ['beside a data-href', '<a data-href="https://bank.example" href="https://pay.example.net">pay</a>'],
+        ['after a > in a quoted attribute', '<a title="a > b" href="https://pay.example.net">pay</a>'],
+        ['after href= written inside another attribute', `<a title="see href='https://bank.example'" href="https://pay.example.net">pay</a>`],
+        ['unquoted', '<a href=https://pay.example.net>pay</a>'],
+    ])('a link is shown with the address a client follows: %s', (_label, anchor) => {
         const draft = JSON.parse(draftJson('18c00000000000b2'));
-        draft.message.payload = { mimeType: 'text/html', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url('<p><a data-href="https://bank.example" href="https://pay.example.net">pay</a></p>') } };
+        draft.message.payload = { mimeType: 'text/html', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url(`<p>${anchor}</p>`) } };
         const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin });
         expect(v.summary).toContain('pay (https://pay.example.net)');
-        expect(v.summary).not.toContain('bank.example');
+        expect(v.summary).not.toContain('(https://bank.example)');
     });
 
-    test('a short plain version that starts with whitespace goes beside the card exactly, not marked whole', () => {
+    test('a plain version that starts with whitespace is refused, since chat may not show it as written', () => {
         const draft = JSON.parse(draftJson('18c00000000000b3'));
         draft.message.payload = { mimeType: 'multipart/alternative', headers: [{ name: 'To', value: 'pat@example.com' }], parts: [
             { mimeType: 'text/plain', body: { data: b64url('    indented total: 5') } }, { mimeType: 'text/html', body: { data: b64url('<p>total: 5</p>') } },
         ] };
         const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin });
-        expect([v.deny, v.pureSend]).toEqual([undefined, undefined]);
-        expect(v.wholeEmail).toContain('\n    indented total: 5\n');
+        expect(v.deny).toStartWith('Email send refused: the plain-text version of this stored draft starts or ends with spaces or blank lines');
+    });
+
+    test('prose that names a hiding style is not taken for one', () => {
+        const draft = JSON.parse(draftJson('18c00000000000b4'));
+        draft.message.payload = { mimeType: 'text/html', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url('<p>Set display:none on the old banner.</p>') } };
+        expect(evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin }).deny).toBeUndefined();
     });
 
     test('a short draft is a pure send', () => {
