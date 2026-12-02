@@ -55,11 +55,6 @@ the author model family is Claude, review with Codex (`codex exec`). If the actu
 cannot be determined or no other-family reviewer is available, do not claim cross-model independence —
 label coverage `degraded`.
 
-**ToS rule — never invoke `agy` as a subprocess reviewer:** Claude and Codex MUST NEVER invoke `agy -p`
-(or any headless `agy` CLI subprocess) as an external reviewer. Google's consumer Terms of Service
-prohibit third-party harnesses from driving `agy` headlessly. `agy` participates in cross-model review
-only as an artifact author reviewed by Codex or Claude, never as a headless subprocess target.
-
 Pass the review prompt and source bundle on stdin. Run each external reviewer in the foreground and
 set the invoking Bash or process timeout to `3600000` milliseconds (a 60-minute ceiling). Do not
 background or detach the child process: keeping it attached preserves lifecycle, cancellation, and

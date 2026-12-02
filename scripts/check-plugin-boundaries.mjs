@@ -824,11 +824,11 @@ for (const retiredScript of [
 if (claudeManifest?.name !== 'bootstrap-workflow') {
   fail('plugins/workflow/.claude-plugin/plugin.json name must be bootstrap-workflow');
 }
-if (claudeManifest?.version !== '5.59.0') {
-  fail(`bootstrap-workflow release must be version 5.59.0 (found ${claudeManifest?.version})`);
+if (claudeManifest?.version !== '5.59.1') {
+  fail(`bootstrap-workflow release must be version 5.59.1 (found ${claudeManifest?.version})`);
 }
-if (codexManifest?.version !== '2.64.1') {
-  fail(`bootstrap-workflow-agents release must be version 2.64.1 (found ${codexManifest?.version})`);
+if (codexManifest?.version !== '2.64.2') {
+  fail(`bootstrap-workflow-agents release must be version 2.64.2 (found ${codexManifest?.version})`);
 }
 // One directory, two manifests: the version is pinned on both and they must agree.
 if (orchestrateClaudeManifest?.version !== '3.8.3') {
@@ -1049,7 +1049,6 @@ const crossModelTokens = [
   '--output-format json',
   'When the artifact author runs on `agy`',
   'actual author model',
-  'MUST NEVER invoke `agy -p`',
   'run.md',
   'degraded',
 ];
