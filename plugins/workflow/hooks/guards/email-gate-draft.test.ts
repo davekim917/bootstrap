@@ -92,7 +92,8 @@ describe('a send of a stored draft by id', () => {
         expect(v.summary).toContain('Message (HTML, shown as text), first 400 of 692 characters:');
         expect(v.summary).toContain('Hi Pat,\n\nThe renewal terms are attached.');
         expect(v.summary).not.toContain('END-OF-BODY');
-        expect(v.summary).not.toContain('plain version');
+        // A client showing no HTML reads the plain version, so the card shows it too.
+        expect(v.summary).toContain('Plain-text version, for mail clients that show no HTML, 13 characters:\n```\nplain version\n```');
         expect(v.summary).not.toContain('⚠️');
         expect(v.summary).toContain('Draft `r-draft-0001`, version `18c00000000000a1`');
         expect(v.summary).not.toContain('Message: not shown');
@@ -123,7 +124,7 @@ describe('a send of a stored draft by id', () => {
         expect(unread.deny).toStartWith('Email send refused: the gate could not read stored draft `r-draft-0001`');
     });
 
-    test("a draft from an account with a signature on file must end with that signature's words", () => {
+    test("a draft from an account with a signature on file must carry it byte for byte at the end of its HTML", () => {
         const signed = mkdtempSync(join(tmpdir(), 'gws-draft-signed-'));
         roots.push(signed);
         writeFileSync(join(signed, 'identities.json'), readFileSync(join(records, 'identities.json')));
@@ -133,15 +134,39 @@ describe('a send of a stored draft by id', () => {
             draft.message.payload = { mimeType: 'text/html', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url(html) } };
             return evaluateEmailSend(SEND, { ...INTERACTIVE, signaturesDir: signed, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin });
         };
-        expect(withBody('<p>Confirmed for Thursday.</p>').deny).toBe("Email send refused: team@example.com has a Gmail signature on file, and this stored draft does not end with it. Add the signature to the draft, or send the message with +send in the email-composition skill's shape instead.");
-        // Gmail wraps a signature it inserts in its own markup; the words are what count.
+        const UNSIGNED = "Email send refused: team@example.com has a Gmail signature on file, and this stored draft's HTML does not end with it byte for byte";
+        expect(withBody('<p>Confirmed for Thursday.</p>').deny).toStartWith(UNSIGNED);
+        // The on-file signature byte for byte, inside the wrapper Gmail puts around a signature it inserts.
         const v = withBody('<p>Confirmed for Thursday.</p><div class="gmail_signature"><div dir="ltr"><b>Team Inbox</b><br>Example Co</div></div>');
         expect([v.deny, v.pureSend]).toEqual([undefined, true]);
-        // Words run into the signature's first one are not the signature.
-        expect(withBody('<p>Confirmed for Thursday. TheTeam Inbox Example Co</p>').deny).toContain('does not end with it');
-        // A signature that is an image alone has no words to find, so no draft is taken as carrying it.
-        writeFileSync(join(signed, 'team-inbox.signature.html'), '<div><img src="https://img.example.com/logo.png"></div>\n');
-        expect(withBody('<p>Confirmed for Thursday.</p>').deny).toContain('does not end with it');
+        // The same words in other markup or spacing, the words alone, or text after the signature are not it.
+        for (const html of [
+            '<p>Confirmed for Thursday.</p><div dir="ltr"><b>Team Inbox</b> <br>Example Co</div>',
+            '<p>Confirmed for Thursday. Team Inbox Example Co</p>',
+            '<p>Confirmed for Thursday.</p><div dir="ltr"><b>Team Inbox</b><br>Example Co</div><p>P.S.</p>',
+        ]) {
+            expect([html, withBody(html).deny?.startsWith(UNSIGNED)]).toEqual([html, true]);
+        }
+        // A plain-text draft cannot carry the HTML signature byte for byte.
+        const plain = JSON.parse(draftJson('18c00000000000a7'));
+        plain.message.payload = { mimeType: 'text/plain', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url('Confirmed.\nTeam Inbox\nExample Co') } };
+        expect(evaluateEmailSend(SEND, { ...INTERACTIVE, signaturesDir: signed, gwsBin: stubGws({ stdout: JSON.stringify(plain) }).bin }).deny).toStartWith(UNSIGNED);
+    });
+
+    test('a long draft with a plain version carries both whole, and the file beside the card holds both exactly', () => {
+        const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: draftJson('18c00000000000a8') }).bin });
+        expect(v.fullSummary).toContain('Plain-text version, for mail clients that show no HTML, 13 characters:\n```\nplain version\n```');
+        expect(v.wholeEmail).toContain('Plain-text version, exactly as the send gives it: 13 characters between the two');
+        expect(v.wholeEmail).toContain('\nplain version\n');
+    });
+
+    test('a signature file the gate cannot read refuses the draft, never taken for no signature', () => {
+        const unreadable = mkdtempSync(join(tmpdir(), 'gws-draft-unreadable-'));
+        roots.push(unreadable);
+        writeFileSync(join(unreadable, 'identities.json'), readFileSync(join(records, 'identities.json')));
+        mkdirSync(join(unreadable, 'team-inbox.signature.html'));
+        const v = evaluateEmailSend(SEND, { ...INTERACTIVE, signaturesDir: unreadable, gwsBin: stubGws({ stdout: draftJson('18c00000000000a9') }).bin });
+        expect(v.deny).toBe('Email send refused: the host keeps a Gmail signature file for team@example.com at /workspace/.host/email-signatures/team-inbox.signature.html, and it is not a regular file, so the card cannot tell whether this send carries it. Tell the person; do not send without it.');
     });
 
     test('a short draft is a pure send', () => {
@@ -172,10 +197,10 @@ describe('a send of a stored draft by id', () => {
         const part = (mimeType: string, text: string, filename?: string) => ({ mimeType, filename, body: { data: b64url(text) } });
         const TO = [{ name: 'To', value: 'pat@example.com' }];
 
-        test('the HTML version is shown, since that is what recipients read', () => {
+        test('both versions are shown, since a client that shows no HTML reads the plain one', () => {
             const summary = withPayload({ mimeType: 'multipart/alternative', headers: TO, parts: [part('text/plain', 'Lunch Thursday?'), part('text/html', '<p>Quarterly figures enclosed</p>')] });
-            expect(summary).toContain('Quarterly figures enclosed');
-            expect(summary).not.toContain('Lunch Thursday?');
+            expect(summary).toContain('Message (HTML, shown as text), 26 characters:\n```\nQuarterly figures enclosed\n```');
+            expect(summary).toContain('Plain-text version, for mail clients that show no HTML, 15 characters:\n```\nLunch Thursday?\n```');
             expect(summary).not.toContain('⚠️');
         });
 

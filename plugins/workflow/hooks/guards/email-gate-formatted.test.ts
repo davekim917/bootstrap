@@ -204,7 +204,6 @@ describe('evaluateEmailSend — a formatted body cards as the text it shows', ()
             formatted('<p><a href="javascript:alert(1)">pay</a></p>'),
             formatted("<p><a href='https://example.com'>pay</a></p>"),
             formatted('<p><a href="https://example.com" title="x">pay</a></p>'),
-            formatted('<p><a href="https://example.com?a=1&amp;b=2">pay</a></p>'),
             formatted('<p><a href="https://example.com"><a href="https://evil.example">pay</a></a></p>'),
             formatted('<p><a href="https://example.com"></a></p>'),
             formatted('<p>Hi ‮Pat</p>'),
@@ -216,6 +215,22 @@ describe('evaluateEmailSend — a formatted body cards as the text it shows', ()
         ]) {
             expect(outcome(html)).toEqual([html, 'gate', true, false]);
         }
+    });
+
+    test('a link whose query writes & as &amp; cards, listing the address the recipient\'s client opens', () => {
+        const v = evaluateEmailSend(command(formatted('<p>See <a href="https://example.com/r?a=1&amp;b=2">the report</a>.</p>')), ENV);
+        expect([v.deny, v.pureSend]).toEqual([undefined, true]);
+        expect(messageLines(v.summary)).toContain('↳ link "the report": https://example.com/r?a=1&b=2');
+        expect(evaluateEmailSend(command(formatted('<p>See <a href="https://example.com/r?a=1&b=2">the report</a>.</p>')), ENV).deny).toContain('write a & in it as &amp;');
+    });
+
+    test('a signature file the gate cannot read refuses the send, never taken for no signature', () => {
+        const unreadable = join(root, 'unreadable-signatures');
+        mkdirSync(unreadable);
+        writeFileSync(join(unreadable, 'identities.json'), JSON.stringify(identities));
+        mkdirSync(join(unreadable, 'signed-co.signature.html'));
+        const v = evaluateEmailSend(command(formatted('<p>Hi Pat,</p>'), SIGNED), { ...ENV, signaturesDir: unreadable });
+        expect(v.deny).toBe('Email send refused: the host keeps a Gmail signature file for signed@example.com at /workspace/.host/email-signatures/signed-co.signature.html, and it is not a regular file, so the card cannot tell whether this send carries it. Tell the person; do not send without it.');
     });
 
     test('a formatted body sent without --html is plain text to gws, which the card would show altered, so it is refused', () => {

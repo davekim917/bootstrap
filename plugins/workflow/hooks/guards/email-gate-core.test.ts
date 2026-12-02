@@ -215,16 +215,11 @@ describe('evaluateEmailSend — gate decision', () => {
             'gws gmail +send --dry-run --to a@example.com && gws gmail +send --to a@example.com --body x',
             'echo start && gws gmail +send --dry-run --to a@example.com && node x.js',
             // Words a plain-word check cannot vouch for, even where bash would run a dry-run.
-            "gws gmail +send --to a@example.com --body '$((1 + 1))' --dry-run",
             'gws gmail +send --to a@example.com --body "cost is $5" --dry-run',
-            `gws gmail +send --to a@example.com --body "a;b" --dry-run`,
-            `gws gmail +send --to a@example.com --subject "a > b" --dry-run`,
             `gws gmail +send --to a@example.com --body $'cost is 5' --dry-run`,
             `gws gmail +send --dry'-'run --to a@example.com --body x`,
             `gws gmail +send '--dry-run' --to a@example.com --body x`,
-            `gws gmail +send --to a@example.com --body "it's" --dry-run`,
             'command gws gmail +send --to a@example.com --body x --dry-run',
-            'GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=/home/node/.config/gws/accounts/x.json gws gmail +send --to a@example.com --body z --dry-run',
             'gws gmail +send --to a@example.com --body x -- --dry-run',
             'gws gmail +send --to a@example.com --body x "--" --dry-run',
         ]) {
@@ -1402,5 +1397,61 @@ describe('a send in NanoClaw is carded without its command or refused, never bot
             expect([command, v.action, v.deny, v.pureSend]).toEqual([command, 'gate', undefined, undefined]);
         }
         expect(evaluateEmailSend(CORPUS[9], { ...env, nativeApproval: true }).deny).toBe(SEND_ALONE);
+    });
+});
+
+describe('a send in the skill\'s shape that saves a draft or makes a dry run sends nothing, so it runs without a card', () => {
+    const DRAFT = [
+        'export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=/home/node/.config/gws/accounts/example-co.json',
+        "BODY=$(cat <<'EOF'",
+        '<div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#222">',
+        '<p>Hi Dana,</p>',
+        '</div>',
+        'EOF',
+        ')',
+        'gws gmail +send --to dana@example.org --subject "Spring budget" --body "$BODY" --html --draft --format json 2>&1 | tail -8',
+    ].join('\n');
+    const env = { isScheduledTask: false };
+
+    test('the skill\'s documented --draft command, and the same with --dry-run or a prefixed credentials file, are allowed', () => {
+        for (const command of [
+            DRAFT,
+            DRAFT.replace('--draft', '--dry-run'),
+            'GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=/home/node/.config/gws/accounts/x.json gws gmail +send --to a@example.com --body z --dry-run',
+            `gws gmail +send --to a@example.com --body "it's" --dry-run`,
+            // Quoted words bash passes on as written: the flag after them is still gws's own.
+            "gws gmail +send --to a@example.com --body '$((1 + 1))' --dry-run",
+            'gws gmail +send --to a@example.com --body "a;b" --dry-run',
+            'gws gmail +send --to a@example.com --subject "a > b" --dry-run',
+        ]) {
+            expect([command, evaluateEmailSend(command, env).action]).toEqual([command, 'allow']);
+        }
+    });
+
+    test('--draft taken as another option\'s value still sends, so it is gated', () => {
+        expect(evaluateEmailSend(DRAFT.replace('--subject "Spring budget"', '--subject --draft').replace(' --draft --format', ' --format'), env).action).toBe('gate');
+    });
+
+    test('a refusal for another option says to keep --draft, never to drop it', () => {
+        const v = evaluateEmailSend(DRAFT.replace('--html --draft', '--html --priority high --draft'), env);
+        expect(v.deny).toStartWith('Email send refused: `--priority` is not an option the card shows.');
+        expect(v.deny).toContain('but keep --draft');
+    });
+
+    test('a body that names a gws send is text, not a second call', () => {
+        const root = mkdtempSync(join(tmpdir(), 'email-gate-mention-'));
+        try {
+            mkdirSync(join(root, 'accounts'));
+            const bytes = '{"refresh_token":"mention"}';
+            writeFileSync(join(root, 'accounts', 'example-co.json'), bytes);
+            writeFileSync(join(root, 'identities.json'), JSON.stringify({ [createHash('sha256').update(bytes).digest('hex')]: { account: 'example-co', mailbox: 'team@example.com' } }));
+            const command = DRAFT.replace('/home/node/.config/gws/accounts/example-co.json', join(root, 'accounts', 'example-co.json'))
+                .replace('<p>Hi Dana,</p>', '<p>Hi Dana,</p>\n<p>The agent sends with gws gmail +send, after your approval.</p>')
+                .replace(' --draft', '');
+            const v = evaluateEmailSend(command, { ...env, signaturesDir: root, gwsConfigDir: join(root, 'no-config') });
+            expect([v.deny, v.pureSend]).toEqual([undefined, true]);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
     });
 });

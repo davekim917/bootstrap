@@ -1291,18 +1291,28 @@ export function inWorkingTree(path: string, cwd?: string): boolean {
     }
 }
 
-/** The account's Gmail signature as the host keeps it in `dir`, a directory the agent can't write or replace, or null. */
-export function signatureOnFile(account: string | null, dir: string): string | null {
+/**
+ * The account's Gmail signature as the host keeps it in `dir`, a directory the agent can't write or replace; null when
+ * the host keeps none for it. A file there that can't be trusted or read is `unreadable`, never taken for no signature.
+ */
+export function signatureOnFile(account: string | null, dir: string): string | null | { unreadable: string } {
     if (!account) return null;
+    const path = `${dir}/${account}.signature.html`;
+    let stat: ReturnType<typeof lstatSync>;
     try {
-        const path = `${dir}/${account}.signature.html`;
-        // A link could point at a file the agent can write.
-        const stat = lstatSync(path);
-        if (!stat.isFile() || stat.size > 64 * 1024) return null;
+        stat = lstatSync(path);
+    } catch (err) {
+        const why = (err as NodeJS.ErrnoException)?.code;
+        return why === 'ENOENT' ? null : { unreadable: `it could not be checked (${why ?? 'unknown error'})` };
+    }
+    // A link could point at a file the agent can write.
+    if (!stat.isFile()) return { unreadable: 'it is not a regular file' };
+    if (stat.size > 64 * 1024) return { unreadable: 'it is larger than 64 KiB' };
+    try {
         // The host writes the signature followed by one newline; the rest is compared byte for byte.
         return readFileSync(path, 'utf8').replace(/\n$/, '') || null;
     } catch {
-        return null;
+        return { unreadable: 'it could not be read' };
     }
 }
 

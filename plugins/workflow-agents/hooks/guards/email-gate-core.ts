@@ -401,6 +401,8 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
     // A command in the one shape is read exactly by it, even where the shell view's parser fails (an apostrophe in a
     // heredoc is enough); the summary then comes from the shape, and the shell view, when it parsed, must agree.
     const shape = sendShape(command);
+    // The skill's own shape with --draft saves a draft and sends nothing.
+    if (shape?.sendsNothing && shape.verb !== null) return { action: 'allow' };
     const exact = shape?.complete && shape.verb !== null ? shape : null;
     // A send gws would make from another account than its credentials file is refused, and nothing is read for it.
     const credentialsFile = shape?.credentialsFile ? pathResolveFrom(env.cwd, shape.credentialsFile) : null;
@@ -481,7 +483,8 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
     // A send-shaped call, or one whose verb is hidden behind quoting or expansion.
     const sendLike = calls.filter(c => c.verb || /[$`'"\\]/.test(c.verbText)).length;
     const generatedWord = view.commands.some(c => /[$`\\]/.test(c.name));
-    const gwsWords = Math.max(sendLike, (scanned.match(/\bgws\s+gmail\s+(?:\+\S|users\s+(?:messages|drafts)\s+send\b)/g) ?? []).length);
+    // A command in the one shape makes exactly one gws call; text in its body that names one is only text.
+    const gwsWords = shape ? 1 : Math.max(sendLike, (scanned.match(/\bgws\s+gmail\s+(?:\+\S|users\s+(?:messages|drafts)\s+send\b)/g) ?? []).length);
     const probeFlag = send?.values.find(v => EMAIL_BYPASS_FLAGS.has(v));
     const named = gwsWords > 1
         ? [...new Set([...scanned.matchAll(/--(?:to|cc|bcc)[=\s]+['"]?([^\s'";&|)]+)/g)].map(m => inline(m[1])))]
@@ -536,11 +539,17 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
     const body = shape?.body !== undefined ? { text: shape.body } : resolved;
     lines.push('');
     let bodyCut = false;
-    const signature = signatureOnFile(sender?.account ?? null, env.signaturesDir ?? SIGNATURES_DIR);
+    const signatureRead = signatureOnFile(sender?.account ?? null, env.signaturesDir ?? SIGNATURES_DIR);
+    const signature = typeof signatureRead === 'string' ? signatureRead : null;
+    // A signature the host keeps but the gate can't read is never taken for none.
+    const signatureUnreadable = signatureRead !== null && typeof signatureRead === 'object' && sender !== null
+        ? refused(`the host keeps a Gmail signature file for ${sender.mailbox} at ${SIGNATURES_DIR}/${sender.account}.signature.html, and ${signatureRead.unreadable}, so the card cannot tell whether this send carries it. Tell the person; do not send without it.`)
+        : null;
     let formattedRead: ReturnType<typeof readFormatted> | null = null;
     let formatted: { text: string; signed: boolean } | null = null;
     let wholeMessage: { at: number; block: string; noteAt: number | null; exact: string[]; cut: BodyCut } | null = null;
     let draftBlockAt: number | null = null;
+    let plainBlockAt: number | null = null;
     if (body.text !== null) {
         formattedRead = isHtml ? readFormatted(body.text, signature) : null;
         formatted = formattedRead && !('problem' in formattedRead) ? formattedRead : null;
@@ -567,9 +576,18 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
         lines.push(
             `Message${draft.html ? ' (HTML, shown as text)' : ''}, ${extent}:`,
             messageBlock(clip(draft.text || '(no text part)', DRAFT_PREVIEW_CHARS)),
-            `Draft ${code(inline(draftTarget.draftId))}, version ${code(inline(draftRead.message.id))}. If the draft is edited before the send runs, the send is refused.`,
         );
-        draftBlockAt = lines.length - 2;
+        draftBlockAt = lines.length - 1;
+        // A client that shows no HTML reads the plain version, which may say something else, so the card shows it too.
+        if (draft.plain !== null) {
+            const plainLength = [...draft.plain.trim()].length;
+            lines.push(
+                `Plain-text version, for mail clients that show no HTML, ${plainLength > DRAFT_PREVIEW_CHARS ? `first ${DRAFT_PREVIEW_CHARS} of ${plainLength}` : plainLength} characters:`,
+                messageBlock(clip(draft.plain.trim() || '(empty)', DRAFT_PREVIEW_CHARS)),
+            );
+            plainBlockAt = lines.length - 1;
+        }
+        lines.push(`Draft ${code(inline(draftTarget.draftId))}, version ${code(inline(draftRead.message.id))}. If the draft is edited before the send runs, the send is refused.`);
     } else if (isRawApi) {
         lines.push('Message: not shown. This send passes a raw MIME message, so the text is only visible inside the encoded payload. Decline and ask the agent to show the draft if you need to read it first.');
     } else {
@@ -591,31 +609,38 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
     if (attachmentsRead.refusal) return { action: 'gate', label, summary, deny: attachmentsRead.refusal };
     if (draftTarget && draftRead && draft) {
         const binding = { draft: { ...draftTarget, messageId: draftRead.message.id }, ...recheck };
-        // Gmail writes its own markup around a signature it inserts, so a draft is held to the signature's words.
-        const words = (text: string) => text.replace(/\s+/g, ' ').trim();
         const draftFrom = draft.envelope.from ? addressList(draft.envelope.from)[0] : undefined;
-        const signatureWords = signature === null ? '' : words(htmlToText(signature));
-        const draftWords = words(draft.text);
-        // A signature with no words (an image alone) cannot be checked in a draft's text, so it is never taken as present.
-        const unsigned = signature !== null && sender !== null && (!draftFrom || draftFrom.toLowerCase() === sender.mailbox.toLowerCase())
-            && !(signatureWords && (draftWords === signatureWords || draftWords.endsWith(` ${signatureWords}`)));
+        const fromDefault = sender !== null && (!draftFrom || draftFrom.toLowerCase() === sender.mailbox.toLowerCase());
+        // The signature as the host keeps it, byte for byte in the HTML, with nothing after it but closing tags.
+        const signedExactly = (source: string, sig: string) => {
+            const at = source.lastIndexOf(sig);
+            return at >= 0 && /^(?:\s|<\/div>)*$/i.test(source.slice(at + sig.length));
+        };
+        const unsigned = signature !== null && fromDefault && !(draft.html && signedExactly(draft.source, signature));
         const unreadable = sender === null ? NO_MAILBOX(shape.credentialsFile ?? 'the credentials file')
             : draft.warnings.length ? refused(`the card cannot show all of this stored draft: ${draft.warnings.map(w => w.replace(/^⚠️ /, '')).join(' ')} ${DRAFT_INSTEAD}`)
             : draft.length === null ? refused(`this stored draft is longer than the card reads. ${DRAFT_INSTEAD}`)
-            : unsigned ? refused(`${sender.mailbox} has a Gmail signature on file, and this stored draft does not end with it. Add the signature to the draft, or send the message with +send in the email-composition skill's shape instead.`)
+            : fromDefault && signatureUnreadable ? signatureUnreadable
+            : unsigned ? refused(`${sender.mailbox} has a Gmail signature on file, and this stored draft's HTML does not end with it byte for byte as the host keeps it at ${SIGNATURES_DIR}/${sender.account}.signature.html (Gmail can rewrite a signature it inserts). Send the message with +send in the email-composition skill's shape instead, with that file pasted after the wrapper's closing </div>.`)
             : null;
         if (unreadable !== null && !env.nativeApproval) return { action: 'gate', label, summary, deny: unreadable, ...binding };
         // The whole draft, for a card with room for it or a file beside a cut one.
+        const plainText = draft.plain?.trim() ?? '';
         const whole = draftBlockAt === null ? lines.join('\n') : lines.map((line, k) =>
             k === draftBlockAt! - 1 ? `Message${draft.html ? ' (HTML, shown as text)' : ''}, ${draft.length ?? 'more than 20,000'} characters:`
-                : k === draftBlockAt ? messageBlock(draft.text || '(no text part)') : line).join('\n');
+                : k === draftBlockAt ? messageBlock(draft.text || '(no text part)')
+                : k === plainBlockAt! - 1 ? `Plain-text version, for mail clients that show no HTML, ${[...plainText].length} characters:`
+                : k === plainBlockAt ? messageBlock(plainText || '(empty)') : line).join('\n');
         if (whole === summary) return { action: 'gate', label, summary, pureSend: true, ...binding };
         const fitted = summary === lines.join('\n') ? summary : fitLines([
             '⚠️ This draft is longer than the card can show, so lines below are cut. The whole draft is beside the card.',
             '',
             ...lines,
         ], CARD_SUMMARY_MAX_CHARS);
-        const exactDraft = lines.flatMap((line, k) => k === draftBlockAt! - 1 ? [] : k === draftBlockAt ? exactBody(draft.html ? draft.text : null, draft.source) : [line]).join('\n');
+        const exactDraft = lines.flatMap((line, k) => k === draftBlockAt! - 1 || k === plainBlockAt! - 1 ? []
+            : k === draftBlockAt ? exactBody(draft.html ? draft.text : null, draft.source)
+            : k === plainBlockAt ? ['', ...exactBody(null, draft.plain!, 'Plain-text version')]
+            : [line]).join('\n');
         return { action: 'gate', label, summary: fitted, fullSummary: whole, wholeEmail: exactDraft, ...binding };
     }
     const viewAgrees = !send || (viewRead.to === exactOption('--to') && viewRead.subject === exactOption('--subject')
@@ -629,7 +654,10 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
         if (draftTarget) return refused(`the gate could not read stored draft ${code(inline(draftTarget.draftId))} with the send's credentials, so the card cannot show it. Check the draft id and the account, or send the message with +send in the email-composition skill's shape.`);
         if (shape.verb === null) return RAW_SEND;
         if (shape.verb === 'forward') return FORWARD_SEND;
-        if (!shape.complete) return refused(`${code(inline(shape.unshown ?? 'an option'))} is not an option the card shows. It shows only ${SHOWN_OPTIONS}, each once (-a and --attach may repeat); leave the rest off.`);
+        if (!shape.complete) {
+            return refused(`${code(inline(shape.unshown ?? 'an option'))} is not an option the card shows. It shows only ${SHOWN_OPTIONS}, each once (-a and --attach may repeat); leave the rest off` +
+                (shape.namesNoSend ? `, but keep ${shape.namesNoSend}: once nothing else is in its way, the gate lets a ${shape.namesNoSend} call run without a card.` : '.'));
+        }
         if (isReply && exactOption('--subject') !== undefined) return refused('gws +reply and +reply-all take no --subject: a reply keeps the thread\'s subject, which the card reads from the original. Leave --subject off.');
         if (shape.verb === 'send' && messageId) return refused('--message-id belongs to +reply and +reply-all; +send starts a new thread. Reply with +reply or +reply-all, or leave --message-id off.');
         if (!agree || gwsWords !== 1 || generatedWord || probeFlag || unresolved.size) return SEND_ALONE;
@@ -649,6 +677,7 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
         const oddPath = attachments.find(a => !fieldShownAsIs(a, true));
         if (oddPath) return refused(`the attachment path ${JSON.stringify(oddPath)} holds a backtick, a line break or a bidirectional control character. Rename the file plainly and attach it again.`);
         if (body.text === null) return refused(`the card cannot read the message text. Give it as --body "$BODY" from one BODY=$(cat <<'EOF' … EOF) heredoc or BODY='…' line before the call, or as --body '…'.`);
+        if (sendsAsDefault && signatureUnreadable) return signatureUnreadable;
         if (formattedRead && 'problem' in formattedRead) return refused(`the HTML body is not the email-composition shape: ${formattedRead.problem}. ${formattedShape()}`);
         if (!bodyShownAsIs(formatted ? formatted.text : body.text)) return refused('chat would change the message text on the card: it starts or ends with whitespace, or holds a ``` fence, a < before a letter, @ or #, an HTML entity in its text, a bidirectional control character or an emoji placeholder. Rewrite those parts.');
         if (!attachmentsRead.namesAsSent) return refused('an attachment path is a link to a file with another name, and the recipient sees that other name. Attach the file by its own path.');
@@ -697,10 +726,10 @@ function pathResolveFrom(cwd: string | undefined, file: string): string {
  * The message lines of `wholeEmail`: the body exactly as the command or tool call gives it, after the text a recipient
  * reads when it is HTML and that text was read whole. A reply or forward also carries the original message under it.
  */
-function exactBody(readAs: string | null, given: string): string[] {
+function exactBody(readAs: string | null, given: string, name = 'Message'): string[] {
     // Named by the body's own hash, so no line of the body can pose as the one that ends it.
     const mark = `-- ${createHash('sha256').update(given).digest('hex').slice(0, 16)} --`;
-    const what = readAs === null ? 'Message' : 'Message source';
+    const what = readAs === null ? name : `${name} source`;
     return [
         ...(readAs === null ? [] : ['Message, as the recipient reads it:', readAs, '']),
         `${what}, exactly as the send gives it: ${[...given].length.toLocaleString('en-US')} characters between the two ${mark} lines.`,
@@ -811,7 +840,8 @@ const SIGNATURES_DIR = '/workspace/.host/email-signatures';
 export const FORMATTED_WRAPPER =
     '<div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#222">';
 const FORMATTED_ENTITIES: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'" };
-const FORMATTED_HREF = /^(?:https?:\/\/|mailto:)[^\s"'<>&]+$/;
+// A query's `&` is written `&amp;` in HTML, which the recipient's client reads back as `&`.
+const FORMATTED_HREF = /^(?:https?:\/\/|mailto:)(?:[^\s"'<>&]|&amp;)+$/;
 // Bidi overrides and isolates can reorder text differently in a chat client and a mail client.
 const BIDI_CONTROL = /[‪-‮⁦-⁩]/;
 
@@ -865,8 +895,9 @@ export function readFormatted(html: string, signature: string | null): { text: s
                 }
                 const end = html.indexOf('">', i);
                 if (end < 0) return fail(`the link at ${near(i - 9)} has more than an href`);
-                const href = html.slice(i, end);
-                if (!FORMATTED_HREF.test(href)) return fail(`the link to ${JSON.stringify(href.slice(0, 80))} is not a plain https://, http:// or mailto: address with nothing else in the tag`);
+                const written = html.slice(i, end);
+                if (!FORMATTED_HREF.test(written)) return fail(`the link to ${JSON.stringify(written.slice(0, 80))} is not a plain https://, http:// or mailto: address with nothing else in the tag (write a & in it as &amp;)`);
+                const href = written.replace(/&amp;/g, '&');
                 i = end + 2;
                 const label = inline('</a>', false)?.join('');
                 if (label === undefined) return null;
@@ -1034,6 +1065,10 @@ interface SendShape {
     complete: boolean;
     /** For a helper verb that is not `complete`: the first word that made it so. */
     unshown: string | null;
+    /** A `--draft`, `--dry-run`, `--help` or `-h` read as gws's own option, so the call sends nothing. */
+    sendsNothing: boolean;
+    /** Such a word anywhere in the call, even where the shape cannot confirm it is an option. */
+    namesNoSend: string | null;
     /** The words after `users <resource> send` in the raw API form; null for a helper verb. */
     raw: { resource: string; words: ShapeWord[] } | null;
 }
@@ -1206,6 +1241,7 @@ function sendShape(command: string): SendShape | null {
     let html = false;
     let complete = verb !== null;
     let unshown: string | null = null;
+    let bypass = false;
     const notShown = (word: ShapeWord) => {
         if (complete) unshown = word.value;
         complete = false;
@@ -1224,6 +1260,10 @@ function sendShape(command: string): SendShape | null {
             html = true;
             continue;
         }
+        if (EMAIL_BYPASS_FLAGS.has(word.source)) {
+            bypass = true;
+            continue;
+        }
         const value = rest[k + 1];
         if (!SHAPE_OPTIONS.has(word.source) || !value || (options.has(word.source) && !SHAPE_REPEATABLE.has(word.source))) {
             notShown(word);
@@ -1240,6 +1280,8 @@ function sendShape(command: string): SendShape | null {
     if (body && !bodyUsed) return null;
     return {
         verb, options, html, account: creds?.account ?? null, credentialsFile: creds?.file ?? null, configDir, complete, unshown, raw,
+        sendsNothing: bypass && complete,
+        namesNoSend: rest.find(w => EMAIL_BYPASS_FLAGS.has(w.source))?.source ?? null,
         body: options.get('--body')?.[0],
     };
 }
@@ -1537,6 +1579,8 @@ interface DraftView {
     html: boolean;
     /** The shown part as the draft holds it, before any reading as text. */
     source: string;
+    /** The plain-text version beside the HTML one, which a client showing no HTML reads instead; null when there is none. */
+    plain: string | null;
     attachments: string[];
     /** What the card can't show faithfully, listed first on the card so a cut summary can't drop it. */
     warnings: string[];
@@ -1597,17 +1641,19 @@ function draftContent(draft: StoredDraft): DraftView {
         warnings.push(`⚠️ This draft has ${texts.length} text parts and the card shows one. Check the draft before approving.`);
     }
     if (shown && shown.text === null) warnings.push('⚠️ The text of this draft could not be decoded, so it is not shown. Check the draft before approving.');
+    const plain = onePairOfVersions ? first.text : null;
+    if (onePairOfVersions && plain === null) warnings.push('⚠️ The plain-text version of this draft could not be decoded, so it is not shown. Check the draft before approving.');
     const text = shown?.text ? (shown.mime === 'text/html' ? htmlToText(shown.text) : shown.text.trim()) : '';
     // htmlToText reads only the head of a long body, so its length is a floor.
     const length = shown?.mime === 'text/html' && (shown.text?.length ?? 0) > HTML_MAX_CHARS ? null : [...text].length;
     const fields = Object.values(envelope);
-    if ([text, ...fields, ...attachments].some(v => HIDDEN_OR_BIDI.test(v.replace(EMOJI_JOINERS, '$1')))) {
+    if ([text, plain ?? '', ...fields, ...attachments].some(v => HIDDEN_OR_BIDI.test(v.replace(EMOJI_JOINERS, '$1')))) {
         warnings.push('⚠️ This draft holds invisible or direction-changing characters, so recipients may read it differently from this card.');
     }
     if (fields.some(v => FIELD_MARKUP.test(v) || CHAT_MENTION.test(v))) {
         warnings.push('⚠️ A header in this draft holds characters chat formatting may change, so it may not read here exactly as sent.');
     }
-    return { envelope, text, length, html: shown?.mime === 'text/html', source: shown?.text ?? '', attachments, warnings };
+    return { envelope, text, length, html: shown?.mime === 'text/html', source: shown?.text ?? '', plain, attachments, warnings };
 }
 
 /**
