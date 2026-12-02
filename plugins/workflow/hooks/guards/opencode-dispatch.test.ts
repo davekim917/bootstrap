@@ -270,7 +270,7 @@ describe('test_oc_dispatch_action_per_gate', () => {
     expect(stagedActions).toHaveLength(0);
   });
 
-  const SLACK_POST = `curl https://slack.com/api/chat.postMessage --json '{"channel":"C0123ABCD","text":"Numbers are in."}'`;
+  const SLACK_POST = `curl https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"Numbers are in."}'`;
   async function withSendScope(scope: unknown, workgroup: string, run: () => Promise<void>) {
     const { mkdtempSync, rmSync, writeFileSync } = await import('fs');
     const { join } = await import('path');
@@ -296,7 +296,7 @@ describe('test_oc_dispatch_action_per_gate', () => {
       const { runBash, stagedActions, stagedSendParts } = await loadEntrypoint('approved');
       await runBash(SLACK_POST);
       expect(stagedActions).toEqual(['request_send_gate']);
-      expect(stagedSendParts).toEqual([['Numbers are in.', 'channel=C0123ABCD']]);
+      expect(stagedSendParts).toEqual([['Numbers are in.', 'channel=CEXAMPLE1']]);
     });
   });
 
@@ -311,7 +311,7 @@ describe('test_oc_dispatch_action_per_gate', () => {
   test('a Slack post that writes out a token is refused with fixed text before any gate stages', async () => {
     await withSendScope({ slack: { workgroups: ['acme'] } }, 'acme', async () => {
       const { runBash, stagedActions } = await loadEntrypoint('approved');
-      await expect(runBash(`curl -H 'Authorization: Bearer xoxp-0000-0000-EXAMPLE' https://slack.com/api/chat.postMessage --json '{"channel":"C0123ABCD","text":"hi"}'`)).rejects.toThrow(`BLOCKED: ${REAL_CORE.LITERAL_CREDENTIAL_REASON}`);
+      await expect(runBash(`curl -H 'Authorization: Bearer xoxp-0000-0000-EXAMPLE' https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"hi"}'`)).rejects.toThrow(`BLOCKED: ${REAL_CORE.LITERAL_CREDENTIAL_REASON}`);
       expect(stagedActions).toEqual([]);
     });
   });
@@ -319,7 +319,7 @@ describe('test_oc_dispatch_action_per_gate', () => {
   test('the same post with its token in a variable is refused for a card that could not show it, not as a written-out token', async () => {
     await withSendScope({ slack: { workgroups: ['acme'] } }, 'acme', async () => {
       const { runBash, stagedActions } = await loadEntrypoint('approved');
-      await expect(runBash(`curl -H "Authorization: Bearer $SLACK_TOKEN" https://slack.com/api/chat.postMessage --json '{"channel":"C0123ABCD","text":"hi"}'`))
+      await expect(runBash(`curl -H "Authorization: Bearer $SLACK_TOKEN" https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"hi"}'`))
         .rejects.toThrow('BLOCKED: Slack post refused: the approval card cannot show this post: a word on the call is only known when it runs.');
       expect(stagedActions).toEqual([]);
     });

@@ -27,8 +27,8 @@ let saved: string | undefined;
 const HOME_NAMES = ['HOME', 'XDG_CONFIG_HOME', 'CURL_HOME'] as const;
 const savedHome: Partial<Record<(typeof HOME_NAMES)[number], string>> = {};
 
-const POST = `curl -sS https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data '{"channel":"C0123ABCD","text":"Numbers are in."}'`;
-const BODY = `--json '{"channel":"C0123ABCD","text":"hello"}'`;
+const POST = `curl -sS https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data '{"channel":"CEXAMPLE1","text":"Numbers are in."}'`;
+const BODY = `--json '{"channel":"CEXAMPLE1","text":"hello"}'`;
 // A read helper of the shape agents write: the Slack method is the function's first argument.
 const FN = 'S(){ onecli run --agent ag-acme -- curl -s -G "https://slack.com/api/$1" "${@:2}"; }';
 
@@ -62,14 +62,14 @@ const verdict = (command: string, workgroup?: string) => evaluateSlackPost(comma
 describe('which lines wait for the person whose Slack token they use', () => {
     test.each([
         ['a post from a listed workgroup', 'acme', POST],
-        ['an edit', 'acme', `curl https://slack.com/api/chat.update -d channel=C0123ABCD -d ts=1 -d text=x`],
-        ['a delete', 'acme', `curl https://slack.com/api/chat.delete -d channel=C0123ABCD -d ts=1`],
+        ['an edit', 'acme', `curl https://slack.com/api/chat.update -d channel=CEXAMPLE1 -d ts=1 -d text=x`],
+        ['a delete', 'acme', `curl https://slack.com/api/chat.delete -d channel=CEXAMPLE1 -d ts=1`],
         ['a file share', 'acme', `curl -F file=@a.png https://slack.com/api/files.upload`],
-        ['a reaction, a method that is not a read', 'acme', `curl https://slack.com/api/reactions.add -d channel=C0123ABCD -d name=eyes -d timestamp=1`],
+        ['a reaction, a method that is not a read', 'acme', `curl https://slack.com/api/reactions.add -d channel=CEXAMPLE1 -d name=eyes -d timestamp=1`],
         ['a post to a URL held in a variable named for Slack', 'acme', `curl -s -X POST "$SLACK_POST_URL" --json @payload.json`],
         ['a variable named for Slack in a --url= value', 'acme', `curl -s -X POST --url="$SLACK_POST_URL" --json @payload.json`],
         ['a variable named for Slack inside a URL', 'acme', `curl -s -X POST "https://hooks.example.com/$SLACK_PATH" -d text=hi`],
-        ['a write URL a variable holds, used under a listed --agent', 'other', `URL=https://slack.com/api/chat.postMessage; onecli run --agent ag-acme -- curl "$URL" -d channel=C0123ABCD -d text=hi`],
+        ['a write URL a variable holds, used under a listed --agent', 'other', `URL=https://slack.com/api/chat.postMessage; onecli run --agent ag-acme -- curl "$URL" -d channel=CEXAMPLE1 -d text=hi`],
         ['a write URL an array holds, used under a listed --agent', 'other', `args=(https://slack.com/api/chat.postMessage -d text=hi); onecli run --agent ag-acme -- curl "\${args[@]}"`],
         ['a write URL in a variable the line never uses', 'acme', `URL=https://slack.com/api/chat.postMessage; echo done`],
         ['a URL variable named for Slack in an array', 'acme', `args=("\${SLACK_WEBHOOK}" -d text=hi); curl "\${args[@]}"`],
@@ -101,7 +101,7 @@ describe('which lines wait for the person whose Slack token they use', () => {
         ['a Slack host xargs completes with a method', 'acme', `printf 'chat.postMessage\n' | xargs -I{} curl https://slack.com/api/{} -d text=hi`],
         ['a write URL a script is given', 'acme', `bash send.sh https://slack.com/api/chat.postMessage`],
         ['a write URL in a function the line never calls', 'acme', `post(){ curl https://slack.com/api/chat.postMessage -d text=hi; }`],
-        ['a wrapper function for a listed identity called with JSON', 'other', `send(){ onecli run --agent ag-acme -- curl "$@"; }; send https://slack.com/api/chat.postMessage --json '{"channel":"C0123ABCD","text":"hi"}'`],
+        ['a wrapper function for a listed identity called with JSON', 'other', `send(){ onecli run --agent ag-acme -- curl "$@"; }; send https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"hi"}'`],
         ['a Slack API base whose target comes from the environment', 'acme', `URL=https://slack.com/api; curl "$URL" --request-target "$TARGET" --json @payload.json`],
         ['a Python one-liner naming a write URL', 'acme', `python3 -c "import urllib.request as u; u.urlopen('https://slack.com/api/chat.postMessage', data=b'text=hi')"`],
         ['a Node one-liner naming a write URL under a listed identity', undefined, `onecli run --agent ag-acme -- node -e 'fetch("https://slack.com/api/chat.postMessage", { method: "POST" })'`],
@@ -110,7 +110,7 @@ describe('which lines wait for the person whose Slack token they use', () => {
         ['a read method a variable completes', 'acme', `curl "https://slack.com/api/conversations.list$X"`],
         // A function on the line takes its method from the calls the line makes to it.
         ['a function called with a write method', undefined, `${FN}; S chat.postMessage -d text=hi`],
-        ['a function called with a method the shell fills in', undefined, `${FN}; S "$M" --data-urlencode channel=C0123ABCD`],
+        ['a function called with a method the shell fills in', undefined, `${FN}; S "$M" --data-urlencode channel=CEXAMPLE1`],
         ['a function called once to read and once to write', undefined, `${FN}; S conversations.history; S chat.update -d ts=1 -d text=x`],
         ['a function the line also exports', undefined, `${FN}; export -f S; S conversations.history`],
         ['a function the line also runs through eval', undefined, `${FN}; eval "S chat.postMessage"; S conversations.history`],
@@ -147,7 +147,7 @@ describe('which lines wait for the person whose Slack token they use', () => {
         ['a Slack variable in a heredoc fed to su', 'acme', `su - app <<'EOF'\ncurl -d @payload.json "$SLACK_WEBHOOK"\nEOF`],
         ['a Slack variable in a heredoc sourced from stdin', 'acme', `source /dev/stdin <<'EOF'\ncurl -d @payload.json "$SLACK_WEBHOOK"\nEOF`],
         // A Slack user token on the line posts as its person, in any workgroup; onecli is onecli by any path.
-        ['a post with a Slack user token written out, outside any listed workgroup', 'other', `curl -H 'Authorization: Bearer xoxp-EXAMPLE' --json '{"channel":"C0123ABCD","text":"hi"}' https://slack.com/api/chat.postMessage`],
+        ['a post with a Slack user token written out, outside any listed workgroup', 'other', `curl -H 'Authorization: Bearer xoxp-EXAMPLE' --json '{"channel":"CEXAMPLE1","text":"hi"}' https://slack.com/api/chat.postMessage`],
         ['a post with a variable that holds a Slack user token', undefined, `curl -H "Authorization: Bearer $SLACK_USER_TOKEN" -d text=hi https://slack.com/api/chat.postMessage`],
         ['a listed identity run by onecli from its path', 'other', `/opt/tools/bin/onecli run --agent ag-acme -- ${POST}`],
         // Text that names the Slack API still counts where something runs or sends it.
@@ -173,30 +173,30 @@ describe('which lines wait for the person whose Slack token they use', () => {
         ['the same post from another workgroup', 'other', POST],
         ['a post under an unlisted OneCLI identity', 'other', `onecli run --agent ag-other -- ${POST}`],
         ['onecli with no --agent outside a listed workgroup', 'other', `onecli run -- curl https://slack.com/api/chat.postMessage -d text=hi`],
-        ['a read', 'acme', `curl -G https://slack.com/api/conversations.replies --data-urlencode channel=C0123ABCD`],
+        ['a read', 'acme', `curl -G https://slack.com/api/conversations.replies --data-urlencode channel=CEXAMPLE1`],
         ['a read with a query string', 'acme', `curl -s "https://slack.com/api/conversations.history?channel=$C&limit=5"`],
-        ['a search whose query holds a Slack permalink', 'acme', `curl -s -G https://slack.com/api/search.messages --data-urlencode 'query=https://acme.slack.com/archives/C0123ABCD/p1'`],
+        ['a search whose query holds a Slack permalink', 'acme', `curl -s -G https://slack.com/api/search.messages --data-urlencode 'query=https://acme.slack.com/archives/CEXAMPLE1/p1'`],
         ['a read under a listed identity', undefined, `onecli run --agent ag-acme -- curl -s "https://slack.com/api/search.messages?query=deploy"`],
-        ['a function called with a literal read method', undefined, `${FN}; S conversations.history --data-urlencode channel=C0123ABCD`],
-        ['a function called with a literal read method inside a substitution', undefined, `${FN}; result=$(S conversations.history --data-urlencode channel=C0123ABCD); echo "$result"`],
+        ['a function called with a literal read method', undefined, `${FN}; S conversations.history --data-urlencode channel=CEXAMPLE1`],
+        ['a function called with a literal read method inside a substitution', undefined, `${FN}; result=$(S conversations.history --data-urlencode channel=CEXAMPLE1); echo "$result"`],
         ['a variable named for Slack in a header to another host', 'acme', `curl -s -H "Authorization: Bearer $SLACK_TOKEN" https://api.example.com/v1/x`],
         ['an auth.test read with a Slack token header', 'acme', `curl -s -H "Authorization: Bearer $SLACK_TOKEN" https://slack.com/api/auth.test`],
         ['a write URL a variable holds, used under an unlisted --agent in a listed session', 'acme', `URL=https://slack.com/api/chat.postMessage; onecli run --agent ag-other -- curl "$URL" -d text=hi`],
         ['a search whose quoted query holds an API path among other words', 'acme', `curl -s -G https://slack.com/api/search.messages --data-urlencode 'query=error from /api/chat.postMessage'`],
         ['a document the line writes that quotes a listed --agent', 'other', `cat >> notes.md <<'EOF'\nTo post, run onecli run --agent ag-acme -- curl https://slack.com/api/chat.postMessage -d text=hi\nEOF`],
-        ['a post whose message text quotes a listed --agent', 'other', `curl https://slack.com/api/chat.postMessage --json '{"channel":"C0123ABCD","text":"run onecli run --agent ag-acme to see it"}'`],
+        ['a post whose message text quotes a listed --agent', 'other', `curl https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"run onecli run --agent ag-acme to see it"}'`],
         ['a search whose query holds an API path', 'acme', `curl -s -G https://slack.com/api/search.messages --data-urlencode 'query=/api/chat.postMessage'`],
         ['a post under an explicit unlisted --agent in a listed session', 'acme', `onecli run --agent ag-other -- ${POST}`],
         ['an --agent variable the line sets to an unlisted identity', 'other', `A=ag-other; onecli run --agent "$A" -- ${POST}`],
-        ['a listed identity named only in the message text', 'other', `onecli run -- curl https://slack.com/api/chat.postMessage --json '{"channel":"C0123ABCD","text":"ag-acme is set up"}'`],
+        ['a listed identity named only in the message text', 'other', `onecli run -- curl https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"ag-acme is set up"}'`],
         ['curl reading a config file under an unlisted --agent', 'other', `onecli run --agent ag-other -- curl -s -K request.cfg`],
-        ['a function called with literal read methods in a loop', undefined, `${FN}; for c in C0123ABCD C2; do S conversations.replies --data-urlencode channel=$c; S users.info --data-urlencode user=U1; done`],
+        ['a function called with literal read methods in a loop', undefined, `${FN}; for c in CEXAMPLE1 C2; do S conversations.replies --data-urlencode channel=$c; S users.info --data-urlencode user=U1; done`],
         ['a function the line defines and never calls', undefined, FN],
         ['opening a direct message', 'acme', `curl -s -X POST https://slack.com/api/conversations.open --data-urlencode users=U1`],
-        ['a permalink read', 'acme', `curl https://slack.com/api/chat.getPermalink -d channel=C0123ABCD -d message_ts=1`],
+        ['a permalink read', 'acme', `curl https://slack.com/api/chat.getPermalink -d channel=CEXAMPLE1 -d message_ts=1`],
         ['a scheduled-message listing', 'acme', `curl -s https://slack.com/api/chat.scheduledMessages.list`],
         ['a Slack file download with an escaped name', 'acme', `curl -sL -o a.png "https://files.slack.com/files-pri/T1-F1/a%20b.png"`],
-        ['a Python script that reads Slack history', 'acme', `python3 - <<'EOF'\nimport json, subprocess\nout = subprocess.run(["curl", "-s", "https://slack.com/api/conversations.history?channel=C0123ABCD"], capture_output=True)\nprint(json.loads(out.stdout)["ok"])\nEOF`],
+        ['a Python script that reads Slack history', 'acme', `python3 - <<'EOF'\nimport json, subprocess\nout = subprocess.run(["curl", "-s", "https://slack.com/api/conversations.history?channel=CEXAMPLE1"], capture_output=True)\nprint(json.loads(out.stdout)["ok"])\nEOF`],
         // Lines that name the Slack API nowhere run as they would with no send scope.
         ['a call whose whole URL is a variable', 'acme', `curl -s "$URL"`],
         ['a base URL from the environment', 'acme', `API="$EXAMPLE_API_URL/v2"; curl -s -H "Authorization: Token $EXAMPLE_TOKEN" "$API/runs/"`],
@@ -219,7 +219,7 @@ describe('which lines wait for the person whose Slack token they use', () => {
         ['text echo writes to a file', 'acme', `echo "curl $SLACK_WEBHOOK" > notes.txt`],
         ['a substitution in single quotes', 'acme', `echo '$(curl -s "$SLACK_WEBHOOK")'`],
         ['a read with a Slack user token', 'other', `curl -H "Authorization: Bearer $SLACK_USER_TOKEN" https://slack.com/api/conversations.history`],
-        ['a post whose text names the user-token prefix', 'other', `curl https://slack.com/api/chat.postMessage --json '{"channel":"C0123ABCD","text":"Paste the User OAuth Token (xoxp-) here"}'`],
+        ['a post whose text names the user-token prefix', 'other', `curl https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"Paste the User OAuth Token (xoxp-) here"}'`],
         ['an app manifest call with an app configuration token', 'other', `curl -s https://slack.com/api/apps.manifest.export -H 'Authorization: Bearer xoxe.xoxp-EXAMPLE' -d app_id=A1`],
         ['a post under an unlisted identity run by onecli from its path', 'acme', `/opt/tools/bin/onecli run --agent ag-other -- ${POST}`],
         // A Slack URL is a call only where an HTTP client takes it as its URL, not in the values its options take.
@@ -227,7 +227,7 @@ describe('which lines wait for the person whose Slack token they use', () => {
         ['a Slack API URL in a header to another host', 'acme', `curl -H 'Referer: https://slack.com/api/chat.postMessage' https://api.example.com/v1/x`],
         // A base URL a variable holds is judged where the line uses it.
         ['a read on a base URL a variable named for Slack holds', 'acme', `SLACK_API=https://slack.com/api; curl "$SLACK_API/conversations.list"`],
-        ['a read on a base URL another variable holds', 'acme', `S=https://slack.com/api; curl -G "\${S%/}/conversations.history" --data-urlencode channel=C0123ABCD`],
+        ['a read on a base URL another variable holds', 'acme', `S=https://slack.com/api; curl -G "\${S%/}/conversations.history" --data-urlencode channel=CEXAMPLE1`],
         ['a base URL the line sets and never sends to', 'acme', `S=https://slack.com/api; echo "$S"`],
         ['a read on a base URL ending in a slash, joined with no slash', 'acme', `S=https://slack.com/api/; curl "\${S}conversations.list"`],
         ['a read joined to a base a variable named for Slack holds', 'acme', `SLACK_API=https://slack.com/api/; curl "\${SLACK_API}conversations.list"`],
@@ -257,7 +257,7 @@ describe('a call whose Slack API method the guard cannot read', () => {
     const REFUSAL = "Refused: the guard can't read whether this calls the Slack API, or which method. If it does, write the method in the URL, as in https://slack.com/api/conversations.history; if not, write its URL out. Either way: no -K/--config file, curl flags written out, variables only inside quoted data, search text with -G --data-urlencode. Never write a secret or a proxy password into the line: the gateway adds the Authorization header. If the URL is a webhook or anything else secret, or the line already does all this, stop and ask.";
     test.each([
         ['a method held in a variable', 'acme', `curl -s "https://slack.com/api/$M" -H "X-Note: private" -d text=private`],
-        ['a function called with a method the shell fills in', undefined, `${FN}; S "$M" --data-urlencode channel=C0123ABCD`],
+        ['a function called with a method the shell fills in', undefined, `${FN}; S "$M" --data-urlencode channel=CEXAMPLE1`],
         ['a read method chosen in a loop', 'acme', `for m in conversations.list users.list; do curl -s "https://slack.com/api/$m"; done`],
         ['a URL held in a variable named for Slack', 'acme', `curl -s -X POST "$SLACK_POST_URL" --json @payload.json`],
         ['curl reading a config file', 'acme', `curl -s -K request.cfg`],
@@ -287,9 +287,9 @@ describe('a call whose Slack API method the guard cannot read', () => {
 
 describe('a Slack post that writes out a credential', () => {
     test.each([
-        ['a user token in a form field', 'acme', `curl -s -X POST https://slack.com/api/chat.postMessage -d token=${issued('xoxp-')} -d channel=C0123ABCD -d text=hi`],
-        ['a user token in the query', 'acme', `curl -s -X POST "https://slack.com/api/chat.postMessage?token=${issued('xoxp-')}&channel=C0123ABCD&text=hi"`],
-        ['a bot token in a JSON body', 'acme', `curl -s -X POST https://slack.com/api/chat.postMessage --json '{"token":"${issued('xoxb-')}","channel":"C0123ABCD","text":"hi"}'`],
+        ['a user token in a form field', 'acme', `curl -s -X POST https://slack.com/api/chat.postMessage -d token=${issued('xoxp-')} -d channel=CEXAMPLE1 -d text=hi`],
+        ['a user token in the query', 'acme', `curl -s -X POST "https://slack.com/api/chat.postMessage?token=${issued('xoxp-')}&channel=CEXAMPLE1&text=hi"`],
+        ['a bot token in a JSON body', 'acme', `curl -s -X POST https://slack.com/api/chat.postMessage --json '{"token":"${issued('xoxb-')}","channel":"CEXAMPLE1","text":"hi"}'`],
         ['a bearer token in a post', 'acme', `curl -s -X POST https://slack.com/api/chat.postMessage -H 'Authorization: Bearer xoxp-0000-0000-EXAMPLE' -d @payload.json`],
         ['a bearer token in a post under a listed identity', undefined, `onecli run --agent ag-acme -- curl -s -X POST https://slack.com/api/chat.postMessage -H "Authorization: Bearer xoxb-0000-EXAMPLE" -d @payload.json`],
         ['an app configuration token, which the credential reader counts like any other header value', 'acme', `curl -s https://slack.com/api/apps.manifest.update -H 'Authorization: Bearer xoxe.xoxp-1-EXAMPLE' -d app_id=A1`],
@@ -299,9 +299,9 @@ describe('a Slack post that writes out a credential', () => {
     });
 
     test.each([
-        ['a token in the message text of a payload file', () => JSON.stringify({ channel: 'C0123ABCD', text: `use ${issued('xoxb-')}` })],
-        ['a token in another field of a payload file', () => JSON.stringify({ channel: 'C0123ABCD', text: 'Numbers are in.', token: issued('xoxp-') })],
-        ['a token in a Markdown code span in a payload file', () => JSON.stringify({ channel: 'C0123ABCD', text: `use \`${issued('xoxb-')}\`` })],
+        ['a token in the message text of a payload file', () => JSON.stringify({ channel: 'CEXAMPLE1', text: `use ${issued('xoxb-')}` })],
+        ['a token in another field of a payload file', () => JSON.stringify({ channel: 'CEXAMPLE1', text: 'Numbers are in.', token: issued('xoxp-') })],
+        ['a token in a Markdown code span in a payload file', () => JSON.stringify({ channel: 'CEXAMPLE1', text: `use \`${issued('xoxb-')}\`` })],
     ] as Array<[string, () => string]>)('%s is refused with fixed text and no card', (_label, payload) => {
         const cwd = fresh('cred');
         writeFileSync(join(cwd, 'payload.json'), payload());
@@ -310,7 +310,7 @@ describe('a Slack post that writes out a credential', () => {
     });
 
     test('a token the JSON escapes spell out in the message text is refused with fixed text and no card', () => {
-        const escaped = JSON.stringify({ channel: 'C0123ABCD', text: `use ${issued('xoxb-')}` }).replace('xoxb-', '\\' + 'u0078oxb-');
+        const escaped = JSON.stringify({ channel: 'CEXAMPLE1', text: `use ${issued('xoxb-')}` }).replace('xoxb-', '\\' + 'u0078oxb-');
         const v = evaluateSlackPost(`curl https://slack.com/api/chat.postMessage --json '${escaped}'`, 'acme', { nanoclaw: true });
         expect([v.action, v.deny, v.summary, v.sendParts]).toEqual(['gate', LITERAL_CREDENTIAL_REASON, undefined, undefined]);
     });
@@ -330,21 +330,21 @@ describe('a Slack post that writes out a credential', () => {
         'send `X-API-Key: 7f3a9c2e5b1d4f6a8c0e2b4d` with the request',
     ])('message text with a header and no issuer-shaped token gets its card, with the text exactly: %j', (text) => {
         const cwd = fresh('prose');
-        writeFileSync(join(cwd, 'payload.json'), JSON.stringify({ channel: 'C0123ABCD', text }));
+        writeFileSync(join(cwd, 'payload.json'), JSON.stringify({ channel: 'CEXAMPLE1', text }));
         const v = evaluateSlackPost(`curl -s https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data @payload.json`, 'acme', { cwd, nanoclaw: true });
-        expect([v.action, v.deny, v.sendParts]).toEqual(['gate', undefined, [text, 'channel=C0123ABCD']]);
+        expect([v.action, v.deny, v.sendParts]).toEqual(['gate', undefined, [text, 'channel=CEXAMPLE1']]);
     });
 
     test('message text that names a credential option still gets its card, with the text', () => {
         const cwd = fresh('prose');
-        writeFileSync(join(cwd, 'payload.json'), JSON.stringify({ channel: 'C0123ABCD', text: 'The --api-key flag is optional.' }));
+        writeFileSync(join(cwd, 'payload.json'), JSON.stringify({ channel: 'CEXAMPLE1', text: 'The --api-key flag is optional.' }));
         const v = evaluateSlackPost(`curl -s https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data @payload.json`, 'acme', { cwd, nanoclaw: true });
-        expect([v.action, v.deny, v.sendParts]).toEqual(['gate', undefined, ['The --api-key flag is optional.', 'channel=C0123ABCD']]);
+        expect([v.action, v.deny, v.sendParts]).toEqual(['gate', undefined, ['The --api-key flag is optional.', 'channel=CEXAMPLE1']]);
     });
 
     // Neither is a written-out credential. In NanoClaw both are refused for a card that could not show them, never as one.
     test('message text that names the token prefix is not taken for a token', () => {
-        const command = `curl -s -X POST https://slack.com/api/chat.postMessage -d channel=C0123ABCD -d 'text=Paste your xoxp- token, the one that looks like xoxp-…'`;
+        const command = `curl -s -X POST https://slack.com/api/chat.postMessage -d channel=CEXAMPLE1 -d 'text=Paste your xoxp- token, the one that looks like xoxp-…'`;
         expect(evaluateSlackPost(command, 'acme', { nanoclaw: true }).deny).toStartWith('Slack post refused: the approval card cannot show this post: ');
         expect([evaluateSlackPost(command, 'acme', { nanoclaw: false }).deny]).toEqual([undefined]);
     });
@@ -500,19 +500,19 @@ describe('the message a card shows', () => {
         }
         run(cwd);
     };
-    const MESSAGE = JSON.stringify({ channel: 'C0123ABCD', text: 'Numbers are in.' });
+    const MESSAGE = JSON.stringify({ channel: 'CEXAMPLE1', text: 'Numbers are in.' });
     const SEND = `curl -s https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data @payload.json`;
 
     test.each([
         ['a lone JSON post', POST, ['Numbers are in.']],
-        ['a lone post through curl -q', `curl -q -s https://slack.com/api/chat.postMessage --json '{"channel":"C0123ABCD","text":"Numbers are in."}'`, ['Numbers are in.']],
-        ['a --json body', `curl https://slack.com/api/chat.postMessage --json '{"channel":"C0123ABCD","text":"a\\nb"}'`, ['a\nb']],
-        ['a post that names its URL with --url', `curl -q --url https://slack.com/api/chat.postMessage --json '{"channel":"C0123ABCD","text":"Numbers are in."}'`, ['Numbers are in.']],
-        ['a post whose text names a Slack API URL', `curl https://slack.com/api/chat.postMessage --json '{"channel":"C0123ABCD","text":"See https://slack.com/api/chat.update"}'`, ['See https://slack.com/api/chat.update']],
+        ['a lone post through curl -q', `curl -q -s https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"Numbers are in."}'`, ['Numbers are in.']],
+        ['a --json body', `curl https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"a\\nb"}'`, ['a\nb']],
+        ['a post that names its URL with --url', `curl -q --url https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"Numbers are in."}'`, ['Numbers are in.']],
+        ['a post whose text names a Slack API URL', `curl https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"See https://slack.com/api/chat.update"}'`, ['See https://slack.com/api/chat.update']],
     ] as Array<[string, string, string[]]>)('%s shows its text and hands it to the host', (_label, command, parts) => {
         const v = shown(command);
         expect(v.summary).toContain(`> ${parts[0].split('\n')[0]}`);
-        expect(v.sendParts).toEqual([...parts, 'channel=C0123ABCD']);
+        expect(v.sendParts).toEqual([...parts, 'channel=CEXAMPLE1']);
         expect(v.textFlattened).toBeUndefined();
     });
 
@@ -523,7 +523,7 @@ describe('the message a card shows', () => {
     });
 
     test('a post read back after it shows its text', () => {
-        const v = shown(`${POST} > resp.json; curl -s 'https://slack.com/api/conversations.replies?channel=C0123ABCD&ts=1'`);
+        const v = shown(`${POST} > resp.json; curl -s 'https://slack.com/api/conversations.replies?channel=CEXAMPLE1&ts=1'`);
         expect(v.summary).toContain('> Numbers are in.');
     });
 
@@ -536,12 +536,12 @@ describe('the message a card shows', () => {
 
     test.each([
         ['a body before a second request', `curl https://api.example.com/v1/x --json @first.json --next https://slack.com/api/chat.postMessage ${BODY}`, 'more than one request'],
-        ['a Slack read before the post', `curl -s 'https://slack.com/api/conversations.replies?channel=C0123ABCD&ts=1'; ${POST}`, 'a Slack call runs before the post'],
-        ['a second write after the post', `${POST}; curl -s https://slack.com/api/chat.update -d channel=C0123ABCD -d ts=1 -d text=x`, 'more than one Slack call'],
-        ['a form field', `curl https://slack.com/api/chat.postMessage -d channel=C0123ABCD -d 'text=hello%20there'`, 'no body, or more than one'],
-        ['a body holding a variable', `curl https://slack.com/api/chat.postMessage --data "{\"channel\":\"C0123ABCD\",\"text\":\"$T\"}"`, 'only known when it runs'],
+        ['a Slack read before the post', `curl -s 'https://slack.com/api/conversations.replies?channel=CEXAMPLE1&ts=1'; ${POST}`, 'a Slack call runs before the post'],
+        ['a second write after the post', `${POST}; curl -s https://slack.com/api/chat.update -d channel=CEXAMPLE1 -d ts=1 -d text=x`, 'more than one Slack call'],
+        ['a form field', `curl https://slack.com/api/chat.postMessage -d channel=CEXAMPLE1 -d 'text=hello%20there'`, 'no body, or more than one'],
+        ['a body holding a variable', `curl https://slack.com/api/chat.postMessage --data "{\"channel\":\"CEXAMPLE1\",\"text\":\"$T\"}"`, 'only known when it runs'],
         ['a Host header', `curl https://slack.com/api/chat.postMessage -H 'Host: example.com' ${BODY}`, 'request method or host'],
-        ['blocks beside the text', `curl https://slack.com/api/chat.postMessage --json '{"channel":"C0123ABCD","text":"ok","blocks":[{"type":"image"}]}'`, 'single-quoted Slack message'],
+        ['blocks beside the text', `curl https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"ok","blocks":[{"type":"image"}]}'`, 'single-quoted Slack message'],
         ['a file share', `curl -F file=@a.png https://slack.com/api/files.upload`, 'only for chat.postMessage and chat.update'],
         ['a command that runs first and may add a curl config', `printf 'next\\n' >> ~/.curlrc; ${POST}`, 'another command runs before the post'],
     ])('%s: message text not shown', (_label, command, reason) => {
@@ -573,7 +573,7 @@ describe('the message a card shows', () => {
             const v = shown(command, cwd);
             expect(v.summary).toContain('read from `payload.json`');
             expect(v.summary).toContain('> Numbers are in.');
-            expect(v.sendParts).toEqual(['Numbers are in.', 'channel=C0123ABCD']);
+            expect(v.sendParts).toEqual(['Numbers are in.', 'channel=CEXAMPLE1']);
             expect(v.payload).toMatchObject({ path: join(cwd, 'payload.json'), real: realpathSync(join(cwd, 'payload.json')) });
         });
     });
@@ -648,13 +648,13 @@ describe('the message a card shows', () => {
     });
 
     test('a payload in a directory an &&-chain cds to is read from there', () => {
-        inDir({ 'out/payload.json': JSON.stringify({ channel: 'C0123ABCD', text: 'From the subdirectory.' }) }, cwd => {
+        inDir({ 'out/payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'From the subdirectory.' }) }, cwd => {
             expect(shown(`cd out && ${SEND}`, cwd).summary).toContain('> From the subdirectory.');
         });
     });
 
     test('a payload file holding blocks it can\'t render: message text not shown', () => {
-        inDir({ 'payload.json': JSON.stringify({ channel: 'C0123ABCD', text: 'ok', blocks: [{ type: 'image', image_url: 'https://example.com/a.png', alt_text: 'a' }] }) }, cwd => {
+        inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'ok', blocks: [{ type: 'image', image_url: 'https://example.com/a.png', alt_text: 'a' }] }) }, cwd => {
             const v = shown(SEND, cwd);
             expect(v.summary).toContain('Message text not shown: `payload.json` holds blocks or attachments');
             expect(v.payload).toBeUndefined();
@@ -693,7 +693,7 @@ describe('the message a card shows', () => {
 
     test.each([
         ['an unquoted heredoc', `cat > payload.json <<EOF\n${MESSAGE}\nEOF\n${SEND}`, 'another command runs before the post'],
-        ['a printf directive that takes an argument', `printf '{"channel":"C0123ABCD","text":"%d"}' 5 > payload.json; ${SEND}`, 'another command runs before the post'],
+        ['a printf directive that takes an argument', `printf '{"channel":"CEXAMPLE1","text":"%d"}' 5 > payload.json; ${SEND}`, 'another command runs before the post'],
         ['a printf of a variable', `printf '%s' "$MSG" > payload.json; ${SEND}`, 'another command runs before the post'],
         ['a printf with an argument left over', `printf '%s' '${MESSAGE}' extra > payload.json; ${SEND}`, 'another command runs before the post'],
         ['an append', `printf '%s' '${MESSAGE}' >> payload.json; ${SEND}`, 'another command runs before the post'],
@@ -714,7 +714,7 @@ describe('the message a card shows', () => {
     test('a post captured in a substitution and read back after shows its text', () => {
         inDir({ 'payload.json': MESSAGE }, cwd => {
             const post = `curl -s https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data @${cwd}/payload.json`;
-            const v = shown(`R=$(${post}); echo "$R" | jq .ok; TS=$(echo "$R" | jq -r .ts); curl -s "https://slack.com/api/conversations.replies?channel=C0123ABCD&ts=$TS"`, cwd);
+            const v = shown(`R=$(${post}); echo "$R" | jq .ok; TS=$(echo "$R" | jq -r .ts); curl -s "https://slack.com/api/conversations.replies?channel=CEXAMPLE1&ts=$TS"`, cwd);
             expect(v.summary).toContain('> Numbers are in.');
         });
     });
@@ -728,7 +728,7 @@ describe('the message a card shows', () => {
     });
 
     test('a payload the line writes over a file holding other text: message text not shown', () => {
-        inDir({ 'payload.json': JSON.stringify({ channel: 'C0123ABCD', text: 'An older draft.' }) }, cwd => {
+        inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'An older draft.' }) }, cwd => {
             const v = shown(`cat > payload.json <<'EOF'\n${MESSAGE}\nEOF\n${SEND}`, cwd);
             expect(v.summary).toContain('Message text not shown: another command runs before the post');
             expect(v.payload).toBeUndefined();
@@ -742,15 +742,15 @@ describe('the message a card shows', () => {
                 { type: 'rich_text_section', elements: [{ type: 'text', text: 'Fourth step' }] },
             ] },
         ] }];
-        inDir({ 'payload.json': JSON.stringify({ channel: 'C0123ABCD', text: 'Third step Fourth step', blocks }) }, cwd => {
+        inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'Third step Fourth step', blocks }) }, cwd => {
             const v = shown(SEND, cwd);
             expect(v.summary).toContain('> 3. Third step\n> 4. Fourth step');
-            expect(v.sendParts).toEqual(['3. Third step\n4. Fourth step', 'channel=C0123ABCD']);
+            expect(v.sendParts).toEqual(['3. Third step\n4. Fourth step', 'channel=CEXAMPLE1']);
         });
     });
 
     test('a long message says how much of it the card shows', () => {
-        inDir({ 'payload.json': JSON.stringify({ channel: 'C0123ABCD', text: 'x'.repeat(1500) }) }, cwd => {
+        inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'x'.repeat(1500) }) }, cwd => {
             expect(shown(SEND, cwd).summary).toContain('Text truncated: the first 1000 of 1500 characters are shown.');
         });
     });
@@ -763,7 +763,7 @@ describe('the message a card shows', () => {
                 { type: 'rich_text_section', elements: [{ type: 'link', url: 'https://example.com/r', text: 'details' }] },
             ] },
         ] }];
-        inDir({ 'payload.json': JSON.stringify({ channel: 'C0123ABCD', text: 'Something else entirely', blocks }) }, cwd => {
+        inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'Something else entirely', blocks }) }, cwd => {
             const v = shown(SEND, cwd);
             expect(v.summary).toContain('Two updates for ‹@U1>:');
             expect(v.summary).toContain('> • Report is live');
@@ -771,7 +771,7 @@ describe('the message a card shows', () => {
             expect(v.summary).toContain('Message text (formatting simplified):\n> Two updates for');
             expect(v.summary).toContain('Notification text (shown in alerts and search):\n> Something else entirely');
             // A block payload goes to a background card as the text its blocks show.
-            expect(v.sendParts).toEqual(['Two updates for <@U1>:\n\n• Report is live\n• details (https://example.com/r)', 'channel=C0123ABCD']);
+            expect(v.sendParts).toEqual(['Two updates for <@U1>:\n\n• Report is live\n• details (https://example.com/r)', 'channel=CEXAMPLE1']);
             expect(v.textFlattened).toBe(true);
         });
     });
@@ -837,7 +837,7 @@ describe('send-scope files', () => {
 
 describe('in NanoClaw a post card needs no command', () => {
     const LONG = 'Numbers are in. '.repeat(80).trim();
-    const post = (text: string, tail = '') => `curl -sS https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data '${JSON.stringify({ channel: 'C0123ABCD', text })}'${tail}`;
+    const post = (text: string, tail = '') => `curl -sS https://slack.com/api/chat.postMessage -H 'Content-Type: application/json' --data '${JSON.stringify({ channel: 'CEXAMPLE1', text })}'${tail}`;
 
     test('a post the card shows whole is marked so, with its response read by jq, head or tail', () => {
         for (const tail of ['', " | jq -r '.ok'", ' | head -5', ' 2>&1 | tail -3']) {
@@ -848,14 +848,14 @@ describe('in NanoClaw a post card needs no command', () => {
 
     test('a post the card shows whole names where it goes', () => {
         const v = evaluateSlackPost(post('Numbers are in.'), 'acme', { nanoclaw: true });
-        expect(v.summary).toContain('Destination: the channel `C0123ABCD`');
-        expect(evaluateSlackPost(post('Hi.').replace('C0123ABCD', 'C1'), 'acme', { nanoclaw: true }).deny).toContain('the destination is not shown');
+        expect(v.summary).toContain('Destination: the channel `CEXAMPLE1`');
+        expect(evaluateSlackPost(post('Hi.').replace('CEXAMPLE1', 'C1'), 'acme', { nanoclaw: true }).deny).toContain('the destination is not shown');
     });
 
     test('a notification text longer than the card shows makes the post cut, and the whole post carries all of it', () => {
         const fallback = 'Fallback words. '.repeat(30).trim();
         const blocks = [{ type: 'section', text: { type: 'mrkdwn', text: 'Short.' } }];
-        const v = evaluateSlackPost(`curl -sS https://slack.com/api/chat.postMessage --json '${JSON.stringify({ channel: 'C0123ABCD', text: fallback, blocks })}'`, 'acme', { nanoclaw: true });
+        const v = evaluateSlackPost(`curl -sS https://slack.com/api/chat.postMessage --json '${JSON.stringify({ channel: 'CEXAMPLE1', text: fallback, blocks })}'`, 'acme', { nanoclaw: true });
         expect([v.deny, v.pureSend]).toEqual([undefined, undefined]);
         expect(v.fullSummary).toContain(fallback);
         expect(v.wholeEmail).toContain(fallback);
@@ -878,8 +878,8 @@ describe('in NanoClaw a post card needs no command', () => {
         ['a redirect of the response', `${post('Hi.')} > out.json`, 'the line is more than one plainly written curl call'],
         ['an --output file', `${post('Hi.')} --output out.json`, 'no --output'],
         ['a jq program read from a file', `${post('Hi.')} | jq -f prog.jq`, 'the line is more than one plainly written curl call'],
-        ['a method the card does not show', `curl -s -X POST https://slack.com/api/reactions.add --json '{"channel":"C0123ABCD","name":"thumbsup","timestamp":"1.2"}'`, 'the guard shows text only for chat.postMessage and chat.update'],
-        ['a field the card does not show', `curl -s https://slack.com/api/chat.postMessage --json '{"channel":"C0123ABCD","text":"Hi.","icon_emoji":":x:"}'`, 'carries a field the card does not show'],
+        ['a method the card does not show', `curl -s -X POST https://slack.com/api/reactions.add --json '{"channel":"CEXAMPLE1","name":"thumbsup","timestamp":"1.2"}'`, 'the guard shows text only for chat.postMessage and chat.update'],
+        ['a field the card does not show', `curl -s https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"Hi.","icon_emoji":":x:"}'`, 'carries a field the card does not show'],
     ])('%s is refused before any card, saying why and how to post', (_label, command, why) => {
         const v = evaluateSlackPost(command, 'acme', { nanoclaw: true });
         expect(v.deny).toStartWith(`Slack post refused: the approval card cannot show this post: `);
