@@ -35,7 +35,8 @@ the cohort from the forge's record of them: every head that became eligible in
 the window, superseded, unmerged and merged heads alike, whether or not its
 gate started. Where the forge no longer holds those events for the window, take
 each head's earliest recorded run as its eligibility time and label the figures
-reconstructed. Set one cutoff before the baseline, a fixed time after the head
+reconstructed: they miss heads whose gate never started and any wait before a
+first run, so they compare only with figures reconstructed the same way. Set one cutoff before the baseline, a fixed time after the head
 became eligible (or when a newer head replaces it, if sooner), and use it for
 the baseline and every keep signal. Count every same-head attempt that started
 before the cutoff; one still running at it, or a gate that never started,
@@ -45,8 +46,8 @@ so a gate that fails to start on that reopen does not show in these figures.
 
 One timing rule holds for gate time and every trial: time runs from the trigger
 (the eligibility event, or a trial's dispatch) to every required check green,
-on the same cohort or set of pairs. A required check includes a commit status;
-green is the first instant every required check's latest state is success. A
+on the same cohort or set of pairs. Required checks include commit statuses;
+green is the first instant the forge's merge rule counts every one as passed. A
 failure, cancellation, or a gate that never started counts as not green against
 its side, never as a fast run.
 
@@ -62,9 +63,11 @@ its side, never as a fast run.
   trigger event's set of gate runs; each job rerun is another), failed and cancelled ones included, divided by heads in
   the cohort.
 - **Cost:** billed minutes and spend for the window, where CI is billed. Where
-  the invoice cannot be read, recorded minutes at list price, labelled so.
+  the invoice cannot be read, recorded minutes at list price under the
+  provider's billing rules, labelled an estimate; a spend call uses its upper bound.
 
-PASS: every figure comes from those records, not an estimate. No baseline, no change.
+PASS: every figure comes from those records, not an estimate (a labelled cost
+estimate excepted). No baseline, no change.
 
 ## 2. Size the round
 
@@ -89,8 +92,9 @@ light round stops after its deletions.
 ## 3. Profile, then rank
 
 - Profile the slow job's steps from its run timings before sizing a fix.
-- Size every cut on the gate's slowest parallel path: a cut to one job saves
-  nothing while a parallel job (a duplicate one, say) runs as long.
+- Size a wait cut by when the gate's last required path then finishes: a cut
+  to one job saves no wait while a parallel job (a duplicate one, say) runs as
+  long. Size billed-minute savings separately.
 - When the CI bill is small, rank candidates by the wait they remove, not by
   dollars: the estimated cut per attempt it affects, times the attempts it
   affects, each timed by its attempt time.
@@ -107,24 +111,25 @@ faster by pushing slow heads out of p95. An invented example: "revert if, over
 the next 30 normal PRs, p95 gate time is not lower than the baseline, attempts
 per head rise, or the never-green rate rises". After merge, measure on
 normal PRs only (not the change's own PR, not dispatched trial runs). Set the
-sample from the repository's head rate. A change merged inside another's window
-confounds both: stagger them, or state the overlap and also judge each on the
-job figure it targets.
+sample from the smallest regression it must catch; the head rate says how long
+it takes. A change merged inside another's window confounds both: stagger them,
+or judge them together on one signal and, if it fires, revert the later first.
 
 PASS: every figure in the signal, guardrail included, is judged on the heads of
 the predeclared PRs, by the baseline's cohort rule, once all are settled. If it
 fires, open the revert PR. Too few PRs yet means pending, not keep. The
 guardrail compares figures captured the same way; when the baseline was
-reconstructed, use a ceiling set in advance instead. A window with a gap in its
+reconstructed, judge the window the same way, with a never-green ceiling set in
+advance. A window with a gap in its
 records is inconclusive, not a keep.
 
 ## Checks by change
 
 A same-head trial (sharding, runner size, a provider move) runs pairs: both
 sides dispatched together at the same head, each with the baseline's cutoff
-counted from its dispatch (a side started by a push counts from its run's
-creation); a side not green by then has failed. A trial that times one job
-measures that job, not the gate. Before it, set
+counted from its dispatch (a side started by a push counts from the push's
+recorded time, the same on both sides); a side not green by then has failed. A
+trial that times one job measures that job and cannot pass a gate trial. Before it, set
 the pair count, the speed threshold, and the minimum number of pairs green on
 both sides; below that minimum the speed result is inconclusive. The candidate
 must go green on every pair the control went green on; compare speed only on
