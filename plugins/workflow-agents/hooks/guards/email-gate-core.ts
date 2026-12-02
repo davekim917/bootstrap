@@ -127,6 +127,12 @@ export interface EnvSnapshot {
     gwsBin?: string;
     /** The config directory gws uses when a command names none (`defaultGwsConfigDir`); tests point it elsewhere. */
     gwsConfigDir?: string;
+    /**
+     * True where the person approves in a native prompt that shows the whole command rather than on a NanoClaw card: a
+     * send the card could not show faithfully, or that leaves off the account's signature, is then asked about as it
+     * is instead of refused.
+     */
+    nativeApproval?: boolean;
 }
 
 /** The stored draft a `users drafts send` will send, as it was read for the approval card. */
@@ -149,17 +155,17 @@ export interface EmailGateVerdict {
     summary?: string;
     reason?: string;
     /**
-     * Set when the send shares its command with other steps, or with words this module can't read exactly as bash
-     * will: the adapter refuses the command with this text instead of asking. A consumer that predates the field
-     * still asks, with the command on the card.
+     * Set when the card could not show the send without its command, or the send leaves off the account's signature,
+     * or shares its command with other steps: the adapter refuses the command with this text, which says what to
+     * change, instead of asking. Unless `nativeApproval`, every gated verdict carries exactly one of `deny`,
+     * `pureSend` and `fullSummary`.
      */
     deny?: string;
-    /** The command is the send alone and the summary shows all of it, so the card can leave the command off. */
+    /** The summary shows the whole send, so the card needs nothing else. A stored draft's card is this too. */
     pureSend?: boolean;
     /**
-     * Set instead of `pureSend` when the command is the send alone but `summary` had to cut the message: the whole
-     * send, uncut, for a host whose card has room for it without the command. Too long for its card, the host shows
-     * `summary` and the command.
+     * Set instead of `pureSend` when `summary` had to cut the message: the whole send, uncut. A host whose card has no
+     * room for it shows `summary` with `wholeEmail` beside it, never the command.
      */
     fullSummary?: string;
     /**
@@ -466,9 +472,10 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
         : resolution && 'unresolved' in resolution ? resolution.unresolved
         : `the gate could not read Gmail message ${code(inline(messageId ?? '(none)'))} and the account's own addresses with the send's credentials`;
     const plus = (known: string | undefined) => known ? `not resolved, plus ${known}` : 'not resolved';
-    const to = inline(reached ? reached.to.join(', ')
+    const toText = reached ? reached.to.join(', ')
         : isReply ? plus(flagTo)
-        : flagTo ?? envelope.to ?? 'unknown recipient');
+        : flagTo ?? envelope.to ?? 'unknown recipient';
+    const to = inline(toText);
     const shownCc = reached ? reached.cc.join(', ') || undefined : replyAll ? plus(cc) : cc;
     const shownBcc = reached ? reached.bcc.join(', ') || undefined : bcc;
     // A send-shaped call, or one whose verb is hidden behind quoting or expansion.
@@ -499,16 +506,22 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
     if (unresolvedWhy) {
         lines.push(`⚠️ Recipients not resolved: ${unresolvedWhy}, so this card cannot list who the reply reaches. Decline unless you know everyone on the thread.`, '');
     }
+    const fromAs = alias ? fromMailbox(alias) : null;
+    const shownAlias = !fromAs ? ''
+        : fromAs.name === null ? ` (as ${shownField(fromAs.address)})`
+        : ` (as ${shownField(fromAs.address)}, display name ${shownField(fromAs.name)})`;
+    const replySubject = reached && replyRead ? replyRead.subject : null;
     lines.push(
-        `From: ${inline(fromAccount)}${alias ? ` (as ${inline(alias)})` : ''}${sender ? '' : ' (not confirmed: the host holds no mailbox for these credentials)'}` +
+        `From: ${shownField(fromAccount)}${shownAlias}${sender ? '' : ' (not confirmed: the host holds no mailbox for these credentials)'}` +
             (!account && process.env.GOOGLE_WORKSPACE_CLI_TOKEN ? '; GOOGLE_WORKSPACE_CLI_TOKEN is set, so gws sends as whichever account that token belongs to' : ''),
         ...(envelope.from ? [`From header in the message: ${inline(envelope.from)}`] : []),
-        `To: ${to}`,
+        `To: ${shownField(toText)}`,
     );
-    if (shownCc) lines.push(`Cc: ${inline(shownCc)}`);
-    if (shownBcc) lines.push(`Bcc: ${inline(shownBcc)}`);
-    if (removed) lines.push(`Removed from the reply: ${inline(removed)}`);
-    if (subject) lines.push(`Subject: ${inline(subject)}`);
+    if (shownCc) lines.push(`Cc: ${shownField(shownCc)}`);
+    if (shownBcc) lines.push(`Bcc: ${shownField(shownBcc)}`);
+    if (removed) lines.push(`Removed from the reply: ${shownField(removed)}`);
+    if (subject) lines.push(`Subject: ${shownField(subject)}`);
+    else if (replySubject !== null) lines.push(`Subject: ${replySubject === 'Re: ' ? 'Re: (the original has no subject)' : shownField(replySubject)}`);
     else if (isReply) lines.push('Subject: Re: the original subject');
     if (messageId && isReply) lines.push(`In reply to: Gmail message ${code(inline(messageId))}, quoted under the reply${reached ? '; the recipients above are read from it' : ''}`);
     if (attachments.length) lines.push(`Attachments: ${attachments.map(a => code(inline(a))).join(', ')}`);
@@ -522,11 +535,13 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
     const body = shape?.body !== undefined ? { text: shape.body } : resolved;
     lines.push('');
     let bodyCut = false;
+    const signature = signatureOnFile(sender?.account ?? null, env.signaturesDir ?? SIGNATURES_DIR);
+    let formattedRead: ReturnType<typeof readFormatted> | null = null;
     let formatted: { text: string; signed: boolean } | null = null;
     let wholeMessage: { at: number; block: string; noteAt: number | null; exact: string[]; cut: BodyCut } | null = null;
     if (body.text !== null) {
-        const signature = signatureOnFile(sender?.account ?? null, env.signaturesDir ?? SIGNATURES_DIR);
-        formatted = isHtml ? formattedText(body.text, signature) : null;
+        formattedRead = isHtml ? readFormatted(body.text, signature) : null;
+        formatted = formattedRead && !('problem' in formattedRead) ? formattedRead : null;
         const text = formatted ? formatted.text : isHtml ? htmlToText(body.text) : body.text.trim();
         const header = `Message${formatted ? ' (formatted)' : isHtml ? ' (HTML, shown as text)' : ''}:`;
         const after = 112;
@@ -578,7 +593,7 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
             '',
             ...lines,
         ], CARD_SUMMARY_MAX_CHARS);
-        return { action: 'gate', label, summary: fitted, draft: { ...draftTarget, messageId: draftRead.message.id }, ...recheck };
+        return { action: 'gate', label, summary: fitted, pureSend: true, draft: { ...draftTarget, messageId: draftRead.message.id }, ...recheck };
     }
     const viewAgrees = !send || (viewRead.to === exactOption('--to') && viewRead.subject === exactOption('--subject')
         && viewRead.cc === exactOption('--cc') && viewRead.bcc === exactOption('--bcc') && viewRead.removed === exactOption('--remove')
@@ -586,19 +601,64 @@ export function evaluateEmailSend(command: string, env: EnvSnapshot): EmailGateV
         && viewRead.attachments.join('\n') === exactAttachments.join('\n') && viewRead.isHtml === exact?.html
         && (resolved.text === null || resolved.text === exact?.body));
     const agree = exact !== null && viewAgrees && action === exact.verb;
-    const shownPlain = [fromAccount, flagTo, subject, cc, bcc, removed, alias, ...(reached ? [reached.to.join(', '), shownCc, shownBcc] : [])];
-    const shownAsCode = [messageId, ...attachments];
-    // HTML qualifies only as a formatted body: the summary can't show what other markup or styling would change.
-    const bodyFaithful = isHtml ? formatted !== null && bodyShownAsIs(formatted.text) : body.text !== null && bodyShownAsIs(body.text);
-    const faithful = agree && sender !== null && (shape.verb === 'reply' || shape.verb === 'reply-all' || (shape.verb === 'send' && !messageId))
-        && shownPlain.every(v => !v || fieldShownAsIs(v, false))
-        && shownAsCode.every(v => !v || fieldShownAsIs(v, true)) && gwsWords === 1 && !generatedWord && !probeFlag
-        && !unresolved.size && body.text !== null && bodyFaithful && attachmentsRead.namesAsSent && !unresolvedWhy;
-    if (faithful && !bodyCut && summary === lines.join('\n')) return { action: 'gate', label, summary, pureSend: true, ...recheck };
-    const whole = faithful && wholeMessage
-        ? lines.flatMap((line, k) => k === wholeMessage!.noteAt ? [] : [k === wholeMessage!.at ? wholeMessage!.block : line]).join('\n')
-        : null;
-    return { action: 'gate', label, summary, ...exactly, ...(whole !== null && whole.length <= FULL_SUMMARY_MAX_CHARS ? { fullSummary: whole } : {}), ...recheck };
+    const sendsAsDefault = !fromAs || (sender !== null && fromAs.address.toLowerCase() === sender.mailbox.toLowerCase());
+    const refusal = ((): string | null => {
+        if (shape.verb === null) return RAW_SEND;
+        if (shape.verb === 'forward') return FORWARD_SEND;
+        if (!shape.complete) return refused(`${code(inline(shape.unshown ?? 'an option'))} is not an option the card shows. It shows only ${SHOWN_OPTIONS}, each once (-a and --attach may repeat); leave the rest off.`);
+        if (isReply && exactOption('--subject') !== undefined) return refused('gws +reply and +reply-all take no --subject: a reply keeps the thread\'s subject, which the card reads from the original. Leave --subject off.');
+        if (shape.verb === 'send' && messageId) return refused('--message-id belongs to +reply and +reply-all; +send starts a new thread. Reply with +reply or +reply-all, or leave --message-id off.');
+        if (!agree || gwsWords !== 1 || generatedWord || probeFlag || unresolved.size) return SEND_ALONE;
+        if (!shape.credentialsFile) return refused(`the command names no credentials file, so the card cannot say which mailbox it goes from. Put ${CREDENTIALS_EXPORT} on the line before the gws call.`);
+        if (!shape.credentialsFile.startsWith('/')) return refused(`GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE must be an absolute path, as in ${CREDENTIALS_EXPORT}.`);
+        if (sender === null) return refused(`the host has no mailbox on file for the credentials in ${shape.credentialsFile}, so the card cannot name who the email is from. Use the account's file under /home/node/.config/gws/accounts/ as it is mounted, unchanged; if it already is, tell the person the host has not recorded that account's mailbox.`);
+        if (unresolvedWhy) return refused(`the card cannot list who this reply reaches: ${unresolvedWhy}. Check that --message-id is the Gmail id of a message this account can read, or send a new message with +send and explicit --to and --cc.`);
+        if (fromAs && !fromAs.plain) return refused('--from must be an address, or a name and an address written Name <address>, with no quotes, < or > in the name and nothing after the >.');
+        const fields: Array<[string, string | null | undefined]> = [
+            ['the From account', fromAccount], ['--to', flagTo], ['--cc', cc], ['--bcc', bcc], ['--remove', removed], ['--subject', subject],
+            ['the --from address', fromAs?.address], ['the --from name', fromAs?.name],
+            ...(reached ? [['To', reached.to.join(', ')], ['Cc', shownCc], ['Bcc', shownBcc]] as Array<[string, string | undefined]> : []),
+            ['the original message\'s subject', replySubject === 'Re: ' ? null : replySubject],
+        ];
+        const unshowable = fields.find(([, v]) => v && !fieldFaithful(v));
+        if (unshowable) return refused(`${unshowable[0]} (${JSON.stringify(unshowable[1])}) cannot be shown on the card exactly as written: it holds a line break, a bidirectional control character, an emoji placeholder or a backtick, or the reply's recipients do. Write it plainly${unshowable[0].startsWith('the original') ? ', or send a new message with +send and a plain --subject' : ''}.`);
+        const oddPath = attachments.find(a => !fieldShownAsIs(a, true));
+        if (oddPath) return refused(`the attachment path ${JSON.stringify(oddPath)} holds a backtick, a line break or a bidirectional control character. Rename the file plainly and attach it again.`);
+        if (body.text === null) return refused(`the card cannot read the message text. Give it as --body "$BODY" from one BODY=$(cat <<'EOF' … EOF) heredoc or BODY='…' line before the call, or as --body '…'.`);
+        if (formattedRead && 'problem' in formattedRead) return refused(`the HTML body is not the email-composition shape: ${formattedRead.problem}. ${formattedShape()}`);
+        if (!bodyShownAsIs(formatted ? formatted.text : body.text)) return refused('chat would change the message text on the card: it starts or ends with whitespace, or holds a ``` fence, a < before a letter, @ or #, an HTML entity in its text, a bidirectional control character or an emoji placeholder. Rewrite those parts.');
+        if (!attachmentsRead.namesAsSent) return refused('an attachment path is a link to a file with another name, and the recipient sees that other name. Attach the file by its own path.');
+        if (signature !== null && sendsAsDefault && !(formatted?.signed)) {
+            return refused(`${sender.mailbox} has a Gmail signature on file, and this send leaves it off. Read ${SIGNATURES_DIR}/${sender.account}.signature.html in its own Bash call, then send again${isHtml ? '' : ' as HTML with --html, in the email-composition skill\'s shape,'} with that file pasted into BODY exactly as it is, right after the wrapper's closing </div>.`);
+        }
+        return null;
+    })();
+    if (refusal !== null) {
+        return env.nativeApproval ? { action: 'gate', label, summary, ...exactly, ...recheck } : { action: 'gate', label, summary, deny: refusal, ...recheck };
+    }
+    if (!bodyCut && summary === lines.join('\n')) return { action: 'gate', label, summary, pureSend: true, ...recheck };
+    // Faithful from here, so the whole send stands for the command; a host with no room for it shows `summary` and `wholeEmail`.
+    const whole = lines.flatMap((line, k) => k === wholeMessage!.noteAt ? [] : [k === wholeMessage!.at ? wholeMessage!.block : line]).join('\n');
+    return { action: 'gate', label, summary, ...exactly, fullSummary: whole, ...recheck };
+}
+
+const refused = (why: string): string => `Email send refused: ${why}`;
+const SHOWN_OPTIONS = '--to, --cc, --bcc, --subject, --body, --from, --message-id, --remove, -a/--attach, --format and --html';
+const CREDENTIALS_EXPORT = 'export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=/home/node/.config/gws/accounts/<account>.json';
+const RAW_SEND = refused('the raw Gmail API form carries an encoded message the approval card cannot show. Send with gws gmail +send (or +reply, +reply-all) and --to, --subject and --body instead.');
+const FORWARD_SEND = refused('the approval card cannot show the original message +forward attaches. Send it with +send, putting what the recipient needs in --body and any files in -a, or ask the person to forward it from Gmail.');
+const formattedShape = (): string => 'Use only the wrapper <div> with its style exactly as the skill writes it, <p> paragraphs and <ul><li> items inside it, <br> and <a href="https://…">text</a> inside a paragraph, the entities &amp; &lt; &gt; &quot; &#39;, and after the wrapper\'s closing </div> nothing but the account\'s Gmail signature, pasted unchanged from ' +
+    `${SIGNATURES_DIR}/<account>.signature.html.`;
+
+/** `--from` as gws reads it: the address in the last `<…>`, and the text before that, unquoted, as the name. */
+function fromMailbox(raw: string): { name: string | null; address: string; plain: boolean } {
+    const text = raw.trim();
+    const open = text.lastIndexOf('<');
+    const close = open < 0 ? -1 : text.indexOf('>', open);
+    if (close < 0) return { name: null, address: text, plain: !/[<>"]/.test(text) };
+    const before = text.slice(0, open).trim();
+    const name = before.length >= 2 && before.startsWith('"') && before.endsWith('"') ? before.slice(1, -1) : before;
+    return { name: name || null, address: text.slice(open + 1, close).trim(), plain: !/[<>"]/.test(name) && text.slice(close + 1) === '' };
 }
 
 function pathResolveFrom(cwd: string | undefined, file: string): string {
@@ -668,10 +728,6 @@ function roomForBody(lines: string[], blockAt: number, cut: BodyCut): string[] {
     return [cut.none, ...lines.filter((_, k) => !dropped.has(k))];
 }
 
-// Slack's 2800-unit message, less the longest title, the resolution line and the footer: no NanoClaw card without the
-// command has room for more. The host still checks its own fit.
-const FULL_SUMMARY_MAX_CHARS = 2400;
-
 
 // The card reaches the approver as chat Markdown. A code block shows the body literally; a line that opens or closes a
 // fence would end it early, so such a body is shown quoted instead and never stands in for the command.
@@ -704,6 +760,16 @@ function fieldShownAsIs(value: string, asCode: boolean): boolean {
     return asCode ? !value.includes('`') : chatLiteral(value);
 }
 
+/** A one-line field on the card: plain text where chat Markdown leaves it as written, else a code span. */
+function shownField(value: string): string {
+    return chatLiteral(value) ? inline(value) : code(inline(value));
+}
+
+/** True when `shownField` shows the value exactly as written. */
+function fieldFaithful(value: string): boolean {
+    return fieldShownAsIs(value, !chatLiteral(value));
+}
+
 /** True when chat Markdown would show this one-line field exactly as written. */
 export function chatLiteral(text: string): boolean {
     return !CHAT_SYNTAX.test(text) && !CHAT_MENTION.test(text);
@@ -724,11 +790,22 @@ const BIDI_CONTROL = /[‪-‮⁦-⁩]/;
 /**
  * The text a recipient reads from a formatted body, when the body is exactly the skill's wrapper holding `<p>`
  * paragraphs (with `<br>`), `<ul><li>` items and `<a href>` links of plain text, optionally followed by the account's
- * Gmail signature as the host keeps it on file. Any other tag, attribute, entity or style returns null, so the card
- * keeps the command.
+ * Gmail signature as the host keeps it on file. Any other tag, attribute, entity or style returns null.
  */
 export function formattedText(html: string, signature: string | null): { text: string; signed: boolean } | null {
-    if (BIDI_CONTROL.test(html)) return null;
+    const read = readFormatted(html, signature);
+    return 'problem' in read ? null : read;
+}
+
+/** `formattedText`, or what in the body keeps it from being the skill's shape, said so the agent can fix it. */
+export function readFormatted(html: string, signature: string | null): { text: string; signed: boolean } | { problem: string } {
+    let problem = '';
+    const fail = (why: string): null => {
+        problem ||= why;
+        return null;
+    };
+    const near = (at: number) => JSON.stringify(html.slice(at, at + 40));
+    if (BIDI_CONTROL.test(html)) return { problem: 'it holds a bidirectional control character' };
     let i = 0;
     const take = (token: string): boolean => {
         if (!html.startsWith(token, i)) return false;
@@ -749,32 +826,35 @@ export function formattedText(html: string, signature: string | null): { text: s
         const lines: string[] = [''];
         for (;;) {
             if (take(close)) break;
-            if (i >= html.length) return null;
+            if (i >= html.length) return fail(`a ${close} never comes`);
             if (html[i] === '<') {
                 if (inBlock && take('<br>')) {
                     lines.push('');
                     continue;
                 }
-                if (!inBlock || !take('<a href="')) return null;
+                if (!inBlock || !take('<a href="')) {
+                    return fail(`the tag at ${near(i)} is not allowed ${inBlock ? 'in a paragraph' : 'in a link or list item'}`);
+                }
                 const end = html.indexOf('">', i);
-                if (end < 0) return null;
+                if (end < 0) return fail(`the link at ${near(i - 9)} has more than an href`);
                 const href = html.slice(i, end);
-                if (!FORMATTED_HREF.test(href)) return null;
+                if (!FORMATTED_HREF.test(href)) return fail(`the link to ${JSON.stringify(href.slice(0, 80))} is not a plain https://, http:// or mailto: address with nothing else in the tag`);
                 i = end + 2;
                 const label = inline('</a>', false)?.join('');
-                if (label === undefined || !shownLine(label)) return null;
+                if (label === undefined) return null;
+                if (!shownLine(label)) return fail(`the link to ${JSON.stringify(href.slice(0, 80))} has no text`);
                 lines[lines.length - 1] += label;
                 if (shownLine(label) !== href) links.push(`${LINK_MARKER} link "${shownLine(label)}": ${href}`);
                 continue;
             }
             if (html[i] === '&') {
                 const entity = /^&(?:amp|lt|gt|quot|#39);/.exec(html.slice(i, i + 6))?.[0];
-                if (!entity) return null;
+                if (!entity) return fail(`the entity at ${near(i)} is not one of &amp; &lt; &gt; &quot; &#39;`);
                 lines[lines.length - 1] += FORMATTED_ENTITIES[entity];
                 i += entity.length;
                 continue;
             }
-            if (html[i] === LINK_MARKER) return null;
+            if (html[i] === LINK_MARKER) return fail(`it uses the character ${LINK_MARKER}`);
             lines[lines.length - 1] += html[i++];
         }
         return lines;
@@ -783,36 +863,44 @@ export function formattedText(html: string, signature: string | null): { text: s
         const shown = lines?.map(shownLine);
         const listed = links;
         links = [];
-        return shown?.every(Boolean) ? [...shown, ...listed].join('\n') : null;
+        if (!shown) return null;
+        return shown.every(Boolean) ? [...shown, ...listed].join('\n') : fail('a paragraph, list item or <br> line is empty');
     };
     skipSpace();
-    if (!take(FORMATTED_WRAPPER)) return null;
+    if (!take(FORMATTED_WRAPPER)) return { problem: 'it does not open with the wrapper <div> and its style exactly as the skill writes it' };
     const blocks: string[] = [];
+    const end = (): { problem: string } => ({ problem });
     for (;;) {
         skipSpace();
         if (take('</div>')) break;
         if (take('<p>')) {
             const paragraph = shownBlock(inline('</p>', true));
-            if (paragraph === null) return null;
+            if (paragraph === null) return end();
             blocks.push(paragraph);
         } else if (take('<ul>')) {
             const items: string[] = [];
             for (skipSpace(); !take('</ul>'); skipSpace()) {
-                if (!take('<li>')) return null;
+                if (!take('<li>')) return { problem: `the list holds ${near(i)} where only <li> items may be` };
                 const item = shownBlock(inline('</li>', false));
-                if (item === null) return null;
+                if (item === null) return end();
                 items.push(`- ${item}`);
             }
-            if (!items.length) return null;
+            if (!items.length) return { problem: 'a list has no items' };
             blocks.push(items.join('\n'));
         } else {
-            return null;
+            return { problem: i >= html.length ? 'the wrapper <div> is never closed' : `the wrapper holds ${near(i)} where only <p> or <ul> may start a block` };
         }
     }
-    if (!blocks.length) return null;
+    if (!blocks.length) return { problem: 'the wrapper holds no paragraph' };
     skipSpace();
     const rest = html.slice(i);
-    if (rest && rest !== signature) return null;
+    if (rest && rest !== signature) {
+        return {
+            problem: signature === null
+                ? 'it has text after the wrapper\'s closing </div>, and this account has no signature on file to put there'
+                : 'the text after the wrapper\'s closing </div> is not the account\'s signature on file, byte for byte',
+        };
+    }
     return { text: blocks.join('\n\n'), signed: rest !== '' };
 }
 
@@ -916,6 +1004,8 @@ interface SendShape {
     configDir: string | null;
     /** Every option is one the summary shows, each single-valued one given once. */
     complete: boolean;
+    /** For a helper verb that is not `complete`: the first word that made it so. */
+    unshown: string | null;
     /** The words after `users <resource> send` in the raw API form; null for a helper verb. */
     raw: { resource: string; words: ShapeWord[] } | null;
 }
@@ -1087,6 +1177,11 @@ function sendShape(command: string): SendShape | null {
     const options = new Map<string, string[]>();
     let html = false;
     let complete = verb !== null;
+    let unshown: string | null = null;
+    const notShown = (word: ShapeWord) => {
+        if (complete) unshown = word.value;
+        complete = false;
+    };
     let bodyUsed = false;
     for (let k = 0; k < rest.length; k++) {
         const word = rest[k];
@@ -1097,13 +1192,13 @@ function sendShape(command: string): SendShape | null {
         }
         if (!complete) continue;
         if (word.source === '--html') {
-            if (html) complete = false;
+            if (html) notShown(word);
             html = true;
             continue;
         }
         const value = rest[k + 1];
         if (!SHAPE_OPTIONS.has(word.source) || !value || (options.has(word.source) && !SHAPE_REPEATABLE.has(word.source))) {
-            complete = false;
+            notShown(word);
             continue;
         }
         k++;
@@ -1116,7 +1211,7 @@ function sendShape(command: string): SendShape | null {
     // A variable set and never read is a step of its own.
     if (body && !bodyUsed) return null;
     return {
-        verb, options, html, account: creds?.account ?? null, credentialsFile: creds?.file ?? null, configDir, complete, raw,
+        verb, options, html, account: creds?.account ?? null, credentialsFile: creds?.file ?? null, configDir, complete, unshown, raw,
         body: options.get('--body')?.[0],
     };
 }
@@ -1191,6 +1286,8 @@ interface ReplyRecipients {
 
 interface ReplyRead {
     headers: Array<{ name: string; value: string }>;
+    /** The subject gws gives the reply: the original's `Subject` header, after `Re: ` unless it already starts with `re:`. */
+    subject: string;
     /** The account's primary address and its From identity; reply-all leaves both out. */
     self: string[];
 }
@@ -1198,12 +1295,15 @@ interface ReplyRead {
 /** The original's headers and, for a reply-all, the account's own addresses; null when any read gws itself needs fails. */
 function readReplyContext(messageId: string, replyAll: boolean, fromOption: string | undefined, credentialsFile: string, gwsBin: string): ReplyRead | null {
     const message = gwsRead(['users', 'messages', 'get'], {
-        userId: 'me', id: messageId, format: 'metadata', metadataHeaders: ['From', 'Reply-To', 'To', 'Cc', 'Message-ID'],
+        userId: 'me', id: messageId, format: 'metadata', metadataHeaders: ['From', 'Reply-To', 'To', 'Cc', 'Message-ID', 'Subject'],
     }, credentialsFile, gwsBin);
     const raw = (message?.payload as { headers?: unknown } | undefined)?.headers;
     if (message?.id !== messageId || !Array.isArray(raw)) return null;
     const headers = raw.flatMap(h => typeof h?.name === 'string' && typeof h?.value === 'string' ? [{ name: h.name as string, value: h.value as string }] : []);
-    if (!replyAll) return { headers, self: [] };
+    // gws keeps the last header spelled exactly Subject, and an empty one when there is none.
+    const original = headers.filter(h => h.name === 'Subject').at(-1)?.value ?? '';
+    const subject = original.toLowerCase().startsWith('re:') ? original : `Re: ${original}`;
+    if (!replyAll) return { headers, subject, self: [] };
     const primary = gwsRead(['users', 'getProfile'], { userId: 'me' }, credentialsFile, gwsBin)?.emailAddress;
     if (typeof primary !== 'string' || !primary) return null;
     // With no --from, gws sends as the default send-as identity. It goes on without one when its own read of that list
@@ -1215,7 +1315,7 @@ function readReplyContext(messageId: string, replyAll: boolean, fromOption: stri
         const fallback = sendAs.find(e => e?.isDefault === true)?.sendAsEmail;
         identity = typeof fallback === 'string' ? mailboxAddress(fallback) : undefined;
     }
-    return { headers, self: [mailboxAddress(primary), ...(identity ? [identity] : [])] };
+    return { headers, subject, self: [mailboxAddress(primary), ...(identity ? [identity] : [])] };
 }
 
 /** Who gws sends a reply to, from the original's headers and the command's options; null when gws would refuse to build it. */

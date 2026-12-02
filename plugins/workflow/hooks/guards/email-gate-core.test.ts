@@ -1,6 +1,6 @@
 import { afterAll, describe, test, expect } from 'bun:test';
 import { createHash } from 'crypto';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { defaultGwsConfigDir } from './gate-card-core';
@@ -743,8 +743,15 @@ describe('evaluateEmailSend — the send goes from the account its credentials f
             }
         }
     };
+    // The host's record of the mailbox each credentials file reads, so the card can name the sender.
+    const signaturesDir = join(root, 'signatures');
+    mkdirSync(signaturesDir);
+    writeFileSync(join(signaturesDir, 'identities.json'), JSON.stringify({
+        [BOUND.hash]: { account: 'example-co', mailbox: 'team@example.com' },
+        [createHash('sha256').update(readFileSync(service)).digest('hex')]: { account: 'robot-co', mailbox: 'robot@example.com' },
+    }));
     const deny = (command: string, gwsConfigDir: string, vars: Record<string, string> = {}) => withEnv(vars, () => {
-        const v = evaluateEmailSend(command, { isScheduledTask: false, gwsConfigDir });
+        const v = evaluateEmailSend(command, { isScheduledTask: false, gwsConfigDir, signaturesDir });
         expect(v.action).toBe('gate');
         return v.deny;
     });
@@ -839,13 +846,13 @@ describe('evaluateEmailSend — the send goes from the account its credentials f
             'Run the send from an environment without it.',
         );
         const v = withEnv(token, () => evaluateEmailSend(SEND, { isScheduledTask: false, gwsConfigDir: containerDefault }));
-        expect(v.deny).toBeUndefined();
+        expect(v.deny).toStartWith('Email send refused: the command names no credentials file');
         expect(v.summary).toContain('From: default (not confirmed: the host holds no mailbox for these credentials); GOOGLE_WORKSPACE_CLI_TOKEN is set, so gws sends as whichever account that token belongs to');
     });
 
-    test('a send naming no credentials file goes from the default login, which the card names, and binds nothing', () => {
-        const v = deny(SEND, hostDefault);
-        expect(v).toBeUndefined();
+    test('a send naming no credentials file is refused with the line to add, and binds nothing', () => {
+        expect(deny(SEND, hostDefault)).toBe('Email send refused: the command names no credentials file, so the card cannot say which mailbox it goes from. ' +
+            'Put export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=/home/node/.config/gws/accounts/<account>.json on the line before the gws call.');
         const verdict = evaluateEmailSend(SEND, { isScheduledTask: false, gwsConfigDir: hostDefault });
         expect(verdict.summary).toContain('From: default');
         expect(verdict.account).toBeUndefined();
@@ -1339,5 +1346,61 @@ describe('evaluateEmailSend — a send runs as its own command, or is refused', 
         const input = { to: 'pat@example.com', bcc: 'lee@example.com', from: 'other@example.com', attachments: ['a.txt'], body: 'hi' };
         const v = evaluateEmailToolCall('send_email', input, INTERACTIVE);
         expect([v.action, v.pureSend, v.deny]).toEqual(['gate', undefined, undefined]);
+    });
+});
+
+describe('a send in NanoClaw is carded without its command or refused, never both or neither', () => {
+    const root = mkdtempSync(join(tmpdir(), 'email-gate-contract-'));
+    afterAll(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, 'accounts'));
+    const bytes = '{"refresh_token":"contract"}';
+    writeFileSync(join(root, 'accounts', 'example-co.json'), bytes);
+    const signaturesDir = join(root, 'records');
+    mkdirSync(signaturesDir);
+    writeFileSync(join(signaturesDir, 'identities.json'), JSON.stringify({ [createHash('sha256').update(bytes).digest('hex')]: { account: 'example-co', mailbox: 'team@example.com' } }));
+    const env = { isScheduledTask: false, signaturesDir, gwsConfigDir: join(root, 'no-config') };
+    const CREDS = `export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=${join(root, 'accounts', 'example-co.json')}`;
+    const send = (rest: string) => `${CREDS}\ngws gmail ${rest}`;
+    const refused = (command: string) => evaluateEmailSend(command, env).deny;
+
+    const CORPUS = [
+        send("+send --to pat@example.com --subject Hi --body 'Short note.'"),
+        send(`+send --to pat@example.com --subject Notes --body '${'Thanks for the notes. '.repeat(200).trim()}'`),
+        send("+send --to pat@example.com --subject Hi --body 'Short note.' --format json 2>&1 | tail -5"),
+        send("+send --to pat@example.com --subject Hi --body 'Short note.' --priority high"),
+        send('+forward --message-id 18f0aa11bb22cc33 --to lee@example.com'),
+        send(`users messages send --json '{"raw":"eA"}'`),
+        send("+send --to pat@example.com --subject Hi --message-id 18f0aa11bb22cc33 --body 'x'"),
+        send("+reply --message-id 18f0aa11bb22cc33 --body 'x'"),
+        "gws gmail +send --to pat@example.com --subject Hi --body 'Short note.'",
+        `${CREDS}\nmkdir -p out\ngws gmail +send --to pat@example.com --subject Hi --body 'x'`,
+        send("+send --to pat@example.com --subject Hi --body ' leading space'"),
+        send('+send --to pat@example.com --subject Hi --body "$(cat notes.txt)"'),
+    ];
+
+    test('every verdict that gates holds exactly one of deny, pureSend and fullSummary', () => {
+        for (const command of CORPUS) {
+            const v = evaluateEmailSend(command, env);
+            expect([command, v.action, [v.deny !== undefined, v.pureSend === true, v.fullSummary !== undefined].filter(Boolean).length]).toEqual([command, 'gate', 1]);
+        }
+    });
+
+    test('each refusal says what to change', () => {
+        expect(refused(CORPUS[3])).toBe('Email send refused: `--priority` is not an option the card shows. It shows only --to, --cc, --bcc, --subject, --body, --from, ' +
+            '--message-id, --remove, -a/--attach, --format and --html, each once (-a and --attach may repeat); leave the rest off.');
+        expect(refused(CORPUS[4])).toStartWith('Email send refused: the approval card cannot show the original message +forward attaches. Send it with +send');
+        expect(refused(CORPUS[5])).toStartWith('Email send refused: the raw Gmail API form carries an encoded message the approval card cannot show. Send with gws gmail +send');
+        expect(refused(CORPUS[6])).toStartWith('Email send refused: --message-id belongs to +reply and +reply-all');
+        expect(refused(CORPUS[8])).toStartWith('Email send refused: the command names no credentials file');
+        expect(refused(CORPUS[9])).toBe(SEND_ALONE);
+        expect(refused(CORPUS[10])).toStartWith('Email send refused: chat would change the message text on the card');
+    });
+
+    test('where the person approves in a native prompt that shows the command, a send the card could not show is asked about, not refused', () => {
+        for (const command of [CORPUS[3], CORPUS[4], CORPUS[8], CORPUS[10]]) {
+            const v = evaluateEmailSend(command, { ...env, nativeApproval: true });
+            expect([command, v.action, v.deny, v.pureSend]).toEqual([command, 'gate', undefined, undefined]);
+        }
+        expect(evaluateEmailSend(CORPUS[9], { ...env, nativeApproval: true }).deny).toBe(SEND_ALONE);
     });
 });

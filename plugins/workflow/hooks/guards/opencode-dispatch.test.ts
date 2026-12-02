@@ -21,6 +21,8 @@ import { describe, test, expect, mock, spyOn, afterEach, beforeEach } from 'bun:
 // imported-core fail-closed direction (B's B3 only exercises assertCoreExports
 // directly with hand-built objects).
 
+import { CARDED_EMAIL_SEND, withHostRecords } from '../test-support/email-send-fixture';
+
 const CORE = './block-destructive-core';
 const EMAIL_CORE = './email-gate-core';
 
@@ -118,6 +120,7 @@ async function loadEntrypoint(decision: 'approved' | 'denied' | 'timeout' = 'app
     // Belt-and-suspenders: never let a real DB poll run.
     pollDeliveredTable: (): 'approved' | 'denied' | 'timeout' => decision,
   }));
+  mock.module(EMAIL_CORE, () => withHostRecords(REAL_EMAIL));
   const { NanoclawGuard } = await import('./opencode-guard-core');
   const hooks = await NanoclawGuard(ctx as Parameters<typeof NanoclawGuard>[0]);
   const before = hooks['tool.execute.before'] as BeforeHook;
@@ -181,7 +184,7 @@ const BASH_ROWS: GuardRow[] = [
   },
   {
     name: 'email (gate — gws send)',
-    command: 'gws gmail +send --to a@example.com --subject hi',
+    command: CARDED_EMAIL_SEND,
     outcome: 'gate',
     stagedAction: 'request_bash_gate',
   },
@@ -241,7 +244,7 @@ describe('test_oc_dispatch_action_per_gate', () => {
 
   test('email send → request_bash_gate (NOT request_destructive_gate)', async () => {
     const { runBash, stagedActions } = await loadEntrypoint('approved');
-    await runBash('gws gmail +send --to a@example.com --subject hi');
+    await runBash(CARDED_EMAIL_SEND);
     expect(stagedActions).toEqual(['request_bash_gate']);
   });
 
@@ -322,7 +325,7 @@ describe('test_oc_dispatch_action_per_gate', () => {
   const REFUSAL = "Refused: the host's approval does not name the request this hook staged";
   test.each([
     ['a destructive command', (run: Awaited<ReturnType<typeof loadEntrypoint>>) => run.runBash('terraform destroy -auto-approve')],
-    ['an email send', (run: Awaited<ReturnType<typeof loadEntrypoint>>) => run.runBash('gws gmail +send --to a@example.com --subject hi')],
+    ['an email send', (run: Awaited<ReturnType<typeof loadEntrypoint>>) => run.runBash(CARDED_EMAIL_SEND)],
     ['a Slack post', (run: Awaited<ReturnType<typeof loadEntrypoint>>) => run.runBash(SLACK_POST)],
     ['a native email send', (run: Awaited<ReturnType<typeof loadEntrypoint>>) => run.runTool('send_email', { to: 'a@example.com', subject: 'Status', body: 'numbers' })],
   ] as const)('%s whose approval names another request reports that refusal, not a cancellation', async (_label, send) => {
@@ -386,7 +389,7 @@ describe('test_oc_dispatch_chain_order', () => {
 
   test('an email send on its own stages only the email gate', async () => {
     const { runBash, stagedActions } = await loadEntrypoint('approved');
-    await runBash('gws gmail +send --to a@example.com --subject hi --body ok');
+    await runBash(CARDED_EMAIL_SEND);
     expect(stagedActions).toEqual(['request_bash_gate']);
   });
 });

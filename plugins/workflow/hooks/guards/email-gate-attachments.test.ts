@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -29,12 +30,19 @@ writeFileSync(join(agent, 'big-a.bin'), '');
 truncateSync(join(agent, 'big-a.bin'), 13 * 1024 * 1024);
 writeFileSync(join(agent, 'big-b.bin'), '');
 truncateSync(join(agent, 'big-b.bin'), 13 * 1024 * 1024);
-const ENV = { isScheduledTask: false, cwd: agent, signaturesDir: join(root, 'no-signatures') };
+// The host's record of the mailbox the credentials read, and no signature for it.
+const signaturesDir = join(root, 'signatures');
+mkdirSync(join(root, 'accounts'));
+mkdirSync(signaturesDir);
+const CREDS_BYTES = '{"refresh_token":"example-co"}';
+writeFileSync(join(root, 'accounts', 'example-co.json'), CREDS_BYTES);
+writeFileSync(join(signaturesDir, 'identities.json'), JSON.stringify({ [createHash('sha256').update(CREDS_BYTES).digest('hex')]: { account: 'example-co', mailbox: 'team@example.com' } }));
+const ENV = { isScheduledTask: false, cwd: agent, signaturesDir };
 
 // The shape of the send the gate carded on 11-18 and gws then refused: a credentials export, a formatted body, and a
 // helper send with one `-a`, its output trimmed.
 const send = (...attachments: string[]) => [
-    'export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=/home/node/.config/gws/accounts/example-co.json',
+    `export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=${join(root, 'accounts', 'example-co.json')}`,
     "BODY=$(cat <<'EOF'",
     FORMATTED_WRAPPER,
     '<p>Hi Dana, Ray,</p>',
@@ -82,7 +90,7 @@ describe('evaluateEmailSend — an attachment gws would refuse is refused before
     });
 
     test('files gws attaches, or a send whose working directory is unknown, still get their card', () => {
-        for (const attachments of [[`send/${SHEET}`], [join(agent, 'send', SHEET)], ['linked-inside.xlsx'], [join(agent, 'big-a.bin')],
+        for (const attachments of [[`send/${SHEET}`], [join(agent, 'send', SHEET)], [join(agent, 'big-a.bin')],
             // gws resolves `..` after a symlink from where the link points.
             ['up/../x.txt']]) {
             expect([attachments, refusal(...attachments)]).toEqual([attachments, undefined]);
@@ -94,6 +102,10 @@ describe('evaluateEmailSend — an attachment gws would refuse is refused before
             const v = evaluateEmailSend(send(join(shared, SHEET)), { ...ENV, cwd });
             expect([cwd, v.action, v.deny]).toEqual([cwd, 'gate', undefined]);
         }
+    });
+
+    test('a link whose target has another name is refused, since the recipient sees that other name', () => {
+        expect(refusal('linked-inside.xlsx')).toBe('Email send refused: an attachment path is a link to a file with another name, and the recipient sees that other name. Attach the file by its own path.');
     });
 
     test('a scheduled task, which sends without a card, is not refused here', () => {
