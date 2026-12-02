@@ -856,7 +856,9 @@ describe('in NanoClaw a post card needs no command', () => {
     test('a mention only in the notification text gets the note too, and a literal ‹ beside one refuses the post', () => {
         const blocks = [{ type: 'section', text: { type: 'mrkdwn', text: 'Short.' } }];
         const command = (text: string) => `curl -sS https://slack.com/api/chat.postMessage --json '${JSON.stringify({ channel: 'CEXAMPLE1', text, blocks })}'`;
-        expect(evaluateSlackPost(command('Ping <@UEXAMPLE1>'), 'acme', { nanoclaw: true }).summary).toContain('Each ‹ above is a < in the post');
+        const summary = evaluateSlackPost(command('Ping <@UEXAMPLE1>'), 'acme', { nanoclaw: true }).summary!;
+        expect(summary.indexOf('Each ‹ above is a < in the post')).toBeGreaterThan(summary.indexOf('Ping ‹@UEXAMPLE1>'));
+        expect(summary.indexOf('Ping ‹@UEXAMPLE1>')).toBeGreaterThan(-1);
         expect(evaluateSlackPost(post('Use ‹this› with <@UEXAMPLE1>'), 'acme', { nanoclaw: true }).deny).toContain('the message holds a ‹ beside a mention or link');
     });
 

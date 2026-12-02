@@ -14847,9 +14847,9 @@ export function evaluateSlackPost(
             '',
             ...(message.simplified ? ['Message text (formatting simplified):'] : []),
             quoteBlock(shown),
-            ...(angled ? [ANGLE_NOTE] : []),
             ...cutNote,
             ...(message.notification !== undefined ? ['', 'Notification text (shown in alerts and search):', quoteBlock(notification)] : []),
+            ...(angled ? ['', ANGLE_NOTE] : []),
         ].join('\n');
         const textCut = message.text.length > SLACK_TEXT_MAX_CHARS;
         summary = cut
