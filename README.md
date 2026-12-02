@@ -423,7 +423,7 @@ removes it on every runtime at once. Codex ties a hook approval to a fingerprint
 whole installed plugin, every file but `__pycache__`, `.venv`, `*.pyc` and `*.egg-info`, so an upgrade that
 changes one (a version bump or a new manifest included) invalidates it: until re-trusted, Codex runs none of that plugin's hooks, neither its
 `SessionStart` directive nor its `PreToolUse` guard. **Upgrading to workflow-agents 2.60.0, analytics-verify 1.6.0 or
-test-audit 1.2.0 needs that re-approval for each of the three**; no other plugin with Codex hooks changed in that release. **Upgrading to test-audit 1.3.0, 1.3.1 and 1.4.0 needs it again.** For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with
+test-audit 1.2.0 needs that re-approval for each of the three**; no other plugin with Codex hooks changed in that release. **Upgrading to test-audit 1.3.0, 1.3.1 and 1.4.0 needs it again** wherever the saved trust carries a bundle fingerprint (a legacy approval with none is re-baselined to the new bundle without a prompt). For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with
 `codex plugin marketplace upgrade davekim917-bootstrap` before reinstalling the plugin and
 verifying the installed version (local-path marketplace installs read the local checkout directly
 and do not need `codex plugin marketplace upgrade davekim917-bootstrap`). Then, in an interactive
