@@ -99,9 +99,9 @@ describe('a reply card lists the addresses gws sends to', () => {
         expect(v.summary).toContain(`In reply to: Gmail message \`${MESSAGE_ID}\`, quoted under the reply; the recipients above are read from it`);
     });
 
-    test('a reply-all whose heredoc holds an apostrophe is read as a reply-all, not refused', () => {
+    test('a reply-all whose heredoc the shell parser cannot read is still read as a reply-all, not refused', () => {
         const stub = gws({ headers: OUTLOOK_THREAD, profile: 'team@example.com', defaultSendAs: 'team@example.com' });
-        const command = `export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=${CREDS}\nBODY=$(cat <<'EOF'\nThanks, it's what we needed.\nEOF\n)\ngws gmail +reply-all --message-id ${MESSAGE_ID} --body "$BODY" --cc jordan@example.net,sam@example.net 2>&1 | tail -8`;
+        const command = `export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=${CREDS}\nBODY=$(cat <<'EOF'\nThanks, it's what we needed: costs went up $((a lot.\nEOF\n)\ngws gmail +reply-all --message-id ${MESSAGE_ID} --body "$BODY" --cc jordan@example.net,sam@example.net 2>&1 | tail -8`;
         const v = card(command, stub);
         expect([v.deny, v.pureSend]).toEqual([undefined, true]);
         expect(v.label).toBe('Email reply-all to morgan@example.net');
