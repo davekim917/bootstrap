@@ -1294,7 +1294,7 @@ const SQL_INCLUDE_RELATIVE = new Set(['\\ir', '\\include_relative']);
  * include that starts a statement once the connector has dropped the comments before it and split on `;` counts too.
  */
 function sqlIncludes(text: string, includingFile: string | null, snow = false): string[] {
-    const files: string[] = [];
+    const files: string[] = snow ? snowIncludes(text).files : [];
     for (const form of snow ? [text, ...snowStatementLines(text)] : [text]) {
         for (const m of form.matchAll(SQL_INCLUDE)) {
             const raw = m[2];
@@ -1304,6 +1304,35 @@ function sqlIncludes(text: string, includingFile: string | null, snow = false): 
         }
     }
     return files;
+}
+
+// snow's own reading of a client command: `statement_reader.py` COMMAND_PATTERN, applied to one statement.
+const SNOW_COMMAND = /^!(\w+)\s*["']?(.*?)["']?\s*(?:;|$)/i;
+
+/**
+ * Each local file a snow `!source` or `!load` in `text` reads, with its path taken as snow takes it: the rest of the
+ * statement up to a `;`, one quote trimmed at each end, a trailing `--` or `//` comment dropped. `unclear` is the first
+ * path the guard can't read the same way: one holding a quote, backslash, `$`, backtick, block comment, or a `://` that
+ * isn't a URL at its start.
+ */
+function snowIncludes(text: string): { files: string[]; unclear: string | null } {
+    const files: string[] = [];
+    let unclear: string | null = null;
+    for (const form of [text, ...snowStatementLines(text)]) {
+        for (const line of form.split('\n')) {
+            const m = SNOW_COMMAND.exec(line.trim());
+            if (!m || !['source', 'load'].includes(m[1].toLowerCase())) continue;
+            const args = m[2].trim();
+            if (/^\w+?:\/\//.test(args)) continue;
+            if (/['"\\$`]|\/\*|:\/\//.test(args)) {
+                unclear ??= args;
+                continue;
+            }
+            const path = args.replace(/(?:--|\/\/)[\s\S]*$/, '').trim();
+            if (path && !files.includes(path)) files.push(path);
+        }
+    }
+    return { files, unclear };
 }
 
 /**
@@ -1577,6 +1606,8 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
         // The client ran `\cd`/`.cd`, so a relative include resolves from a directory the guard can't know.
         unreadable ??= 'a relative include after the client changed its own directory';
     }
+    const unclearInclude = client === 'snow' ? texts.map(t => snowIncludes(t).unclear).find(u => u !== null) : undefined;
+    if (unclearInclude) unreadable ??= `${unclearInclude}, an include path the guard can't read as snow does`;
     if (pending.length) unreadable ??= pending[0];
     return { texts, unreadable, argCounts };
 }
