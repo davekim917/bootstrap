@@ -5,15 +5,15 @@ import { parseArgs } from 'node:util';
 import { checkChange, checkFileAgainstHead, countTree } from '../lib/check.mjs';
 
 const USAGE = `usage:
-  comment-rule.mjs check [--repo <dir>] [--base <ref>] [--head <ref>] [--own-typescript] [--json]
+  comment-rule.mjs check [--repo <dir>] [--base <ref>] [--head <ref>] [--own-typescript] [--allow <path>]... [--json]
   comment-rule.mjs file <path>... [--json]
   comment-rule.mjs count [--repo <dir>] [--by-file] [--json] [<path>...]
 
 check  the change from merge-base(base, head) to head; head defaults to the working tree and base
        to origin's default branch. Exit 1 for a prohibited comment form (file:line, PR/issue/ticket), or
        for comment growth in a file the base's .comment-rule.json "ratchet" globs cover (tool directives and
-       blocks marked "external:" exempt, lines moved from another changed file not growth); every other new
-       comment line is listed for a reviewer to judge, never failed. Exit 2 could not check.
+       blocks marked "external:" exempt), unless --allow names that file; every other new comment line is
+       listed for a reviewer to judge, never failed. Exit 2 could not check.
        --own-typescript never loads TypeScript from the checked repository; CI passes it, since a pull
        request controls those files.
 file   each file against HEAD (write-time feedback). Always exits 0 unless it cannot run.
@@ -45,8 +45,8 @@ function printCheck(result) {
 function printRatchet(result) {
   const ratcheted = result.files.filter((file) => file.ratchet);
   console.log(`ratchet: ${result.ratchet.grew.length} of ${ratcheted.length} ratcheted file(s) grew`);
-  for (const { path: file, growth } of result.ratchet.grew) console.log(`  +${growth} counted\t${file}`);
-  if (result.ratchet.grew.length) {
+  for (const { path: file, growth, allowed } of result.ratchet.grew) console.log(`  +${growth} counted\t${file}${allowed ? ' (allowed)' : ''}`);
+  if (result.ratchet.grew.some((file) => !file.allowed)) {
     console.log('  A ratcheted file takes no new comment lines: cut each one, mark an outside system\'s quirk external:, move a decision to the decision records, or enforce a rule in code.');
   }
   for (const file of ratcheted) {
@@ -62,6 +62,7 @@ function main() {
       base: { type: 'string' },
       head: { type: 'string' },
       'own-typescript': { type: 'boolean', default: false },
+      allow: { type: 'string', multiple: true, default: [] },
       'by-file': { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
@@ -74,7 +75,7 @@ function main() {
   }
   const repo = path.resolve(values.repo ?? '.');
   if (command === 'check') {
-    const result = checkChange({ repo, base: values.base, head: values.head, ownTypeScript: values['own-typescript'] });
+    const result = checkChange({ repo, base: values.base, head: values.head, ownTypeScript: values['own-typescript'], allow: values.allow });
     if (values.json) console.log(JSON.stringify(result, null, 2));
     else printCheck(result);
     return { pass: 0, fail: 1, error: 2 }[result.status];

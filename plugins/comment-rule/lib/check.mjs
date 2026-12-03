@@ -120,36 +120,21 @@ function ratchetSide(side) {
 }
 
 function applyRatchet(files, context) {
-  const sides = new Map();
-  const moved = new Map();
-  for (const file of files) {
-    const detail = DETAIL.get(file);
-    const base = ratchetSide(detail.base);
-    const head = ratchetSide(detail.head);
-    sides.set(file, { base, head });
-    for (const { text } of newCommentLines(head.counted, base.counted)) moved.set(text, (moved.get(text) ?? 0) + 1);
-  }
   const grew = [];
   for (const file of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
     if (!context.isRatcheted(file.path)) continue;
-    const { base, head } = sides.get(file);
-    const before = head.counted.size - base.counted.size;
-    let movedIn = 0;
-    for (const { text } of newCommentLines(base.counted, head.counted)) {
-      if (movedIn >= before) break;
-      if ((moved.get(text) ?? 0) > 0) {
-        moved.set(text, moved.get(text) - 1);
-        movedIn++;
-      }
-    }
+    const detail = DETAIL.get(file);
+    const base = ratchetSide(detail.base);
+    const head = ratchetSide(detail.head);
     const exemptNew = newCommentLines(base.exempt, head.exempt).map(({ line, text }) => ({
       line,
       reason: head.reasons.get(line - 1),
       text: text.slice(0, 200),
     }));
-    const growth = before - movedIn;
-    file.ratchet = { base: base.counted.size, head: head.counted.size, moved_in: movedIn, growth, exempt_new: exemptNew };
-    if (growth > 0) grew.push({ path: file.path, growth });
+    const growth = head.counted.size - base.counted.size;
+    const allowed = context.allow.has(file.path);
+    file.ratchet = { base: base.counted.size, head: head.counted.size, growth, ...(allowed ? { allowed } : {}), exempt_new: exemptNew };
+    if (growth > 0) grew.push({ path: file.path, growth, ...(allowed ? { allowed } : {}) });
   }
   return { grew };
 }
@@ -193,7 +178,7 @@ function summarise(files, errors, extra) {
   const after = files.reduce((sum, file) => sum + file.head, 0);
   const findings = files.reduce((sum, file) => sum + file.findings.length, 0);
   const net = after - before;
-  const status = errors.length ? 'error' : findings > 0 || extra.ratchet?.grew.length > 0 ? 'fail' : 'pass';
+  const status = errors.length ? 'error' : findings > 0 || extra.ratchet?.grew.some((file) => !file.allowed) ? 'fail' : 'pass';
   return { status, ...extra, before, after, net, findings, files, errors };
 }
 
@@ -211,7 +196,7 @@ function parseRawDiff(output) {
   return entries;
 }
 
-export function checkChange({ repo, base, head, ownTypeScript = false }) {
+export function checkChange({ repo, base, head, ownTypeScript = false, allow = [] }) {
   const baseRef = base ?? defaultBaseRef(repo);
   const baseTip = git(repo, ['rev-parse', '--verify', '--end-of-options', `${baseRef}^{commit}`]).trim();
   const mergeBase = git(repo, ['merge-base', baseTip, head ?? 'HEAD']).trim();
@@ -222,6 +207,7 @@ export function checkChange({ repo, base, head, ownTypeScript = false }) {
     sqlDialect: config.sqlDialect,
     ownTypeScript,
     isRatcheted: config.isRatcheted,
+    allow: new Set(allow),
   };
   const diff = git(repo, ['diff', '--raw', '-z', '-M', '--abbrev=40', '--no-color', '--no-ext-diff', mergeBase, ...(head ? [head] : []), '--']);
   const entries = [];

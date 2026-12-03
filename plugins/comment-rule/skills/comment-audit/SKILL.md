@@ -23,7 +23,7 @@ plugin repository, written `comment-rule` below; the review prompt is
 directories above this file first. A runtime that copies only the skill's
 own directory leaves them out, so then look in the bootstrap checkout:
 `/workspace/plugins/bootstrap/` in a NanoClaw container, `~/plugins/bootstrap/`
-on a host, or a fresh clone of https://github.com/davekim917/bootstrap. It
+on a host, or a fresh clone of the bootstrap plugin repository. It
 needs Node 22+, `python3` for Python files, and TypeScript 5 or 6 for TS/JS
 files, from the audited repository or from `npm ci --ignore-scripts` in
 `plugins/comment-rule` (not possible on a read-only mount).
@@ -54,12 +54,14 @@ files, from the audited repository or from `npm ci --ignore-scripts` in
 Classify each comment in scope into one. When two fit, the first in this
 order wins, and the other's action still applies if it has one (an Excuse
 that also states a rule the code relies on files the issue and queues the
-constraint).
+constraint). An outside system's fact is never deleted: an Excuse that
+carries one keeps that fact, trimmed, as an External quirk, and only the
+excuse goes.
 
 | Category | The comment | Action |
 |---|---|---|
 | Stale | names code, behaviour or a plan that no longer exists or no longer matches | Delete. If the code no longer does what the comment promised, that gap is an issue, filed like an Excuse. |
-| Excuse | admits a shortcut: "hack", "temporary", "for now", "workaround until", a TODO to do it properly | Delete, and file an issue for the shortcut. |
+| Excuse | admits a shortcut: "hack", "temporary", "for now", "workaround until", a TODO to do it properly | Delete the excuse and file an issue for the shortcut. An outside system's fact in it stays, trimmed, as an External quirk. |
 | Constraint | states a rule the code could enforce: a limit, an ordering, non-null, "keep in sync with", "callers must" | Enforce it in a test, type, assert or lint rule, then delete it. Enforcement is a code change, so it lands in its own PR; until then the comment stays. |
 | External quirk | states a fact about an outside system the code can't check: an API's behaviour, a file format, a vendor or warehouse bug | Keep, trimmed to the fact: no history, no PR, issue or ticket numbers. Under a ratchet it starts with `external:`. |
 | Decision record | records a non-obvious decision: why this design over the obvious one, a trade-off someone would otherwise undo | Move it to the repo's decision home, then delete it. If it only stops one line being "fixed" back to the obvious version, it is a Constraint: a test that fails on the obvious version guards it better. |
@@ -94,7 +96,8 @@ batch by the models it touches as well as the lines.
 1. **Inventory.** `comment-rule count --by-file --json --repo <repo> <scope>`
    for the counts, then read every file. Keep a ledger: path, the symbol it
    sits on, the comment's first line, category, evidence, action.
-2. **Apply, comments only.** Delete Stale, Excuse and Tautology comments.
+2. **Apply, comments only.** Delete Stale, Excuse and Tautology comments,
+   keeping any outside system's fact an Excuse carried.
    Write each Decision record to the decision home and delete it. Trim
    External quirks. Leave Constraint comments and list them for their
    enforcement PR. Remove a blank line or banner a deletion leaves dangling,
@@ -145,7 +148,8 @@ or a Decision record: reclassify it.
 The ratchet fails a change that adds counted comment lines to a covered file.
 Existing comments stay until a batch reaches them; new ones need an exemption.
 
-Exempt: tool directives and dbt SQL comments holding Jinja (as above), and a
+Exempt: tool directives, a dbt SQL comment holding a complete Jinja
+expression or tag (`{{ ... }}`, `{% ... %}`; as above), and a
 comment that starts `external:` (`// external: ...`, `# external: ...`,
 `-- external: ...`, `{# external: ... #}`). A block comment is one comment;
 a line comment on its own line carries the marker on to the same kind of
@@ -163,15 +167,23 @@ Wire it the way the repo already lints:
   root, `{"ratchet": ["src/**", "models/**"]}`: the audited scopes, or
   `**` to stop new comments everywhere now. `comment-rule check --repo .
   --base <base ref> --head <head ref>` then exits 1 when a covered file's
-  counted lines grow. A line moved from another file in the same change is
-  not growth. The config is read from the base branch, so a PR can't exempt
-  itself. Run it beside the repo's other lint checks (its CI workflow,
+  counted lines grow. The config is read from the tip of `--base`, so a PR
+  can't exempt itself. Run it beside the repo's other lint checks (its CI workflow,
   pre-commit or merge gate), pinned to a commit of this plugin, with
   `--own-typescript` wherever it checks a PR it does not trust.
-- A gate that already runs `comment-rule check` enforces the ratchet once
-  the default branch carries the config and the gate runs this plugin at
-  2.1.0 or later. A gate pinned to an older commit needs its pin moved, or
-  it ignores the config.
+- A gate that already runs `comment-rule check` enforces the ratchet only
+  when it runs this plugin at 2.1.0 or later (a gate pinned to an older
+  commit ignores the config until its pin moves) and the commit it passes
+  as `--base` carries the config. A gate that passes the PR's merge base
+  as `--base`, as NanoClaw's merge gate does, reads the config as of the
+  branch point: a PR branched before the config landed is not ratcheted
+  until it is rebased onto a base that has it.
+
+A comment moved into a covered file is growth there, even when the same
+change deletes it elsewhere. Whether it is a genuine move is the reviewer's
+call. When it is, the PR body carries one line per file,
+`Comment-ratchet-allow: <path> (moved from <path>)`, and the gate passes
+`--allow <path>`, which reports that file's growth without failing on it.
 
 ## Languages
 

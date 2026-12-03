@@ -47,7 +47,7 @@ const DIRECTIVE = new RegExp(
   ].join('|')})`,
 );
 const OPTIMIZER_HINT = /^\/\*\+/;
-const JINJA_TAG = /\{[{%]/;
+const JINJA_TAG = /\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}/;
 const EXTERNAL = /^external:\s*\S/i;
 const LINE_COMMENT = /^(\/\/|#|--)/;
 

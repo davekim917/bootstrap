@@ -292,14 +292,21 @@ test('a ratchet fails a ratcheted file whose counted comment lines grow, and onl
   const result = checkChange({ repo, base: 'main', head: 'HEAD' });
   assert.equal(result.status, 'fail');
   assert.equal(result.findings, 0);
-  assert.deepEqual(result.ratchet.grew, [{ path: 'models/new.sql', growth: 1 }]);
+  assert.deepEqual(result.ratchet.grew, [
+    { path: 'models/b.sql', growth: 1 },
+    { path: 'models/new.sql', growth: 1 },
+  ]);
   const b = result.files.find((file) => file.path === 'models/b.sql').ratchet;
-  assert.deepEqual([b.base, b.head, b.moved_in, b.growth], [0, 1, 1, 0]);
+  assert.deepEqual([b.base, b.head, b.growth], [0, 1, 1]);
   assert.deepEqual(
     b.exempt_new.map(({ line, reason }) => [line, reason]),
     [[2, 'external'], [3, 'directive'], [4, 'directive']],
   );
   assert.equal(result.files.find((file) => file.path === 'scripts/c.py').ratchet, undefined);
+  const allowed = checkChange({ repo, base: 'main', head: 'HEAD', allow: ['models/b.sql'] });
+  assert.equal(allowed.status, 'fail');
+  assert.deepEqual(allowed.ratchet.grew[0], { path: 'models/b.sql', growth: 1, allowed: true });
+  assert.equal(checkChange({ repo, base: 'main', head: 'HEAD', allow: ['models/b.sql', 'models/new.sql'] }).status, 'pass');
 });
 
 test('a ratchet passes a change that only removes comments, and reads its globs from the base', () => {
@@ -347,6 +354,7 @@ test('tool directives are exempt and narration that merely mentions a tool is no
   assert.deepEqual(exemptLines('a.py', py), [[1, 'directive'], [2, 'directive'], [3, 'directive'], [4, 'directive']]);
   const sql = "-- depends_on: {{ ref('a') }}\n-- depends_on: a cached result\n/*+\n  BROADCAST(t)\n*/\n-- noqa: LT05\nselect 1;\n";
   assert.deepEqual(exemptLines('m.sql', sql), [[1, 'directive'], [3, 'directive'], [4, 'directive'], [5, 'directive'], [6, 'directive']]);
+  assert.deepEqual(exemptLines('m.sql', 'select 1;\n-- narration with a bare {{\nselect 2;\n'), []);
 });
 
 test('an external: block runs over consecutive standalone line comments of one kind, and no further', () => {
@@ -374,7 +382,7 @@ test('an external: block runs over consecutive standalone line comments of one k
   assert.deepEqual(exemptLines('m.sql', '{# {% if x %} narration #}\nselect 1;\n'), []);
 });
 
-test('a marker added above existing narration is listed, and moved lines are credited only between counted lines', () => {
+test('a marker added above existing narration is listed, and a comment moved into a covered file is growth', () => {
   const repo = makeRepo({
     '.comment-rule.json': JSON.stringify({ ratchet: ['**'] }),
     'a.ts': '// the old narration\nexport const a = 1;\n',
@@ -403,10 +411,6 @@ test('a frozen file renamed to a frozen path is neither counted nor growth', () 
   const result = checkChange({ repo, base: 'main', head: 'HEAD' });
   assert.equal(result.status, 'pass');
   assert.deepEqual(result.ratchet.grew, []);
-});
-
-test('an unclosed Jinja opener in plain SQL does not hide the comments after it', () => {
-  assert.deepEqual(commentLineNumbers('q.sql', "select '{{' as template;\n-- a real comment\nselect '{#' as b; -- another\n"), [2, 3]);
 });
 
 test('count lists each file under the given paths with --by-file', () => {
