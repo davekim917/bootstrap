@@ -14882,7 +14882,7 @@ export function evaluateSlackPost(
         }
     }
     // A NanoClaw card never shows the command, so a post the card cannot show whole, alone on its line, is refused.
-    if (nanoclaw && unshown !== null) return { action: 'gate', label, summary, deny: slackPostRefusal(unshown, method) };
+    if (nanoclaw && unshown !== null) return { action: 'gate', label, summary, deny: (method && toolInstead(method)) ?? slackPostRefusal(unshown, method) };
     const exact = unshown === null;
     if (exact && inFile) {
         const m = message as { text: string; notification?: string; destination: SlackDestination; payload?: PayloadBinding };
@@ -14941,6 +14941,24 @@ function plainSimpleCommand(line: string): boolean {
         if (i < s.length && s[i] !== ' ' && s[i] !== '\t') return false;
     }
     return s.length > 0;
+}
+
+/**
+ * The refusal for a write a curl card can never show truly, naming the way that can: a reaction or delete shows no
+ * message, and the call that shares an upload names only file ids. Null for any other method.
+ */
+function toolInstead(method: string): string | null {
+    const ask = (what: string) => `otherwise ask the person to ${what} themselves`;
+    if (/^reactions\./.test(method)) {
+        return `Slack reaction refused before any card: a card for ${code(method)} made with curl cannot show the message it lands on. If your post_as_owner tool offers a react operation, use it; ${ask('react')}.`;
+    }
+    if (method === 'chat.delete') {
+        return `Slack delete refused before any card: a card for ${code(method)} made with curl cannot show the message it removes. If your post_as_owner tool offers a delete operation, use it; ${ask('delete it')}.`;
+    }
+    if (/^files\./.test(method)) {
+        return `Slack upload refused before any card: the call that shares an upload made with curl (${code(method)}) names only file ids, so a card cannot show the file. Use the upload_as_owner tool if you have it, whose card shows the file's name, size and hash; ${ask('upload the file')}.`;
+    }
+    return null;
 }
 
 function slackPostRefusal(why: string, method: string | undefined): string {

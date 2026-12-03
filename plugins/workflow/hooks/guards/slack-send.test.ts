@@ -944,7 +944,7 @@ describe('in NanoClaw a post card needs no command', () => {
         ['a redirect of the response', `${post('Hi.')} > out.json`, 'the line is more than one plainly written curl call'],
         ['an --output file', `${post('Hi.')} --output out.json`, 'no --output'],
         ['a jq program read from a file', `${post('Hi.')} | jq -f prog.jq`, 'the line is more than one plainly written curl call'],
-        ['a method the card does not show', `curl -s -X POST https://slack.com/api/reactions.add --json '{"channel":"CEXAMPLE1","name":"thumbsup","timestamp":"1.2"}'`, 'the guard shows text only for chat.postMessage and chat.update'],
+        ['a method the card does not show', `curl -s -X POST https://slack.com/api/chat.scheduleMessage --json '{"channel":"CEXAMPLE1","text":"Hi.","post_at":1}'`, 'the guard shows text only for chat.postMessage and chat.update'],
         ['a field the card does not show', `curl -s https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"Hi.","icon_emoji":":x:"}'`, 'carries a field the card does not show'],
     ])('%s is refused before any card, saying why and how to post', (_label, command, why) => {
         const v = evaluateSlackPost(command, 'acme', { nanoclaw: true });
@@ -952,6 +952,18 @@ describe('in NanoClaw a post card needs no command', () => {
         expect(v.deny).toContain(why);
         expect(v.deny).toContain('--data @/absolute/path/to/payload.json');
         expect([v.pureSend, v.fullSummary]).toEqual([undefined, undefined]);
+    });
+
+    test.each([
+        ['a reaction', `curl -s -X POST https://slack.com/api/reactions.add --json '{"channel":"CEXAMPLE1","name":"thumbsup","timestamp":"1.2"}'`, 'Slack reaction refused before any card: a card for \`reactions.add\` made with curl cannot show the message it lands on. If your post_as_owner tool offers a react operation, use it; otherwise ask the person to react themselves.'],
+        ['a reaction removed', `curl -s -X POST https://slack.com/api/reactions.remove --json '{"channel":"CEXAMPLE1","name":"thumbsup","timestamp":"1.2"}'`, 'Slack reaction refused before any card: a card for \`reactions.remove\` made with curl cannot show the message it lands on. If your post_as_owner tool offers a react operation, use it; otherwise ask the person to react themselves.'],
+        ['a delete', `curl -s -X POST https://slack.com/api/chat.delete --json '{"channel":"CEXAMPLE1","ts":"1.2"}'`, 'Slack delete refused before any card: a card for \`chat.delete\` made with curl cannot show the message it removes. If your post_as_owner tool offers a delete operation, use it; otherwise ask the person to delete it themselves.'],
+        ['an upload shared by id', `curl -s -X POST https://slack.com/api/files.completeUploadExternal --json '{"files":[{"id":"F1"}],"channel_id":"CEXAMPLE1"}'`, "Slack upload refused before any card: the call that shares an upload made with curl (\`files.completeUploadExternal\`) names only file ids, so a card cannot show the file. Use the upload_as_owner tool if you have it, whose card shows the file's name, size and hash; otherwise ask the person to upload the file themselves."],
+    ])('%s is refused with the way that can show it, not advice to post a payload', (_label, command, refusal) => {
+        expect(evaluateSlackPost(command, 'acme', { nanoclaw: true }).deny).toBe(refusal);
+        // A terminal prompt shows the command, so it still asks.
+        const native = evaluateSlackPost(command, 'acme', { nanoclaw: false });
+        expect([native.action, native.deny]).toEqual(['gate', undefined]);
     });
 
     test('the refusal\'s own read example is not gated, and a terminal still asks with the command', () => {
