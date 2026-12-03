@@ -1,16 +1,14 @@
 name: comment-rule
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
-  pull-requests: read
-  statuses: write
 
 concurrency:
-  group: comment-rule-${{ github.event.pull_request.number }}
+  group: comment-rule-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -19,24 +17,14 @@ jobs:
     timeout-minutes: 10
     env:
       PR_NUMBER: ${{ github.event.pull_request.number }}
-      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
-      # pull_request_target runs this file from the default branch, so a PR cannot edit its own check.
-      # It also runs with the repository's token: read the PR head as git objects only, never execute it.
-      # Its check run lands on the head the event named; the status marks the head read below, so a rerun after a push judges the current head.
-      - name: Read the PR as it is now, so a rerun never judges a stale head or base
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '"HEAD_SHA=\(.head.sha)\nBASE_SHA=\(.base.sha)"' >> "$GITHUB_ENV"
-
-      - name: Mark the PR head pending
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state=pending -f context=comment-rule -f target_url="$RUN_URL" -f description="Checking comments" > /dev/null
-
-      - name: Checkout the default branch
+      # Not pull_request_target: GitHub blocks that event in public repositories by default. On pull_request a PR runs its own copy of this file, so it can edit this check.
+      - name: Checkout the PR base
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
 
       - name: Fetch the PR head and base
@@ -66,14 +54,4 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: No file:line or PR/issue references in comments; new comment lines listed for review
-        id: check
         run: node .comment-rule-checker/plugins/comment-rule/bin/comment-rule.mjs check --repo . --base "$BASE_SHA" --head "$HEAD_SHA" --own-typescript
-
-      - name: Report the verdict on the PR head
-        if: ${{ !cancelled() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          OUTCOME: ${{ steps.check.outcome }}
-        run: |
-          if [ "$OUTCOME" = success ]; then state=success; description="No prohibited comment form"; else state=failure; description="Comment rule failed; see the run"; fi
-          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" -f state="$state" -f context=comment-rule -f target_url="$RUN_URL" -f description="$description" > /dev/null
