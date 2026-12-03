@@ -661,7 +661,7 @@ describe('the message a card shows', () => {
             const v = post({ channel: '$SLACK_CHANNEL' });
             expect(v.summary).toContain("Destination not shown: the payload's channel is a shell variable, which curl sends as written.");
             expect(v.summary).not.toContain('SLACK_CHANNEL');
-            expect(v.sendParts).toBeUndefined();
+            expect(v.sendParts).toEqual(['Numbers are in.']);
             expect(v.deny).toBeUndefined();
             expect(v.summary).toContain("may not show everything the call does: the destination is not shown: the payload's channel is a shell variable");
         });

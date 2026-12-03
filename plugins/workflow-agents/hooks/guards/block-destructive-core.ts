@@ -15005,7 +15005,7 @@ export function evaluateSlackPost(
     }
     // A NanoClaw card never shows the command: a post the card cannot show whole still gets its card, which says so.
     if (nanoclaw && unshown !== null) {
-        const shownText = !('notShown' in message) && message.exact && !('notShown' in message.destination) && soleCommand(command);
+        const shownText = !('notShown' in message) && message.exact && soleCommand(command);
         const caveat = `⚠️ This card may not show everything the call does: ${unshown}.\n\n`;
         return {
             action: 'gate',
