@@ -355,8 +355,10 @@ test('an external: block runs over consecutive standalone line comments of one k
     '// so check the body, not the status',
     'export const a = 1;',
     '// narration after the code line',
+    '// external: the browser fires blur before click',
+    '/* a separate block comment */',
   ].join('\n');
-  assert.deepEqual(exemptLines('a.ts', ts), [[1, 'external'], [2, 'external']]);
+  assert.deepEqual(exemptLines('a.ts', ts), [[1, 'external'], [2, 'external'], [5, 'external']]);
   const sql = [
     '{# external: the warehouse truncates names at 255 bytes #}',
     '-- an ordinary comment below a closed block',
@@ -367,19 +369,22 @@ test('an external: block runs over consecutive standalone line comments of one k
     '-- not part of it',
   ].join('\n');
   assert.deepEqual(exemptLines('m.sql', sql), [[1, 'external'], [3, 'external'], [5, 'external'], [6, 'external']]);
+  const py = 'def f():\n    """Doc."""\n    # external: the API pads ids\n    # to twelve digits\n    return 1\n# narration\n';
+  assert.deepEqual(exemptLines('a.py', py), [[3, 'external'], [4, 'external']]);
+  assert.deepEqual(exemptLines('m.sql', '{# {% if x %} narration #}\nselect 1;\n'), []);
 });
 
 test('a marker added above existing narration is listed, and moved lines are credited only between counted lines', () => {
   const repo = makeRepo({
     '.comment-rule.json': JSON.stringify({ ratchet: ['**'] }),
     'a.ts': '// the old narration\nexport const a = 1;\n',
-    'b.ts': '// external: the vendor rounds half to even\nexport const b = 1;\n',
+    'b.ts': '// external: the vendor rounds half to even\n// and truncates at four places\nexport const b = 1;\n',
     'c.ts': 'export const c = 1;\n',
   });
   commit(repo, {
     'a.ts': '// external: the cache returns stale rows\n// the old narration\nexport const a = 1;\n',
     'b.ts': 'export const b = 1;\n',
-    'c.ts': '// external: the vendor rounds half to even\nexport const c = 1;\n// the vendor rounds half to even\n',
+    'c.ts': 'export const c = 1;\n// and truncates at four places\n',
   });
   const result = checkChange({ repo, base: 'main', head: 'HEAD' });
   const a = result.files.find((file) => file.path === 'a.ts').ratchet;

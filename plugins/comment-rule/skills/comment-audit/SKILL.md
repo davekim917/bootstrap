@@ -17,11 +17,16 @@ bounded scope, classifies every comment in it, and keeps only the ones a
 reader would get something wrong without. Adapted from a prompt by Matt
 Pocock.
 
-The checker is `bin/comment-rule.mjs` in this plugin, two directories above
-this file (`<this skill's directory>/../../bin/comment-rule.mjs`), written
-`comment-rule` below. It needs Node 22+, `python3` for Python files, and
-TypeScript 5 or 6 for TS/JS files, taken from the audited repository or from
-`npm ci --ignore-scripts` in the plugin.
+The checker is `plugins/comment-rule/bin/comment-rule.mjs` in the bootstrap
+plugin repository, written `comment-rule` below; the review prompt is
+`plugins/comment-rule/review/lost-constraint.md` beside it. Look for them two
+directories above this file first. A runtime that copies only the skill's
+own directory leaves them out, so then look in the bootstrap checkout:
+`/workspace/plugins/bootstrap/` in a NanoClaw container, `~/plugins/bootstrap/`
+on a host, or a fresh clone of https://github.com/davekim917/bootstrap. It
+needs Node 22+, `python3` for Python files, and TypeScript 5 or 6 for TS/JS
+files, from the audited repository or from `npm ci --ignore-scripts` in
+`plugins/comment-rule` (not possible on a read-only mount).
 
 ## Not comments: never touched
 
@@ -110,8 +115,7 @@ batch by the models it touches as well as the lines.
      `dbt parse` is the same at base and head, and its `dbt compile` output
      is the same once SQL comments are stripped.
    - Anything else: build and tests pass and every hunk sits inside a comment.
-4. **Review.** A fresh-context reviewer runs
-   [lost-constraint.md](../../review/lost-constraint.md) with `{{BASE}}` set
+4. **Review.** A fresh-context reviewer runs the lost-constraint prompt with `{{BASE}}` set
    to the merge base. A Decision record moved faithfully into the decision
    home in the same diff is not lost. A LOST finding restores the comment as
    its `restore_as` until the enforcement it names exists; WRONG and CITATION

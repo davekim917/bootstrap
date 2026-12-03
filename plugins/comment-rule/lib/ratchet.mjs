@@ -55,7 +55,8 @@ export const commentBody = (text) => text.replace(SYNTAX, '');
 
 // dbt renders Jinja inside SQL comments, so such a comment is code.
 function readByTool(raw, language) {
-  return DIRECTIVE.test(commentBody(raw)) || OPTIMIZER_HINT.test(raw) || (language === 'sql' && JINJA_TAG.test(raw));
+  const rendered = language === 'sql' && !raw.startsWith('{#') && JINJA_TAG.test(raw);
+  return DIRECTIVE.test(commentBody(raw)) || OPTIMIZER_HINT.test(raw) || rendered;
 }
 
 export function exemptions(text, ranges, language) {
@@ -69,7 +70,7 @@ export function exemptions(text, ranges, language) {
     }
   };
   let chain = null;
-  for (const [start, end] of ranges) {
+  for (const [start, end] of [...ranges].sort((a, b) => a[0] - b[0])) {
     if (end <= start) continue;
     const raw = text.slice(start, end);
     const first = lineOf(starts, start);

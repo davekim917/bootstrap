@@ -486,7 +486,7 @@ them), and a comment starting `external:`, for an outside system's quirk; on a l
 also covers the same kind of line comment on each line directly below. Each newly exempt line is listed for the
 reviewer, since the marker is self-declared. A comment line removed from another file in the same
 change is a move, not growth. `--json` adds, per covered file, `ratchet` (`base`, `head`, `moved_in`, `growth`,
-`exempt_new`) and a top-level `ratchet.grew`. Without `ratchet` globs, output and exit codes are as before.
+`exempt_new`) and a top-level `ratchet.grew`. Without `ratchet` globs, `check` fails nothing it did not fail before.
 
 **Comment audit.** The `comment-audit` skill (`plugins/comment-rule/skills/comment-audit/SKILL.md`) sweeps one
 bounded scope per pull request: every comment is classified as stale, excuse, constraint, external quirk, decision
