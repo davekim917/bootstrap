@@ -72,6 +72,8 @@ describe('everything else stays gated', () => {
         ['a comma-separated second target', 'snow sql -c acme_prod -q "drop table scratch_db.a.b, prod_db.a.b"'],
         ['a scripting block', 'snow sql -c acme_prod -q "drop table scratch_db.a.b; begin drop table prod_db.a.b; end"'],
         ['snow templating', 'snow sql -c acme_prod -q "drop table scratch_db.a.b; &{x}" -D "x=drop table prod_db.a.b"'],
+        ['a Jinja comment snow strips from a keyword', 'snow sql -c acme_prod -q "drop table scratch_db.a.b; DR{# x #}OP TABLE prod_db.a.b"'],
+        ['a dev drop beside a Jinja comment snow strips', 'snow sql -c acme_prod -q "drop table scratch_db.a.b; select 1 {# x #}"'],
         ['a role override', 'snow sql -c acme_dev --role ACCOUNTADMIN -q "drop table dev_db.a.b"'],
         ['a user override', 'snow sql -c acme_dev --user admin -q "drop table dev_db.a.b"'],
         ['a key-file override', 'snow sql -c acme_dev --private-key-path /tmp/k -q "drop table dev_db.a.b"'],
