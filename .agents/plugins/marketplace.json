@@ -118,8 +118,8 @@
     },
     {
       "name": "comment-rule",
-      "version": "2.0.0",
-      "description": "One comment checker for every repo: blocks file:line citations and PR/issue/ticket history in comments, and lists every new comment line for a reviewer to judge. CLI for CI and merge gates, plus write-time feedback after each edit.",
+      "version": "2.1.0",
+      "description": "One comment checker for every repo: blocks file:line citations and PR/issue/ticket history in comments, lists every new comment line for a reviewer to judge, and ratchets chosen paths so their comment count only falls. CLI for CI and merge gates, write-time feedback after each edit, and the comment-audit skill for batched comment sweeps.",
       "source": {
         "source": "local",
         "path": "./plugins/comment-rule"

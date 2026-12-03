@@ -659,6 +659,9 @@ for (const file of [
   'hooks/post-edit.mjs',
   'hooks/opencode-comment-rule.mjs',
   'lib/lang/python_ranges.py',
+  'lib/ratchet.mjs',
+  'review/lost-constraint.md',
+  'skills/comment-audit/SKILL.md',
   'package-lock.json',
 ]) {
   if (!exists(`plugins/comment-rule/${file}`)) fail(`plugins/comment-rule must ship ${file}`);

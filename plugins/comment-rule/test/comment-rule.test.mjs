@@ -10,6 +10,7 @@ import { checkChange, checkFileAgainstHead, countTree } from '../lib/check.mjs';
 import { editedFiles, feedbackMessage } from '../lib/feedback.mjs';
 import { CommentRuleFeedback } from '../hooks/opencode-comment-rule.mjs';
 import { prohibitedForms } from '../lib/forms.mjs';
+import { exemptions, sqlRatchetLines } from '../lib/ratchet.mjs';
 import { languageOf, scanMany } from '../lib/scan.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -273,6 +274,246 @@ test('the CLI prints JSON and exits 1 on a prohibited form, 2 when it cannot che
   assert.equal(JSON.parse(fail.stdout).net, 1);
   const missing = spawnSync(process.execPath, [CLI, 'check', '--repo', repo, '--base', 'no-such-ref'], { encoding: 'utf8' });
   assert.equal(missing.status, 2);
+});
+
+test('a ratchet fails a ratcheted file whose counted comment lines grow, and only that', () => {
+  const repo = makeRepo({
+    '.comment-rule.json': JSON.stringify({ ratchet: ['models/**'] }),
+    'models/a.sql': '-- why the join is left\n-- second line\nselect 1;\n',
+    'models/b.sql': 'select 2;\n',
+    'scripts/c.py': 'c = 1\n',
+  });
+  commit(repo, {
+    'models/a.sql': 'select 1;\n',
+    'models/b.sql': '-- why the join is left\n{# external: the warehouse truncates names at 255 bytes #}\n-- depends_on: {{ ref("a") }}\n/*+ BROADCAST(t) */\nselect 2;\n',
+    'models/new.sql': '-- narration\nselect 3;\n',
+    'scripts/c.py': '# unratcheted narration\nc = 1\n',
+  });
+  const result = checkChange({ repo, base: 'main', head: 'HEAD' });
+  assert.equal(result.status, 'fail');
+  assert.equal(result.findings, 0);
+  assert.deepEqual(result.ratchet.grew, [
+    { path: 'models/b.sql', growth: 1 },
+    { path: 'models/new.sql', growth: 1 },
+  ]);
+  const b = result.files.find((file) => file.path === 'models/b.sql').ratchet;
+  assert.deepEqual([b.base, b.head, b.growth], [0, 1, 1]);
+  assert.deepEqual(
+    b.exempt_new.map(({ line, reason }) => [line, reason]),
+    [[2, 'external'], [3, 'directive'], [4, 'directive']],
+  );
+  assert.equal(result.files.find((file) => file.path === 'scripts/c.py').ratchet, undefined);
+  const allowed = checkChange({ repo, base: 'main', head: 'HEAD', allow: ['models/b.sql'] });
+  assert.equal(allowed.status, 'fail');
+  assert.deepEqual(allowed.ratchet.grew[0], { path: 'models/b.sql', growth: 1, allowed: true });
+  assert.equal(checkChange({ repo, base: 'main', head: 'HEAD', allow: ['models/b.sql', 'models/new.sql'] }).status, 'pass');
+});
+
+test('a ratchet passes a change that only removes comments, and reads its globs from the base', () => {
+  const repo = makeRepo({ 'src/a.ts': '// one\n// two\nexport const a = 1;\n' });
+  git(repo, 'checkout', '-q', 'main');
+  commit(repo, { '.comment-rule.json': JSON.stringify({ ratchet: ['src/**'] }) });
+  git(repo, 'checkout', '-q', 'change');
+  commit(repo, { 'src/a.ts': '// one\nexport const a = 1;\n', 'src/b.ts': '// growth\nexport {};\n', '.comment-rule.json': '{}' });
+  const result = checkChange({ repo, base: 'main', head: 'HEAD' });
+  assert.deepEqual(result.ratchet.grew, [{ path: 'src/b.ts', growth: 1 }]);
+
+  const clean = makeRepo({ '.comment-rule.json': JSON.stringify({ ratchet: ['**'] }), 'a.py': '# one\n# two\na = 1\n' });
+  commit(clean, { 'a.py': '# one\na = 1\n' });
+  const shed = checkChange({ repo: clean, base: 'main', head: 'HEAD' });
+  assert.equal(shed.status, 'pass');
+  assert.deepEqual(shed.ratchet.grew, []);
+});
+
+test('without ratchet globs, growth is never failed and the result has no ratchet field', () => {
+  const repo = makeRepo({ 'a.ts': 'export const a = 1;\n' });
+  commit(repo, { 'a.ts': '// narration\nexport const a = 1;\n' });
+  const result = checkChange({ repo, base: 'main', head: 'HEAD' });
+  assert.equal(result.status, 'pass');
+  assert.equal('ratchet' in result, false);
+  assert.equal('ratchet' in result.files[0], false);
+});
+
+function exemptLines(file, text, sqlDialect = 'ansi') {
+  const language = languageOf(file, text);
+  if (language === 'sql') return [...sqlRatchetLines(text, sqlDialect).reasons].map(([line, reason]) => [line + 1, reason]);
+  const [scan] = scanMany([{ file, text, language }]);
+  return [...exemptions(text, scan.ranges)].map(([line, reason]) => [line + 1, reason]);
+}
+
+test('tool directives are exempt and narration that merely mentions a tool is not', () => {
+  const ts = [
+    '// eslint-disable-next-line no-console',
+    '/// <reference types="node" />',
+    '// eslint improved this loop',
+    '/* eslint-disable',
+    '   no-console */',
+    'export const a = 1; // @ts-expect-error',
+  ].join('\n');
+  assert.deepEqual(exemptLines('a.ts', ts), [[1, 'directive'], [2, 'directive'], [4, 'directive'], [5, 'directive'], [6, 'directive']]);
+  const py = '# -*- coding: utf-8 -*-\nx = f()  # type: ignore[attr]\ny = 1  # noqa: E501\n# pragma: no cover\n# pragma is narration\n';
+  assert.deepEqual(exemptLines('a.py', py), [[1, 'directive'], [2, 'directive'], [3, 'directive'], [4, 'directive']]);
+  const sql = "-- depends_on: {{ ref('a') }}\n-- depends_on: a cached result\n/*+\n  BROADCAST(t)\n*/\n-- noqa: LT05\nselect 1;\n";
+  assert.deepEqual(exemptLines('m.sql', sql), [[1, 'directive'], [3, 'directive'], [6, 'directive']]);
+  assert.deepEqual(exemptLines('m.sql', 'select 1;\n-- narration with a bare {{\nselect 2;\n'), []);
+  assert.deepEqual(exemptLines('m.sql', "select 1;\n-- narration {{ '}}'\nselect 2;\n"), []);
+});
+
+test('an external: block runs over consecutive standalone line comments of one kind, and no further', () => {
+  const ts = [
+    '// external: the API returns 200 with ok:false on errors',
+    '// so check the body, not the status',
+    'export const a = 1;',
+    '// narration after the code line',
+    '// external: the browser fires blur before click',
+    '/* a separate block comment */',
+  ].join('\n');
+  assert.deepEqual(exemptLines('a.ts', ts), [[1, 'external'], [2, 'external'], [5, 'external']]);
+  const sql = [
+    '{# external: the warehouse truncates names at 255 bytes #}',
+    '-- an ordinary comment below a closed block',
+    "select 1 -- external: the driver drops trailing spaces",
+    "select 2 -- an unrelated trailing comment",
+    '/* external: one block',
+    '   on two lines */',
+    '-- not part of it',
+  ].join('\n');
+  assert.deepEqual(exemptLines('m.sql', sql), [[1, 'external'], [3, 'external'], [5, 'external']]);
+  const py = 'def f():\n    """Doc."""\n    # external: the API pads ids\n    # to twelve digits\n    return 1\n# narration\n';
+  assert.deepEqual(exemptLines('a.py', py), [[3, 'external'], [4, 'external']]);
+  assert.deepEqual(exemptLines('m.sql', '{# {% if x %} narration #}\nselect 1;\n'), []);
+});
+
+test('a marker added above existing narration is listed, and a comment moved into a covered file is growth', () => {
+  const repo = makeRepo({
+    '.comment-rule.json': JSON.stringify({ ratchet: ['**'] }),
+    'a.ts': '// the old narration\nexport const a = 1;\n',
+    'b.ts': '// external: the vendor rounds half to even\n// and truncates at four places\nexport const b = 1;\n',
+    'c.ts': 'export const c = 1;\n',
+  });
+  commit(repo, {
+    'a.ts': '// external: the cache returns stale rows\n// the old narration\nexport const a = 1;\n',
+    'b.ts': 'export const b = 1;\n',
+    'c.ts': 'export const c = 1;\n// and truncates at four places\n',
+  });
+  const result = checkChange({ repo, base: 'main', head: 'HEAD' });
+  const a = result.files.find((file) => file.path === 'a.ts').ratchet;
+  assert.deepEqual([a.base, a.head, a.growth], [1, 0, -1]);
+  assert.deepEqual(a.exempt_new.map(({ line }) => line), [1, 2]);
+  assert.deepEqual(result.ratchet.grew, [{ path: 'c.ts', growth: 1 }]);
+});
+
+test('the ratchet reads covered SQL line by line, so string literals cannot hide a comment', () => {
+  const repo = makeRepo({
+    '.comment-rule.json': JSON.stringify({ ratchet: ['models/**'] }),
+    'models/pair.sql': "{# /* #}\nselect '{{' as open_marker;\nselect '}}' as close_marker;\n",
+    'models/var.sql': "select 1 as x\nwhere d > '{{ var('start') }}'\n",
+    'models/hidden.sql': "select '{{' as marker;\n",
+    'other/pair.sql': "select '{{' as open_marker;\nselect '}}' as close_marker;\n",
+  });
+  commit(repo, {
+    'models/pair.sql': "{# /* #}\nselect '{{' as open_marker;\n-- hidden narration\nselect '}}' as close_marker;\n",
+    'models/var.sql': "select 1 as x\n-- narration\nwhere d > '{{ var('start') }}'\n",
+    'models/hidden.sql': "select '{{' as marker;\n-- hidden narration\n",
+    'other/pair.sql': "select '{{' as open_marker;\n-- hidden narration\nselect '}}' as close_marker;\n",
+  });
+  const result = checkChange({ repo, base: 'main', head: 'HEAD' });
+  assert.deepEqual(result.ratchet.grew, [
+    { path: 'models/hidden.sql', growth: 1 },
+    { path: 'models/pair.sql', growth: 1 },
+    { path: 'models/var.sql', growth: 1 },
+  ]);
+  assert.equal(result.files.some((file) => file.path === 'other/pair.sql'), false);
+});
+
+test('an ordinary dbt model: Jinja, depends_on and external: lines are exempt, narration counts, a -- inside a string is a false positive', () => {
+  const model = [
+    "{{ config(materialized='incremental', unique_key='order_id') }}",
+    "-- depends_on: {{ ref('stg_orders') }}",
+    '{# external: the source resends late rows for three days #}',
+    'with orders as (',
+    "    select * from {{ ref('stg_orders') }}",
+    '    {% if is_incremental() %}',
+    '    where updated_at > (select max(updated_at) from {{ this }})',
+    '    {% endif %}',
+    ')',
+    'select order_id, amount from orders',
+    '',
+  ].join('\n');
+  const repo = makeRepo({ '.comment-rule.json': JSON.stringify({ ratchet: ['models/**'] }), 'models/orders.sql': model });
+  commit(repo, {
+    'models/orders.sql': model.replace('select order_id,', "-- totals in cents\nselect order_id, 'a -- b' as label,"),
+  });
+  const result = checkChange({ repo, base: 'main', head: 'HEAD' });
+  const orders = result.files.find((file) => file.path === 'models/orders.sql').ratchet;
+  assert.deepEqual([orders.base, orders.head, orders.growth], [0, 2, 2]);
+  assert.deepEqual(exemptLines('models/orders.sql', model), [[2, 'directive'], [3, 'external']]);
+});
+
+test('the ratchet counts the line markers the configured SQL dialect adds', () => {
+  const grown = (sqlDialect, line) => {
+    const repo = makeRepo({ '.comment-rule.json': JSON.stringify({ ratchet: ['models/**'], sqlDialect }), 'models/a.sql': 'select 1 as a\n' });
+    commit(repo, { 'models/a.sql': `select 1 as a ${line}\n` });
+    return checkChange({ repo, base: 'main', head: 'HEAD' }).ratchet.grew;
+  };
+  assert.deepEqual(grown('bigquery', '# ordinary comment'), [{ path: 'models/a.sql', growth: 1 }]);
+  assert.deepEqual(grown('mysql', '# ordinary comment'), [{ path: 'models/a.sql', growth: 1 }]);
+  assert.deepEqual(grown('snowflake', '// ordinary comment'), [{ path: 'models/a.sql', growth: 1 }]);
+  assert.deepEqual(grown('ansi', '# not a comment'), []);
+  assert.deepEqual(grown('ansi', '// not a comment'), []);
+  assert.deepEqual(grown('snowflake', '# not a comment'), []);
+  const closing = sqlRatchetLines('{# opens\n   closes #}\nselect 1;\n', 'bigquery').lines;
+  assert.deepEqual([...closing.keys()], [0, 1]);
+});
+
+test('in a covered SQL file, Jinja exempts only the dbt depends_on directive, never a comment after a string literal', () => {
+  const repo = makeRepo({ '.comment-rule.json': JSON.stringify({ ratchet: ['models/**'] }), 'models/a.sql': 'select 1 as a\n' });
+  commit(repo, { 'models/a.sql': 'select \'-- {{ "x" }}\' as label -- ordinary prose\n' });
+  assert.deepEqual(checkChange({ repo, base: 'main', head: 'HEAD' }).ratchet.grew, [{ path: 'models/a.sql', growth: 1 }]);
+  assert.deepEqual(exemptLines('m.sql', "-- {{ var('start') }} is the first day we trust\n"), []);
+  assert.deepEqual(exemptLines('m.sql', "-- depends_on: {{ ref('a') }} because the macro hides it\n"), []);
+  assert.deepEqual(exemptLines('m.sql', "select order_id -- depends_on: {{ ref('orders') }}\n"), []);
+  assert.deepEqual(exemptLines('m.sql', "-- depends_on: {{ ref('pkg', 'a') }}\n-- depends_on: {{ ref('b', v=2) }}\n"), [[1, 'directive'], [2, 'directive']]);
+});
+
+test('in a covered SQL file, a quote before the first marker voids every exemption on that line', () => {
+  const hidden = [
+    "select '-- noqa' as x -- real prose",
+    "select '-- external: x' as l -- real prose",
+    "select '/*+ x' as l -- real prose",
+    'select "-- noqa" as x -- real prose',
+    'select `-- noqa` as x -- real prose',
+    "select 'a' as l -- external: the driver pads ids",
+  ].join('\n');
+  assert.deepEqual(exemptLines('m.sql', hidden), []);
+  assert.deepEqual(exemptLines('m.sql', "select 1 as x -- noqa: LT05\nselect 2 -- external: the driver's ids pad\n"), [[1, 'directive'], [2, 'external']]);
+  const repo = makeRepo({ '.comment-rule.json': JSON.stringify({ ratchet: ['models/**'] }), 'models/a.sql': 'select 1 as a\n' });
+  commit(repo, { 'models/a.sql': "select '-- noqa' as x -- real prose\n" });
+  assert.deepEqual(checkChange({ repo, base: 'main', head: 'HEAD' }).ratchet.grew, [{ path: 'models/a.sql', growth: 1 }]);
+});
+
+test('a frozen file renamed to a frozen path is neither counted nor growth', () => {
+  const repo = makeRepo({
+    '.comment-rule.json': JSON.stringify({ ratchet: ['**'], frozen: ['migrations/**'] }),
+    'migrations/old.sql': '-- applied\nselect 1;\nselect 2;\nselect 3;\n',
+  });
+  git(repo, 'mv', 'migrations/old.sql', 'migrations/new.sql');
+  git(repo, 'commit', '-q', '-m', 'rename');
+  const result = checkChange({ repo, base: 'main', head: 'HEAD' });
+  assert.equal(result.status, 'pass');
+  assert.deepEqual(result.ratchet.grew, []);
+});
+
+test('count lists each file under the given paths with --by-file', () => {
+  const repo = makeRepo({ 'models/a.sql': '-- a\n-- b\nselect 1;\n', 'models/b.sql': '-- c\nselect 1;\n', 'src/x.ts': '// d\nexport {};\n' });
+  assert.equal('files' in countTree(repo), false);
+  assert.deepEqual(countTree(repo, { paths: ['models'], byFile: true }).files, [
+    { path: 'models/a.sql', language: 'sql', comment_lines: 2 },
+    { path: 'models/b.sql', language: 'sql', comment_lines: 1 },
+  ]);
+  const run = spawnSync(process.execPath, [CLI, 'count', '--repo', repo, '--by-file', 'src'], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /^\s+1 {2}src\/x\.ts$/m);
 });
 
 test('--own-typescript never loads TypeScript from the checked repository', () => {

@@ -1,6 +1,6 @@
 {
   "name": "comment-rule",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "description": "Comment-form checker that also lists new comment lines. TypeScript is only needed when the checked repository does not provide it.",

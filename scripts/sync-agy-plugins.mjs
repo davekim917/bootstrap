@@ -22,7 +22,6 @@ export const AGY_RULES = 'rules/AGENTS.md';
 
 /** Codex plugins agy does not get. Every other Codex plugin must carry the agy manifest. */
 export const NOT_FOR_AGY = Object.freeze({
-  'comment-rule': 'hooks only, so it has no skill or rule for agy to load',
   orchestrate: 'agy would load agents/ (Claude effort shims) as subagents, and its skill has no agy dispatch',
 });
 

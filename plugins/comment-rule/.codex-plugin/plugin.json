@@ -1,7 +1,7 @@
 {
   "name": "comment-rule",
-  "version": "2.0.0",
-  "description": "One comment checker for every repo and every point in the harness: a change must not add file:line citations or PR/issue/ticket history in comments, and every new comment line is listed for a reviewer to judge. CLI for CI and merge gates, plus write-time feedback after each edit.",
+  "version": "2.1.0",
+  "description": "One comment checker for every repo and every point in the harness: a change must not add file:line citations or PR/issue/ticket history in comments, every new comment line is listed for a reviewer to judge, and a repo can ratchet chosen paths so their comment count only falls. CLI for CI and merge gates, write-time feedback after each edit, and comment-audit, a batched sweep that deletes, files, moves or enforces each comment.",
   "author": {
     "name": "David Kim"
   },
@@ -15,19 +15,26 @@
     "python",
     "sql",
     "dbt",
-    "shell"
+    "shell",
+    "audit",
+    "ratchet"
   ],
+  "skills": "./skills/",
   "hooks": "./hooks/comment-rule-codex-hooks.json",
   "interface": {
     "displayName": "Comment rule",
-    "shortDescription": "No file:line or PR-number comments; new comments listed for review",
-    "longDescription": "Counts comment lines with a real parser per language (TypeScript/JavaScript, Python, SQL and dbt, shell) and compares a change against its base. The same checker runs in CI, in merge gates and after each edit, where it flags a prohibited form to the agent. Feedback only at write time; CI decides.",
+    "shortDescription": "Comment checker, path ratchet and a batched comment audit",
+    "longDescription": "Counts comment lines with a real parser per language (TypeScript/JavaScript, Python, SQL and dbt, shell) and compares a change against its base. The same checker runs in CI, in merge gates and after each edit, where it flags a prohibited form to the agent; a repo can ratchet chosen paths so their comment count never grows. The comment-audit skill sweeps one bounded scope per pull request and sorts every comment into delete, file an issue, move to a decision record, enforce in code, or keep as an outside system's quirk.",
     "developerName": "David Kim",
     "category": "Coding",
     "capabilities": [
       "Interactive"
     ],
     "websiteURL": "https://github.com/davekim917/bootstrap",
-    "brandColor": "#0f766e"
+    "brandColor": "#0f766e",
+    "defaultPrompt": [
+      "Run a comment audit on this directory.",
+      "Set up the comment ratchet for this repository."
+    ]
   }
 }
