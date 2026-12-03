@@ -1028,18 +1028,18 @@ describe('a payload the line writes, checked again when the post is approved', (
 
 describe('what a card for a Slack call it cannot show whole lists', () => {
     test('a webhook URL in a field is a credential, so the card does not repeat it', () => {
-        const hook = 'https://hooks.slack.com/services/T00000000/B00000000/' + 'fictionalSecret';
+        const hook = 'https://hooks.slack.com/services/TEXAMPLE01/B00000000/' + 'fictionalSecret';
         const v = evaluateSlackPost(`curl -s -F file=@/workspace/report.txt -F channels=CEXAMPLE1 -F initial_comment=${hook} https://slack.com/api/files.upload`, 'acme', { nanoclaw: true });
         expect(v.summary).toContain('Comment: not shown: it looks like a credential');
         expect(v.summary).not.toContain('fictionalSecret');
     });
 
     test('a Slack read on the same line does not lend the card its channel', () => {
-        const v = evaluateSlackPost('curl -s -G https://slack.com/api/conversations.history -d channel=CREADONLY1; curl -s https://slack.com/api/reactions.add -d channel=CEXAMPLE1 -d name=eyes -d timestamp=1.2', 'acme', { nanoclaw: true });
+        const v = evaluateSlackPost('curl -s -G https://slack.com/api/conversations.history -d channel=COTHERREAD1; curl -s https://slack.com/api/reactions.add -d channel=CEXAMPLE1 -d name=eyes -d timestamp=1.2', 'acme', { nanoclaw: true });
         expect([v.action, v.deny]).toEqual(['gate', undefined]);
         expect(v.summary).toContain('Channel: \`CEXAMPLE1\`');
         expect(v.summary).toContain('Emoji: \`eyes\`');
-        expect(v.summary).not.toContain('CREADONLY1');
+        expect(v.summary).not.toContain('COTHERREAD1');
     });
 
     test('an upload sent under another file name names that one, and where it is read from', () => {
