@@ -4,9 +4,12 @@ import path from 'node:path';
 
 import { CONFIG_FILE, parseConfig } from './config.mjs';
 import { prohibitedForms } from './forms.mjs';
+import { exemptions } from './ratchet.mjs';
 import { languageOf, needsContentForLanguage, scanMany } from './scan.mjs';
 
 const MAX_LISTED_LINES = 50;
+
+const DETAIL = new WeakMap();
 
 const mayHaveLanguage = (file) => languageOf(file) !== null || needsContentForLanguage(file);
 
@@ -81,7 +84,7 @@ function compareFile(entry, baseScan, headScan, context) {
   for (const { line, text } of added) {
     for (const rule of prohibitedForms(text, context)) findings.push({ line, rule, text: text.slice(0, 200) });
   }
-  return {
+  const record = {
     path: entry.newPath ?? entry.oldPath,
     ...(entry.oldPath && entry.newPath && entry.oldPath !== entry.newPath ? { old_path: entry.oldPath } : {}),
     language: entry.headLanguage ?? entry.baseLanguage,
@@ -92,6 +95,39 @@ function compareFile(entry, baseScan, headScan, context) {
     ...(added.length > MAX_LISTED_LINES ? { new_comment_lines_total: added.length } : {}),
     findings,
   };
+  DETAIL.set(record, { baseLines, headLines, added });
+  return record;
+}
+
+function applyRatchet(files, context) {
+  const moved = new Map();
+  for (const file of files) {
+    const { baseLines, headLines } = DETAIL.get(file);
+    for (const { text } of newCommentLines(headLines, baseLines)) moved.set(text, (moved.get(text) ?? 0) + 1);
+  }
+  const grew = [];
+  for (const file of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
+    if (!context.isRatcheted(file.path)) continue;
+    const { baseLines, headLines, added } = DETAIL.get(file);
+    const baseExempt = exemptions(baseLines);
+    const headExempt = exemptions(headLines);
+    let movedIn = 0;
+    const exemptNew = [];
+    for (const { line, text } of added) {
+      const reason = headExempt.get(line - 1);
+      if (reason) exemptNew.push({ line, reason, text: text.slice(0, 200) });
+      else if ((moved.get(text) ?? 0) > 0) {
+        moved.set(text, moved.get(text) - 1);
+        movedIn++;
+      }
+    }
+    const base = baseLines.size - baseExempt.size;
+    const head = headLines.size - headExempt.size;
+    const growth = head - base - movedIn;
+    file.ratchet = { base, head, moved_in: movedIn, growth, exempt_new: exemptNew.slice(0, MAX_LISTED_LINES) };
+    if (growth > 0) grew.push({ path: file.path, growth });
+  }
+  return { grew };
 }
 
 function evaluate(repo, entries, context) {
@@ -133,7 +169,7 @@ function summarise(files, errors, extra) {
   const after = files.reduce((sum, file) => sum + file.head, 0);
   const findings = files.reduce((sum, file) => sum + file.findings.length, 0);
   const net = after - before;
-  const status = errors.length ? 'error' : findings > 0 ? 'fail' : 'pass';
+  const status = errors.length ? 'error' : findings > 0 || extra.ratchet?.grew.length > 0 ? 'fail' : 'pass';
   return { status, ...extra, before, after, net, findings, files, errors };
 }
 
@@ -156,7 +192,13 @@ export function checkChange({ repo, base, head, ownTypeScript = false }) {
   const baseTip = git(repo, ['rev-parse', '--verify', '--end-of-options', `${baseRef}^{commit}`]).trim();
   const mergeBase = git(repo, ['merge-base', baseTip, head ?? 'HEAD']).trim();
   const config = parseConfig(show(repo, baseTip, CONFIG_FILE));
-  const context = { ownOwner: ownOwner(repo), ticketPrefixes: config.ticketPrefixes, sqlDialect: config.sqlDialect, ownTypeScript };
+  const context = {
+    ownOwner: ownOwner(repo),
+    ticketPrefixes: config.ticketPrefixes,
+    sqlDialect: config.sqlDialect,
+    ownTypeScript,
+    isRatcheted: config.isRatcheted,
+  };
   const diff = git(repo, ['diff', '--raw', '-z', '-M', '--abbrev=40', '--no-color', '--no-ext-diff', mergeBase, ...(head ? [head] : []), '--']);
   const entries = [];
   for (const { status, oldPath, newPath, oldFile, newFile } of parseRawDiff(diff)) {
@@ -186,7 +228,8 @@ export function checkChange({ repo, base, head, ownTypeScript = false }) {
   }
   const { files, errors } = evaluate(repo, entries, context);
   files.sort((a, b) => b.net - a.net || a.path.localeCompare(b.path));
-  return summarise(files, errors, { base: baseRef, merge_base: mergeBase, head: head ?? 'WORKTREE' });
+  const ratchet = config.ratchets ? applyRatchet(files, context) : null;
+  return summarise(files, errors, { base: baseRef, merge_base: mergeBase, head: head ?? 'WORKTREE', ...(ratchet ? { ratchet } : {}) });
 }
 
 export function checkFileAgainstHead(absoluteFile) {
@@ -217,9 +260,9 @@ export function checkFileAgainstHead(absoluteFile) {
   return { ...(files[0] ?? { path: file, language, base: 0, head: 0, net: 0, new_comment_lines: [], findings: [] }), key: absoluteFile };
 }
 
-export function countTree(repo) {
+export function countTree(repo, { paths = [] } = {}) {
   const config = parseConfig(readWorkingFile(repo, CONFIG_FILE));
-  const listed = git(repo, ['ls-files', '-z']).split('\0').filter(Boolean);
+  const listed = git(repo, ['ls-files', '-z', '--', ...paths]).split('\0').filter(Boolean);
   const entries = [];
   for (const file of listed) {
     if (config.isExcluded(file) || !mayHaveLanguage(file)) continue;
@@ -236,5 +279,7 @@ export function countTree(repo) {
       totals[key].comment_lines += file.head;
     }
   }
-  return { totals, errors };
+  const byFile = files.map((file) => ({ path: file.path, language: file.language, comment_lines: file.head }));
+  byFile.sort((a, b) => b.comment_lines - a.comment_lines || a.path.localeCompare(b.path));
+  return { totals, files: byFile, errors };
 }

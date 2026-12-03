@@ -1,0 +1,10 @@
+{
+  "name": "comment-rule",
+  "version": "2.1.0",
+  "displayName": "Comment rule",
+  "description": "One comment checker for every repo and every point in the harness: a change must not add file:line citations or PR/issue/ticket history in comments, every new comment line is listed for a reviewer to judge, and a repo can ratchet chosen paths so their comment count only falls. CLI for CI and merge gates, write-time feedback after each edit, and comment-audit, a batched sweep that deletes, files, moves or enforces each comment.",
+  "author": {
+    "name": "David Kim"
+  },
+  "repository": "https://github.com/davekim917/bootstrap"
+}

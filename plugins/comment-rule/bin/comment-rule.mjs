@@ -7,15 +7,17 @@ import { checkChange, checkFileAgainstHead, countTree } from '../lib/check.mjs';
 const USAGE = `usage:
   comment-rule.mjs check [--repo <dir>] [--base <ref>] [--head <ref>] [--own-typescript] [--json]
   comment-rule.mjs file <path>... [--json]
-  comment-rule.mjs count [--repo <dir>] [--json]
+  comment-rule.mjs count [--repo <dir>] [--by-file] [--json] [<path>...]
 
 check  the change from merge-base(base, head) to head; head defaults to the working tree and base
-       to origin's default branch. Exit 1 only for a prohibited comment form (file:line, PR/issue/ticket);
-       new comment lines are listed for a reviewer to judge, never failed. Exit 2 could not check.
+       to origin's default branch. Exit 1 for a prohibited comment form (file:line, PR/issue/ticket), or
+       for comment growth in a file the base's .comment-rule.json "ratchet" globs cover (tool directives and
+       blocks marked "external:" exempt, lines moved from another changed file not growth); every other new
+       comment line is listed for a reviewer to judge, never failed. Exit 2 could not check.
        --own-typescript never loads TypeScript from the checked repository; CI passes it, since a pull
        request controls those files.
 file   each file against HEAD (write-time feedback). Always exits 0 unless it cannot run.
-count  comment lines in every tracked file, by language.`;
+count  comment lines in every tracked file (or under each <path>), by language; --by-file lists each file.`;
 
 const GUIDANCE =
   'Keep a comment only when a reader, human or agent, would get something wrong without it: an external ' +
@@ -36,7 +38,17 @@ function printCheck(result) {
     for (const finding of file.findings) console.log(`    ${file.path}:${finding.line} ${finding.rule}: ${finding.text}`);
   }
   for (const error of result.errors) console.log(`  could not check ${error.path}: ${error.error}`);
+  if (result.ratchet) printRatchet(result);
   if (added || result.findings) console.log(`\n${GUIDANCE}`);
+}
+
+function printRatchet(result) {
+  const ratcheted = result.files.filter((file) => file.ratchet);
+  console.log(`ratchet: ${result.ratchet.grew.length} of ${ratcheted.length} ratcheted file(s) grew`);
+  for (const { path: file, growth } of result.ratchet.grew) console.log(`  +${growth} counted\t${file}`);
+  for (const file of ratcheted) {
+    for (const line of file.ratchet.exempt_new) console.log(`    ${file.path}:${line.line} exempt (${line.reason}): ${line.text}`);
+  }
 }
 
 function main() {
@@ -47,6 +59,7 @@ function main() {
       base: { type: 'string' },
       head: { type: 'string' },
       'own-typescript': { type: 'boolean', default: false },
+      'by-file': { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
     },
@@ -70,12 +83,13 @@ function main() {
     return 0;
   }
   if (command === 'count') {
-    const result = countTree(repo);
+    const result = countTree(repo, { paths: rest });
     if (values.json) console.log(JSON.stringify(result, null, 2));
     else {
       for (const [language, total] of Object.entries(result.totals).sort((a, b) => b[1].comment_lines - a[1].comment_lines)) {
         console.log(`${language.padEnd(12)} ${String(total.comment_lines).padStart(8)} comment lines in ${total.files_with_comments} files`);
       }
+      if (values['by-file']) for (const file of result.files) console.log(`${String(file.comment_lines).padStart(8)}  ${file.path}`);
       for (const error of result.errors) console.log(`could not read ${error.path}: ${error.error}`);
     }
     return result.errors.length ? 2 : 0;
