@@ -27,6 +27,9 @@ beforeAll(() => {
     writeFileSync(join(dir, 'lone-cr.sql'), '-- P&L\rselect &q;\n');
     writeFileSync(join(dir, 'included-drop.sql'), 'drop table prod_db.finance.ledger;\n');
     writeFileSync(join(dir, 'month end drop.sql'), 'drop table prod_db.finance.ledger;\n');
+    writeFileSync(join(dir, 'ledger`fix.sql'), 'drop table prod_db.finance.ledger;\n');
+    writeFileSync(join(dir, 'ledger fix.sql'), 'select 1;\n');
+    writeFileSync(join(dir, 'include-backtick.sql'), '/* note */ !source ledger`fix.sql\n');
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -146,6 +149,17 @@ describe('an include snow follows once it drops comments and splits statements i
         const result = run(`snow sql -c example -q "!source 'month''s drop.sql'"`);
         expect(result.action).not.toBe('allow');
         expect(result.reason).toContain("an include path the guard can't read as snow does");
+    });
+
+    test.each([
+        ['after a comment', "snow sql -c example -q '/* note */ !source ledger`fix.sql'"],
+        ['after a statement on the same line', "snow sql -c example -q 'select 1; !source ledger`fix.sql'"],
+        ['after a comment in a file', 'snow sql -c example -f include-backtick.sql'],
+    ])('an include path holding a backtick keeps a card, %s', (_name, command) => {
+        const result = run(command);
+        expect(result.action).not.toBe('allow');
+        expect(result.reason).toContain("ledger`fix.sql");
+        expect(result.reason).toContain("can't be checked");
     });
 
     test('a URL include after a comment keeps its card', () => {

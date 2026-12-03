@@ -1332,21 +1332,30 @@ function snowIncludes(text: string): { files: string[]; unclear: string | null }
 }
 
 /**
- * `text` without its comments and with each statement on a line of its own, outside literals, as the connector splits it.
- * Where the guard can't split it exactly, every `;` of the text as written ends a line as well.
+ * `text` without its comments and with each statement on a line of its own, outside literals, as the connector splits it;
+ * every other character stays as written, so an include path reads as snow reads it. Where the guard can't split it
+ * exactly, every `;` of the text as written ends a line as well.
  */
 function snowStatementLines(text: string): string[] {
-    const { text: spliced, exact } = snowLexed(text, true);
+    const { text: spliced, exact } = snowLexed(text, true, true);
     let out = '';
     for (let i = 0; i < spliced.length; i++) {
-        const close = spliced.startsWith('$$', i) ? '$$' : spliced[i] === "'" || spliced[i] === '"' ? spliced[i] : null;
-        if (close) {
-            const end = spliced.indexOf(close, i + close.length);
-            const to = end < 0 ? spliced.length : end + close.length;
+        const quote = spliced[i];
+        let to = -1;
+        if (spliced.startsWith('$$', i)) {
+            const end = spliced.indexOf('$$', i + 2);
+            to = end < 0 ? spliced.length : end + 2;
+        } else if (quote === "'" || quote === '"') {
+            // The connector skips a backslash before the quote or before another backslash.
+            let end = i + 1;
+            while (end < spliced.length && spliced[end] !== quote) end += spliced[end] === '\\' && [quote, '\\'].includes(spliced[end + 1]) ? 2 : 1;
+            to = Math.min(end + 1, spliced.length);
+        }
+        if (to < 0) {
+            out += spliced[i] === ';' ? ';\n' : spliced[i];
+        } else {
             out += spliced.slice(i, to);
             i = to - 1;
-        } else {
-            out += spliced[i] === ';' ? ';\n' : spliced[i];
         }
     }
     return exact ? [out] : [out, text.replace(/;/g, ';\n')];
@@ -8562,14 +8571,15 @@ function keywordAnywhereIn(sql: string): DestructiveMatch | null {
  * literal as one space (`spliced`: as nothing, as the connector drops it when it splits statements), a backslash-escaped
  * quote in a `'` literal written doubled, `$$` kept as a quote, and a `$` opening a `$tag$` or a backtick as a space, since
  * Snowflake quotes with neither. Literals are kept, so a comment opener inside one (`'--'`) does not swallow the code
- * after it.
+ * after it. `verbatim` keeps every character but the dropped comments as written: a backtick, a `$tag$`, a literal,
+ * and a `//` after a `:`, which snow keeps.
  *
  * `exact` is false where this reading may not be Snowflake's, or snow may split the text into other statements than the
  * scanner does: a `$` inside a name, a literal, identifier or comment left open, a `/*` inside a block comment, `//` after a `:` (snow keeps a
  * `://` in a word), a backslash in an identifier or outside a literal, or text snow reads before splitting (a lone
  * carriage return, U+0085 or U+001C–U+001F, `;>`, a line starting with `!`).
  */
-function snowLexed(sql: string, spliced = false): { text: string; exact: boolean } {
+function snowLexed(sql: string, spliced = false, verbatim = false): { text: string; exact: boolean } {
     let exact = !/[\u0085\x1c-\x1f]|\r(?!\n)|;\s*>|^\s*!/m.test(sql);
     let out = '';
     let i = 0;
@@ -8578,10 +8588,12 @@ function snowLexed(sql: string, spliced = false): { text: string; exact: boolean
         const c2 = sql.slice(i, i + 2);
         let end: number;
         if (c2 === '--' || c2 === '//') {
-            if (c2 === '//' && sql[i - 1] === ':') exact = false;
+            const kept = c2 === '//' && sql[i - 1] === ':';
+            if (kept) exact = false;
             const nl = sql.indexOf('\n', i);
-            i = nl < 0 ? sql.length : nl;
-            out += spliced ? '' : ' ';
+            const to = nl < 0 ? sql.length : nl;
+            out += verbatim && kept ? sql.slice(i, to) : spliced ? '' : ' ';
+            i = to;
             continue;
         }
         if (c2 === '/*') {
@@ -8613,11 +8625,11 @@ function snowLexed(sql: string, spliced = false): { text: string; exact: boolean
                 }
             }
             if (end >= sql.length) exact = false;
-            out += literal + (end < sql.length ? c : '');
+            out += verbatim ? sql.slice(i, end + 1) : literal + (end < sql.length ? c : '');
             i = Math.min(end + 1, sql.length);
             continue;
         } else if (c === '`' || (c === '$' && DOLLAR_TAG.test(sql.slice(i)))) {
-            out += ' ';
+            out += verbatim ? c : ' ';
             i++;
             continue;
         } else {
