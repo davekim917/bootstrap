@@ -12,6 +12,8 @@ export const SQL_DIALECTS = {
 // Jinja renders before SQL parses, so `{# #}` inside a SQL string is still a comment.
 function jinjaPass(text) {
   const ranges = [];
+  let rendered = 0;
+  let unclosed = false;
   let masked = '';
   let i = 0;
   while (i < text.length) {
@@ -29,6 +31,8 @@ function jinjaPass(text) {
         else if (text.startsWith(close, j)) break;
         j++;
       }
+      if (j >= text.length) unclosed = true;
+      else if (open !== '{#') rendered++;
       const end = Math.min(j + 2, text.length);
       if (open === '{#') ranges.push([i, end]);
       masked += text.slice(i, end).replace(/[^\n\r\u2028\u2029]/g, ' ');
@@ -38,7 +42,11 @@ function jinjaPass(text) {
       i++;
     }
   }
-  return { ranges, masked };
+  return { ranges, masked, rendered, unclosed };
+}
+
+export function jinjaScan(text) {
+  return JINJA.test(text) ? jinjaPass(text) : { rendered: 0, unclosed: false };
 }
 
 function sqlPass(text, from, to, ranges, dialect) {

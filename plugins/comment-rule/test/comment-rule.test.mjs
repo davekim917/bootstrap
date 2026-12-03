@@ -355,6 +355,7 @@ test('tool directives are exempt and narration that merely mentions a tool is no
   const sql = "-- depends_on: {{ ref('a') }}\n-- depends_on: a cached result\n/*+\n  BROADCAST(t)\n*/\n-- noqa: LT05\nselect 1;\n";
   assert.deepEqual(exemptLines('m.sql', sql), [[1, 'directive'], [3, 'directive'], [4, 'directive'], [5, 'directive'], [6, 'directive']]);
   assert.deepEqual(exemptLines('m.sql', 'select 1;\n-- narration with a bare {{\nselect 2;\n'), []);
+  assert.deepEqual(exemptLines('m.sql', "select 1;\n-- narration {{ '}}'\nselect 2;\n"), []);
 });
 
 test('an external: block runs over consecutive standalone line comments of one kind, and no further', () => {
@@ -399,6 +400,23 @@ test('a marker added above existing narration is listed, and a comment moved int
   assert.deepEqual([a.base, a.head, a.growth], [1, 0, -1]);
   assert.deepEqual(a.exempt_new.map(({ line }) => line), [1, 2]);
   assert.deepEqual(result.ratchet.grew, [{ path: 'c.ts', growth: 1 }]);
+});
+
+test('a ratcheted SQL file the parser cannot see past fails unless allowed; unratcheted, it is unchanged', () => {
+  const repo = makeRepo({
+    '.comment-rule.json': JSON.stringify({ ratchet: ['models/**'] }),
+    'models/a.sql': "select '{{' as marker;\n",
+    'other/b.sql': "select '{{' as marker;\n",
+  });
+  commit(repo, {
+    'models/a.sql': "select '{{' as marker;\n-- hidden narration\n",
+    'other/b.sql': "select '{{' as marker;\n-- hidden narration\n",
+  });
+  const result = checkChange({ repo, base: 'main', head: 'HEAD' });
+  assert.equal(result.status, 'fail');
+  assert.deepEqual(result.ratchet, { grew: [], unratchetable: [{ path: 'models/a.sql' }] });
+  assert.equal(result.files.some((file) => file.path === 'other/b.sql'), false);
+  assert.equal(checkChange({ repo, base: 'main', head: 'HEAD', allow: ['models/a.sql'] }).status, 'pass');
 });
 
 test('a frozen file renamed to a frozen path is neither counted nor growth', () => {

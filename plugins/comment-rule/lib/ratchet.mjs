@@ -1,3 +1,4 @@
+import { jinjaScan } from './lang/sql.mjs';
 import { lineOf, lineStarts } from './lines.mjs';
 
 const SYNTAX = /^(?:\/\/+|\/\*+!?|\*+(?!\/)|#+|--+|\{#-?|[rRbBuUfF]{0,2}(?:"""|'''))\s*/;
@@ -47,7 +48,6 @@ const DIRECTIVE = new RegExp(
   ].join('|')})`,
 );
 const OPTIMIZER_HINT = /^\/\*\+/;
-const JINJA_TAG = /\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}/;
 const EXTERNAL = /^external:\s*\S/i;
 const LINE_COMMENT = /^(\/\/|#|--)/;
 
@@ -55,7 +55,7 @@ export const commentBody = (text) => text.replace(SYNTAX, '');
 
 // dbt renders Jinja inside SQL comments, so such a comment is code.
 function readByTool(raw, language) {
-  const rendered = language === 'sql' && !raw.startsWith('{#') && JINJA_TAG.test(raw);
+  const rendered = language === 'sql' && !raw.startsWith('{#') && jinjaScan(raw).rendered > 0;
   return DIRECTIVE.test(commentBody(raw)) || OPTIMIZER_HINT.test(raw) || rendered;
 }
 

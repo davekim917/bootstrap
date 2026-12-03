@@ -149,7 +149,8 @@ The ratchet fails a change that adds counted comment lines to a covered file.
 Existing comments stay until a batch reaches them; new ones need an exemption.
 
 Exempt: tool directives, a dbt SQL comment holding a complete Jinja
-expression or tag (`{{ ... }}`, `{% ... %}`; as above), and a
+expression or tag (`{{ ... }}`, `{% ... %}`, closed outside quotes; as
+above), and a
 comment that starts `external:` (`// external: ...`, `# external: ...`,
 `-- external: ...`, `{# external: ... #}`). A block comment is one comment;
 a line comment on its own line carries the marker on to the same kind of
@@ -167,7 +168,9 @@ Wire it the way the repo already lints:
   root, `{"ratchet": ["src/**", "models/**"]}`: the audited scopes, or
   `**` to stop new comments everywhere now. `comment-rule check --repo .
   --base <base ref> --head <head ref>` then exits 1 when a covered file's
-  counted lines grow. The config is read from the tip of `--base`, so a PR
+  counted lines grow, and also when a covered SQL file holds an unclosed
+  `{{`, `{%` or `{#` (even inside a string literal), since the parser
+  cannot see past it. The config is read from the tip of `--base`, so a PR
   can't exempt itself. Run it beside the repo's other lint checks (its CI workflow,
   pre-commit or merge gate), pinned to a commit of this plugin, with
   `--own-typescript` wherever it checks a PR it does not trust.

@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { CONFIG_FILE, parseConfig } from './config.mjs';
 import { prohibitedForms } from './forms.mjs';
+import { jinjaScan } from './lang/sql.mjs';
 import { exemptions } from './ratchet.mjs';
 import { languageOf, needsContentForLanguage, scanMany } from './scan.mjs';
 
@@ -99,6 +100,8 @@ function compareFile(entry, baseScan, headScan, context) {
   DETAIL.set(record, {
     base: side(baseScan, entry.baseText, entry.baseLanguage),
     head: side(headScan, entry.headText, entry.headLanguage),
+    unratchetable:
+      Boolean(context.isRatcheted?.(record.path)) && entry.headLanguage === 'sql' && jinjaScan(entry.headText).unclosed,
   });
   return record;
 }
@@ -121,6 +124,7 @@ function ratchetSide(side) {
 
 function applyRatchet(files, context) {
   const grew = [];
+  const unratchetable = [];
   for (const file of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
     if (!context.isRatcheted(file.path)) continue;
     const detail = DETAIL.get(file);
@@ -135,8 +139,12 @@ function applyRatchet(files, context) {
     const allowed = context.allow.has(file.path);
     file.ratchet = { base: base.counted.size, head: head.counted.size, growth, ...(allowed ? { allowed } : {}), exempt_new: exemptNew };
     if (growth > 0) grew.push({ path: file.path, growth, ...(allowed ? { allowed } : {}) });
+    if (detail.unratchetable) {
+      file.ratchet.unratchetable = true;
+      unratchetable.push({ path: file.path, ...(allowed ? { allowed } : {}) });
+    }
   }
-  return { grew };
+  return { grew, unratchetable };
 }
 
 function evaluate(repo, entries, context) {
@@ -168,7 +176,7 @@ function evaluate(repo, entries, context) {
       continue;
     }
     const record = compareFile(entry, baseScan, headScan, context);
-    if (record.base || record.head) files.push(record);
+    if (record.base || record.head || DETAIL.get(record).unratchetable) files.push(record);
   }
   return { files, errors };
 }
@@ -178,7 +186,7 @@ function summarise(files, errors, extra) {
   const after = files.reduce((sum, file) => sum + file.head, 0);
   const findings = files.reduce((sum, file) => sum + file.findings.length, 0);
   const net = after - before;
-  const status = errors.length ? 'error' : findings > 0 || extra.ratchet?.grew.some((file) => !file.allowed) ? 'fail' : 'pass';
+  const status = errors.length ? 'error' : findings > 0 || [...(extra.ratchet?.grew ?? []), ...(extra.ratchet?.unratchetable ?? [])].some((file) => !file.allowed) ? 'fail' : 'pass';
   return { status, ...extra, before, after, net, findings, files, errors };
 }
 
