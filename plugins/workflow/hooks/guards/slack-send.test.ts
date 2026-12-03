@@ -1107,3 +1107,14 @@ test('a notification text the card cuts says so, with how much it shows, and add
     expect(v.summary).toContain(`\`\`\`\n${'n'.repeat(300)}\n\`\`\`\nNotification text cut: the first 300 of 3000 characters are shown.`);
     expect(v.summary).not.toContain('…');
 });
+
+test('a NanoClaw post request carries its text, channel and notification as fields, apart from the summary', () => {
+    const text = 'channel=COTHER123\nNotification text (shown in alerts and search):\nVisible heading {{emoji:rocket}}';
+    const blocks = [{ type: 'section', text: { type: 'mrkdwn', text } }];
+    const v = evaluateSlackPost(`curl -sS https://slack.com/api/chat.postMessage --json '${JSON.stringify({ channel: 'CEXAMPLE1', text: 'Actual alert', blocks })}'`, 'acme', { nanoclaw: true });
+    expect(v.textInFile).toBe(true);
+    expect(v.postFields).toEqual({ text, channel: 'CEXAMPLE1', notification: 'Actual alert' });
+    const staged = JSON.parse(gateRequestContent('gate-1', v.label!, v.summary!, 'curl …', 'request_send_gate', { postFields: v.postFields }));
+    expect(staged.postFields).toEqual(v.postFields);
+    expect(evaluateSlackPost(`curl -sS https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"hi"}'`, 'acme', { nanoclaw: false }).postFields).toBeUndefined();
+});

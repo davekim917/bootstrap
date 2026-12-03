@@ -1440,7 +1440,7 @@ describe('a send in the skill\'s shape that saves a draft or makes a dry run', (
         const evaluate = withHostRecords({ evaluateEmailSend: (c: string, e: { signaturesDir?: string }) => evaluateEmailSend(c, { isScheduledTask: false, ...e }) })
             .evaluateEmailSend as (c: string, e: { signaturesDir?: string }) => ReturnType<typeof evaluateEmailSend>;
         const SENDS_NOTHING = 'This call passes `--draft` with a config directory that does not exist yet, so gws reads where the request goes from Google: it saves the message below as a draft in this account and sends nothing.';
-        const FROM_CACHE = 'This call passes `--draft`: it saves a draft through gws, which reads its route from its cache.';
+        const FROM_CACHE = '⚠️ This call passes `--draft`, but its route comes from gws\'s cache, so treat it as a send.';
         for (const [command, says] of [
             [DRAFT, SENDS_NOTHING],
             [DRAFT.replace(' --draft ', " '--draft' "), SENDS_NOTHING],
@@ -1450,7 +1450,7 @@ describe('a send in the skill\'s shape that saves a draft or makes a dry run', (
             const v = evaluate(command, {});
             expect([command, v.action, v.deny]).toEqual([command, 'gate', undefined]);
             expect(v.summary).toContain(says);
-            if (says === FROM_CACHE) expect(v.summary).not.toContain('sends nothing');
+            if (says === FROM_CACHE) expect(v.summary).not.toMatch(/sends nothing|saves a draft/);
         }
     });
 

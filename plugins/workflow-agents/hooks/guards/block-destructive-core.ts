@@ -12401,7 +12401,14 @@ export function sleepSync(ms: number): void {
 export type GateAction = 'request_destructive_gate' | 'request_bash_gate' | 'request_prod_gate' | 'request_send_gate';
 
 /** What the host is told beside the command: an email's card fields, or the exact text a Slack post delivers. */
-export type GateRequestCard = EmailCard & { sendParts?: string[]; textFlattened?: boolean; textInFile?: boolean };
+/** A Slack post's parts as the payload holds them, for a host card that describes the post instead of showing it. */
+export interface PostFields {
+    text: string;
+    channel?: string;
+    notification?: string;
+}
+
+export type GateRequestCard = EmailCard & { sendParts?: string[]; textFlattened?: boolean; textInFile?: boolean; postFields?: PostFields };
 
 /**
  * The staged request as the host reads it. `toolUseId` is set only for a gate that joins the shared one-card claim:
@@ -12432,6 +12439,7 @@ export function gateRequestContent(
         ...(card.sendParts !== undefined ? { sendParts: card.sendParts } : {}),
         ...(card.textFlattened ? { textFlattened: true } : {}),
         ...(card.textInFile ? { textInFile: true } : {}),
+        ...(card.postFields !== undefined ? { postFields: card.postFields } : {}),
         ...(toolUseId ? { toolUseId } : {}),
     });
 }
@@ -12780,7 +12788,7 @@ export function runSendGate(
     onStageError?: (err: unknown) => void,
     summary?: string,
     toolUseId?: string,
-    send: { sendParts?: string[]; textFlattened?: boolean; textInFile?: boolean } & EmailCard = {},
+    send: { sendParts?: string[]; textFlattened?: boolean; textInFile?: boolean; postFields?: PostFields } & EmailCard = {},
     payload?: { binding?: PayloadBinding; onChanged: (refusal: string) => void },
 ): GateDecision {
     const card: GateRequestCard = {
@@ -12789,6 +12797,7 @@ export function runSendGate(
         ...(send.fullSummary !== undefined ? { fullSummary: send.fullSummary } : {}),
         ...(send.wholeEmail !== undefined ? { wholeEmail: send.wholeEmail } : {}),
         ...(send.textInFile ? { textInFile: true } : {}),
+        ...(send.postFields ? { postFields: send.postFields } : {}),
     };
     const decision = runGateRequest(command, reason, { action: 'request_send_gate', onStageError, summary, toolUseId, card, onRefused: payload?.onChanged });
     if (decision !== 'approved' || !payload?.binding) return decision;
@@ -14901,6 +14910,8 @@ export interface SlackGateVerdict {
     textInFile?: boolean;
     /** The payload file the card shows: once approved, the post goes ahead only if the file still holds that version. */
     payload?: PayloadBinding;
+    /** In NanoClaw, the post's text, channel and notification as the payload holds them, for a card that describes it. */
+    postFields?: PostFields;
 }
 
 /**
@@ -15008,6 +15019,11 @@ export function evaluateSlackPost(
             };
         }
     }
+    const postFields: PostFields | undefined = nanoclaw && !('notShown' in message) ? {
+        text: message.text,
+        ...(!('notShown' in message.destination) ? { channel: message.destination.channel } : {}),
+        ...(message.notification !== undefined ? { notification: message.notification } : {}),
+    } : undefined;
     // A NanoClaw card never shows the command: a post the card cannot show whole still gets its card, which says so.
     if (nanoclaw && unshown !== null) {
         const shownText = !('notShown' in message) && message.exact && soleCommand(command);
@@ -15020,6 +15036,7 @@ export function evaluateSlackPost(
             ...(shownText && message.simplified ? { textFlattened: true } : {}),
             ...(whole ? { fullSummary: `${caveat}${whole.summary}`, wholeEmail: whole.text } : {}),
             ...(!('notShown' in message) && message.payload ? { payload: message.payload } : factsPayload ? { payload: factsPayload } : {}),
+            ...(postFields ? { postFields } : {}),
         };
     }
     const exact = unshown === null;
@@ -15032,6 +15049,7 @@ export function evaluateSlackPost(
             sendParts: [m.text, ...destinationParts(m.destination)],
             ...((message as { simplified?: boolean }).simplified ? { textFlattened: true } : {}),
             textInFile: true,
+            ...(postFields ? { postFields } : {}),
             wholeEmail: [destinationLine(m.destination), '', m.text,
                 ...(m.notification !== undefined ? ['', 'Notification text (shown in alerts and search):', m.notification] : [])].join('\n'),
             ...(m.payload ? { payload: m.payload } : {}),
@@ -15044,6 +15062,7 @@ export function evaluateSlackPost(
         ...(exact ? { sendParts: [(message as { text: string }).text, ...destinationParts((message as { destination: SlackDestination }).destination)] } : {}),
         ...(exact && (message as { simplified?: boolean }).simplified ? { textFlattened: true } : {}),
         ...(exact && nanoclaw ? whole ? { fullSummary: whole.summary, wholeEmail: whole.text } : { pureSend: true } : {}),
+        ...(postFields ? { postFields } : {}),
         ...(!('notShown' in message) && message.payload ? { payload: message.payload } : {}),
     };
 }

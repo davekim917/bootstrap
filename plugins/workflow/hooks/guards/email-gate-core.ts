@@ -532,7 +532,7 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
         const freshConfig = account !== null && shape?.configDir != null && shape.configDir !== account.defaultConfigDir && freshDirProblem(shape.configDir) === null;
         lines.push(freshConfig
             ? `This call passes ${code('--draft')} with a config directory that does not exist yet, so gws reads where the request goes from Google: it saves the message below as a draft in this account and sends nothing.`
-            : `This call passes ${code('--draft')}: it saves a draft through gws, which reads its route from its cache.`, '');
+            : `⚠️ This call passes ${code('--draft')}, but its route comes from gws's cache, so treat it as a send.`, '');
     }
     if (unresolvedWhy) {
         lines.push(`⚠️ Recipients not resolved: ${unresolvedWhy}, so this card cannot list who the reply reaches. Decline unless you know everyone on the thread.`, '');
