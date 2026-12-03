@@ -532,7 +532,11 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
         lines.push(`⚠️ This send carries ${code(probeFlag)}, which on its own sends nothing. The gate still asks because it could not confirm that flag takes effect: the command holds other shell syntax, or the flag may be another option's value. Check the full command.`, '');
     }
     if (draftCall) {
-        lines.push(`This call passes ${code('--draft')}: gws saves the message below as a draft in this account and sends nothing. It reads where that request goes from its API description, so it gets a card.`, '');
+        // Only a config directory that does not exist yet shows gws reads the draft route from Google, not from a cache.
+        const freshConfig = account !== null && shape?.configDir != null && shape.configDir !== account.defaultConfigDir && freshDirProblem(shape.configDir) === null;
+        lines.push(freshConfig
+            ? `This call passes ${code('--draft')} with a config directory that does not exist yet, so gws reads where the request goes from Google: it saves the message below as a draft in this account and sends nothing.`
+            : `This call passes ${code('--draft')}: it saves a draft through gws, which reads its route from its cache.`, '');
     }
     if (unresolvedWhy) {
         lines.push(`⚠️ Recipients not resolved: ${unresolvedWhy}, so this card cannot list who the reply reaches. Decline unless you know everyone on the thread.`, '');

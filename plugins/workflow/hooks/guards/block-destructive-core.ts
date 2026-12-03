@@ -14973,7 +14973,7 @@ export function evaluateSlackPost(
         const angled = [message.text, message.notification ?? ''].some(t => defuse(t) !== t);
         const cut = message.text.length > SLACK_TEXT_MAX_CHARS || (message.notification?.length ?? 0) > SLACK_NOTIFICATION_MAX_CHARS;
         inFile = nanoclaw && unshown === null && [message.text, message.notification ?? ''].some(t => BREAKS_CODE_BLOCK.test(t));
-        const lines = (shown: string, cutNote: string[], notification = clip(message.notification ?? '', SLACK_NOTIFICATION_MAX_CHARS)) => inFile ? [
+        const lines = (shown: string, cutNote: string[], notification = (message.notification ?? '').slice(0, SLACK_NOTIFICATION_MAX_CHARS)) => inFile ? [
             `The agent wants to post to Slack${as}${message.from ? message.written ? ` (the line writes it to ${code(message.from)} before posting)` : ` (read from ${code(message.from)}; the post goes ahead only if the file still holds this)` : ''}:`,
             '',
             destinationLine(message.destination),
@@ -14988,6 +14988,8 @@ export function evaluateSlackPost(
             messageBlock(shown),
             ...cutNote,
             ...(message.notification !== undefined ? ['', 'Notification text (shown in alerts and search):', messageBlock(notification)] : []),
+            ...(message.notification !== undefined && notification.length < message.notification.length
+                ? [`Notification text cut: the first ${notification.length} of ${message.notification.length} characters are shown.`] : []),
             ...(angled ? ['', ANGLE_NOTE] : []),
         ].join('\n');
         const textCut = message.text.length > SLACK_TEXT_MAX_CHARS;

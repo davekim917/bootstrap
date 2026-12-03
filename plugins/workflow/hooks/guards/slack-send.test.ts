@@ -1099,3 +1099,11 @@ describe('an emoji placeholder on a card is shown as the literal text that is se
         expect(post.summary).not.toContain('{{emoji:');
     });
 });
+
+test('a notification text the card cuts says so, with how much it shows, and adds no character of its own', () => {
+    const fallback = 'n'.repeat(3000);
+    const blocks = [{ type: 'section', text: { type: 'mrkdwn', text: 'Short.' } }];
+    const v = evaluateSlackPost(`curl -sS https://slack.com/api/chat.postMessage --json '${JSON.stringify({ channel: 'CEXAMPLE1', text: fallback, blocks })}'`, 'acme', { nanoclaw: true });
+    expect(v.summary).toContain(`\`\`\`\n${'n'.repeat(300)}\n\`\`\`\nNotification text cut: the first 300 of 3000 characters are shown.`);
+    expect(v.summary).not.toContain('…');
+});

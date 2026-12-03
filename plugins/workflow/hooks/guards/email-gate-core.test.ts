@@ -1435,18 +1435,22 @@ describe('a send in the skill\'s shape that saves a draft or makes a dry run', (
         expect(v.deny).toStartWith('Email send refused: `--subject=--draft` is not an option the card shows.');
     });
 
-    test('the skill\'s documented --draft command gets its card, saying it saves a draft, with or without its config directory', () => {
+    test('the skill\'s documented --draft command gets its card, which promises nothing is sent only with a fresh config directory', () => {
         const credentials = CARDED_EMAIL_SEND.split('\n')[0].split('=')[1];
         const evaluate = withHostRecords({ evaluateEmailSend: (c: string, e: { signaturesDir?: string }) => evaluateEmailSend(c, { isScheduledTask: false, ...e }) })
             .evaluateEmailSend as (c: string, e: { signaturesDir?: string }) => ReturnType<typeof evaluateEmailSend>;
-        for (const command of [
-            DRAFT,
-            DRAFT.replace(' --draft ', " '--draft' "),
-            DRAFT.replace(`export GOOGLE_WORKSPACE_CLI_CONFIG_DIR=${FRESH}\n`, ''),
-        ].map(c => c.replace('/home/node/.config/gws/accounts/example-co.json', credentials))) {
+        const SENDS_NOTHING = 'This call passes `--draft` with a config directory that does not exist yet, so gws reads where the request goes from Google: it saves the message below as a draft in this account and sends nothing.';
+        const FROM_CACHE = 'This call passes `--draft`: it saves a draft through gws, which reads its route from its cache.';
+        for (const [command, says] of [
+            [DRAFT, SENDS_NOTHING],
+            [DRAFT.replace(' --draft ', " '--draft' "), SENDS_NOTHING],
+            // With no fresh config directory, gws may take the draft route from a cached description the gate never reads.
+            [DRAFT.replace(`export GOOGLE_WORKSPACE_CLI_CONFIG_DIR=${FRESH}\n`, ''), FROM_CACHE],
+        ].map(([c, s]) => [c.replace('/home/node/.config/gws/accounts/example-co.json', credentials), s])) {
             const v = evaluate(command, {});
             expect([command, v.action, v.deny]).toEqual([command, 'gate', undefined]);
-            expect(v.summary).toContain('This call passes `--draft`: gws saves the message below as a draft in this account and sends nothing.');
+            expect(v.summary).toContain(says);
+            if (says === FROM_CACHE) expect(v.summary).not.toContain('sends nothing');
         }
     });
 
