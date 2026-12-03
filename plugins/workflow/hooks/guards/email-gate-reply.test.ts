@@ -96,7 +96,8 @@ describe('a reply card lists the addresses gws sends to', () => {
             'To: morgan@example.net',
             'Cc: riley@example.com, jordan@example.net, sam@example.net',
         ]);
-        expect(v.summary).toContain(`In reply to: Gmail message \`${MESSAGE_ID}\`, quoted under the reply; the recipients above are read from it`);
+        expect(v.summary).toContain(`In reply to: Gmail message \`${MESSAGE_ID}\`; the recipients above are read from it.`);
+        expect(v.summary).toContain('The email also carries the original message, which gws quotes below the reply, and for an HTML reply its inline images. Neither is shown on this card.');
     });
 
     test('a reply-all whose heredoc the shell parser cannot read is still read as a reply-all, not refused', () => {

@@ -703,7 +703,9 @@ describe('the message a card shows', () => {
         inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'ok', blocks: [{ type: 'image', image_url: 'https://example.com/a.png', alt_text: 'a' }] }) }, cwd => {
             const v = shown(SEND, cwd);
             expect(v.summary).toContain('Message text not shown: `payload.json` holds blocks or attachments');
-            expect(v.payload).toBeUndefined();
+            // The card lists the channel it read from the file, so the approval binds those bytes.
+            expect(v.summary).toContain('Channel: `CEXAMPLE1`');
+            expect(v.payload).toMatchObject({ path: join(cwd, 'payload.json') });
         });
     });
 
@@ -1060,5 +1062,40 @@ describe('what a card for a Slack call it cannot show whole lists', () => {
         const v = evaluateSlackPost(`cat 3<<'EOF' > payload.json\n{"channel":"CEXAMPLE1","text":"approved"}\nEOF\ncurl -s https://slack.com/api/chat.postMessage --json @payload.json`, 'acme', { cwd, nanoclaw: true });
         expect(v.summary).toContain('Message text not shown: another command runs before the post');
         expect(v.payload).toBeUndefined();
+    });
+});
+
+describe('a fallback card that reads its target from a payload file', () => {
+    test('binds the bytes it showed, so a target changed after the card is refused, and an unchanged one goes ahead', () => {
+        const cwd = fresh('react-file');
+        const path = join(cwd, 'react.json');
+        writeFileSync(path, JSON.stringify({ channel: 'CEXAMPLE1', ts: '1700000000.000100' }));
+        const v = evaluateSlackPost('curl -s -X POST https://slack.com/api/chat.delete -H "Content-Type: application/json" --data @react.json', 'acme', { cwd, nanoclaw: true });
+        expect([v.action, v.deny]).toEqual(['gate', undefined]);
+        expect(v.summary).toContain('Message: \`1700000000.000100\`');
+        expect(v.summary).toContain('Read from \`react.json\`; the call goes ahead only if the file still holds this.');
+        expect(payloadChangedSince(v.payload!)).toBeNull();
+        writeFileSync(path, JSON.stringify({ channel: 'CEXAMPLE1', ts: '1700000000.000999' }));
+        expect(payloadChangedSince(v.payload!)).toContain('changed after the card showed it');
+    });
+
+    test('a file the line names again may be written before curl reads it, so the card says it is read when sent', () => {
+        const cwd = fresh('react-written');
+        writeFileSync(join(cwd, 'react.json'), JSON.stringify({ channel: 'CEXAMPLE1', name: 'eyes', timestamp: '1.2' }));
+        const v = evaluateSlackPost(`printf '%s' '{"channel":"COTHER0001","name":"x","timestamp":"9.9"}' > react.json; curl -s https://slack.com/api/reactions.add --data @react.json`, 'acme', { cwd, nanoclaw: true });
+        expect([v.action, v.deny, v.payload]).toEqual(['gate', undefined, undefined]);
+        expect(v.summary).toContain('More of the call is read from \`react.json\` when it is sent, which this card does not show.');
+        expect(v.summary).not.toContain('eyes');
+    });
+});
+
+describe('an emoji placeholder on a card is shown as the literal text that is sent', () => {
+    test('in a field the fallback card lists, and in the quoted text of a post it cannot show whole', () => {
+        const reaction = evaluateSlackPost('curl -s https://slack.com/api/chat.update -d channel=CEXAMPLE1 -d ts=1.2 -d "text=Ship {{emoji:rocket}}" -d x=1', 'acme', { nanoclaw: true });
+        expect(reaction.summary).toContain('{\u200b{emoji:rocket}}');
+        expect(reaction.summary).not.toContain('{{emoji:');
+        const post = evaluateSlackPost(`cd /tmp && curl -s https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"Ship {{emoji:rocket}}"}'`, 'acme', { nanoclaw: true });
+        expect(post.summary).toContain('Ship {\u200b{emoji:rocket}}');
+        expect(post.summary).not.toContain('{{emoji:');
     });
 });

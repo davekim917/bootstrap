@@ -218,6 +218,17 @@ describe('a send of a stored draft by id', () => {
         expect(v.summary).toContain('Attachments: `terms.txt`');
     });
 
+    test('an attachment name the card would show changed, such as a run of spaces, is refused, as for a direct send', () => {
+        const draft = JSON.parse(draftJson('18c00000000000b9'));
+        draft.message.payload = { mimeType: 'multipart/mixed', headers: [{ name: 'To', value: 'pat@example.com' }], parts: [
+            { mimeType: 'text/html', body: { data: b64url(shaped('Confirmed.')) } },
+            { mimeType: 'application/pdf', filename: 'June  Report.pdf', headers: [{ name: 'Content-Disposition', value: 'attachment; filename="June  Report.pdf"' }], body: { attachmentId: 'att-4' } },
+        ] };
+        const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin });
+        expect(v.pureSend).toBeUndefined();
+        expect(v.deny).toStartWith('Email send refused: an attachment name in this stored draft holds a run of spaces');
+    });
+
     test('a plain draft chat would change, such as a fence line, is refused', () => {
         const draft = JSON.parse(draftJson('18c00000000000b8'));
         draft.message.payload = { mimeType: 'text/plain', headers: [{ name: 'To', value: 'pat@example.com' }], body: { data: b64url('Total:\n```\n5\n```') } };

@@ -38,7 +38,13 @@ export function oneLine(text: string): string {
 
 /** Inline code cannot contain a backtick in chat markdown; swap it so the span stays closed. */
 export function code(text: string): string {
-    return '`' + text.replace(/`/g, 'ʼ') + '`';
+    return '`' + unrendered(text.replace(/`/g, 'ʼ')) + '`';
+}
+
+// The chat library turns `{{emoji:name}}` into an emoji anywhere on a card, code included, so a card shows the
+// placeholder broken by a zero-width space: what it shows is the literal text that will be sent.
+export function unrendered(text: string): string {
+    return text.replace(/\{\{(?=emoji:)/gi, '{\u200b{');
 }
 
 // Slack turns `<!channel>`, `<@U…>`, `<#C…>` and `<url|label>` into pings and
@@ -54,7 +60,7 @@ export function inline(text: string): string {
 
 /** Untrusted multi-line text, quoted. */
 export function quoteBlock(text: string): string {
-    return defuse(text).split('\n').map(line => `> ${line}`).join('\n');
+    return unrendered(defuse(text)).split('\n').map(line => `> ${line}`).join('\n');
 }
 
 // The card reaches the approver as chat Markdown. A code block shows the body literally; a line that opens or closes a

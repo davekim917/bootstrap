@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { defaultGwsConfigDir } from './gate-card-core';
+import { CARDED_EMAIL_SEND, withHostRecords } from '../test-support/email-send-fixture';
 import {
     accountChangedSince,
     evaluateEmailSend,
@@ -1396,7 +1397,7 @@ describe('a send in NanoClaw is carded without its command or refused, never bot
     });
 });
 
-describe('a send in the skill\'s shape that saves a draft or makes a dry run sends nothing, so it runs without a card', () => {
+describe('a send in the skill\'s shape that saves a draft or makes a dry run', () => {
     const FRESH = join(tmpdir(), `gws-draft-fresh-${process.pid}-never-made`);
     const DRAFT = [
         'export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=/home/node/.config/gws/accounts/example-co.json',
@@ -1411,10 +1412,11 @@ describe('a send in the skill\'s shape that saves a draft or makes a dry run sen
     ].join('\n');
     const env = { isScheduledTask: false };
 
-    test('the skill\'s documented --draft command, and the same with --dry-run or a prefixed credentials file, are allowed', () => {
+    test('the skill\'s command with --dry-run, a prefixed credentials file, or a literal --draft call, is allowed', () => {
         for (const command of [
-            DRAFT,
             DRAFT.replace('--draft', '--dry-run'),
+            'gws gmail +send --to a@example.com --body hi --draft',
+            'gws gmail +send --draft --to a@example.com --body hi | tail -5',
             'GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=/home/node/.config/gws/accounts/x.json gws gmail +send --to a@example.com --body z --dry-run',
             `gws gmail +send --to a@example.com --body "it's" --dry-run`,
             // Quoted words bash passes on as written: the flag after them is still gws's own.
@@ -1433,28 +1435,18 @@ describe('a send in the skill\'s shape that saves a draft or makes a dry run sen
         expect(v.deny).toStartWith('Email send refused: `--subject=--draft` is not an option the card shows.');
     });
 
-    test('in NanoClaw a --draft call runs without a card only with a fresh config directory, so gws reads where it goes from Google', () => {
-        const NEEDS = 'Email send refused: a --draft call runs without a card only with GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE exported and GOOGLE_WORKSPACE_CLI_CONFIG_DIR exported beside it';
-        const used = mkdtempSync(join(tmpdir(), 'gws-draft-used-'));
-        try {
-            // A default config directory with no login in it, so what decides is the draft's own config directory.
-            const noLogin = { ...env, gwsConfigDir: join(tmpdir(), `gws-draft-default-${process.pid}-never-made`) };
-            const USED = `Email send refused: GOOGLE_WORKSPACE_CLI_CONFIG_DIR ${used} already exists`;
-            for (const [command, refusal] of [
-                [DRAFT.replace(`export GOOGLE_WORKSPACE_CLI_CONFIG_DIR=${FRESH}\n`, ''), NEEDS],
-                [DRAFT.replace(FRESH, used), USED],
-                ['gws gmail +send --to a@example.com --body hi --draft', NEEDS],
-                ['gws gmail +send --draft --to a@example.com --body hi | tail -5', NEEDS],
-            ]) {
-                expect([command, evaluateEmailSend(command, noLogin).deny?.startsWith(refusal)]).toEqual([command, true]);
-                // A native prompt shows the command, so there it is weighed as before.
-                expect([command, evaluateEmailSend(command, { ...env, nativeApproval: true }).deny?.startsWith(NEEDS) ?? false]).toEqual([command, false]);
-            }
-            for (const command of ['gws gmail +send --to a@example.com --body hi --draft', 'gws gmail +send --draft --to a@example.com --body hi | tail -5']) {
-                expect([command, evaluateEmailSend(command, { ...env, nativeApproval: true })]).toEqual([command, { action: 'allow' }]);
-            }
-        } finally {
-            rmSync(used, { recursive: true, force: true });
+    test('the skill\'s documented --draft command gets its card, saying it saves a draft, with or without its config directory', () => {
+        const credentials = CARDED_EMAIL_SEND.split('\n')[0].split('=')[1];
+        const evaluate = withHostRecords({ evaluateEmailSend: (c: string, e: { signaturesDir?: string }) => evaluateEmailSend(c, { isScheduledTask: false, ...e }) })
+            .evaluateEmailSend as (c: string, e: { signaturesDir?: string }) => ReturnType<typeof evaluateEmailSend>;
+        for (const command of [
+            DRAFT,
+            DRAFT.replace(' --draft ', " '--draft' "),
+            DRAFT.replace(`export GOOGLE_WORKSPACE_CLI_CONFIG_DIR=${FRESH}\n`, ''),
+        ].map(c => c.replace('/home/node/.config/gws/accounts/example-co.json', credentials))) {
+            const v = evaluate(command, {});
+            expect([command, v.action, v.deny]).toEqual([command, 'gate', undefined]);
+            expect(v.summary).toContain('This call passes `--draft`: gws saves the message below as a draft in this account and sends nothing.');
         }
     });
 
@@ -1469,10 +1461,6 @@ describe('a send in the skill\'s shape that saves a draft or makes a dry run sen
         expect(v.deny).not.toContain('keep --draft');
         const chained = evaluateEmailSend(`gws gmail +send --to a@example.com --body hi --draft; echo done`, env);
         expect(chained.deny).toEndWith('Whatever you change, keep --draft on each gws call that has it as an option: it is what makes gws send nothing.');
-    });
-
-    test('--draft quoted is the same option to gws, so it is read as one', () => {
-        expect(evaluateEmailSend(DRAFT.replace(' --draft ', " '--draft' "), env).action).toBe('allow');
     });
 
     test('any refusal of a command holding --draft or --dry-run says to keep it', () => {

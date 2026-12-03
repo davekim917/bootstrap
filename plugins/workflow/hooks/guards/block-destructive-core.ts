@@ -14956,13 +14956,16 @@ export function evaluateSlackPost(
     let whole: { summary: string; text: string } | null = null;
     // Text that would end the card's code block early goes in a file beside the card, whole and unchanged.
     let inFile = false;
+    let factsPayload: PayloadBinding | undefined;
     if ('notShown' in message && nanoclaw) {
+        const facts = slackCallFacts(line, method, opts.cwd);
+        factsPayload = facts.payload;
         const posting = method !== undefined && /^chat\.(?:postMessage|update|postEphemeral|scheduleMessage)$/.test(method);
         summary = [
             `The agent wants to ${posting ? 'post to' : 'call'} Slack${as} (${first.why}). ⚠️ Message text not shown: ${message.notShown}.`,
             '',
             'What the command states, which this card cannot confirm is what Slack receives:',
-            ...slackCallFacts(command, method, opts.cwd),
+            ...facts.lines,
         ].join('\n');
     } else if ('notShown' in message) {
         summary = `The agent wants to post to Slack${as} (${first.why}). Message text not shown: ${message.notShown}. Destination not shown, for the same reason. Check the full command before approving.`;
@@ -15010,7 +15013,7 @@ export function evaluateSlackPost(
             ...(shownText ? { sendParts: [message.text, ...destinationParts(message.destination)] } : {}),
             ...(shownText && message.simplified ? { textFlattened: true } : {}),
             ...(whole ? { fullSummary: `${caveat}${whole.summary}`, wholeEmail: whole.text } : {}),
-            ...(!('notShown' in message) && message.payload ? { payload: message.payload } : {}),
+            ...(!('notShown' in message) && message.payload ? { payload: message.payload } : factsPayload ? { payload: factsPayload } : {}),
         };
     }
     const exact = unshown === null;
@@ -15040,17 +15043,20 @@ export function evaluateSlackPost(
 }
 
 /** A Slack call's parameters as the command states them: its URL query, its form fields and its one JSON or form body. */
-function slackCallFields(command: string, method: string | undefined, cwd?: string): Map<string, string> {
+function slackCallFields(command: string, method: string | undefined, cwd?: string):
+    { fields: Map<string, string>; payload?: PayloadBinding; from?: string; readWhenSent?: string } {
     const fields = new Map<string, string>();
+    const out: { fields: Map<string, string>; payload?: PayloadBinding; from?: string; readWhenSent?: string } = { fields };
     let commands: ResolvedCommand[];
     try {
         commands = extractCommands(command);
     } catch {
-        return fields;
+        return out;
     }
+    if (commands[0]?.script && cwd !== undefined) commands[0].script.cwd = cwd;
     // Only the call the card is about: a read on the same line names its own channel.
     const named = commands.filter(c => c.name === 'curl' && method !== undefined && c.args.some(a => a.includes(`slack.com/api/${method}`)));
-    if (named.length !== 1) return fields;
+    if (named.length !== 1) return out;
     const [cmd] = named;
     const parsed = parseOptions(cmd.args, CURL_OPTIONS);
     const put = (k: string, v: unknown) => {
@@ -15096,10 +15102,19 @@ function slackCallFields(command: string, method: string | undefined, cwd?: stri
             }
         } else if (['data', 'data-raw', 'data-binary', 'data-ascii', 'data-urlencode', 'json'].includes(name)) {
             if (value.startsWith('@') && name !== 'data-raw') {
-                const named = value.slice(1);
-                const path = named.startsWith('/') ? named : dirs.length === 1 && dirs[0] ? join(dirs[0], named) : null;
-                const raw = path === null || named.split('/').includes('..') ? null : readBodyFile(path, cwd, PAYLOAD_EXTENSIONS);
-                if (raw !== null) putBody(raw);
+                const file = value.slice(1);
+                const path = file.startsWith('/') ? file : dirs.length === 1 && dirs[0] ? join(dirs[0], file) : null;
+                // Another command on the line, or the file named again, may change it before curl reads it; a file read binds its bytes.
+                const base = file.split('/').pop() ?? file;
+                const raw = path === null || file.split('/').includes('..') || out.from !== undefined || commands.length > 1 || command.split(base).length - 1 > 1
+                    ? null : readBodyFile(path, cwd, PAYLOAD_EXTENSIONS);
+                if (raw === null) {
+                    out.readWhenSent ??= file;
+                } else {
+                    putBody(raw);
+                    out.from = file;
+                    out.payload = { path: path!, real: realpathSync(path!), sha256: createHash('sha256').update(raw).digest('hex') };
+                }
             } else if (name === 'data-urlencode') {
                 const eq = value.indexOf('=');
                 if (eq > 0) put(value.slice(0, eq), value.slice(eq + 1));
@@ -15112,7 +15127,7 @@ function slackCallFields(command: string, method: string | undefined, cwd?: stri
         const q = url.indexOf('?');
         if (/slack\.com\/api\//.test(url) && q >= 0) putForm(url.slice(q + 1));
     }
-    return fields;
+    return out;
 }
 
 // A Slack webhook's URL is itself the credential that posts to it.
@@ -15130,8 +15145,8 @@ const SLACK_CALL_FIELDS: Array<[RegExp, Array<[string, string[]]>]> = [
  * What a card can say of a Slack call it cannot show whole: the method, the channel, and what that kind of call names
  * (a reaction's emoji and message, a delete's message, an upload's file and comment), as the command states them.
  */
-function slackCallFacts(command: string, method: string | undefined, cwd?: string): string[] {
-    const fields = slackCallFields(command, method, cwd);
+function slackCallFacts(command: string, method: string | undefined, cwd?: string): { lines: string[]; payload?: PayloadBinding } {
+    const { fields, payload, from, readWhenSent } = slackCallFields(command, method, cwd);
     const shown = (v: string) => /[$`]/.test(v) ? 'set when the command runs'
         : proseHoldsCredential(v) || SLACK_WEBHOOK_URL.test(v) ? 'not shown: it looks like a credential'
         : code(inline(clip(v, 300)));
@@ -15144,7 +15159,9 @@ function slackCallFacts(command: string, method: string | undefined, cwd?: strin
         const value = keys.map(k => fields.get(k)).find(v => v !== undefined);
         if (value !== undefined) lines.push(`${title}: ${shown(value)}`);
     }
-    return lines;
+    if (from !== undefined) lines.push(`Read from ${code(from)}; the call goes ahead only if the file still holds this.`);
+    if (readWhenSent !== undefined) lines.push(`More of the call is read from ${code(readWhenSent)} when it is sent, which this card does not show.`);
+    return { lines, ...(payload ? { payload } : {}) };
 }
 
 // Reading the response is the one step a post may share its line with: a pipe into head, tail or jq, none of which

@@ -390,9 +390,7 @@ function noSendOption(command: string): string | undefined {
 function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
     if (!command || !GWS_EMAIL_SEND_RE.test(withoutStoredHeredocs(command))) return { action: 'allow' };
 
-    // A --draft makes a request, which in NanoClaw is weighed below with the account it goes from.
-    const probe = sendsNothing(command);
-    if (probe !== null && (probe !== '--draft' || env.nativeApproval)) return { action: 'allow' };
+    if (sendsNothing(command) !== null) return { action: 'allow' };
 
     // Scheduled tasks intentionally bypass — v1 also did this so
     // automated email reports aren't prompted every run.
@@ -435,14 +433,8 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
     } : null;
     const refusedAccount = account ? accountRefusal(account, account.credentials) : null;
     // --dry-run, --help and -h make no request. --draft does, to the address gws reads from its cached API description,
-    // which the agent can write in any config directory it used before, so only a fresh one shows it saves a draft.
-    if (shape?.sendsNothing && shape.verb !== null) {
-        if (shape.namesNoSend.some(w => w !== '--draft')) return { action: 'allow' };
-        const freshConfig = account !== null && refusedAccount === null && shape.configDir !== null
-            && shape.configDir !== account.defaultConfigDir && freshDirProblem(shape.configDir) === null;
-        if (freshConfig) return { action: 'allow' };
-        if (!env.nativeApproval) return { action: 'gate', label: 'Email draft', summary: '', deny: refusedAccount ?? DRAFT_NEEDS_FRESH_CONFIG };
-    }
+    // so a --draft call gets its card, as on main.
+    if (shape?.sendsNothing && shape.verb !== null && shape.namesNoSend.some(w => w !== '--draft')) return { action: 'allow' };
     // A send of a stored draft names no envelope, so the card reads the draft. A failed read keeps the card and the
     // gate as they were.
     const draftTarget = refusedAccount ? null : draftSendTarget(shape);
@@ -516,7 +508,9 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
     const generatedWord = view.commands.some(c => /[$`\\]/.test(c.name));
     // A command in the one shape makes exactly one gws call; text in its body that names one is only text.
     const gwsWords = shape ? 1 : Math.max(sendLike, (scanned.match(/\bgws\s+gmail\s+(?:\+\S|users\s+(?:messages|drafts)\s+send\b)/g) ?? []).length);
-    const probeFlag = send?.values.find(v => EMAIL_BYPASS_FLAGS.has(v));
+    // A --draft the shape reads as gws's own option saves a draft; the card says so rather than treat it as a probe.
+    const draftCall = shape?.sendsNothing === true && shape.namesNoSend.length > 0 && shape.namesNoSend.every(w => w === '--draft');
+    const probeFlag = draftCall ? undefined : send?.values.find(v => EMAIL_BYPASS_FLAGS.has(v));
     const named = gwsWords > 1
         ? [...new Set([...scanned.matchAll(/--(?:to|cc|bcc)[=\s]+['"]?([^\s'";&|)]+)/g)].map(m => inline(m[1])))]
         : [];
@@ -536,6 +530,9 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
         lines.push('⚠️ A command name here is built when the command runs, so it may send mail this description cannot see. Check the full command.', '');
     } else if (probeFlag) {
         lines.push(`⚠️ This send carries ${code(probeFlag)}, which on its own sends nothing. The gate still asks because it could not confirm that flag takes effect: the command holds other shell syntax, or the flag may be another option's value. Check the full command.`, '');
+    }
+    if (draftCall) {
+        lines.push(`This call passes ${code('--draft')}: gws saves the message below as a draft in this account and sends nothing. It reads where that request goes from its API description, so it gets a card.`, '');
     }
     if (unresolvedWhy) {
         lines.push(`⚠️ Recipients not resolved: ${unresolvedWhy}, so this card cannot list who the reply reaches. Decline unless you know everyone on the thread.`, '');
@@ -558,7 +555,10 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
     // A run of spaces in a subject the agent did not write is shown as one: the card's line is the same words.
     else if (replySubject !== null) lines.push(`Subject: ${replySubject === 'Re: ' ? 'Re: (the original has no subject)' : shownField(replySubject.replace(/\s+/g, ' ').trim())}`);
     else if (isReply) lines.push('Subject: Re: the original subject');
-    if (messageId && isReply) lines.push(`In reply to: Gmail message ${code(inline(messageId))}, quoted under the reply${reached ? '; the recipients above are read from it' : ''}`);
+    if (messageId && isReply) {
+        lines.push(`In reply to: Gmail message ${code(inline(messageId))}${reached ? '; the recipients above are read from it' : ''}.`);
+        lines.push('The email also carries the original message, which gws quotes below the reply, and for an HTML reply its inline images. Neither is shown on this card.');
+    }
     if (attachments.length) lines.push(`Attachments: ${attachments.map(a => code(inline(a))).join(', ')}`);
 
     const bodyText = send ? argTexts(send, '--body')[0] : matchFlag('--body');
@@ -649,6 +649,7 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
             : draftFormatted && 'problem' in draftFormatted ? refused(`this stored draft's HTML is not the email-composition shape, the only HTML the card can show exactly: ${draftFormatted.problem}. ${DRAFT_INSTEAD}`)
             : draft.length === null && !shaped ? refused(`this stored draft is longer than the card reads. ${DRAFT_INSTEAD}`)
             : unfaithful ? refused(`chat would change this stored draft's text on the card: it starts or ends with whitespace, or holds a \`\`\` fence, a < before a letter, @ or #, an HTML entity in its text, a bidirectional control character or an emoji placeholder. ${DRAFT_INSTEAD}`)
+            : draft.attachments.some(a => !fieldShownAsIs(a, true)) ? refused(`an attachment name in this stored draft holds a run of spaces, a line break, a backtick, a bidirectional control character or an emoji placeholder, so the card cannot show it exactly. ${DRAFT_INSTEAD}`)
             : unsigned ? refused(`${sender.mailbox} has a Gmail signature on file, and this stored draft does not end with it byte for byte as the host keeps it at ${SIGNATURES_DIR}/${sender.account}.signature.html, right after the wrapper's closing </div>. ${DRAFT_INSTEAD}`)
             : null;
         if (unreadable !== null && !env.nativeApproval) return { action: 'gate', label, summary, deny: unreadable, ...binding };
@@ -999,9 +1000,6 @@ export const SEND_ALONE =
     'Bash call first. Write values plainly: no globs, ~, $\'…\', escapes, command substitution or other variables. ' +
     'It may end with 2>&1 | tail -N or | head -N.';
 
-const DRAFT_NEEDS_FRESH_CONFIG = refused('a --draft call runs without a card only with GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE exported and ' +
-    'GOOGLE_WORKSPACE_CLI_CONFIG_DIR exported beside it to a path that does not exist yet (for example /tmp/gws-draft-1, a new one each ' +
-    'time), so gws reads where a draft goes from Google and not from a cache. Add that line and run it again.');
 const FRESH_CONFIG_DIR = 'an absolute path with no symlink in it that does not exist yet, a new one for each send, ' +
     'so gws creates it empty and writes its token cache there';
 
