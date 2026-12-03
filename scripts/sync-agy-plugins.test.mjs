@@ -160,8 +160,8 @@ test('check mode reports drift and writes nothing', () => {
 });
 
 test('fails on an exemption for a plugin that is not a Codex plugin', () => {
-  fs.rmSync(path.join(repo, 'plugins/comment-rule/.codex-plugin/plugin.json'));
-  assert.match(planAgyPlugins(repo).problems.join('\n'), /NOT_FOR_AGY lists comment-rule/);
+  fs.rmSync(path.join(repo, 'plugins/orchestrate/.codex-plugin/plugin.json'));
+  assert.match(planAgyPlugins(repo).problems.join('\n'), /NOT_FOR_AGY lists orchestrate/);
 });
 
 for (const [label, frontmatter, expected] of [

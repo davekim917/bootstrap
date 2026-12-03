@@ -9,6 +9,8 @@ export const SQL_DIALECTS = {
   mysql: { lineMarkers: ['#'], escapingQuotes: `'"`, tripleQuotes: false, dashNeedsSpace: true },
 };
 
+export const sqlCommentMarkers = (dialect = 'ansi') => ['--', '/*', '{#', ...SQL_DIALECTS[dialect].lineMarkers];
+
 // Jinja renders before SQL parses, so `{# #}` inside a SQL string is still a comment.
 function jinjaPass(text) {
   const ranges = [];

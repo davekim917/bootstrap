@@ -38,10 +38,13 @@ export function parseConfig(text) {
   }
   const exclude = [...DEFAULT_EXCLUDE, ...list('exclude')].map(globToRegExp);
   const frozen = list('frozen').map(globToRegExp);
+  const ratchet = list('ratchet').map(globToRegExp);
   return {
     ticketPrefixes,
     sqlDialect,
     isExcluded: (file) => exclude.some((re) => re.test(file)),
     isFrozen: (file) => frozen.some((re) => re.test(file)),
+    ratchets: ratchet.length > 0,
+    isRatcheted: (file) => ratchet.some((re) => re.test(file)),
   };
 }

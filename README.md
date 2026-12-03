@@ -20,8 +20,8 @@ receives security, rollback, and verification depth.
 | Claude Code / Codex / agy | `wwed` | 1.3.0 | Musk's five-step algorithm as a subtraction and cycle-time advisory skill, invoked by name or description; pairs with `wwbd` |
 | Claude Code / Codex / agy | `audacious` | 1.1.0 | Bold framing skills (starting with `delulu`) for order-of-magnitude escalation and practitioner depth locked to hard invariants and external verification, invoked by name or description |
 | Claude Code / Codex / agy | `analytics-verify` | 1.6.0 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
-| Claude Code / Codex / agy | `test-audit` | 1.3.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-speed`, loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
-| Claude Code / Codex / OpenCode | `comment-rule` | 2.0.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge |
+| Claude Code / Codex / agy | `test-audit` | 1.4.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-audit` (named `ci-speed` before 1.4.0), loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
+| Claude Code / Codex / OpenCode / agy | `comment-rule` | 2.1.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet. Also `comment-audit`, loaded on demand: a batched sweep that deletes, files, moves or enforces each comment in one scope per pull request |
 | Claude Code / Codex / agy / NanoClaw | `concise` | 1.1.0 | Session-only concise, grammatical chat mode |
 | Claude Code / Codex / agy / NanoClaw | `slack-humanizer` | 1.1.1 | Slack messages drafted in the user's voice and posted as rich text, so lists render as real Slack lists |
 
@@ -351,7 +351,7 @@ it — run the `add` above (or add the stanza by hand) once per host.
 
 ### agy (Antigravity CLI)
 
-Every Codex plugin except `orchestrate` and `comment-rule` is also a native agy plugin: `.antigravity-plugin/plugin.json`
+Every Codex plugin except `orchestrate` is also a native agy plugin: `.antigravity-plugin/plugin.json`
 beside the other manifests, its `skills/`, and `rules/AGENTS.md` where the plugin ships `always-on.md`. Register the
 checkout once, by creating `~/.gemini/config/plugins.json` yourself (an agent cannot: the agy guard protects that
 directory):
@@ -374,8 +374,8 @@ Use the global `plugins.json`: a project's `.agents/plugins.json` cannot point o
 shows only plugins agy installed, not these; an agy session lists their skills.
 
 agy loads the plugins in place, so a `git pull` by the owner updates them; start a new session afterwards. It skips the
-three directories with no agy manifest. `workflow` is the Claude copy of the same seven skills. `orchestrate` has no agy
-dispatch, and agy would load its Claude effort shims as subagents. `comment-rule` is hooks only.
+two directories with no agy manifest. `workflow` is the Claude copy of the same seven skills. `orchestrate` has no agy
+dispatch, and agy would load its Claude effort shims as subagents. agy gets `comment-rule`'s skill, not its write-time hook.
 
 - **Disable one plugin:** switch it off in agy's plugin settings, or set `{"plugins":{"<directory>":{"enabled":false}}}` in
   `~/.gemini/config/config.json`, keeping what is already there (agy's `docs/plugins.md`, "Turning Plugins On and Off"). agy
@@ -423,7 +423,7 @@ removes it on every runtime at once. Codex ties a hook approval to a fingerprint
 whole installed plugin, every file but `__pycache__`, `.venv`, `*.pyc` and `*.egg-info`, so an upgrade that
 changes one (a version bump or a new manifest included) invalidates it: until re-trusted, Codex runs none of that plugin's hooks, neither its
 `SessionStart` directive nor its `PreToolUse` guard. **Upgrading to workflow-agents 2.60.0, analytics-verify 1.6.0 or
-test-audit 1.2.0 needs that re-approval for each of the three**; no other plugin with Codex hooks changed in that release. **Upgrading to test-audit 1.3.0 needs it again.** For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with
+test-audit 1.2.0 needs that re-approval for each of the three**; no other plugin with Codex hooks changed in that release. **Upgrading to test-audit 1.3.0, 1.3.1 and 1.4.0, or to comment-rule 2.1.0 (its `apply_patch` feedback hook), needs it again** wherever the saved trust carries a bundle fingerprint (a legacy approval with none is re-baselined to the new bundle without a prompt). For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with
 `codex plugin marketplace upgrade davekim917-bootstrap` before reinstalling the plugin and
 verifying the installed version (local-path marketplace installs read the local checkout directly
 and do not need `codex plugin marketplace upgrade davekim917-bootstrap`). Then, in an interactive
@@ -438,13 +438,14 @@ upgraded plugin. An environment that writes Codex hook trust itself must refresh
 it, a reader (human or agent) would get something wrong: an external system's quirk, why the
 obvious approach is wrong. Only a reviewer can judge that, so the checker blocks only the
 mechanical forms, a comment that cites `file:line` or a PR/issue/ticket number, and lists every
-new comment line for the reviewer to keep or cut. Comment growth is reported, never failed.
+new comment line for the reviewer to keep or cut. Comment growth is reported, never failed, except in paths a
+repository chooses to ratchet.
 CI jobs, merge gates and the write-time hook all call the same checker:
 
 ```bash
-node plugins/comment-rule/bin/comment-rule.mjs check --repo <repo> [--base <ref>] [--head <ref>] [--own-typescript] [--json]
+node plugins/comment-rule/bin/comment-rule.mjs check --repo <repo> [--base <ref>] [--head <ref>] [--own-typescript] [--allow <path>]... [--json]
 node plugins/comment-rule/bin/comment-rule.mjs file <path>... [--json]
-node plugins/comment-rule/bin/comment-rule.mjs count --repo <repo> [--json]
+node plugins/comment-rule/bin/comment-rule.mjs count --repo <repo> [--by-file] [--json] [<path>...]
 ```
 
 `check` compares the merge base of `--base` (default: origin's default branch) and the head
@@ -452,7 +453,8 @@ node plugins/comment-rule/bin/comment-rule.mjs count --repo <repo> [--json]
 check. `--json` gives, per file, comment lines at base and head, the net, each new comment line,
 and each prohibited form with its line. The write-time hook reports only prohibited forms.
 `count` is the drift check: run it on a repo's default branch now and then and compare its `total`
-with the last run; steady growth means reviewers are keeping comments they should cut.
+with the last run; steady growth means reviewers are keeping comments they should cut. `--by-file` lists each file's
+count, and paths limit it to part of the tree.
 
 - **Languages**, each with a real parser: TypeScript/JavaScript (the TypeScript compiler API),
   Python (`tokenize` comments; docstrings and every other bare string statement count), SQL
@@ -467,6 +469,7 @@ with the last run; steady growth means reviewers are keeping comments they shoul
   (an unresolvable `--base` exits 2): `exclude` (globs never counted), `frozen` (globs that are not counted
   once they exist at the base, e.g. applied migrations under a checksum, so deleting their
   comments earns nothing), `ticketPrefixes` (extra keys such as `ABC` for `ABC-123`),
+  `ratchet` (globs whose files may not gain counted comment lines: `check` exits 1 on that growth; see below),
   `sqlDialect` (`ansi`, the default and Postgres's rules; `snowflake` adds `//` comments and
   backslash escapes; `bigquery` and `mysql` add `#` comments and backslash escapes).
 - **TypeScript** 5.x or 6.x is taken from the checked repository, then from the plugin
@@ -475,6 +478,26 @@ with the last run; steady growth means reviewers are keeping comments they shoul
   the checked repository: a pull request controls those files, so it could ship its own
   `node_modules/typescript`. Python files need `python3`; a helper with no result within 60 s
   (`COMMENT_RULE_PYTHON_TIMEOUT_MS`) makes `check` exit 2 rather than hang.
+
+**Ratchet, opt-in per repository.** With `ratchet` globs in the base's `.comment-rule.json`, `check` also fails
+when a covered file's counted comment lines grow. Not counted: tool directives (lint, type-checker, formatter and
+coverage markers, `# type: ignore`, `# noqa`, optimizer hints and the like), dbt's `-- depends_on: {{ ref('...') }}`
+directive with nothing else on the line, and a comment starting `external:` (in SQL, none of these on a line with a quote
+or backtick before its first marker), for an outside system's quirk; on a line of its own, a line comment's marker
+also covers the same kind of line comment on each line directly below. Each newly exempt line is listed for the
+reviewer, since the marker is self-declared. In a covered SQL file the ratchet does not lex: every line containing
+`--`, `/*`, `{#` or the `sqlDialect`'s line marker (`//`, `#`) counts, so a string literal holding one is a false
+positive, and only the opening line of a multi-line block counts (under a `#` dialect, a `{# #}` block's closing line
+too); a line inside a string literal opened on an earlier line is read as if no string were open. A comment moved into a covered file is growth there; a reviewer who
+judges it a genuine move or a false positive has the gate pass `--allow <path>`, which reports that file's growth without failing on it.
+`--json` adds, per covered file, `ratchet` (`base`, `head`, `growth`, `allowed`, `exempt_new`) and a top-level
+`ratchet.grew`. Without `ratchet` globs, `check` fails nothing it did not fail before.
+
+**Comment audit.** The `comment-audit` skill (`plugins/comment-rule/skills/comment-audit/SKILL.md`) sweeps one
+bounded scope per pull request: every comment is classified as stale, excuse, constraint, external quirk, decision
+record or tautology, then deleted, filed as an issue, moved to the repository's decision home, enforced in a
+separate code PR, or kept. It uses this checker for counts and the ratchet, and the lost-constraint prompt below as
+its review. Adapted from a prompt by Matt Pocock.
 
 **Write-time feedback, never a block.** After each edit the post-edit hook checks the edited file
 against `HEAD` and, when the file gained a prohibited form, tells the agent which line. Each
@@ -485,7 +508,8 @@ which appends the same feedback to the edit tool's output. Any error leaves the 
 
 **Lost-constraint review.** `plugins/comment-rule/review/lost-constraint.md` is the prompt for a
 fresh-context review of a change that deletes or shortens comments (`{{BASE}}` set to the merge
-base). No gate runs it, since only a model can judge it. It never answers "keep": each lost constraint comes back with the test, type,
+base). No gate runs it, since only a model can judge it. A decision moved faithfully into the repository's decision
+records in the same diff is not lost; a rule the code could check still needs enforcement. It never answers "keep": each lost constraint comes back with the test, type,
 assert or lint rule that replaces it and where that goes, or `none` with the reason code can't
 check it. The comment stays until that enforcement exists in the change or on the base branch.
 

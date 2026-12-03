@@ -6,7 +6,7 @@ export function lineStarts(text) {
   return starts;
 }
 
-function lineOf(starts, offset) {
+export function lineOf(starts, offset) {
   let lo = 0;
   let hi = starts.length - 1;
   while (lo < hi) {

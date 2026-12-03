@@ -1289,15 +1289,80 @@ const SQL_INCLUDE = /^\s*(!(?:source|load)|\\(?:ir|include_relative|i|include)|\
 // psql's \ir and \include_relative resolve a relative name against the including file's directory.
 const SQL_INCLUDE_RELATIVE = new Set(['\\ir', '\\include_relative']);
 
-/** Each file the SQL text includes; a relative \ir name is resolved against `includingFile`'s directory. */
-function sqlIncludes(text: string, includingFile: string | null): string[] {
-    const files: string[] = [];
-    for (const m of text.matchAll(SQL_INCLUDE)) {
-        const raw = m[2];
-        const name = /^['"]/.test(raw) ? raw.slice(1, -1).replace(/\\(.)/g, '$1') : raw;
-        files.push(includingFile && SQL_INCLUDE_RELATIVE.has(m[1]) && !name.startsWith('/') ? join(dirname(includingFile), name) : name);
+/**
+ * Each file the SQL text includes; a relative \ir name is resolved against `includingFile`'s directory. For `snow`, an
+ * include that starts a statement once the connector has dropped the comments before it and split on `;` counts too.
+ */
+function sqlIncludes(text: string, includingFile: string | null, snow = false): string[] {
+    const files: string[] = snow ? snowIncludes(text).files : [];
+    for (const form of snow ? [text, ...snowStatementLines(text)] : [text]) {
+        for (const m of form.matchAll(SQL_INCLUDE)) {
+            const raw = m[2];
+            const name = /^['"]/.test(raw) ? raw.slice(1, -1).replace(/\\(.)/g, '$1') : raw;
+            const file = includingFile && SQL_INCLUDE_RELATIVE.has(m[1]) && !name.startsWith('/') ? join(dirname(includingFile), name) : name;
+            if (!files.includes(file)) files.push(file);
+        }
     }
     return files;
+}
+
+// snow's own reading of a client command: `statement_reader.py` COMMAND_PATTERN, applied to one statement.
+const SNOW_COMMAND = /^!(\w+)\s*["']?(.*?)["']?\s*(?:;|$)/i;
+
+/**
+ * Each local file a snow `!source` or `!load` in `text` reads, with its path taken as snow takes it: the rest of the
+ * statement up to a `;`, one quote trimmed at each end, a trailing `--` or `//` comment dropped. `unclear` is the first
+ * path the guard can't read the same way: one holding a quote, backslash, `$`, backtick, block comment, or a `://` that
+ * isn't a URL at its start.
+ */
+function snowIncludes(text: string): { files: string[]; unclear: string | null } {
+    const files: string[] = [];
+    let unclear: string | null = null;
+    for (const form of [text, ...snowStatementLines(text)]) {
+        for (const line of form.split('\n')) {
+            const m = SNOW_COMMAND.exec(line.trim());
+            if (!m || !['source', 'load'].includes(m[1].toLowerCase())) continue;
+            const args = m[2].trim();
+            if (/^\w+?:\/\//.test(args)) continue;
+            if (/['"\\$`]|\/\*|:\/\//.test(args)) {
+                unclear ??= args;
+                continue;
+            }
+            const path = args.replace(/(?:--|\/\/)[\s\S]*$/, '').trim();
+            if (path && !files.includes(path)) files.push(path);
+        }
+    }
+    return { files, unclear };
+}
+
+/**
+ * `text` without its comments and with each statement on a line of its own, outside literals, as the connector splits it;
+ * every other character stays as written, so an include path reads as snow reads it. Where the guard can't split it
+ * exactly, every `;` of the text as written ends a line as well.
+ */
+function snowStatementLines(text: string): string[] {
+    const { text: spliced, exact } = snowLexed(text, true, true);
+    let out = '';
+    for (let i = 0; i < spliced.length; i++) {
+        const quote = spliced[i];
+        let to = -1;
+        if (spliced.startsWith('$$', i)) {
+            const end = spliced.indexOf('$$', i + 2);
+            to = end < 0 ? spliced.length : end + 2;
+        } else if (quote === "'" || quote === '"') {
+            // The connector skips a backslash before the quote or before another backslash.
+            let end = i + 1;
+            while (end < spliced.length && spliced[end] !== quote) end += spliced[end] === '\\' && [quote, '\\'].includes(spliced[end + 1]) ? 2 : 1;
+            to = Math.min(end + 1, spliced.length);
+        }
+        if (to < 0) {
+            out += spliced[i] === ';' ? ';\n' : spliced[i];
+        } else {
+            out += spliced.slice(i, to);
+            i = to - 1;
+        }
+    }
+    return exact ? [out] : [out, text.replace(/;/g, ';\n')];
 }
 const SNOW_TEMPLATE = /&\{\s*([\w.]+)\s*\}|<%\s*([\w.]+)\s*%>|&([A-Za-z_]\w*)/g;
 
@@ -1484,7 +1549,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
     let unreadable: string | null = traceOver ? 'its piped input' : null;
     const commandFiles = new Set(files);
     const pending = [...preludes, ...files];
-    for (const t of texts) pending.push(...sqlIncludes(t, null));
+    for (const t of texts) pending.push(...sqlIncludes(t, null, client === 'snow'));
     const seen = new Set<string>();
     while (pending.length && seen.size < SQL_FILES_MAX) {
         const f = pending.shift()!;
@@ -1517,7 +1582,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
                 // Templates render before snow follows an include, so a rendered `!source` names a file too.
                 const r = render(t);
                 texts.push(...(r === t ? [t] : [t, r]));
-                pending.push(...sqlIncludes(r, null));
+                pending.push(...sqlIncludes(r, null, client === 'snow'));
             }
             pending.push(...written.catFiles);
         }
@@ -1540,7 +1605,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
                 continue;
             }
             texts.push(...(rendered === content ? [content] : [content, rendered]));
-            pending.push(...sqlIncludes(rendered, path));
+            pending.push(...sqlIncludes(rendered, path, client === 'snow'));
         }
     }
     const movedDir = cmd.name === 'psql' ? texts.some(t => PSQL_CD.test(t))
@@ -1550,6 +1615,8 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
         // The client ran `\cd`/`.cd`, so a relative include resolves from a directory the guard can't know.
         unreadable ??= 'a relative include after the client changed its own directory';
     }
+    const unclearInclude = client === 'snow' ? texts.map(t => snowIncludes(t).unclear).find(u => u !== null) : undefined;
+    if (unclearInclude) unreadable ??= `${unclearInclude}, an include path the guard can't read as snow does`;
     if (pending.length) unreadable ??= pending[0];
     return { texts, unreadable, argCounts };
 }
@@ -1782,7 +1849,7 @@ function clientRunsOf(cmd: ResolvedCommand): ClientRuns {
             }
         }
     }
-    if (SQL_CLIS[cmd.name]) runs.relativeInclude = sqlInputFor(cmd).texts.some(t => sqlIncludes(t, null).some(f => !f.startsWith('/')));
+    if (SQL_CLIS[cmd.name]) runs.relativeInclude = sqlInputFor(cmd).texts.some(t => sqlIncludes(t, null, cmd.name === 'snow').some(f => !f.startsWith('/')));
     clientRuns.set(cmd, runs);
     return runs;
 }
@@ -5721,8 +5788,16 @@ function snowflakeIdentifier(part: string): string | null {
     return /^[A-Za-z_][A-Za-z0-9_$]*$/.test(part) ? part.toUpperCase() : null;
 }
 
-/** True when `text` holds a template (`<% %>`, `&{ }` or bare `&name`; `&&` escapes, but `&&{` reopens as `&{`) that no -D/--variable on the command fills. */
-function unfilledSnowTemplate(text: string, cmd: ResolvedCommand): boolean {
+/**
+ * True when the SQL snow renders holds a template no -D/--variable on the command fills: under LEGACY `&{ }` or a bare
+ * `&name` (`&&` escapes, but `&&{` reopens as `&{`), under STANDARD `<% %>`, and under either a Jinja comment `{# #}`,
+ * which both strip. `read` rewrites each reading before it is matched.
+ */
+function unfilledSnowTemplate(text: string, cmd: ResolvedCommand, read: (sql: string) => string = sql => sql): boolean {
+    // JINJA and ALL render the whole input before the split, which none of the readings below follows.
+    if (snowTemplating(cmd).some(t => t === 'JINJA' || t === 'ALL')) return true;
+    const { legacy, standard } = snowTemplateSyntaxes(cmd);
+    if (!legacy && !standard) return false;
     const given = new Set<string>();
     for (let i = 0; i < cmd.args.length; i++) {
         for (const o of ['-D', '--variable']) {
@@ -5730,8 +5805,48 @@ function unfilledSnowTemplate(text: string, cmd: ResolvedCommand): boolean {
             if (m) given.add(m[1]);
         }
     }
-    const rest = text.replace(/&&/g, '').replace(SNOW_TEMPLATE, (m, a, b, c) => (given.has(a ?? b ?? c) ? '' : m));
-    return /&&\{/.test(text) || /<%|&\{|&[A-Za-z_]/.test(rest);
+    return snowTemplateReadings(text, cmd).some(reading => {
+        const sql = read(reading);
+        // The guard substitutes -D values into the text as written, so a template only dropping a comment forms is unread.
+        const filled = (m: string, name: string) => given.has(name) && text.includes(m);
+        const rest = (legacy ? sql.replace(/&&/g, '') : sql).replace(SNOW_TEMPLATE, (m, a, b, c) => (filled(m, a ?? b ?? c) ? '' : m));
+        return sql.includes('{#') || (legacy && (/&&\{/.test(sql) || /&\{|&[A-Za-z_]/.test(rest))) || (standard && rest.includes('<%'));
+    });
+}
+
+/**
+ * The texts snow may fill templates in under LEGACY or STANDARD, which render each statement after the split. Unless
+ * --retain-comments keeps them, the connector drops comments in that split (a block comment leaves nothing, a line
+ * comment its newline), so a template inside one never runs, and that comment-free text is the one reading. Otherwise
+ * both the text as written and that reading count: when the guard can't split the text as the connector does, a `://`
+ * keeps a `--` or `/*` after it in its word, a dropped block comment joins the text around it, or a statement starts
+ * with `!`, whose line snow renders with its comments.
+ */
+function snowTemplateReadings(text: string, cmd: ResolvedCommand): string[] {
+    const spliced = snowLexed(text, true);
+    const exact = spliced.exact && !text.includes('://') && !/(?:^|;)\s*!/m.test(spliced.text)
+        && !cmd.args.some(a => a.startsWith('--retain-comments'));
+    return exact ? [spliced.text] : [text, spliced.text];
+}
+
+// The options of snow sql that take no value, so a word after one is an option of its own.
+const SNOW_SQL_NO_VALUE_FLAGS = new Set([...SNOW_SQL_BARE_FLAGS, '-i', '--stdin', '-v', '-x', '--temporary-connection', '--retain-comments', '--single-transaction', '--local-only', '--no-prompt-exit-repl']);
+
+/**
+ * The template syntaxes snow fills on this command. A value snow refuses, NONE or ALL beside another, or an
+ * --enable-templating that could be the value of the option before it, reads as the default.
+ */
+function snowTemplateSyntaxes(cmd: ResolvedCommand): { legacy: boolean; standard: boolean } {
+    const values = snowTemplating(cmd);
+    const placed = cmd.args.every((a, i) => {
+        if (a !== '--enable-templating' && !a.startsWith('--enable-templating=')) return true;
+        const before = cmd.args[i - 1] ?? '';
+        return !before.startsWith('-') || before.includes('=') || SNOW_SQL_NO_VALUE_FLAGS.has(before);
+    });
+    const known = placed && values.length > 0 && values.every(v => ['LEGACY', 'STANDARD', 'JINJA', 'ALL', 'NONE'].includes(v));
+    if (known && values.every(v => v === 'NONE')) return { legacy: false, standard: false };
+    if (!known || values.includes('ALL') || values.includes('NONE')) return { legacy: true, standard: true };
+    return { legacy: values.includes('LEGACY'), standard: values.includes('STANDARD') };
 }
 
 /** The values given to every `--enable-templating` option, upper-cased. */
@@ -6119,7 +6234,7 @@ function plainSnowSql(cmd: ResolvedCommand, commands: ResolvedCommand[], command
     if (input.unreadable) return null;
     for (const arg of input.texts) {
         if (!splitsLikeSnow(arg)) return null;
-        if (/[$&]|<%|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bBEGIN\b|\bDECLARE\b|\bCALL\b|^\s*DO\b|[!\\]\w/im.test(arg)) return null;
+        if (/[$&]|<%|\{#|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bBEGIN\b|\bDECLARE\b|\bCALL\b|^\s*DO\b|[!\\]\w/im.test(arg)) return null;
     }
     return { connection, texts: input.texts };
 }
@@ -8011,12 +8126,14 @@ export function checkGatedCommand(cmd: ResolvedCommand): string | null {
             return 'Snowflake SQL with Jinja templating can\'t be checked: snow renders it into new SQL before it runs.';
         }
         // STANDARD (`<% %>`) and LEGACY (`&{ }`) templating are on by default, and a value -D doesn't give comes from
-        // --env or project config the line doesn't show.
-        const templating = name === 'snow' ? snowTemplating(cmd) : [];
-        if (name === 'snow' && !(templating.length && templating.every(t => t === 'NONE')) && input.texts.some(t => unfilledSnowTemplate(t, cmd))) {
-            return 'Snowflake SQL with a template can\'t be checked: snow fills it in before it runs.';
+        // --env, SnowSQL [variables] or project config the line doesn't show.
+        if (name === 'snow' && input.texts.some(t => unfilledSnowTemplate(t, cmd))) {
+            // A shell expansion such as `${#SQL}` reads as a Jinja comment, but the line is refused for it first.
+            const unread = unreadSqlExpansion(cmd);
+            if (unread) return unreadSqlReason(sqlDialect, unread);
+            return 'Snowflake SQL with a template can\'t be checked: snow fills it in before it runs. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), run it with --enable-templating NONE as its only templating option, and snow runs it as written.';
         }
-        if (name === 'snow' && input.texts.some(t => /^\s*!(?:source|load)\s+\w+:\/\//im.test(t))) {
+        if (name === 'snow' && input.texts.some(t => /!(?:source|load)\s+\w+:\/\//i.test(t))) {
             return 'Snowflake SQL that snow fetches from a URL (!source/!load) can\'t be checked before it runs.';
         }
         const egress = sqlEgressOf(cmd);
@@ -8456,16 +8573,18 @@ function keywordAnywhereIn(sql: string): DestructiveMatch | null {
 
 /**
  * `sql` as Snowflake reads it, in text the scanner reads the same way: each comment (`--`, `//`, `/* *\/`) outside a
- * literal as one space, a backslash-escaped quote in a `'` literal written doubled, `$$` kept as a quote, and a `$`
- * opening a `$tag$` or a backtick as a space, since Snowflake quotes with neither. Literals are kept, so a comment opener
- * inside one (`'--'`) does not swallow the code after it.
+ * literal as one space (`spliced`: as nothing, as the connector drops it when it splits statements), a backslash-escaped
+ * quote in a `'` literal written doubled, `$$` kept as a quote, and a `$` opening a `$tag$` or a backtick as a space, since
+ * Snowflake quotes with neither. Literals are kept, so a comment opener inside one (`'--'`) does not swallow the code
+ * after it. `verbatim` keeps every character but the dropped comments as written: a backtick, a `$tag$`, a literal,
+ * and a `//` after a `:`, which snow keeps.
  *
  * `exact` is false where this reading may not be Snowflake's, or snow may split the text into other statements than the
  * scanner does: a `$` inside a name, a literal, identifier or comment left open, a `/*` inside a block comment, `//` after a `:` (snow keeps a
  * `://` in a word), a backslash in an identifier or outside a literal, or text snow reads before splitting (a lone
  * carriage return, U+0085 or U+001C–U+001F, `;>`, a line starting with `!`).
  */
-function snowLexed(sql: string): { text: string; exact: boolean } {
+function snowLexed(sql: string, spliced = false, verbatim = false): { text: string; exact: boolean } {
     let exact = !/[\u0085\x1c-\x1f]|\r(?!\n)|;\s*>|^\s*!/m.test(sql);
     let out = '';
     let i = 0;
@@ -8474,17 +8593,21 @@ function snowLexed(sql: string): { text: string; exact: boolean } {
         const c2 = sql.slice(i, i + 2);
         let end: number;
         if (c2 === '--' || c2 === '//') {
-            if (c2 === '//' && sql[i - 1] === ':') exact = false;
+            const kept = c2 === '//' && sql[i - 1] === ':';
+            if (kept) exact = false;
             const nl = sql.indexOf('\n', i);
-            i = nl < 0 ? sql.length : nl;
-            out += ' ';
+            const to = nl < 0 ? sql.length : nl;
+            out += verbatim && kept ? sql.slice(i, to) : spliced ? '' : ' ';
+            i = to;
             continue;
         }
         if (c2 === '/*') {
             const close = sql.indexOf('*/', i + 2);
             if (close < 0 || sql.slice(i + 2, close).includes('/*')) exact = false;
             i = close < 0 ? sql.length : close + 2;
-            out += ' ';
+            // Dropped, a comment between two words joins them, where the scanner, which reads it as a space, does not.
+            if (spliced && /\S/.test(out.slice(-1)) && /\S/.test(sql[i] ?? '')) exact = false;
+            out += spliced ? '' : ' ';
             continue;
         }
         // Snowflake allows `$` inside an unquoted name (`a$$b`, `old$where$flag`), where neither quotes.
@@ -8507,11 +8630,11 @@ function snowLexed(sql: string): { text: string; exact: boolean } {
                 }
             }
             if (end >= sql.length) exact = false;
-            out += literal + (end < sql.length ? c : '');
+            out += verbatim ? sql.slice(i, end + 1) : literal + (end < sql.length ? c : '');
             i = Math.min(end + 1, sql.length);
             continue;
         } else if (c === '`' || (c === '$' && DOLLAR_TAG.test(sql.slice(i)))) {
-            out += ' ';
+            out += verbatim ? c : ' ';
             i++;
             continue;
         } else {
@@ -9224,9 +9347,9 @@ function sqlEgressOf(cmd: ResolvedCommand): SqlEgress | null {
                 // A `<% %>` or `&{ }` template the line doesn't fill takes its value from config or the environment; a bare
                 // `&name` is left alone, since it is mostly text such as `P&L`.
                 const envNames = new Set(cmd.args.filter((_, i) => cmd.args[i - 1] === '--env').map(v => v.split('=')[0]));
-                const unfilled = (t: string) => unfilledSnowTemplate(t.replace(/&(?!\{)/g, ' ').replace(/<%\s*ctx\.env\.(\w+)\s*%>/g, (m, n) => (envNames.has(n) ? ' ' : m)), cmd);
-                if (!(templating.length && templating.every(t => t === 'NONE')) && input.texts.some(t => /<%|&\{/.test(t) && unfilled(t))) hidden = true;
-                if (input.texts.some(t => /^\s*!(?:source|load)\s+\w+:\/\//im.test(t))) hidden = true;
+                const read = (t: string) => t.replace(/&(?!\{)/g, ' ').replace(/<%\s*ctx\.env\.(\w+)\s*%>/g, (m, n) => (envNames.has(n) ? ' ' : m));
+                if (input.texts.some(t => unfilledSnowTemplate(t, cmd, read))) hidden = true;
+                if (input.texts.some(t => /!(?:source|load)\s+\w+:\/\//i.test(t))) hidden = true;
                 // A -D or --env value is text snow may put into the SQL: it is read on its own, and in place of its template.
                 const values = cmd.args.flatMap((a, i) => {
                     const m = /^(?:-D|--variable|--env)$/.test(cmd.args[i - 1] ?? '') ? /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(a) : null;
