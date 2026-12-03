@@ -148,10 +148,15 @@ or a Decision record: reclassify it.
 The ratchet fails a change that adds counted comment lines to a covered file.
 Existing comments stay until a batch reaches them; new ones need an exemption.
 
+In a covered SQL file the ratchet does not lex: every line containing `--`,
+`/*` or `{#` counts as one comment line. A string literal holding `--` (or
+`/*`, `{#`) therefore counts too; that false positive, like a genuine move,
+is what the allow line below is for. The inner lines of a multi-line
+`/* */` or `{# #}` block do not count, only the line that opens it.
+
 Exempt: tool directives, a dbt SQL comment holding a complete Jinja
 expression or tag (`{{ ... }}`, `{% ... %}`, closed outside quotes; as
-above), and a
-comment that starts `external:` (`// external: ...`, `# external: ...`,
+above), and a comment that starts `external:` (`// external: ...`, `# external: ...`,
 `-- external: ...`, `{# external: ... #}`). A block comment is one comment;
 a line comment on its own line carries the marker on to the same kind of
 line comment on each line directly below it. The marker is self-declared, so
@@ -168,11 +173,7 @@ Wire it the way the repo already lints:
   root, `{"ratchet": ["src/**", "models/**"]}`: the audited scopes, or
   `**` to stop new comments everywhere now. `comment-rule check --repo .
   --base <base ref> --head <head ref>` then exits 1 when a covered file's
-  counted lines grow. A covered SQL file also fails when a Jinja delimiter
-  is left unclosed, or sits in a string literal and pairs with one outside
-  that literal (`'{{'` in one statement, `'}}'` in a later one), since the
-  parser cannot see the SQL between them. Jinja wholly inside one literal,
-  such as `'{{ var("start") }}'`, is fine. The config is read from the tip of `--base`, so a PR
+  counted lines grow. The config is read from the tip of `--base`, so a PR
   can't exempt itself. Run it beside the repo's other lint checks (its CI workflow,
   pre-commit or merge gate), pinned to a commit of this plugin, with
   `--own-typescript` wherever it checks a PR it does not trust.
@@ -185,9 +186,9 @@ Wire it the way the repo already lints:
   until it is rebased onto a base that has it.
 
 A comment moved into a covered file is growth there, even when the same
-change deletes it elsewhere. Whether it is a genuine move is the reviewer's
-call. When it is, the PR body carries one line per file,
-`Comment-ratchet-allow: <path> (moved from <path>)`, and the gate passes
+change deletes it elsewhere. Whether it is a genuine move, or a SQL false
+positive, is the reviewer's call. When it is, the PR body carries one line per file,
+`Comment-ratchet-allow: <path> (<moved from path, or why it is no comment>)`, and the gate passes
 `--allow <path>`, which reports that file's growth without failing on it.
 
 ## Languages

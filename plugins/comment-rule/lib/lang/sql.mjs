@@ -12,7 +12,6 @@ export const SQL_DIALECTS = {
 // Jinja renders before SQL parses, so `{# #}` inside a SQL string is still a comment.
 function jinjaPass(text) {
   const ranges = [];
-  const constructs = [];
   let rendered = 0;
   let masked = '';
   let i = 0;
@@ -33,7 +32,6 @@ function jinjaPass(text) {
       }
       if (j < text.length && open !== '{#') rendered++;
       const end = Math.min(j + 2, text.length);
-      constructs.push({ start: i, end, closed: j < text.length });
       if (open === '{#') ranges.push([i, end]);
       masked += text.slice(i, end).replace(/[^\n\r\u2028\u2029]/g, ' ');
       i = end;
@@ -42,29 +40,14 @@ function jinjaPass(text) {
       i++;
     }
   }
-  return { ranges, masked, rendered, constructs };
+  return { ranges, masked, rendered };
 }
 
 export function jinjaScan(text) {
   return JINJA.test(text) ? jinjaPass(text) : { rendered: 0 };
 }
 
-// Delimiters in SQL string literals can pair up across statements and mask the SQL between them.
-export function jinjaMasksSql(text, dialect = 'ansi') {
-  if (!JINJA.test(text)) return false;
-  const { constructs } = jinjaPass(text);
-  if (constructs.some((construct) => !construct.closed)) return true;
-  const strings = [];
-  sqlPass(text, 0, text.length, [], SQL_DIALECTS[dialect], strings);
-  const literalAt = (position) => strings.findIndex(([start, end]) => position >= start && position < end);
-  return constructs.some(({ start, end }) => {
-    const opens = literalAt(start);
-    const closes = literalAt(end - 1);
-    return (opens >= 0 || closes >= 0) && opens !== closes;
-  });
-}
-
-function sqlPass(text, from, to, ranges, dialect, strings = null) {
+function sqlPass(text, from, to, ranges, dialect) {
   let i = from;
   let escapeContinuationEnd = -1;
   while (i < to) {
@@ -96,7 +79,6 @@ function sqlPass(text, from, to, ranges, dialect, strings = null) {
       const triple = text.slice(i, i + 3);
       let j = i + 3;
       while (j < to && !text.startsWith(triple, j)) j += text[j] === '\\' ? 2 : 1;
-      strings?.push([i, Math.min(j + 3, to)]);
       i = Math.min(j + 3, to);
     } else if (c === '`') {
       const end = text.indexOf('`', i + 1);
@@ -117,7 +99,6 @@ function sqlPass(text, from, to, ranges, dialect, strings = null) {
           break;
         } else j++;
       }
-      strings?.push([i, Math.min(j, to)]);
       i = Math.min(j, to);
       escapeContinuationEnd = escapes ? i : -1;
     } else if (c === '$' && !IDENT.test(text[i - 1] ?? '')) {
@@ -130,7 +111,7 @@ function sqlPass(text, from, to, ranges, dialect, strings = null) {
       const bodyStart = i + tag[0].length;
       const close = text.indexOf(tag[0], bodyStart);
       const bodyEnd = close < 0 || close > to ? to : close;
-      sqlPass(text, bodyStart, bodyEnd, ranges, dialect, strings);
+      sqlPass(text, bodyStart, bodyEnd, ranges, dialect);
       i = Math.min(bodyEnd + tag[0].length, to);
     } else i++;
   }

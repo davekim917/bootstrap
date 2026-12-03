@@ -59,8 +59,7 @@ function readByTool(raw, language) {
   return DIRECTIVE.test(commentBody(raw)) || OPTIMIZER_HINT.test(raw) || rendered;
 }
 
-export function exemptions(text, ranges, language) {
-  const starts = lineStarts(text);
+function exemptionsOf(comments, language) {
   const reasons = new Map();
   const counted = new Set();
   const mark = (first, last, reason) => {
@@ -70,12 +69,7 @@ export function exemptions(text, ranges, language) {
     }
   };
   let chain = null;
-  for (const [start, end] of [...ranges].sort((a, b) => a[0] - b[0])) {
-    if (end <= start) continue;
-    const raw = text.slice(start, end);
-    const first = lineOf(starts, start);
-    const last = lineOf(starts, end - 1);
-    const standalone = text.slice(starts[first], start).trim() === '';
+  for (const { first, last, raw, standalone } of comments) {
     const prefix = first === last && standalone ? raw.match(LINE_COMMENT)?.[1] : undefined;
     const continues = chain !== null && prefix === chain.prefix && first === chain.line + 1;
     if (readByTool(raw, language)) {
@@ -94,4 +88,34 @@ export function exemptions(text, ranges, language) {
   }
   for (const line of counted) reasons.delete(line);
   return reasons;
+}
+
+export function exemptions(text, ranges, language) {
+  const starts = lineStarts(text);
+  const comments = [...ranges]
+    .sort((a, b) => a[0] - b[0])
+    .filter(([start, end]) => end > start)
+    .map(([start, end]) => {
+      const first = lineOf(starts, start);
+      return { first, last: lineOf(starts, end - 1), raw: text.slice(start, end), standalone: text.slice(starts[first], start).trim() === '' };
+    });
+  return exemptionsOf(comments, language);
+}
+
+const SQL_MARKER = /--|\/\*|\{#/;
+
+// Lexing SQL with Jinja in it can be fooled into hiding lines, so the ratchet reads SQL line by line.
+export function sqlRatchetLines(text) {
+  const starts = lineStarts(text);
+  const lines = new Map();
+  const comments = [];
+  starts.forEach((start, line) => {
+    const content = text.slice(start, line + 1 < starts.length ? starts[line + 1] : text.length);
+    const at = content.search(SQL_MARKER);
+    if (at < 0) return;
+    const raw = content.slice(at).trim();
+    lines.set(line, raw);
+    comments.push({ first: line, last: line, raw, standalone: content.slice(0, at).trim() === '' });
+  });
+  return { lines, reasons: exemptionsOf(comments, 'sql') };
 }

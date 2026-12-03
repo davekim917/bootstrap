@@ -46,9 +46,6 @@ function printRatchet(result) {
   const ratcheted = result.files.filter((file) => file.ratchet);
   console.log(`ratchet: ${result.ratchet.grew.length} of ${ratcheted.length} ratcheted file(s) grew`);
   for (const { path: file, growth, allowed } of result.ratchet.grew) console.log(`  +${growth} counted\t${file}${allowed ? ' (allowed)' : ''}`);
-  for (const { path: file, allowed } of result.ratchet.unratchetable) {
-    console.log(`  unratchetable\t${file}${allowed ? ' (allowed)' : ''}: a Jinja delimiter left unclosed, or pairing across a SQL string literal, hides SQL from the parser`);
-  }
   if (result.ratchet.grew.some((file) => !file.allowed)) {
     console.log('  A ratcheted file takes no new comment lines: cut each one, mark an outside system\'s quirk external:, move a decision to the decision records, or enforce a rule in code.');
   }
