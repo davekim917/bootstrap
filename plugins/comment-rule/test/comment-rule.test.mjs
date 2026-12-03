@@ -327,41 +327,87 @@ test('without ratchet globs, growth is never failed and the result has no ratche
   assert.equal('ratchet' in result.files[0], false);
 });
 
-test('tool directives and blocks marked external: are exempt; narration and a block after a gap are not', () => {
-  const lines = new Map(
-    [
-      '// eslint-disable-next-line no-console',
-      '/// <reference types="node" />',
-      '# type: ignore[attr-defined]',
-      '# noqa: E501',
-      '# -*- coding: utf-8 -*-',
-      '# shellcheck disable=SC2086',
-      '-- noqa: LT05',
-      '// external: the API returns 200 with ok:false on errors',
-      '// so check the body, not the status',
-      null,
-      '// narration after the code line',
-      '// external narration without the colon',
-      '# pragma: no cover',
-    ].flatMap((text, line) => (text === null ? [] : [[line, text]])),
-  );
-  assert.deepEqual([...exemptions(lines)], [
-    [0, 'directive'],
-    [1, 'directive'],
-    [2, 'directive'],
-    [3, 'directive'],
-    [4, 'directive'],
-    [5, 'directive'],
-    [6, 'directive'],
-    [7, 'external'],
-    [8, 'external'],
-    [12, 'directive'],
-  ]);
+function exemptLines(file, text) {
+  const language = languageOf(file, text);
+  const [scan] = scanMany([{ file, text, language }]);
+  return [...exemptions(text, scan.ranges, language)].map(([line, reason]) => [line + 1, reason]);
+}
+
+test('tool directives are exempt and narration that merely mentions a tool is not', () => {
+  const ts = [
+    '// eslint-disable-next-line no-console',
+    '/// <reference types="node" />',
+    '// eslint improved this loop',
+    '/* eslint-disable',
+    '   no-console */',
+    'export const a = 1; // @ts-expect-error',
+  ].join('\n');
+  assert.deepEqual(exemptLines('a.ts', ts), [[1, 'directive'], [2, 'directive'], [4, 'directive'], [5, 'directive'], [6, 'directive']]);
+  const py = '# -*- coding: utf-8 -*-\nx = f()  # type: ignore[attr]\ny = 1  # noqa: E501\n# pragma: no cover\n# pragma is narration\n';
+  assert.deepEqual(exemptLines('a.py', py), [[1, 'directive'], [2, 'directive'], [3, 'directive'], [4, 'directive']]);
+  const sql = "-- depends_on: {{ ref('a') }}\n-- depends_on: a cached result\n/*+\n  BROADCAST(t)\n*/\n-- noqa: LT05\nselect 1;\n";
+  assert.deepEqual(exemptLines('m.sql', sql), [[1, 'directive'], [3, 'directive'], [4, 'directive'], [5, 'directive'], [6, 'directive']]);
+});
+
+test('an external: block runs over consecutive standalone line comments of one kind, and no further', () => {
+  const ts = [
+    '// external: the API returns 200 with ok:false on errors',
+    '// so check the body, not the status',
+    'export const a = 1;',
+    '// narration after the code line',
+  ].join('\n');
+  assert.deepEqual(exemptLines('a.ts', ts), [[1, 'external'], [2, 'external']]);
+  const sql = [
+    '{# external: the warehouse truncates names at 255 bytes #}',
+    '-- an ordinary comment below a closed block',
+    "select 1 -- external: the driver drops trailing spaces",
+    "select 2 -- an unrelated trailing comment",
+    '/* external: one block',
+    '   on two lines */',
+    '-- not part of it',
+  ].join('\n');
+  assert.deepEqual(exemptLines('m.sql', sql), [[1, 'external'], [3, 'external'], [5, 'external'], [6, 'external']]);
+});
+
+test('a marker added above existing narration is listed, and moved lines are credited only between counted lines', () => {
+  const repo = makeRepo({
+    '.comment-rule.json': JSON.stringify({ ratchet: ['**'] }),
+    'a.ts': '// the old narration\nexport const a = 1;\n',
+    'b.ts': '// external: the vendor rounds half to even\nexport const b = 1;\n',
+    'c.ts': 'export const c = 1;\n',
+  });
+  commit(repo, {
+    'a.ts': '// external: the cache returns stale rows\n// the old narration\nexport const a = 1;\n',
+    'b.ts': 'export const b = 1;\n',
+    'c.ts': '// external: the vendor rounds half to even\nexport const c = 1;\n// the vendor rounds half to even\n',
+  });
+  const result = checkChange({ repo, base: 'main', head: 'HEAD' });
+  const a = result.files.find((file) => file.path === 'a.ts').ratchet;
+  assert.deepEqual([a.base, a.head, a.growth], [1, 0, -1]);
+  assert.deepEqual(a.exempt_new.map(({ line }) => line), [1, 2]);
+  assert.deepEqual(result.ratchet.grew, [{ path: 'c.ts', growth: 1 }]);
+});
+
+test('a frozen file renamed to a frozen path is neither counted nor growth', () => {
+  const repo = makeRepo({
+    '.comment-rule.json': JSON.stringify({ ratchet: ['**'], frozen: ['migrations/**'] }),
+    'migrations/old.sql': '-- applied\nselect 1;\nselect 2;\nselect 3;\n',
+  });
+  git(repo, 'mv', 'migrations/old.sql', 'migrations/new.sql');
+  git(repo, 'commit', '-q', '-m', 'rename');
+  const result = checkChange({ repo, base: 'main', head: 'HEAD' });
+  assert.equal(result.status, 'pass');
+  assert.deepEqual(result.ratchet.grew, []);
+});
+
+test('an unclosed Jinja opener in plain SQL does not hide the comments after it', () => {
+  assert.deepEqual(commentLineNumbers('q.sql', "select '{{' as template;\n-- a real comment\nselect '{#' as b; -- another\n"), [2, 3]);
 });
 
 test('count lists each file under the given paths with --by-file', () => {
   const repo = makeRepo({ 'models/a.sql': '-- a\n-- b\nselect 1;\n', 'models/b.sql': '-- c\nselect 1;\n', 'src/x.ts': '// d\nexport {};\n' });
-  assert.deepEqual(countTree(repo, { paths: ['models'] }).files, [
+  assert.equal('files' in countTree(repo), false);
+  assert.deepEqual(countTree(repo, { paths: ['models'], byFile: true }).files, [
     { path: 'models/a.sql', language: 'sql', comment_lines: 2 },
     { path: 'models/b.sql', language: 'sql', comment_lines: 1 },
   ]);

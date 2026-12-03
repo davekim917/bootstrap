@@ -29,7 +29,12 @@ function jinjaPass(text) {
         else if (text.startsWith(close, j)) break;
         j++;
       }
-      const end = Math.min(j + 2, text.length);
+      if (j >= text.length) {
+        masked += text[i];
+        i++;
+        continue;
+      }
+      const end = j + 2;
       if (open === '{#') ranges.push([i, end]);
       masked += text.slice(i, end).replace(/[^\n\r\u2028\u2029]/g, ' ');
       i = end;

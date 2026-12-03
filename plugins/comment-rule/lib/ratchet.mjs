@@ -1,10 +1,13 @@
+import { lineOf, lineStarts } from './lines.mjs';
+
 const SYNTAX = /^(?:\/\/+|\/\*+!?|\*+(?!\/)|#+|--+|\{#-?|[rRbBuUfF]{0,2}(?:"""|'''))\s*/;
 
 const DIRECTIVE = new RegExp(
   `^(?:${[
-    'eslint(?:-disable|-enable|-env)?\\b',
-    'tslint:',
-    'jshint\\b',
+    'eslint-(?:disable|enable)(?:-next-line|-line)?(?:\\s|\\*\\/|$)',
+    'eslint-env\\s',
+    'eslint\\s+[@\\w/-]+\\s*:',
+    'tslint:(?:disable|enable)',
     '@ts-(?:expect-error|ignore|nocheck|check)\\b',
     'prettier-ignore\\b',
     'biome-ignore\\b',
@@ -13,10 +16,10 @@ const DIRECTIVE = new RegExp(
     '(?:istanbul|c8|v8|node:coverage)\\s+(?:ignore|disable|enable)\\b',
     'jscpd:ignore-',
     '@(?:vitest|jest)-environment\\b',
-    '@jsx(?:ImportSource|Frag|Runtime)?\\b',
+    '@jsx(?:ImportSource|Frag|Runtime)?\\s',
     '[@#]__(?:PURE|NO_SIDE_EFFECTS)__',
     '@vite-ignore\\b',
-    'webpack[A-Z]\\w*\\s*:',
+    'webpack(?:ChunkName|Mode|Prefetch|Preload|Include|Exclude|Exports|Ignore)\\s*:',
     '<(?:reference|amd-module)\\s',
     '[#@]\\s*source(?:Mapping)?URL=',
     '#(?:end)?region\\b',
@@ -24,43 +27,70 @@ const DIRECTIVE = new RegExp(
     'SPDX-License-Identifier:',
     '@formatter:(?:off|on)\\b',
     'NOSONAR\\b',
-    'cspell:',
+    'cspell:\\s*(?:disable|enable|ignore|words)',
     'type:\\s*ignore\\b',
     'noqa\\b',
     'nosec\\b',
-    'pragma:',
-    'pylint:\\s*(?:disable|enable|skip)',
-    'mypy:',
-    'pyright:',
+    'pragma:\\s*no\\s*(?:cover|branch)\\b',
+    'pylint:\\s*(?:disable|enable|skip-file)',
+    'mypy:\\s*(?:ignore-errors|disable-error-code|enable-error-code|strict)',
+    'pyright:\\s*(?:ignore|basic|standard|strict|report\\w+)',
     'pyre-(?:ignore|fixme|strict|unsafe)',
     'fmt:\\s*(?:off|on|skip)\\b',
     'isort:\\s*(?:skip|off|on|dont-add-imports?)',
     'ruff:\\s*(?:noqa|isort)',
     '-\\*-.*coding[:=]',
-    'coding[:=]',
+    'coding[:=]\\s*[-\\w.]+\\s*$',
     'doctest:\\s*[+-]',
     'shellcheck\\s+(?:disable|enable|source|shell)=',
-    'sqlfluff:',
-    'depends_on:',
+    'sqlfluff:\\s*\\w',
   ].join('|')})`,
 );
 const OPTIMIZER_HINT = /^\/\*\+/;
-
+const JINJA_TAG = /\{[{%]/;
 const EXTERNAL = /^external:\s*\S/i;
+const LINE_COMMENT = /^(\/\/|#|--)/;
 
 export const commentBody = (text) => text.replace(SYNTAX, '');
 
-export function exemptions(lines) {
+// dbt renders Jinja inside SQL comments, so such a comment is code.
+function readByTool(raw, language) {
+  return DIRECTIVE.test(commentBody(raw)) || OPTIMIZER_HINT.test(raw) || (language === 'sql' && JINJA_TAG.test(raw));
+}
+
+export function exemptions(text, ranges, language) {
+  const starts = lineStarts(text);
   const reasons = new Map();
-  let previous = null;
-  let inExternal = false;
-  for (const line of [...lines.keys()].sort((a, b) => a - b)) {
-    const body = commentBody(lines.get(line));
-    if (previous === null || line !== previous + 1) inExternal = false;
-    if (EXTERNAL.test(body)) inExternal = true;
-    if (DIRECTIVE.test(body) || OPTIMIZER_HINT.test(lines.get(line))) reasons.set(line, 'directive');
-    else if (inExternal) reasons.set(line, 'external');
-    previous = line;
+  const counted = new Set();
+  const mark = (first, last, reason) => {
+    for (let line = first; line <= last; line++) {
+      if (reason) reasons.set(line, reasons.get(line) ?? reason);
+      else counted.add(line);
+    }
+  };
+  let chain = null;
+  for (const [start, end] of ranges) {
+    if (end <= start) continue;
+    const raw = text.slice(start, end);
+    const first = lineOf(starts, start);
+    const last = lineOf(starts, end - 1);
+    const standalone = text.slice(starts[first], start).trim() === '';
+    const prefix = first === last && standalone ? raw.match(LINE_COMMENT)?.[1] : undefined;
+    const continues = chain !== null && prefix === chain.prefix && first === chain.line + 1;
+    if (readByTool(raw, language)) {
+      mark(first, last, 'directive');
+      chain = null;
+    } else if (EXTERNAL.test(commentBody(raw))) {
+      mark(first, last, 'external');
+      chain = prefix ? { prefix, line: first } : null;
+    } else if (continues) {
+      mark(first, last, 'external');
+      chain.line = first;
+    } else {
+      mark(first, last, null);
+      chain = null;
+    }
   }
+  for (const line of counted) reasons.delete(line);
   return reasons;
 }

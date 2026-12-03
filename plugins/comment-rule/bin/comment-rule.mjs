@@ -83,7 +83,7 @@ function main() {
     return 0;
   }
   if (command === 'count') {
-    const result = countTree(repo, { paths: rest });
+    const result = countTree(repo, { paths: rest, byFile: values['by-file'] });
     if (values.json) console.log(JSON.stringify(result, null, 2));
     else {
       for (const [language, total] of Object.entries(result.totals).sort((a, b) => b[1].comment_lines - a[1].comment_lines)) {

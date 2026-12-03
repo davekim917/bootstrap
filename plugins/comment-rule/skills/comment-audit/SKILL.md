@@ -95,21 +95,26 @@ batch by the models it touches as well as the lines.
    enforcement PR. Remove a blank line or banner a deletion leaves dangling,
    and nothing else: no reformatting, renames or fixes.
 3. **Prove no code changed.**
-   - TypeScript/JavaScript: typecheck, lint and tests pass, and in
-     `git diff -w` every change sits inside a comment or is a blank line a
-     deletion left.
-   - Python: `python -m tokenize` gives the same token types and strings at
-     base and head for each changed file once COMMENT and NL tokens, and each
-     removed docstring's STRING and NEWLINE, are dropped; every function and
-     class still has a body; tests pass.
+   - TypeScript/JavaScript: each changed file transpiled with comments
+     removed (`ts.transpileModule(text, { compilerOptions: { removeComments:
+     true } })`, or the repo's own build) gives the same output at base and
+     head, and typecheck, lint and tests pass. A diff that looks comment-only
+     can still change code: deleting `/*\n*/` after `return` changes what it
+     returns.
+   - Python: for each changed file, `ast.dump(ast.parse(text))` is the same
+     at base and head once the docstring (a string constant as the first
+     statement of the module or of a class or function body) is dropped from
+     the base side wherever the head removed it, and tests pass. A body left
+     empty fails to parse, which is the point.
    - dbt: each changed model's `depends_on` in `target/manifest.json` after
      `dbt parse` is the same at base and head, and its `dbt compile` output
      is the same once SQL comments are stripped.
    - Anything else: build and tests pass and every hunk sits inside a comment.
 4. **Review.** A fresh-context reviewer runs
    [lost-constraint.md](../../review/lost-constraint.md) with `{{BASE}}` set
-   to the merge base. A LOST finding restores the comment as its
-   `restore_as` until the enforcement it names exists; WRONG and CITATION
+   to the merge base. A Decision record moved faithfully into the decision
+   home in the same diff is not lost. A LOST finding restores the comment as
+   its `restore_as` until the enforcement it names exists; WRONG and CITATION
    findings are fixed in the batch.
 5. **File the issues.** One per shortcut, in the repo's tracker, written for
    the code owner rather than an agent: what the shortcut is and where (file
@@ -136,11 +141,13 @@ or a Decision record: reclassify it.
 The ratchet fails a change that adds counted comment lines to a covered file.
 Existing comments stay until a batch reaches them; new ones need an exemption.
 
-Exempt: tool directives (as above), and a comment block whose first line
-starts `external:` (`// external: ...`, `# external: ...`,
-`-- external: ...`, `{# external: ... #}`), which runs while the comment
-lines stay consecutive. The marker is self-declared, so the checker lists
-every new exempt line, and the reviewer confirms each is an outside system's
+Exempt: tool directives and dbt SQL comments holding Jinja (as above), and a
+comment that starts `external:` (`// external: ...`, `# external: ...`,
+`-- external: ...`, `{# external: ... #}`). A block comment is one comment;
+a line comment on its own line carries the marker on to the same kind of
+line comment on each line directly below it. The marker is self-declared, so
+the checker lists every newly exempt line, including existing narration a
+new marker now covers, and the reviewer confirms each is an outside system's
 quirk.
 
 Wire it the way the repo already lints:
@@ -157,8 +164,10 @@ Wire it the way the repo already lints:
   itself. Run it beside the repo's other lint checks (its CI workflow,
   pre-commit or merge gate), pinned to a commit of this plugin, with
   `--own-typescript` wherever it checks a PR it does not trust.
-- A repo whose merge gate already runs `comment-rule check` enforces the
-  ratchet once its default branch carries the config.
+- A gate that already runs `comment-rule check` enforces the ratchet once
+  the default branch carries the config and the gate runs this plugin at
+  2.1.0 or later. A gate pinned to an older commit needs its pin moved, or
+  it ignores the config.
 
 ## Languages
 

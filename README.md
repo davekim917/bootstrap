@@ -481,9 +481,10 @@ count, and paths limit it to part of the tree.
 
 **Ratchet, opt-in per repository.** With `ratchet` globs in the base's `.comment-rule.json`, `check` also fails
 when a covered file's counted comment lines grow. Not counted: tool directives (lint, type-checker, formatter and
-coverage markers, `# type: ignore`, `# noqa`, `-- depends_on:`, optimizer hints and the like), and a block of
-consecutive comment lines whose first starts `external:`, for an outside system's quirk. Each new exempt line is
-listed for the reviewer, since the marker is self-declared. A comment line removed from another file in the same
+coverage markers, `# type: ignore`, `# noqa`, optimizer hints and the like), SQL comments holding Jinja (dbt renders
+them), and a comment starting `external:`, for an outside system's quirk; on a line of its own, a line comment's marker
+also covers the same kind of line comment on each line directly below. Each newly exempt line is listed for the
+reviewer, since the marker is self-declared. A comment line removed from another file in the same
 change is a move, not growth. `--json` adds, per covered file, `ratchet` (`base`, `head`, `moved_in`, `growth`,
 `exempt_new`) and a top-level `ratchet.grew`. Without `ratchet` globs, output and exit codes are as before.
 
@@ -502,7 +503,8 @@ which appends the same feedback to the edit tool's output. Any error leaves the 
 
 **Lost-constraint review.** `plugins/comment-rule/review/lost-constraint.md` is the prompt for a
 fresh-context review of a change that deletes or shortens comments (`{{BASE}}` set to the merge
-base). No gate runs it, since only a model can judge it. It never answers "keep": each lost constraint comes back with the test, type,
+base). No gate runs it, since only a model can judge it. A decision moved faithfully into the repository's decision
+records in the same diff is not lost; a rule the code could check still needs enforcement. It never answers "keep": each lost constraint comes back with the test, type,
 assert or lint rule that replaces it and where that goes, or `none` with the reason code can't
 check it. The comment stays until that enforcement exists in the change or on the base branch.
 

@@ -95,36 +95,60 @@ function compareFile(entry, baseScan, headScan, context) {
     ...(added.length > MAX_LISTED_LINES ? { new_comment_lines_total: added.length } : {}),
     findings,
   };
-  DETAIL.set(record, { baseLines, headLines, added });
+  const side = (scan, text, language) => (scan ? { text, ranges: scan.ranges, lines: scan.lines, language } : null);
+  DETAIL.set(record, {
+    base: side(baseScan, entry.baseText, entry.baseLanguage),
+    head: side(headScan, entry.headText, entry.headLanguage),
+  });
   return record;
 }
 
+function ratchetSide(side) {
+  const counted = new Map();
+  const exempt = new Map();
+  const reasons = new Map();
+  if (!side) return { counted, exempt, reasons };
+  const found = exemptions(side.text, side.ranges, side.language);
+  for (const [line, text] of side.lines) {
+    const reason = found.get(line);
+    if (reason) {
+      exempt.set(line, text);
+      reasons.set(line, reason);
+    } else counted.set(line, text);
+  }
+  return { counted, exempt, reasons };
+}
+
 function applyRatchet(files, context) {
+  const sides = new Map();
   const moved = new Map();
   for (const file of files) {
-    const { baseLines, headLines } = DETAIL.get(file);
-    for (const { text } of newCommentLines(headLines, baseLines)) moved.set(text, (moved.get(text) ?? 0) + 1);
+    const detail = DETAIL.get(file);
+    const base = ratchetSide(detail.base);
+    const head = ratchetSide(detail.head);
+    sides.set(file, { base, head });
+    for (const { text } of newCommentLines(head.counted, base.counted)) moved.set(text, (moved.get(text) ?? 0) + 1);
   }
   const grew = [];
   for (const file of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
     if (!context.isRatcheted(file.path)) continue;
-    const { baseLines, headLines, added } = DETAIL.get(file);
-    const baseExempt = exemptions(baseLines);
-    const headExempt = exemptions(headLines);
+    const { base, head } = sides.get(file);
+    const before = head.counted.size - base.counted.size;
     let movedIn = 0;
-    const exemptNew = [];
-    for (const { line, text } of added) {
-      const reason = headExempt.get(line - 1);
-      if (reason) exemptNew.push({ line, reason, text: text.slice(0, 200) });
-      else if ((moved.get(text) ?? 0) > 0) {
+    for (const { text } of newCommentLines(base.counted, head.counted)) {
+      if (movedIn >= before) break;
+      if ((moved.get(text) ?? 0) > 0) {
         moved.set(text, moved.get(text) - 1);
         movedIn++;
       }
     }
-    const base = baseLines.size - baseExempt.size;
-    const head = headLines.size - headExempt.size;
-    const growth = head - base - movedIn;
-    file.ratchet = { base, head, moved_in: movedIn, growth, exempt_new: exemptNew.slice(0, MAX_LISTED_LINES) };
+    const exemptNew = newCommentLines(base.exempt, head.exempt).map(({ line, text }) => ({
+      line,
+      reason: head.reasons.get(line - 1),
+      text: text.slice(0, 200),
+    }));
+    const growth = before - movedIn;
+    file.ratchet = { base: base.counted.size, head: head.counted.size, moved_in: movedIn, growth, exempt_new: exemptNew };
     if (growth > 0) grew.push({ path: file.path, growth });
   }
   return { grew };
@@ -202,12 +226,13 @@ export function checkChange({ repo, base, head, ownTypeScript = false }) {
   const diff = git(repo, ['diff', '--raw', '-z', '-M', '--abbrev=40', '--no-color', '--no-ext-diff', mergeBase, ...(head ? [head] : []), '--']);
   const entries = [];
   for (const { status, oldPath, newPath, oldFile, newFile } of parseRawDiff(diff)) {
-    const counted = (file) =>
-      mayHaveLanguage(file) && !config.isExcluded(file) && !(config.isFrozen(file) && show(repo, mergeBase, file) !== null);
+    const frozenAtBase = (file) => config.isFrozen(file) && show(repo, mergeBase, file) !== null;
+    const counted = (file) => mayHaveLanguage(file) && !config.isExcluded(file) && !frozenAtBase(file);
+    const renamedFrozen = status === 'R' && config.isFrozen(newPath) && frozenAtBase(oldPath);
     let baseText =
       status === 'A' || status === 'C' || !oldFile || !counted(oldPath) ? null : showRequired(repo, mergeBase, oldPath);
     let headText =
-      status === 'D' || !newFile || !counted(newPath)
+      status === 'D' || !newFile || !counted(newPath) || renamedFrozen
         ? null
         : head
           ? showRequired(repo, head, newPath)
@@ -260,7 +285,7 @@ export function checkFileAgainstHead(absoluteFile) {
   return { ...(files[0] ?? { path: file, language, base: 0, head: 0, net: 0, new_comment_lines: [], findings: [] }), key: absoluteFile };
 }
 
-export function countTree(repo, { paths = [] } = {}) {
+export function countTree(repo, { paths = [], byFile = false } = {}) {
   const config = parseConfig(readWorkingFile(repo, CONFIG_FILE));
   const listed = git(repo, ['ls-files', '-z', '--', ...paths]).split('\0').filter(Boolean);
   const entries = [];
@@ -279,7 +304,8 @@ export function countTree(repo, { paths = [] } = {}) {
       totals[key].comment_lines += file.head;
     }
   }
-  const byFile = files.map((file) => ({ path: file.path, language: file.language, comment_lines: file.head }));
-  byFile.sort((a, b) => b.comment_lines - a.comment_lines || a.path.localeCompare(b.path));
-  return { totals, files: byFile, errors };
+  if (!byFile) return { totals, errors };
+  const perFile = files.map((file) => ({ path: file.path, language: file.language, comment_lines: file.head }));
+  perFile.sort((a, b) => b.comment_lines - a.comment_lines || a.path.localeCompare(b.path));
+  return { totals, files: perFile, errors };
 }
