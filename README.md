@@ -484,8 +484,9 @@ when a covered file's counted comment lines grow. Not counted: tool directives (
 coverage markers, `# type: ignore`, `# noqa`, optimizer hints and the like), a SQL comment holding a complete Jinja
 expression or tag, closed outside quotes (dbt renders it), and a comment starting `external:`, for an outside system's quirk; on a line of its own, a line comment's marker
 also covers the same kind of line comment on each line directly below. Each newly exempt line is listed for the
-reviewer, since the marker is self-declared. A covered SQL file holding an unclosed `{{`, `{%` or `{#`, even in a
-string literal, fails as unratchetable, since the parser cannot see past it. A comment moved into a covered file is growth there; a reviewer who
+reviewer, since the marker is self-declared. A covered SQL file fails as unratchetable when a Jinja delimiter is left
+unclosed or sits in a string literal and pairs with one outside that literal, since the parser cannot see the SQL
+between them; Jinja wholly inside one literal is fine. A comment moved into a covered file is growth there; a reviewer who
 judges it a genuine move has the gate pass `--allow <path>`, which reports that file's growth without failing on it.
 `--json` adds, per covered file, `ratchet` (`base`, `head`, `growth`, `allowed`, `unratchetable`, `exempt_new`) and
 top-level `ratchet.grew` and `ratchet.unratchetable`. Without `ratchet` globs, `check` fails nothing it did not fail before.

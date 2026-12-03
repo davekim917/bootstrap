@@ -419,6 +419,23 @@ test('a ratcheted SQL file the parser cannot see past fails unless allowed; unra
   assert.equal(checkChange({ repo, base: 'main', head: 'HEAD', allow: ['models/a.sql'] }).status, 'pass');
 });
 
+test('Jinja delimiters pairing across SQL string literals make a covered file unratchetable; Jinja inside one literal does not', () => {
+  const repo = makeRepo({
+    '.comment-rule.json': JSON.stringify({ ratchet: ['models/**'] }),
+    'models/a.sql': "select '{{' as open_marker;\nselect '}}' as close_marker;\n",
+    'models/b.sql': "select 1 as x\nfrom {{ ref('a') }}\nwhere d > '{{ var(\"start\") }}'\n",
+  });
+  commit(repo, {
+    'models/a.sql': "select '{{' as open_marker;\n-- hidden narration\nselect '}}' as close_marker;\n",
+    'models/b.sql': "-- counted narration\nselect 1 as x\nfrom {{ ref('a') }}\nwhere d > '{{ var(\"start\") }}'\n",
+  });
+  const result = checkChange({ repo, base: 'main', head: 'HEAD' });
+  assert.deepEqual(result.ratchet, {
+    grew: [{ path: 'models/b.sql', growth: 1 }],
+    unratchetable: [{ path: 'models/a.sql' }],
+  });
+});
+
 test('a frozen file renamed to a frozen path is neither counted nor growth', () => {
   const repo = makeRepo({
     '.comment-rule.json': JSON.stringify({ ratchet: ['**'], frozen: ['migrations/**'] }),

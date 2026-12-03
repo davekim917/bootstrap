@@ -168,9 +168,11 @@ Wire it the way the repo already lints:
   root, `{"ratchet": ["src/**", "models/**"]}`: the audited scopes, or
   `**` to stop new comments everywhere now. `comment-rule check --repo .
   --base <base ref> --head <head ref>` then exits 1 when a covered file's
-  counted lines grow, and also when a covered SQL file holds an unclosed
-  `{{`, `{%` or `{#` (even inside a string literal), since the parser
-  cannot see past it. The config is read from the tip of `--base`, so a PR
+  counted lines grow. A covered SQL file also fails when a Jinja delimiter
+  is left unclosed, or sits in a string literal and pairs with one outside
+  that literal (`'{{'` in one statement, `'}}'` in a later one), since the
+  parser cannot see the SQL between them. Jinja wholly inside one literal,
+  such as `'{{ var("start") }}'`, is fine. The config is read from the tip of `--base`, so a PR
   can't exempt itself. Run it beside the repo's other lint checks (its CI workflow,
   pre-commit or merge gate), pinned to a commit of this plugin, with
   `--own-typescript` wherever it checks a PR it does not trust.

@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { CONFIG_FILE, parseConfig } from './config.mjs';
 import { prohibitedForms } from './forms.mjs';
-import { jinjaScan } from './lang/sql.mjs';
+import { jinjaMasksSql } from './lang/sql.mjs';
 import { exemptions } from './ratchet.mjs';
 import { languageOf, needsContentForLanguage, scanMany } from './scan.mjs';
 
@@ -101,7 +101,7 @@ function compareFile(entry, baseScan, headScan, context) {
     base: side(baseScan, entry.baseText, entry.baseLanguage),
     head: side(headScan, entry.headText, entry.headLanguage),
     unratchetable:
-      Boolean(context.isRatcheted?.(record.path)) && entry.headLanguage === 'sql' && jinjaScan(entry.headText).unclosed,
+      Boolean(context.isRatcheted?.(record.path)) && entry.headLanguage === 'sql' && jinjaMasksSql(entry.headText, context.sqlDialect),
   });
   return record;
 }
