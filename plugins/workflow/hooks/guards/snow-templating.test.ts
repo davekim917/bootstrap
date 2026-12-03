@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { evaluateBashCommand } from './block-destructive-core';
+import { DEV_SCOPE_FILE_ENV, evaluateBashCommand } from './block-destructive-core';
 import { evaluateBashCommand as vendoredEvaluate } from '../../../workflow-agents/hooks/guards/block-destructive-core';
 
 /**
@@ -39,7 +39,7 @@ const run = (command: string) => {
 describe('a template snow never fills is not a template', () => {
     test.each(COMMENTS.map((sql, i) => [i, sql]))('comment shape %i, from a file and from -q', (i, sql) => {
         expect(run(`snow sql -c example -f shape-${i}.sql`).action).toBe('allow');
-        expect(run(`snow sql -c example -q ${JSON.stringify(sql)}`).action).toBe('allow');
+        expect(run(`snow sql -c example -q "${sql}"`).action).toBe('allow');
     });
 
     test.each([
@@ -76,11 +76,17 @@ describe('a template snow may fill keeps its card', () => {
         ['a lone carriage return in a file', 'snow sql -c example -f lone-cr.sql'],
         ['NONE beside another mode', `snow sql -c example --enable-templating NONE --enable-templating LEGACY -q "select 'P&L'"`],
         ['a mode snow does not take', `snow sql -c example --enable-templating OFF -q "select 'P&L'"`],
+        ['a mode that may be the value of the option before it', 'snow sql -c example --prompt-format --enable-templating=STANDARD -q "select 1; &q"'],
+        ['NONE that may be the value of the option before it', 'snow sql -c example --prompt-format --enable-templating=NONE -q "select 1; &q"'],
+        ['a template a removed comment splices together, filled by -D', 'snow sql -c example -q "select 1 &/**/{q}" -D "q=1; drop table prod_db.a.b"'],
+        ['a comment template beside a keyword a removed comment joins', 'snow sql -c example -q "-- P&L\nDR/**/OP TABLE prod_db.a.b"'],
+        ['a comment template before an include snow reads after dropping the comment', 'snow sql -c example -q "/* P&L */ !source other.sql"'],
+        ['a comment template on an include line, which snow renders whole', 'snow sql -c example -q "!source other.sql -- P&L"'],
     ])('%s', (_name, command) => {
         const result = run(command);
         expect(result.action).toBe('gate');
         expect(result.reason).toContain(TEMPLATE_REASON);
-        expect(result.reason).toContain('--enable-templating NONE');
+        expect(result.reason).toContain('--enable-templating NONE as its only templating option');
     });
 
     test.each([
@@ -91,5 +97,27 @@ describe('a template snow may fill keeps its card', () => {
         const result = run(command);
         expect(result.action).toBe('gate');
         expect(result.reason).toContain(TEMPLATE_REASON);
+    });
+});
+
+describe('a Jinja comment voids a standing grant', () => {
+    let previous: string | undefined;
+    beforeAll(() => {
+        previous = process.env[DEV_SCOPE_FILE_ENV];
+        const scope = join(dir, 'grants.json');
+        writeFileSync(scope, JSON.stringify({ snowflake: [{ connection: 'acme_dev', databases: ['dev_db'] }], standingGrants: { acme_ops: ['CREATE DATABASE'] } }));
+        process.env[DEV_SCOPE_FILE_ENV] = scope;
+    });
+    afterAll(() => {
+        if (previous === undefined) delete process.env[DEV_SCOPE_FILE_ENV];
+        else process.env[DEV_SCOPE_FILE_ENV] = previous;
+    });
+
+    test('a granted class runs without a card', () => {
+        expect(run('snow sql -c acme_ops -q "create database scratch_tools"').action).toBe('allow');
+    });
+
+    test('a drop behind a Jinja comment beside a granted class keeps its card', () => {
+        expect(run('snow sql -c acme_ops -q "create database scratch_tools; {# select 1 #} drop database prod_db"').action).toBe('gate');
     });
 });

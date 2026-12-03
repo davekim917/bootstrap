@@ -5719,12 +5719,11 @@ function snowflakeIdentifier(part: string): string | null {
 /**
  * True when the SQL snow renders holds a template no -D/--variable on the command fills: under LEGACY `&{ }` or a bare
  * `&name` (`&&` escapes, but `&&{` reopens as `&{`), under STANDARD `<% %>`, and under either a Jinja comment `{# #}`,
- * which both strip.
+ * which both strip. `read` rewrites each reading before it is matched.
  */
-function unfilledSnowTemplate(text: string, cmd: ResolvedCommand): boolean {
+function unfilledSnowTemplate(text: string, cmd: ResolvedCommand, read: (sql: string) => string = sql => sql): boolean {
     const { legacy, standard } = snowTemplateSyntaxes(cmd);
     if (!legacy && !standard) return false;
-    const sql = snowTemplateText(text, cmd);
     const given = new Set<string>();
     for (let i = 0; i < cmd.args.length; i++) {
         for (const o of ['-D', '--variable']) {
@@ -5732,25 +5731,44 @@ function unfilledSnowTemplate(text: string, cmd: ResolvedCommand): boolean {
             if (m) given.add(m[1]);
         }
     }
-    const rest = (legacy ? sql.replace(/&&/g, '') : sql).replace(SNOW_TEMPLATE, (m, a, b, c) => (given.has(a ?? b ?? c) ? '' : m));
-    return sql.includes('{#') || (legacy && (/&&\{/.test(sql) || /&\{|&[A-Za-z_]/.test(rest))) || (standard && rest.includes('<%'));
+    return snowTemplateReadings(text, cmd).some(reading => {
+        const sql = read(reading);
+        // The guard substitutes -D values into the text as written, so a template only dropping a comment forms is unread.
+        const filled = (m: string, name: string) => given.has(name) && text.includes(m);
+        const rest = (legacy ? sql.replace(/&&/g, '') : sql).replace(SNOW_TEMPLATE, (m, a, b, c) => (filled(m, a ?? b ?? c) ? '' : m));
+        return sql.includes('{#') || (legacy && (/&&\{/.test(sql) || /&\{|&[A-Za-z_]/.test(rest))) || (standard && rest.includes('<%'));
+    });
 }
 
 /**
- * The SQL snow fills templates in. Unless --retain-comments keeps them, the connector drops comments before snow renders
- * (a block comment leaves nothing, a line comment its newline), so a template inside one never runs. Text the guard can't
- * split exactly as the connector does is read as written, as is a `://`, which keeps a `--` or `/*` after it in its word.
+ * The texts snow may fill templates in. Unless --retain-comments keeps them, the connector drops comments before snow
+ * renders (a block comment leaves nothing, a line comment its newline), so a template inside one never runs, and that
+ * comment-free text is the one reading. Otherwise both the text as written and that reading count: when the guard
+ * can't split the text as the connector does, a `://` keeps a `--` or `/*` after it in its word, a dropped block comment
+ * joins the text around it, or a statement starts with `!`, whose line snow renders with its comments.
  */
-function snowTemplateText(text: string, cmd: ResolvedCommand): string {
-    if (cmd.args.some(a => a.startsWith('--retain-comments')) || text.includes('://')) return text;
+function snowTemplateReadings(text: string, cmd: ResolvedCommand): string[] {
     const spliced = snowLexed(text, true);
-    return spliced.exact ? spliced.text : text;
+    const exact = spliced.exact && !text.includes('://') && !/(?:^|;)\s*!/m.test(spliced.text)
+        && !cmd.args.some(a => a.startsWith('--retain-comments'));
+    return exact ? [spliced.text] : [text, spliced.text];
 }
 
-/** The template syntaxes snow fills on this command. A value snow refuses, or NONE or ALL beside another, reads as the default. */
+// The options of snow sql that take no value, so a word after one is an option of its own.
+const SNOW_SQL_NO_VALUE_FLAGS = new Set([...SNOW_SQL_BARE_FLAGS, '-i', '--stdin', '-v', '-x', '--temporary-connection', '--retain-comments', '--single-transaction', '--local-only', '--no-prompt-exit-repl']);
+
+/**
+ * The template syntaxes snow fills on this command. A value snow refuses, NONE or ALL beside another, or an
+ * --enable-templating that could be the value of the option before it, reads as the default.
+ */
 function snowTemplateSyntaxes(cmd: ResolvedCommand): { legacy: boolean; standard: boolean } {
     const values = snowTemplating(cmd);
-    const known = values.length > 0 && values.every(v => ['LEGACY', 'STANDARD', 'JINJA', 'ALL', 'NONE'].includes(v));
+    const placed = cmd.args.every((a, i) => {
+        if (a !== '--enable-templating' && !a.startsWith('--enable-templating=')) return true;
+        const before = cmd.args[i - 1] ?? '';
+        return !before.startsWith('-') || before.includes('=') || SNOW_SQL_NO_VALUE_FLAGS.has(before);
+    });
+    const known = placed && values.length > 0 && values.every(v => ['LEGACY', 'STANDARD', 'JINJA', 'ALL', 'NONE'].includes(v));
     if (known && values.every(v => v === 'NONE')) return { legacy: false, standard: false };
     if (!known || values.includes('ALL') || values.includes('NONE')) return { legacy: true, standard: true };
     return { legacy: values.includes('LEGACY'), standard: values.includes('STANDARD') };
@@ -6141,7 +6159,7 @@ function plainSnowSql(cmd: ResolvedCommand, commands: ResolvedCommand[], command
     if (input.unreadable) return null;
     for (const arg of input.texts) {
         if (!splitsLikeSnow(arg)) return null;
-        if (/[$&]|<%|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bBEGIN\b|\bDECLARE\b|\bCALL\b|^\s*DO\b|[!\\]\w/im.test(arg)) return null;
+        if (/[$&]|<%|\{#|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bBEGIN\b|\bDECLARE\b|\bCALL\b|^\s*DO\b|[!\\]\w/im.test(arg)) return null;
     }
     return { connection, texts: input.texts };
 }
@@ -8038,7 +8056,7 @@ export function checkGatedCommand(cmd: ResolvedCommand): string | null {
             // A shell expansion such as `${#SQL}` reads as a Jinja comment, but the line is refused for it first.
             const unread = unreadSqlExpansion(cmd);
             if (unread) return unreadSqlReason(sqlDialect, unread);
-            return 'Snowflake SQL with a template can\'t be checked: snow fills it in before it runs. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), add --enable-templating NONE and snow runs it as written.';
+            return 'Snowflake SQL with a template can\'t be checked: snow fills it in before it runs. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), run it with --enable-templating NONE as its only templating option, and snow runs it as written.';
         }
         if (name === 'snow' && input.texts.some(t => /^\s*!(?:source|load)\s+\w+:\/\//im.test(t))) {
             return 'Snowflake SQL that snow fetches from a URL (!source/!load) can\'t be checked before it runs.';
@@ -8509,6 +8527,8 @@ function snowLexed(sql: string, spliced = false): { text: string; exact: boolean
             const close = sql.indexOf('*/', i + 2);
             if (close < 0 || sql.slice(i + 2, close).includes('/*')) exact = false;
             i = close < 0 ? sql.length : close + 2;
+            // Dropped, a comment between two words joins them, where the scanner, which reads it as a space, does not.
+            if (spliced && /\S/.test(out.slice(-1)) && /\S/.test(sql[i] ?? '')) exact = false;
             out += spliced ? '' : ' ';
             continue;
         }
@@ -9249,8 +9269,8 @@ function sqlEgressOf(cmd: ResolvedCommand): SqlEgress | null {
                 // A `<% %>` or `&{ }` template the line doesn't fill takes its value from config or the environment; a bare
                 // `&name` is left alone, since it is mostly text such as `P&L`.
                 const envNames = new Set(cmd.args.filter((_, i) => cmd.args[i - 1] === '--env').map(v => v.split('=')[0]));
-                const unfilled = (t: string) => unfilledSnowTemplate(t.replace(/&(?!\{)/g, ' ').replace(/<%\s*ctx\.env\.(\w+)\s*%>/g, (m, n) => (envNames.has(n) ? ' ' : m)), cmd);
-                if (input.texts.some(t => /<%|&\{|\{#/.test(t) && unfilled(t))) hidden = true;
+                const read = (t: string) => t.replace(/&(?!\{)/g, ' ').replace(/<%\s*ctx\.env\.(\w+)\s*%>/g, (m, n) => (envNames.has(n) ? ' ' : m));
+                if (input.texts.some(t => unfilledSnowTemplate(t, cmd, read))) hidden = true;
                 if (input.texts.some(t => /^\s*!(?:source|load)\s+\w+:\/\//im.test(t))) hidden = true;
                 // A -D or --env value is text snow may put into the SQL: it is read on its own, and in place of its template.
                 const values = cmd.args.flatMap((a, i) => {
