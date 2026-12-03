@@ -3412,7 +3412,8 @@ export function resolveCommand(node: any): ResolvedCommand | null {
         ...(stdoutFiles.length ? { stdoutFiles } : {}),
         ...(stdoutLast !== undefined ? { stdoutLast } : {}),
         ...(outputs.length === 1 && (outputs[0].operator === '>' || outputs[0].operator === '>|') ? { stdoutReplaced: wordValue(outputs[0].target) } : {}),
-        ...(inputs.length === 1 && inputs[0].operator === '<<' && inputs[0].heredocQuoted ? { quotedHeredoc: String(inputs[0].content ?? '') } : {}),
+        ...(inputs.length === 1 && inputs[0].operator === '<<' && inputs[0].heredocQuoted && (inputs[0].fileDescriptor === undefined || inputs[0].fileDescriptor === 0)
+            ? { quotedHeredoc: String(inputs[0].content ?? '') } : {}),
     };
 }
 
@@ -15001,13 +15002,14 @@ export function evaluateSlackPost(
     // A NanoClaw card never shows the command: a post the card cannot show whole still gets its card, which says so.
     if (nanoclaw && unshown !== null) {
         const shownText = !('notShown' in message) && message.exact && !('notShown' in message.destination) && soleCommand(command);
+        const caveat = `⚠️ This card may not show everything the call does: ${unshown}.\n\n`;
         return {
             action: 'gate',
             label,
-            summary: 'notShown' in message ? summary : `⚠️ This card may not show everything the call does: ${unshown}.\n\n${summary}`,
+            summary: 'notShown' in message ? summary : `${caveat}${summary}`,
             ...(shownText ? { sendParts: [message.text, ...destinationParts(message.destination)] } : {}),
             ...(shownText && message.simplified ? { textFlattened: true } : {}),
-            ...(whole ? { wholeEmail: whole.text } : {}),
+            ...(whole ? { fullSummary: `${caveat}${whole.summary}`, wholeEmail: whole.text } : {}),
             ...(!('notShown' in message) && message.payload ? { payload: message.payload } : {}),
         };
     }
@@ -15038,7 +15040,7 @@ export function evaluateSlackPost(
 }
 
 /** A Slack call's parameters as the command states them: its URL query, its form fields and its one JSON or form body. */
-function slackCallFields(command: string, cwd?: string): Map<string, string> {
+function slackCallFields(command: string, method: string | undefined, cwd?: string): Map<string, string> {
     const fields = new Map<string, string>();
     let commands: ResolvedCommand[];
     try {
@@ -15046,8 +15048,10 @@ function slackCallFields(command: string, cwd?: string): Map<string, string> {
     } catch {
         return fields;
     }
-    const cmd = commands.find(c => c.name === 'curl' && c.args.some(a => /slack\.com\/api\//.test(a)));
-    if (!cmd) return fields;
+    // Only the call the card is about: a read on the same line names its own channel.
+    const named = commands.filter(c => c.name === 'curl' && method !== undefined && c.args.some(a => a.includes(`slack.com/api/${method}`)));
+    if (named.length !== 1) return fields;
+    const [cmd] = named;
     const parsed = parseOptions(cmd.args, CURL_OPTIONS);
     const put = (k: string, v: unknown) => {
         if (fields.has(k)) return;
@@ -15083,7 +15087,13 @@ function slackCallFields(command: string, cwd?: string): Map<string, string> {
         if (value === undefined) continue;
         if (name === 'form' || name === 'form-string') {
             const eq = value.indexOf('=');
-            if (eq > 0) put(value.slice(0, eq), name === 'form' && value[eq + 1] === '@' ? value.slice(eq + 2).split(';')[0] : value.slice(eq + 1));
+            if (eq > 0 && name === 'form' && value[eq + 1] === '@') {
+                const [path, ...params] = value.slice(eq + 2).split(';');
+                const sentAs = params.map(p => /^\s*filename="?([^"]*)"?\s*$/.exec(p)?.[1]).find(n => n !== undefined);
+                put(value.slice(0, eq), sentAs !== undefined ? `${sentAs} (read from ${path})` : path);
+            } else if (eq > 0) {
+                put(value.slice(0, eq), value.slice(eq + 1));
+            }
         } else if (['data', 'data-raw', 'data-binary', 'data-ascii', 'data-urlencode', 'json'].includes(name)) {
             if (value.startsWith('@') && name !== 'data-raw') {
                 const named = value.slice(1);
@@ -15105,6 +15115,9 @@ function slackCallFields(command: string, cwd?: string): Map<string, string> {
     return fields;
 }
 
+// A Slack webhook's URL is itself the credential that posts to it.
+const SLACK_WEBHOOK_URL = /hooks\.slack\.com\/(?:services|workflows|triggers)\//i;
+
 // What a card shows of each kind of call it cannot show whole, by the parameter Slack reads it from.
 const SLACK_CALL_FIELDS: Array<[RegExp, Array<[string, string[]]>]> = [
     [/^reactions\./, [['Emoji', ['name']], ['On the message', ['timestamp', 'ts']]]],
@@ -15118,9 +15131,9 @@ const SLACK_CALL_FIELDS: Array<[RegExp, Array<[string, string[]]>]> = [
  * (a reaction's emoji and message, a delete's message, an upload's file and comment), as the command states them.
  */
 function slackCallFacts(command: string, method: string | undefined, cwd?: string): string[] {
-    const fields = slackCallFields(command, cwd);
+    const fields = slackCallFields(command, method, cwd);
     const shown = (v: string) => /[$`]/.test(v) ? 'set when the command runs'
-        : proseHoldsCredential(v) ? 'not shown: it looks like a credential'
+        : proseHoldsCredential(v) || SLACK_WEBHOOK_URL.test(v) ? 'not shown: it looks like a credential'
         : code(inline(clip(v, 300)));
     const webhook = !method && /hook/i.test(command);
     const lines = [`Method: ${method ? code(method) : webhook ? 'a Slack webhook (its URL is a credential, so it is not shown)' : 'not readable from the command'}`];

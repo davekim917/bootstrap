@@ -1023,3 +1023,42 @@ describe('a payload the line writes, checked again when the post is approved', (
         expect(payloadChangedSince(binding)).toContain('changed after the card showed it');
     });
 });
+
+describe('what a card for a Slack call it cannot show whole lists', () => {
+    test('a webhook URL in a field is a credential, so the card does not repeat it', () => {
+        const hook = 'https://hooks.slack.com/services/T00000000/B00000000/' + 'fictionalSecret';
+        const v = evaluateSlackPost(`curl -s -F file=@/workspace/report.txt -F channels=CEXAMPLE1 -F initial_comment=${hook} https://slack.com/api/files.upload`, 'acme', { nanoclaw: true });
+        expect(v.summary).toContain('Comment: not shown: it looks like a credential');
+        expect(v.summary).not.toContain('fictionalSecret');
+    });
+
+    test('a Slack read on the same line does not lend the card its channel', () => {
+        const v = evaluateSlackPost('curl -s -G https://slack.com/api/conversations.history -d channel=CREADONLY1; curl -s https://slack.com/api/reactions.add -d channel=CEXAMPLE1 -d name=eyes -d timestamp=1.2', 'acme', { nanoclaw: true });
+        expect([v.action, v.deny]).toEqual(['gate', undefined]);
+        expect(v.summary).toContain('Channel: \`CEXAMPLE1\`');
+        expect(v.summary).toContain('Emoji: \`eyes\`');
+        expect(v.summary).not.toContain('CREADONLY1');
+    });
+
+    test('an upload sent under another file name names that one, and where it is read from', () => {
+        const v = evaluateSlackPost(`curl -s -F 'file=@/workspace/notes.txt;filename=release.txt' -F channels=CEXAMPLE1 https://slack.com/api/files.upload`, 'acme', { nanoclaw: true });
+        expect(v.summary).toContain('File: \`release.txt (read from /workspace/notes.txt)\`');
+    });
+
+    test('a post it cannot show whole and has to cut carries its whole text, with the same warning', () => {
+        const text = 'Numbers are in. '.repeat(80).trim();
+        const v = evaluateSlackPost(`cd /tmp && curl -s https://slack.com/api/chat.postMessage --json '${JSON.stringify({ channel: 'CEXAMPLE1', text })}'`, 'acme', { nanoclaw: true });
+        expect([v.deny, v.pureSend]).toEqual([undefined, undefined]);
+        expect(v.summary).toContain('Text truncated');
+        expect(v.fullSummary).toStartWith('⚠️ This card may not show everything the call does: ');
+        expect(v.fullSummary).toContain(text);
+        expect(v.wholeEmail).toContain(text);
+    });
+
+    test('a heredoc on another file descriptor is not what cat writes, so its text is not shown', () => {
+        const cwd = fresh('fd3');
+        const v = evaluateSlackPost(`cat 3<<'EOF' > payload.json\n{"channel":"CEXAMPLE1","text":"approved"}\nEOF\ncurl -s https://slack.com/api/chat.postMessage --json @payload.json`, 'acme', { cwd, nanoclaw: true });
+        expect(v.summary).toContain('Message text not shown: another command runs before the post');
+        expect(v.payload).toBeUndefined();
+    });
+});
