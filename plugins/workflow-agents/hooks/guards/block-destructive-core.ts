@@ -12392,7 +12392,7 @@ export function sleepSync(ms: number): void {
 export type GateAction = 'request_destructive_gate' | 'request_bash_gate' | 'request_prod_gate' | 'request_send_gate';
 
 /** What the host is told beside the command: an email's card fields, or the exact text a Slack post delivers. */
-export type GateRequestCard = EmailCard & { sendParts?: string[]; textFlattened?: boolean };
+export type GateRequestCard = EmailCard & { sendParts?: string[]; textFlattened?: boolean; textInFile?: boolean };
 
 /**
  * The staged request as the host reads it. `toolUseId` is set only for a gate that joins the shared one-card claim:
@@ -12422,6 +12422,7 @@ export function gateRequestContent(
         ...(card.wholeEmail !== undefined ? { wholeEmail: card.wholeEmail } : {}),
         ...(card.sendParts !== undefined ? { sendParts: card.sendParts } : {}),
         ...(card.textFlattened ? { textFlattened: true } : {}),
+        ...(card.textInFile ? { textInFile: true } : {}),
         ...(toolUseId ? { toolUseId } : {}),
     });
 }
@@ -12770,7 +12771,7 @@ export function runSendGate(
     onStageError?: (err: unknown) => void,
     summary?: string,
     toolUseId?: string,
-    send: { sendParts?: string[]; textFlattened?: boolean } & EmailCard = {},
+    send: { sendParts?: string[]; textFlattened?: boolean; textInFile?: boolean } & EmailCard = {},
     payload?: { binding?: PayloadBinding; onChanged: (refusal: string) => void },
 ): GateDecision {
     const card: GateRequestCard = {
@@ -12778,6 +12779,7 @@ export function runSendGate(
         ...(send.pureSend ? { pureSend: true } : {}),
         ...(send.fullSummary !== undefined ? { fullSummary: send.fullSummary } : {}),
         ...(send.wholeEmail !== undefined ? { wholeEmail: send.wholeEmail } : {}),
+        ...(send.textInFile ? { textInFile: true } : {}),
     };
     const decision = runGateRequest(command, reason, { action: 'request_send_gate', onStageError, summary, toolUseId, card, onRefused: payload?.onChanged });
     if (decision !== 'approved' || !payload?.binding) return decision;
@@ -14782,6 +14784,11 @@ export interface SlackGateVerdict {
     wholeEmail?: string;
     /** Set when `sendParts` is text rendered from Slack blocks, whose formatting the rendering drops. */
     textFlattened?: boolean;
+    /**
+     * With `wholeEmail` and neither `pureSend` nor `fullSummary`: the text holds what would end the card's code block, so
+     * the summary shows all but the text, and the host posts the text in a file beside the card.
+     */
+    textInFile?: boolean;
     /** The payload file the card shows: once approved, the post goes ahead only if the file still holds that version. */
     payload?: PayloadBinding;
 }
@@ -14836,18 +14843,26 @@ export function evaluateSlackPost(
         : 'notShown' in message.destination ? `the destination is not shown: ${message.destination.notShown}`
         : [message.text, message.notification ?? ''].some(t => t.includes('‹')) && [message.text, message.notification ?? ''].some(t => defuse(t) !== t)
             ? 'the message holds a ‹ beside a mention or link, which the card shows as ‹ too'
-        : [message.text, message.notification ?? ''].some(t => BREAKS_CODE_BLOCK.test(t)) ? FENCE_UNSHOWN
         : !plainSimpleCommand(line) ? 'the line is more than one plainly written curl call (a second command, a loop, a redirect, a variable or a joined quote)'
         : !message.alone ? 'the line does more than the post: no cd and no --output'
         : null;
     let summary: string;
     let whole: { summary: string; text: string } | null = null;
+    // Text that would end the card's code block early goes in a file beside the card, whole and unchanged.
+    let inFile = false;
     if ('notShown' in message) {
         summary = `The agent wants to post to Slack${as} (${first.why}). Message text not shown: ${message.notShown}. Destination not shown, for the same reason. Check the full command before approving.`;
     } else {
         const angled = [message.text, message.notification ?? ''].some(t => defuse(t) !== t);
         const cut = message.text.length > SLACK_TEXT_MAX_CHARS || (message.notification?.length ?? 0) > SLACK_NOTIFICATION_MAX_CHARS;
-        const lines = (shown: string, cutNote: string[], notification = clip(message.notification ?? '', SLACK_NOTIFICATION_MAX_CHARS)) => [
+        inFile = nanoclaw && [message.text, message.notification ?? ''].some(t => BREAKS_CODE_BLOCK.test(t));
+        const lines = (shown: string, cutNote: string[], notification = clip(message.notification ?? '', SLACK_NOTIFICATION_MAX_CHARS)) => inFile ? [
+            `The agent wants to post to Slack${as}${message.from ? ` (read from ${code(message.from)}; the post goes ahead only if the file still holds this)` : ''}:`,
+            '',
+            destinationLine(message.destination),
+            '',
+            `${message.simplified ? 'Message text (formatting simplified)' : 'Message text'}${message.notification !== undefined ? ' and notification text' : ''}: in the file beside this card, exactly as ${message.notification !== undefined ? 'they' : 'it'} will post. The text holds three backticks or tildes in a row, or an {{emoji:…}} placeholder, which would end this card's code block early.`,
+        ].join('\n') : [
             `The agent wants to post this to Slack${as}${message.from ? ` (read from ${code(message.from)}; the post goes ahead only if the file still holds this)` : ''}:`,
             '',
             destinationLine(message.destination),
@@ -14871,10 +14886,22 @@ export function evaluateSlackPost(
         }
     }
     // A NanoClaw card never shows the command, so a post the card cannot show whole, alone on its line, is refused.
-    if (nanoclaw && unshown !== null) {
-        return { action: 'gate', label, summary, deny: unshown === FENCE_UNSHOWN ? `Slack post refused: the approval card cannot show this post: ${FENCE_UNSHOWN}. Rewrite that part of the message (indent code instead of fencing it, or attach it as a file), or ask the person to post it themselves.` : slackPostRefusal(unshown, method) };
-    }
+    if (nanoclaw && unshown !== null) return { action: 'gate', label, summary, deny: slackPostRefusal(unshown, method) };
     const exact = unshown === null;
+    if (exact && inFile) {
+        const m = message as { text: string; notification?: string; destination: SlackDestination; payload?: PayloadBinding };
+        return {
+            action: 'gate',
+            label,
+            summary,
+            sendParts: [m.text, ...destinationParts(m.destination)],
+            ...((message as { simplified?: boolean }).simplified ? { textFlattened: true } : {}),
+            textInFile: true,
+            wholeEmail: [destinationLine(m.destination), '', m.text,
+                ...(m.notification !== undefined ? ['', 'Notification text (shown in alerts and search):', m.notification] : [])].join('\n'),
+            ...(m.payload ? { payload: m.payload } : {}),
+        };
+    }
     return {
         action: 'gate',
         label,
@@ -14891,7 +14918,6 @@ export function evaluateSlackPost(
 const JQ_OUTPUT_OPTION = String.raw`(?:-[rcejMSaC]+|--(?:raw-output|compact-output|exit-status|join-output|monochrome-output|color-output|sort-keys|ascii-output))`;
 const RESPONSE_READER = new RegExp(String.raw`\s*(?:2>&1\s*)?\|\s*(?:(?:head|tail)(?:\s+(?:-n\s*\d+|-\d+))?|jq(?:\s+${JQ_OUTPUT_OPTION})*(?:\s+(?:'[^']*'|"[^"$\`\\!]*"|\.[\w.]*))?(?:\s+${JQ_OUTPUT_OPTION})*)\s*$`);
 const SLACK_NOTIFICATION_MAX_CHARS = 300;
-const FENCE_UNSHOWN = 'the message holds three backticks or tildes in a row, or an {{emoji:…}} placeholder, which would end the card\'s code block early, so the card could not show it as written';
 // Mentions and links in the post would ping or link in the approval chat, so the card shows their `<` as `‹`.
 const ANGLE_NOTE = 'Each ‹ above is a < in the post (a mention or link), shown so this card pings and links no one.';
 

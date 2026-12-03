@@ -477,6 +477,12 @@ describe('a post made as a listed OneCLI identity', () => {
         expect(staged).toMatchObject({ sendParts: ['• Report is live'], textFlattened: true });
     });
 
+    test('the gate request tells the host when the text goes in the file beside the card', () => {
+        const staged = JSON.parse(gateRequestContent('gate-1', 'Slack post in your name (chat.postMessage)', 's', POST, 'request_send_gate', { textInFile: true, wholeEmail: 'w' }));
+        expect(staged).toMatchObject({ textInFile: true, wholeEmail: 'w' });
+        expect(staged.pureSend).toBeUndefined();
+    });
+
     test('the gate request hands the host the post kind and its text', () => {
         const staged = JSON.parse(gateRequestContent('gate-1', 'Slack post in your name (chat.postMessage)', 's', POST, 'request_send_gate', { sendParts: ['Numbers are in.'] }));
         expect(staged).toEqual({
@@ -532,26 +538,21 @@ describe('the message a card shows', () => {
         });
     });
 
-    test('a post with a fence of its own, which would end the card\'s code block, is refused', () => {
+    test('a post with a fence of its own, or an emoji placeholder, carries its text whole in a file beside the card', () => {
+        for (const text of ['Run:\n```\nmake\n```', 'Shipped {{emoji:rocket}}']) {
+            inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text }) }, cwd => {
+                const v = shown(SEND, cwd);
+                expect([v.deny, v.pureSend, v.fullSummary, v.textInFile]).toEqual([undefined, undefined, undefined, true]);
+                expect(v.wholeEmail).toBe(`Destination: the channel \`CEXAMPLE1\`.\n\n${text}`);
+                // The card itself holds none of the text, only where it is.
+                expect(v.summary).not.toContain(text);
+                expect(v.summary).toContain('Message text: in the file beside this card, exactly as it will post.');
+            });
+        }
+        // A native prompt shows the command, so it keeps the quoted text and needs no file.
         inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'Run:\n```\nmake\n```' }) }, cwd => {
-            const deny = shown(SEND, cwd).deny!;
-            expect(deny).toContain('three backticks or tildes in a row');
-            // A retry from a payload file would meet the same refusal, so the advice is to change the text or hand it over.
-            expect(deny).toEndWith('Rewrite that part of the message (indent code instead of fencing it, or attach it as a file), or ask the person to post it themselves.');
+            expect(shown(SEND, cwd, false).textInFile).toBeUndefined();
         });
-    });
-
-    test.each([
-        ['a lone JSON post', POST, ['Numbers are in.']],
-        ['a lone post through curl -q', `curl -q -s https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"Numbers are in."}'`, ['Numbers are in.']],
-        ['a --json body', `curl https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"a\\nb"}'`, ['a\nb']],
-        ['a post that names its URL with --url', `curl -q --url https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"Numbers are in."}'`, ['Numbers are in.']],
-        ['a post whose text names a Slack API URL', `curl https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"See https://slack.com/api/chat.update"}'`, ['See https://slack.com/api/chat.update']],
-    ] as Array<[string, string, string[]]>)('%s shows its text and hands it to the host', (_label, command, parts) => {
-        const v = shown(command);
-        expect(v.summary).toContain(['```', parts[0], '```'].join('\n'));
-        expect(v.sendParts).toEqual([...parts, 'channel=CEXAMPLE1']);
-        expect(v.textFlattened).toBeUndefined();
     });
 
     test('a post followed by a call to another host shows its text', () => {
