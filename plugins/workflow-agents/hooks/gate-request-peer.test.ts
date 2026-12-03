@@ -96,14 +96,14 @@ const SENDS: Record<string, string> = {
     'heredoc body, pure': withBody('Can you confirm the file works?'),
     'heredoc body, cut, cc': withBody(Array.from({ length: 30 }, (_, i) => `Line ${i} of the weekly notes, kept short.`).join('\n'), ' --cc lee@example.com'),
     'heredoc body, too long for the card': withBody(Array.from({ length: 400 }, (_, i) => `Row ${i} of a long export that no card holds.`).join('\n')),
-    'heredoc body, html': withBody('<p>Hi Pat,</p><p>Can you confirm the file works?</p>', ' --html'),
+    'heredoc body, html': withBody(`${realEmail.FORMATTED_WRAPPER}<p>Hi Pat,</p><p>Can you confirm the file works?</p></div>`, ' --html'),
     'quoted body variable': `${CREDS}\nBODY='Hi Pat,\n\nCan you confirm the file works?'\n${SEND} --to pat@example.com --subject Hi --body "$BODY"`,
     'inline body': `${CREDS}\n${SEND} --to pat@example.com --subject Hi --body 'Can you confirm the file works?'`,
     'prefixed credentials': `GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=${accounts}/example-co.json ${SEND} --to pat@example.com --subject Hi --body 'Short note.'`,
     'config dir beside credentials': `GOOGLE_WORKSPACE_CLI_CONFIG_DIR=${root}/send-1 GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=${accounts}/example-co.json ${SEND} --to pat@example.com --subject Hi --body 'Short note.'`,
-    'reply': `${CREDS}\nBODY='Thanks, confirmed.'\n${['gws', 'gmail', '+reply'].join(' ')} --message-id 18f0aa11bb22cc33 --body "$BODY"`,
-    'forward': `${CREDS}\n${['gws', 'gmail', '+forward'].join(' ')} --message-id 18f0aa11bb22cc33 --to lee@example.com`,
 };
+const UNREAD_REPLY = `${CREDS}\nBODY='Thanks, confirmed.'\n${['gws', 'gmail', '+reply'].join(' ')} --message-id 18f0aa11bb22cc33 --body "$BODY"`;
+const FORWARD = `${CREDS}\n${['gws', 'gmail', '+forward'].join(' ')} --message-id 18f0aa11bb22cc33 --to lee@example.com`;
 
 async function stagedRequests(inNanoclaw = false) {
     const real = await import(CORE);
@@ -124,7 +124,7 @@ async function stagedRequests(inNanoclaw = false) {
 
 /** Stages one send the way decideToolCall does for a gated shell email, and the verdict the in-tree hook reads. */
 async function stage(commands: string[], toolUseId: string | undefined) {
-    const { staged, core, evaluate, guard } = await stagedRequests();
+    const { staged, core, evaluate, guard } = await stagedRequests(true);
     const verdicts: Verdict[] = [];
     for (const command of commands) {
         const email = guard.emailReason(command);
@@ -147,7 +147,7 @@ describe('the email card this adapter stages is the one the in-tree Codex hook w
         expect(staged).toHaveLength(commands.length);
         expect(verdicts.some(v => v.pureSend === true)).toBe(true);
         expect(verdicts.some(v => typeof v.fullSummary === 'string')).toBe(true);
-        expect(verdicts.some(v => typeof v.wholeEmail === 'string' && v.fullSummary === undefined)).toBe(true);
+        expect(verdicts.some(v => typeof v.wholeEmail === 'string' && (v.fullSummary?.length ?? 0) > 2400)).toBe(true);
         const joined = staged.map((peer, i) =>
             [names[i], peerRequestMatches(peer, REQUEST_ID, inTreeRequest(verdicts[i], commands[i], 'call-1', REQUEST_ID))]);
         expect(joined).toEqual(names.map(name => [name, true]));
@@ -162,11 +162,11 @@ describe('the email card this adapter stages is the one the in-tree Codex hook w
         }
     });
 
-    test('a body read from a file is refused by the verdict both hooks share, so neither files a card', async () => {
-        const { guard, evaluate } = await stagedRequests();
-        const email = guard.emailReason(BODY_FROM_FILE);
+    test.each([['a body read from a file', BODY_FROM_FILE], ['a forward, whose original the card cannot show', FORWARD], ['a reply whose original cannot be read', UNREAD_REPLY]])('%s is refused by the verdict both hooks share, so neither files a card', async (_name, command) => {
+        const { guard, evaluate } = await stagedRequests(true);
+        const email = guard.emailReason(command);
         expect(email.action === 'gate' && typeof email.deny === 'string').toBe(true);
-        expect(typeof (evaluate(BODY_FROM_FILE, { isScheduledTask: false }) as { deny?: unknown }).deny).toBe('string');
+        expect(typeof (evaluate(command, { isScheduledTask: false }) as { deny?: unknown }).deny).toBe('string');
     });
 
     test("the adapter's own call carries the tool call id to the card it stages", async () => {

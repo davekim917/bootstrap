@@ -96,7 +96,16 @@ describe('a reply card lists the addresses gws sends to', () => {
             'To: morgan@example.net',
             'Cc: riley@example.com, jordan@example.net, sam@example.net',
         ]);
-        expect(v.summary).toContain(`In reply to: Gmail message \`${MESSAGE_ID}\`, quoted under the reply; the recipients above are read from it`);
+        expect(v.summary).toContain(`In reply to: Gmail message \`${MESSAGE_ID}\`; the recipients above are read from it.`);
+        expect(v.summary).toContain('The email also carries the original message, which gws quotes below the reply, and for an HTML reply its inline images. Neither is shown on this card.');
+    });
+
+    test('a reply-all whose heredoc the shell parser cannot read is still read as a reply-all, not refused', () => {
+        const stub = gws({ headers: OUTLOOK_THREAD, profile: 'team@example.com', defaultSendAs: 'team@example.com' });
+        const command = `export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=${CREDS}\nBODY=$(cat <<'EOF'\nThanks, it's what we needed: costs went up $((a lot.\nEOF\n)\ngws gmail +reply-all --message-id ${MESSAGE_ID} --body "$BODY" --cc jordan@example.net,sam@example.net 2>&1 | tail -8`;
+        const v = card(command, stub);
+        expect([v.deny, v.pureSend]).toEqual([undefined, true]);
+        expect(v.label).toBe('Email reply-all to morgan@example.net');
     });
 
     test('leaving them off on purpose with --remove is asked for, not refused', () => {
@@ -155,7 +164,7 @@ describe('a reply card lists the addresses gws sends to', () => {
         const stub = gws({ headers: OUTLOOK_THREAD, profile: 'team@example.com', defaultSendAs: 'team@example.com' });
         card(reply('+reply-all'), stub);
         expect(stub.calls()).toEqual([
-            `gmail users messages get --params {"userId":"me","id":"${MESSAGE_ID}","format":"metadata","metadataHeaders":["From","Reply-To","To","Cc","Message-ID"]}`,
+            `gmail users messages get --params {"userId":"me","id":"${MESSAGE_ID}","format":"metadata","metadataHeaders":["From","Reply-To","To","Cc","Message-ID","Subject"]}`,
             'gmail users getProfile --params {"userId":"me"}',
             'gmail users settings sendAs list --params {"userId":"me"}',
         ]);
@@ -194,10 +203,12 @@ describe('when the gate cannot work out who a reply reaches', () => {
         { why: 'a misspelled header holding an option, not an address', verb: '+reply-all' as const, stub: () => gws({ headers: [['From', 'alice@example.org'], ['To', 'bob@example.org'], ['CC', 'x <a@example.org --bcc z@example.net>'], ['Message-ID', '<m@x>']], profile: 'team@example.com', defaultSendAs: 'team@example.com' }) },
         { why: 'an address with a bidi override', verb: '+reply-all' as const, stub: () => gws({ headers: [['From', 'alice@example.org'], ['To', 'bob@example.org'], ['Cc', 'carol\u{202E}@example.org'], ['Message-ID', '<m@x>']], profile: 'team@example.com', defaultSendAs: 'team@example.com' }) },
         { why: 'an address with a C1 control character', verb: '+reply-all' as const, stub: () => gws({ headers: [['From', 'alice@example.org'], ['To', 'bob@example.org'], ['Cc', '\u{85}carol@example.org'], ['Message-ID', '<m@x>']], profile: 'team@example.com', defaultSendAs: 'team@example.com' }) },
-    ])('$why: the card says so first, still asks, and never leaves the command off', ({ verb, stub }) => {
+    ])('$why: the send is refused before any card, saying why and what to do instead', ({ verb, stub }) => {
         const v = card(reply(verb, '--to added@example.org --cc extra@example.org'), stub());
         const lines = (v.summary ?? '').split('\n');
-        expect([v.action, v.deny, v.pureSend, v.fullSummary]).toEqual(['gate', undefined, undefined, undefined]);
+        expect([v.action, v.pureSend, v.fullSummary]).toEqual(['gate', undefined, undefined]);
+        expect(v.deny).toStartWith('Email send refused: the card cannot list who this reply reaches: ');
+        expect(v.deny).toEndWith('Check that --message-id is the Gmail id of a message this account can read, or send a new message with +send and explicit --to and --cc.');
         expect(lines[0]).toMatch(NOT_RESOLVED);
         expect(v.label).toBe(`Email ${verb.slice(1)} (recipients not resolved)`);
         expect(recipientLines(v.summary)).toEqual(verb === '+reply-all'
@@ -259,5 +270,87 @@ describe('the reads a reply card makes go to the account the credentials file na
         const v = withProxy(null, () => evaluateEmailSend(reply('+reply-all'), { isScheduledTask: false, signaturesDir, gwsBin: stub.bin, gwsConfigDir: login }));
         expect(v.deny).toStartWith(`Email send refused: gws keeps a login or token in ${login} (token_cache.json)`);
         expect(stub.calls()).toEqual([]);
+    });
+});
+
+describe('the two cards of the same afternoon now follow one rule', () => {
+    // A second records directory where the account has a Gmail signature on file.
+    const signedDir = join(root, 'signed');
+    mkdirSync(signedDir);
+    writeFileSync(join(signedDir, 'identities.json'), readFileSync(join(signaturesDir, 'identities.json')));
+    const SIGNATURE = '<div dir="ltr"><b>Team Example</b><br>Analytics</div>';
+    writeFileSync(join(signedDir, 'team.signature.html'), `${SIGNATURE}\n`);
+    const WRAPPER = '<div style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:#222">';
+    const THREAD: Header[] = [['From', 'Morgan Client <morgan@example.net>'], ['To', 'team@example.com'], ['Subject', 'Spring test plan'], ['Message-ID', '<orig-2@example.net>']];
+    const signedCard = (command: string, stub: ReturnType<typeof gws>) => evaluateEmailSend(command, { isScheduledTask: false, signaturesDir: signedDir, gwsBin: stub.bin });
+    const replyWith = (body: string, flags: string) =>
+        `export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=${CREDS}\nBODY=$(cat <<'EOF'\n${body}\nEOF\n)\ngws gmail +reply --message-id ${MESSAGE_ID}${flags} --body "$BODY" --html --format json 2>&1 | tail -8`;
+    const BODY = `${WRAPPER}\n<p>Hi Morgan,</p>\n<p>Can you confirm the start week?</p>\n</div>`;
+
+    test('a reply sent --from a display name and address, with the signature, cards without its command and names both', () => {
+        const stub = gws({ headers: THREAD });
+        const v = signedCard(replyWith(`${BODY}${SIGNATURE}`, " --from 'Team Example <team@example.com>' --cc lee@example.org"), stub);
+        expect([v.action, v.deny, v.pureSend]).toEqual(['gate', undefined, true]);
+        expect(v.summary?.split('\n').slice(0, 4)).toEqual([
+            'From: team@example.com (as team@example.com, display name Team Example)',
+            'To: morgan@example.net',
+            'Cc: lee@example.org',
+            'Subject: Re: Spring test plan',
+        ]);
+        expect(v.summary?.split('\n').at(-1)).toBe("Signature: team@example.com's Gmail signature, as the host keeps it on file");
+    });
+
+    test('the same reply without the signature on file is refused, saying where the signature is and where it goes', () => {
+        const v = signedCard(replyWith(BODY, ''), gws({ headers: THREAD }));
+        expect(v.deny).toBe('Email send refused: team@example.com has a Gmail signature on file, and this send leaves it off. Read ' +
+            "/workspace/.host/email-signatures/team.signature.html in its own Bash call, then send again with that file pasted into BODY exactly as it is, right after the wrapper's closing </div>.");
+        expect(v.pureSend).toBeUndefined();
+    });
+
+    test('a plain-text send from that account is refused too, asking for HTML with the signature', () => {
+        const command = `export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=${CREDS}\ngws gmail +reply --message-id ${MESSAGE_ID} --body 'Confirmed.'`;
+        expect(signedCard(command, gws({ headers: THREAD })).deny).toContain("send again as HTML with --html, in the email-composition skill's shape, with that file pasted into BODY");
+    });
+
+    test('a send as another alias does not need the default identity\'s signature', () => {
+        const v = signedCard(replyWith(BODY, ' --from sales@example.com'), gws({ headers: THREAD }));
+        expect([v.deny, v.pureSend]).toEqual([undefined, true]);
+    });
+
+    test('a --from with text after the address, or a quote in the name, is refused before any card', () => {
+        for (const from of ["'Team <team@example.com> x'", "'Te\"am <team@example.com>'", "','", "'team@example.com,'", "'Doe, Pat <team@example.com>'"]) {
+            expect([from, signedCard(replyWith(`${BODY}${SIGNATURE}`, ` --from ${from}`), gws({ headers: THREAD })).deny]).toEqual([from,
+                'Email send refused: --from must be one address, or a name and an address written Name <address>, with no quotes, commas, < or > in the name and nothing after the >.']);
+        }
+    });
+});
+
+describe('a reply card shows the subject gws gives the reply, read from the original', () => {
+    test.each([
+        ['Spring test plan', 'Subject: Re: Spring test plan'],
+        ['RE: Spring test plan', 'Subject: RE: Spring test plan'],
+        ['re:budget', 'Subject: re:budget'],
+        ['[EXT] spring_plan', 'Subject: `Re: [EXT] spring_plan`'],
+        ['Q3  forecast ', 'Subject: Re: Q3 forecast'],
+    ])('%s', (subject, line) => {
+        const stub = gws({ headers: [['From', 'alice@example.org'], ['Subject', 'an earlier one'], ['Subject', subject], ['Message-ID', '<m@x>']] });
+        const v = card(reply('+reply'), stub);
+        expect([v.deny, v.pureSend, (v.summary ?? '').split('\n').filter(l => l.startsWith('Subject: '))]).toEqual([undefined, true, [line]]);
+    });
+
+    test('an original with no subject is said to have none; gws sends "Re: "', () => {
+        const v = card(reply('+reply'), gws({ headers: [['From', 'alice@example.org'], ['Message-ID', '<m@x>']] }));
+        expect([v.deny, (v.summary ?? '').split('\n').filter(l => l.startsWith('Subject: '))]).toEqual([undefined, ['Subject: Re: (the original has no subject)']]);
+    });
+
+    test('an original subject the card cannot show as written refuses the reply, pointing at +send', () => {
+        const v = card(reply('+reply'), gws({ headers: [['From', 'alice@example.org'], ['Subject', `Plan ${String.fromCodePoint(0x202e)}gnp.exe`], ['Message-ID', '<m@x>']] }));
+        expect(v.deny).toStartWith("Email send refused: the original message's subject");
+        expect(v.deny).toEndWith('Write it plainly, or send a new message with +send and a plain --subject.');
+    });
+
+    test('a reply that names --subject, which gws +reply does not take, is refused', () => {
+        const v = card(reply('+reply', '--subject Other'), gws({ headers: OUTLOOK_THREAD }));
+        expect(v.deny).toStartWith('Email send refused: gws +reply and +reply-all take no --subject');
     });
 });

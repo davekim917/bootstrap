@@ -21,6 +21,8 @@ import { describe, test, expect, mock, spyOn, afterEach, beforeEach } from 'bun:
 // imported-core fail-closed direction (B's B3 only exercises assertCoreExports
 // directly with hand-built objects).
 
+import { CARDED_EMAIL_SEND, withHostRecords } from '../test-support/email-send-fixture';
+
 const CORE = './block-destructive-core';
 const EMAIL_CORE = './email-gate-core';
 
@@ -67,6 +69,7 @@ async function loadEntrypoint(decision: 'approved' | 'denied' | 'timeout' = 'app
   const stagedActions: string[] = [];
   const stagedSummaries: Array<string | undefined> = [];
   const stagedSendParts: Array<string[] | undefined> = [];
+  const stagedCards: Array<{ pureSend?: boolean } | undefined> = [];
   mock.module(CORE, () => ({
     ...REAL_CORE,
     // The destructive gate path is guarded by `else if (IS_NANOCLAW)`; force it
@@ -108,16 +111,18 @@ async function loadEntrypoint(decision: 'approved' | 'denied' | 'timeout' = 'app
       _onStagingError?: (error: unknown) => void,
       _summary?: string,
       _toolUseId?: string,
-      send?: { sendParts?: string[] },
+      send?: { sendParts?: string[]; pureSend?: boolean },
       payload?: { onChanged: (refusal: string) => void },
     ): 'approved' | 'denied' | 'timeout' => {
       stagedActions.push('request_send_gate');
       stagedSendParts.push(send?.sendParts);
+      stagedCards.push(send);
       return refuse(payload?.onChanged);
     },
     // Belt-and-suspenders: never let a real DB poll run.
     pollDeliveredTable: (): 'approved' | 'denied' | 'timeout' => decision,
   }));
+  mock.module(EMAIL_CORE, () => withHostRecords(REAL_EMAIL));
   const { NanoclawGuard } = await import('./opencode-guard-core');
   const hooks = await NanoclawGuard(ctx as Parameters<typeof NanoclawGuard>[0]);
   const before = hooks['tool.execute.before'] as BeforeHook;
@@ -127,7 +132,7 @@ async function loadEntrypoint(decision: 'approved' | 'denied' | 'timeout' = 'app
     before({ tool, sessionID: 's', callID: 'c' }, { args: { path } });
   const runTool = (tool: string, args: Record<string, unknown> = {}) =>
     before({ tool, sessionID: 's', callID: 'c' }, { args });
-  return { hooks: hooks as typeof hooks & { config: (cfg: { mcp?: Record<string, unknown> }) => Promise<void> }, before, runBash, runEdit, runTool, stagedActions, stagedSummaries, stagedSendParts };
+  return { hooks: hooks as typeof hooks & { config: (cfg: { mcp?: Record<string, unknown> }) => Promise<void> }, before, runBash, runEdit, runTool, stagedActions, stagedSummaries, stagedSendParts, stagedCards };
 }
 
 // Representative input per guard class, with its expected outcome at the
@@ -181,7 +186,7 @@ const BASH_ROWS: GuardRow[] = [
   },
   {
     name: 'email (gate — gws send)',
-    command: 'gws gmail +send --to a@example.com --subject hi',
+    command: CARDED_EMAIL_SEND,
     outcome: 'gate',
     stagedAction: 'request_bash_gate',
   },
@@ -241,7 +246,7 @@ describe('test_oc_dispatch_action_per_gate', () => {
 
   test('email send → request_bash_gate (NOT request_destructive_gate)', async () => {
     const { runBash, stagedActions } = await loadEntrypoint('approved');
-    await runBash('gws gmail +send --to a@example.com --subject hi');
+    await runBash(CARDED_EMAIL_SEND);
     expect(stagedActions).toEqual(['request_bash_gate']);
   });
 
@@ -265,7 +270,7 @@ describe('test_oc_dispatch_action_per_gate', () => {
     expect(stagedActions).toHaveLength(0);
   });
 
-  const SLACK_POST = `curl https://slack.com/api/chat.postMessage --json '{"channel":"C1","text":"Numbers are in."}'`;
+  const SLACK_POST = `curl https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"Numbers are in."}'`;
   async function withSendScope(scope: unknown, workgroup: string, run: () => Promise<void>) {
     const { mkdtempSync, rmSync, writeFileSync } = await import('fs');
     const { join } = await import('path');
@@ -291,7 +296,7 @@ describe('test_oc_dispatch_action_per_gate', () => {
       const { runBash, stagedActions, stagedSendParts } = await loadEntrypoint('approved');
       await runBash(SLACK_POST);
       expect(stagedActions).toEqual(['request_send_gate']);
-      expect(stagedSendParts).toEqual([['Numbers are in.']]);
+      expect(stagedSendParts).toEqual([['Numbers are in.', 'channel=CEXAMPLE1']]);
     });
   });
 
@@ -306,7 +311,7 @@ describe('test_oc_dispatch_action_per_gate', () => {
   test('a Slack post that writes out a token is refused with fixed text before any gate stages', async () => {
     await withSendScope({ slack: { workgroups: ['acme'] } }, 'acme', async () => {
       const { runBash, stagedActions } = await loadEntrypoint('approved');
-      await expect(runBash(`curl -H 'Authorization: Bearer xoxp-0000-0000-EXAMPLE' https://slack.com/api/chat.postMessage --json '{"channel":"C1","text":"hi"}'`)).rejects.toThrow(`BLOCKED: ${REAL_CORE.LITERAL_CREDENTIAL_REASON}`);
+      await expect(runBash(`curl -H 'Authorization: Bearer xoxp-0000-0000-EXAMPLE' https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"hi"}'`)).rejects.toThrow(`BLOCKED: ${REAL_CORE.LITERAL_CREDENTIAL_REASON}`);
       expect(stagedActions).toEqual([]);
     });
   });
@@ -314,15 +319,24 @@ describe('test_oc_dispatch_action_per_gate', () => {
   test('the same post with its token in a variable stages its card', async () => {
     await withSendScope({ slack: { workgroups: ['acme'] } }, 'acme', async () => {
       const { runBash, stagedActions } = await loadEntrypoint('approved');
-      await runBash(`curl -H "Authorization: Bearer $SLACK_TOKEN" https://slack.com/api/chat.postMessage --json '{"channel":"C1","text":"hi"}'`);
+      await runBash(`curl -H "Authorization: Bearer $SLACK_TOKEN" https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"hi"}'`);
       expect(stagedActions).toEqual(['request_send_gate']);
+    });
+  });
+
+  test('a Slack post the card shows whole is staged with the mark that the card needs no command', async () => {
+    await withSendScope({ slack: { workgroups: ['acme'] } }, 'acme', async () => {
+      const { runBash, stagedActions, stagedCards } = await loadEntrypoint('approved');
+      await runBash(`${SLACK_POST} | jq -r '.ok'`);
+      expect(stagedActions).toEqual(['request_send_gate']);
+      expect(stagedCards[0]?.pureSend).toBe(true);
     });
   });
 
   const REFUSAL = "Refused: the host's approval does not name the request this hook staged";
   test.each([
     ['a destructive command', (run: Awaited<ReturnType<typeof loadEntrypoint>>) => run.runBash('terraform destroy -auto-approve')],
-    ['an email send', (run: Awaited<ReturnType<typeof loadEntrypoint>>) => run.runBash('gws gmail +send --to a@example.com --subject hi')],
+    ['an email send', (run: Awaited<ReturnType<typeof loadEntrypoint>>) => run.runBash(CARDED_EMAIL_SEND)],
     ['a Slack post', (run: Awaited<ReturnType<typeof loadEntrypoint>>) => run.runBash(SLACK_POST)],
     ['a native email send', (run: Awaited<ReturnType<typeof loadEntrypoint>>) => run.runTool('send_email', { to: 'a@example.com', subject: 'Status', body: 'numbers' })],
   ] as const)('%s whose approval names another request reports that refusal, not a cancellation', async (_label, send) => {
@@ -386,7 +400,7 @@ describe('test_oc_dispatch_chain_order', () => {
 
   test('an email send on its own stages only the email gate', async () => {
     const { runBash, stagedActions } = await loadEntrypoint('approved');
-    await runBash('gws gmail +send --to a@example.com --subject hi --body ok');
+    await runBash(CARDED_EMAIL_SEND);
     expect(stagedActions).toEqual(['request_bash_gate']);
   });
 });

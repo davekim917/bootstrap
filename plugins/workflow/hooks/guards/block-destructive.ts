@@ -79,6 +79,7 @@ function emailReason(command: string, cwd?: string): { action: 'allow' } | {
     const verdict = evaluateEmailSend(command, {
         isScheduledTask: process.env.NANOCLAW_IS_SCHEDULED_TASK === '1',
         cwd,
+        nativeApproval: !IS_NANOCLAW,
     });
     if (verdict.action === 'allow') return { action: 'allow' };
     return {

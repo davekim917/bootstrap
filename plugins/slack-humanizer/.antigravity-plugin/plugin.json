@@ -1,6 +1,6 @@
 {
   "name": "slack-humanizer",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "displayName": "Slack Humanizer",
   "description": "Draft Slack messages that read as if the user typed them, and post them as rich text so lists render as real Slack lists.",
   "author": {

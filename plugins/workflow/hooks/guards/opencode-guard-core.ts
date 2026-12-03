@@ -205,6 +205,7 @@ export function gateBashOrThrow(command: string, cwd?: string): void {
   const emailVerdict = evaluateEmailSend(command, {
     isScheduledTask: process.env.NANOCLAW_IS_SCHEDULED_TASK === '1',
     cwd,
+    nativeApproval: !IS_NANOCLAW,
   });
   if (emailVerdict.action === 'gate' && emailVerdict.deny) throw new Error(`BLOCKED: ${emailVerdict.deny}`);
   const slack = evaluateSlackPost(command, undefined, { cwd });

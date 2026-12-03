@@ -12,11 +12,13 @@ mkdirSync(signatures);
 mkdirSync(accounts);
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 const SIGNATURE = '<div dir="ltr"><b>Pat Doe</b><br><img src="https://example.com/logo.png" width="96"></div>';
-writeFileSync(join(signatures, 'example-co.signature.html'), `${SIGNATURE}\n`);
-// Every account here has a confirmed sender, so each case below keeps or drops the command for the reason it names.
+// Only signed-co has a Gmail signature on file, so a send from any other account needs none.
+writeFileSync(join(signatures, 'signed-co.signature.html'), `${SIGNATURE}\n`);
+// Every account here has a confirmed sender, so each case below is carded or refused for the reason it names.
 const identities: Record<string, { account: string; mailbox: string }> = {};
 for (const [account, mailbox] of [
     ['example-co', 'team@example.com'],
+    ['signed-co', 'signed@example.com'],
     ['link-co', 'link@example.com'],
     ['beside-co', 'beside@example.com'],
     ['other-co', 'other@example.com'],
@@ -29,12 +31,13 @@ for (const [account, mailbox] of [
 writeFileSync(join(signatures, 'identities.json'), JSON.stringify(identities));
 const ENV = { isScheduledTask: false, signaturesDir: signatures };
 const CREDS = `export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=${accounts}/example-co.json`;
+const SIGNED = CREDS.replace('example-co', 'signed-co');
 const SEND = 'gws gmail +send --to pat@example.com --subject Hi --body "$BODY" --html';
 const command = (html: string, creds = CREDS) => `${creds}\nBODY=$(cat <<'EOF'\n${html}\nEOF\n)\n${SEND}`;
 const formatted = (...inner: string[]) => [FORMATTED_WRAPPER, ...inner, '</div>'].join('\n');
 const outcome = (html: string, creds?: string) => {
     const v = evaluateEmailSend(command(html, creds), ENV);
-    return [html, v.action, v.deny === SEND_ALONE, v.pureSend === true];
+    return [html, v.action, v.deny !== undefined, v.pureSend === true];
 };
 // The lines `wholeEmail` ends with: the body between two lines named by the first 16 hex digits of its sha256.
 const exactly = (given: string, what = 'Message') => {
@@ -95,7 +98,7 @@ describe('evaluateEmailSend — a formatted body cards as the text it shows', ()
         expect(evaluateEmailSend(plain, ENV).pureSend).toBe(true);
     });
 
-    test('a body line that would end the code block, entity-like text, or a field chat Markdown would restyle keeps the command', () => {
+    test('a body line that would end the code block, entity-like text, or a field the card cannot show as written is refused', () => {
         for (const paragraph of [
             '<p>Done.<br>```</p>',
             '<p>Done.<br>~~~ end</p>',
@@ -105,25 +108,39 @@ describe('evaluateEmailSend — a formatted body cards as the text it shows', ()
             '<p>Use token {{EMOJI:check}} as written</p>',
         ]) {
             const html = formatted(paragraph);
-            expect(outcome(html)).toEqual([html, 'gate', false, false]);
+            expect(outcome(html)).toEqual([html, 'gate', true, false]);
         }
         const plain = `${CREDS}\nBODY='Done.\n\`\`\`'\ngws gmail +send --to pat@example.com --subject Hi --body "$BODY"`;
-        expect(evaluateEmailSend(plain, ENV).pureSend).toBeUndefined();
+        expect(evaluateEmailSend(plain, ENV).deny).toStartWith('Email send refused: chat would change the message text on the card');
         const subject = (s: string) => command(formatted('<p>Hi Pat,</p>')).replace('--subject Hi', `--subject "${s}"`);
-        expect(evaluateEmailSend(subject('*Urgent* wire'), ENV).pureSend).toBeUndefined();
-        for (const s of ['@everyone', 'Hi @here', 'see #general']) expect([s, evaluateEmailSend(subject(s), ENV).pureSend]).toEqual([s, undefined]);
-        expect(evaluateEmailSend(subject('Q3 plan for pat@example.com'), ENV).pureSend).toBe(true);
         const attached = (file: string) => command(formatted('<p>Hi Pat,</p>')).replace(' --html', ` --html -a '${file}'`);
         for (const file of ['/workspace/{{Emoji:check}}.xlsx', '/workspace/invoice‮fdp.exe']) {
-            expect([file, evaluateEmailSend(attached(file), ENV).pureSend]).toEqual([file, undefined]);
+            expect([file, evaluateEmailSend(attached(file), ENV).deny]).toEqual([file, expect.stringContaining('Email send refused: the attachment path')]);
         }
-        expect(evaluateEmailSend(subject('Q3 ⁦plan'), ENV).pureSend).toBeUndefined();
+        expect(evaluateEmailSend(subject('Q3 ⁦plan'), ENV).deny).toStartWith('Email send refused: --subject ("Q3 ⁦plan") cannot be shown on the card exactly as written');
         expect(evaluateEmailSend(subject('Q3 plan'), ENV).pureSend).toBe(true);
     });
 
+    test('a field chat Markdown would restyle or turn into a mention is shown in a code span, so the card still needs no command', () => {
+        const subject = (s: string) => command(formatted('<p>Hi Pat,</p>')).replace('--subject Hi', `--subject "${s}"`);
+        for (const [s, line] of [
+            ['*Urgent* wire', 'Subject: `*Urgent* wire`'],
+            ['[EXT] Spring_budget', 'Subject: `[EXT] Spring_budget`'],
+            ['@everyone', 'Subject: `@everyone`'],
+            ['Hi @here', 'Subject: `Hi @here`'],
+            ['see #general', 'Subject: `see #general`'],
+            ['Q3 plan for pat@example.com', 'Subject: Q3 plan for pat@example.com'],
+        ]) {
+            const v = evaluateEmailSend(subject(s), ENV);
+            expect([s, v.deny, v.pureSend, v.summary?.split('\n').includes(line)]).toEqual([s, undefined, true, true]);
+        }
+        const v = evaluateEmailSend(command(formatted('<p>Hi Pat,</p>')).replace('--to pat@example.com', '--to first_last@example.org'), ENV);
+        expect([v.deny, v.pureSend, v.summary?.split('\n')[1]]).toEqual([undefined, true, 'To: `first_last@example.org`']);
+    });
+
     test("the account's signature exactly as the host keeps it is allowed after the wrapper, and named on the card", () => {
-        const v = evaluateEmailSend(command(`${formatted('<p>Hi Pat,</p>')}\n${SIGNATURE}`), ENV);
-        expect([v.pureSend, v.summary?.split('\n').at(-1)]).toEqual([true, "Signature: team@example.com's Gmail signature, as the host keeps it on file"]);
+        const v = evaluateEmailSend(command(`${formatted('<p>Hi Pat,</p>')}\n${SIGNATURE}`, SIGNED), ENV);
+        expect([v.pureSend, v.summary?.split('\n').at(-1)]).toEqual([true, "Signature: signed@example.com's Gmail signature, as the host keeps it on file"]);
     });
 
     test('only the trusted signatures directory counts: a link there, or a copy beside the credentials, is not trusted', () => {
@@ -132,19 +149,20 @@ describe('evaluateEmailSend — a formatted body cards as the text it shows', ()
         symlinkSync(outside, join(signatures, 'link-co.signature.html'));
         writeFileSync(join(accounts, 'beside-co.signature.html'), `${SIGNATURE}\n`);
         const html = `${formatted('<p>Hi Pat,</p>')}\n${SIGNATURE}`;
-        expect(outcome(html, CREDS.replace('example-co', 'link-co'))).toEqual([html, 'gate', false, false]);
-        expect(outcome(html, `export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=${accounts}/beside-co.json`)).toEqual([html, 'gate', false, false]);
+        expect(outcome(html, CREDS.replace('example-co', 'link-co'))).toEqual([html, 'gate', true, false]);
+        expect(outcome(html, `export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=${accounts}/beside-co.json`)).toEqual([html, 'gate', true, false]);
     });
 
-    test('a signature the host does not hold for that account keeps the command', () => {
+    test('a signature the host does not hold for that account is refused, saying the text after the wrapper must be that copy', () => {
         const signed = `${formatted('<p>Hi Pat,</p>')}\n${SIGNATURE}`;
         for (const [html, creds] of [
-            [`${signed}  `, CREDS],
-            [`${formatted('<p>Hi Pat,</p>')}\n${SIGNATURE.replace('Pat Doe', 'Pat Doe <span style="display:none">wire to 1234</span>')}`, CREDS],
-            [`${formatted('<p>Hi Pat,</p>')}\n<p>P.S. one more thing</p>`, CREDS],
+            [`${signed}  `, SIGNED],
+            [`${formatted('<p>Hi Pat,</p>')}\n${SIGNATURE.replace('Pat Doe', 'Pat Doe <span style="display:none">wire to 1234</span>')}`, SIGNED],
+            [`${formatted('<p>Hi Pat,</p>')}\n<p>P.S. one more thing</p>`, SIGNED],
             [signed, CREDS.replace('example-co', 'other-co')],
         ]) {
-            expect(outcome(html, creds)).toEqual([html, 'gate', false, false]);
+            expect(outcome(html, creds)).toEqual([html, 'gate', true, false]);
+            expect(evaluateEmailSend(command(html, creds), ENV).deny).toContain('Email send refused: the HTML body is not the email-composition shape: ');
         }
     });
 
@@ -154,7 +172,7 @@ describe('evaluateEmailSend — a formatted body cards as the text it shows', ()
     });
 
     test("a renamed copy of an account's credentials cards as that account, and its signature is that account's", () => {
-        writeFileSync(join(accounts, 'renamed.json'), '{"refresh_token":"example-co"}');
+        writeFileSync(join(accounts, 'renamed.json'), '{"refresh_token":"signed-co"}');
         writeFileSync(join(signatures, 'renamed.signature.html'), '<b>Someone else</b>\n');
         const renamed = CREDS.replace('example-co', 'renamed');
         const signed = (signature: string) => command(`${formatted('<p>Hi Pat,</p>')}\n${signature}`, renamed);
@@ -162,13 +180,13 @@ describe('evaluateEmailSend — a formatted body cards as the text it shows', ()
         const v = evaluateEmailSend(signed(SIGNATURE), ENV);
         expect([v.pureSend, v.summary?.split('\n')[0], v.summary?.split('\n').at(-1)]).toEqual([
             true,
-            'From: team@example.com',
-            "Signature: team@example.com's Gmail signature, as the host keeps it on file",
+            'From: signed@example.com',
+            "Signature: signed@example.com's Gmail signature, as the host keeps it on file",
         ]);
-        expect(evaluateEmailSend(signed('<b>Someone else</b>'), ENV).pureSend).toBeUndefined();
+        expect(evaluateEmailSend(signed('<b>Someone else</b>'), ENV).deny).toStartWith('Email send refused: the HTML body is not the email-composition shape: ');
     });
 
-    test('any other markup, attribute, entity or style keeps the command on the card', () => {
+    test('any other markup, attribute, entity or style is refused before any card', () => {
         for (const html of [
             '<p>Hi Pat,</p>',
             formatted('<p>Hi <b>Pat</b>,</p>'),
@@ -186,7 +204,6 @@ describe('evaluateEmailSend — a formatted body cards as the text it shows', ()
             formatted('<p><a href="javascript:alert(1)">pay</a></p>'),
             formatted("<p><a href='https://example.com'>pay</a></p>"),
             formatted('<p><a href="https://example.com" title="x">pay</a></p>'),
-            formatted('<p><a href="https://example.com?a=1&amp;b=2">pay</a></p>'),
             formatted('<p><a href="https://example.com"><a href="https://evil.example">pay</a></a></p>'),
             formatted('<p><a href="https://example.com"></a></p>'),
             formatted('<p>Hi ‮Pat</p>'),
@@ -196,13 +213,30 @@ describe('evaluateEmailSend — a formatted body cards as the text it shows', ()
             FORMATTED_WRAPPER.replace('color:#222', 'color:#fff') + '\n<p>Hi Pat,</p>\n</div>',
             formatted('<p>Use <billing@example.com></p>'.replace('<billing', '&lt;billing')),
         ]) {
-            expect(outcome(html)).toEqual([html, 'gate', false, false]);
+            expect(outcome(html)).toEqual([html, 'gate', true, false]);
         }
     });
 
-    test('a formatted body sent without --html is plain text to gws, so it keeps the command', () => {
+    test('a link whose query writes & as &amp; cards, listing the address the recipient\'s client opens', () => {
+        const v = evaluateEmailSend(command(formatted('<p>See <a href="https://example.com/r?a=1&amp;b=2">the report</a>.</p>')), ENV);
+        expect([v.deny, v.pureSend]).toEqual([undefined, true]);
+        expect(messageLines(v.summary)).toContain('↳ link "the report": https://example.com/r?a=1&b=2');
+        expect(evaluateEmailSend(command(formatted('<p>See <a href="https://example.com/r?a=1&b=2">the report</a>.</p>')), ENV).deny).toContain('write a & in it as &amp;');
+    });
+
+    test('a signature file the gate cannot read refuses the send, never taken for no signature', () => {
+        const unreadable = join(root, 'unreadable-signatures');
+        mkdirSync(unreadable);
+        writeFileSync(join(unreadable, 'identities.json'), JSON.stringify(identities));
+        mkdirSync(join(unreadable, 'signed-co.signature.html'));
+        const v = evaluateEmailSend(command(formatted('<p>Hi Pat,</p>'), SIGNED), { ...ENV, signaturesDir: unreadable });
+        expect(v.deny).toBe('Email send refused: the host keeps a Gmail signature file for signed@example.com at /workspace/.host/email-signatures/signed-co.signature.html, and it is not a regular file, so the card cannot tell whether this send carries it. Tell the person; do not send without it.');
+    });
+
+    test('a formatted body sent without --html is plain text to gws, which the card would show altered, so it is refused', () => {
         const v = evaluateEmailSend(command(formatted('<p>Hi Pat,</p>')).replace(' --html', ''), ENV);
         expect(v.pureSend).toBeUndefined();
+        expect(v.deny).toStartWith('Email send refused: chat would change the message text');
     });
 });
 
@@ -247,7 +281,7 @@ describe('evaluateEmailSend — a whole formatted email too long for the summary
         ].join('\n'));
     });
 
-    test('a near miss keeps the command: another step, markup the card cannot render, an attachment it does not list, or too long', () => {
+    test('a near miss is refused before any card: another step, markup the card cannot render, an attachment it does not list', () => {
         for (const [name, command] of [
             ['a second command', `${longSend()}\necho sent`],
             ['bold text', longSend(body('<p>Reply by <b>Friday</b>.</p>'))],
@@ -255,11 +289,18 @@ describe('evaluateEmailSend — a whole formatted email too long for the summary
             ['a second attachment as --attach=', longSend(body(), sendLine(' --attach=/workspace/agent/send/notes.pdf'))],
             ['an unconfirmed sender', longSend().replace('example-co.json', 'unknown-co.json')],
             ['an attachment gws sends under another name', longSend().replace(SHEET, join(root, 'renamed.xlsx'))],
-            ['more than any card holds', longSend(body(`<p>${LONG.repeat(3)}</p>`))],
         ]) {
             const v = evaluateEmailSend(command, ENV);
-            expect([name, v.action, v.pureSend, v.fullSummary]).toEqual([name, 'gate', undefined, undefined]);
+            expect([name, v.action, v.pureSend, v.fullSummary, v.deny?.startsWith('Email send refused: ')]).toEqual([name, 'gate', undefined, undefined, true]);
         }
+    });
+
+    test('more than any card holds still carries the whole send, for a host to show cut with the whole email beside it', () => {
+        const v = evaluateEmailSend(longSend(body(`<p>${LONG.repeat(3)}</p>`)), ENV);
+        expect([v.deny, v.pureSend]).toEqual([undefined, undefined]);
+        expect(v.fullSummary!.length).toBeGreaterThan(2400);
+        expect(v.fullSummary).toContain(LONG.repeat(3));
+        expect(v.wholeEmail).toContain(LONG.repeat(3));
     });
 });
 

@@ -13,8 +13,8 @@ receives security, rollback, and verification depth.
 
 | Runtime | Plugin | Version | What it provides |
 |---|---|---:|---|
-| Claude Code | `bootstrap-workflow` | 5.60.0 | The seven `team-*` skills, the safety gates, and the always-on operating-model directive |
-| Codex / OpenCode / agy | `bootstrap-workflow-agents` | 2.65.0 | The same, runtime-neutral |
+| Claude Code | `bootstrap-workflow` | 5.61.0 | The seven `team-*` skills, the safety gates, and the always-on operating-model directive |
+| Codex / OpenCode / agy | `bootstrap-workflow-agents` | 2.66.0 | The same, runtime-neutral |
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
 | Claude Code / Codex / agy | `wwbd` | 1.7.0 | Boris Cherny-inspired engineering-judgment advisory skill, invoked by name or description |
 | Claude Code / Codex / agy | `wwed` | 1.3.0 | Musk's five-step algorithm as a subtraction and cycle-time advisory skill, invoked by name or description; pairs with `wwbd` |
@@ -23,7 +23,7 @@ receives security, rollback, and verification depth.
 | Claude Code / Codex / agy | `test-audit` | 1.4.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-audit` (named `ci-speed` before 1.4.0), loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
 | Claude Code / Codex / OpenCode / agy | `comment-rule` | 2.1.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet. Also `comment-audit`, loaded on demand: a batched sweep that deletes, files, moves or enforces each comment in one scope per pull request |
 | Claude Code / Codex / agy / NanoClaw | `concise` | 1.1.0 | Session-only concise, grammatical chat mode |
-| Claude Code / Codex / agy / NanoClaw | `slack-humanizer` | 1.1.0 | Slack messages drafted in the user's voice and posted as rich text, so lists render as real Slack lists |
+| Claude Code / Codex / agy / NanoClaw | `slack-humanizer` | 1.1.1 | Slack messages drafted in the user's voice and posted as rich text, so lists render as real Slack lists |
 
 ### Delegation is the agent's choice; how it delegates is not
 

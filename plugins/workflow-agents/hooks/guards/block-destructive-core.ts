@@ -44,7 +44,7 @@ import { parse } from 'unbash';
 import { fileURLToPath } from 'url';
 import { accountChangedSince, draftChangedSince, type AccountBinding, type DraftBinding, type EmailCard } from './email-gate-core';
 import { editRefusal, expandHome, filePathsFromPatch, firstProtectedPath, GATE_SETTING_FILES, GUARD_ROOTS, normalizeEditPath, realTarget } from './file-protection-core';
-import { CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, DOLLAR_QUOTE, evalWord, EXPANSION_QUOTE, fitLines, oneLine, parseShell, plainSentence, quoteBlock, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
+import { BREAKS_CODE_BLOCK, CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, defuse, DOLLAR_QUOTE, evalWord, EXPANSION_QUOTE, fitLines, inline, messageBlock, oneLine, parseShell, plainSentence, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
 
 // ── NanoClaw detection ──────────────────────────────────────────────────────
 // When running inside a NanoClaw v2 container, gated commands request approval
@@ -3483,7 +3483,8 @@ export function resolveCommand(node: any): ResolvedCommand | null {
         ...(stdoutFiles.length ? { stdoutFiles } : {}),
         ...(stdoutLast !== undefined ? { stdoutLast } : {}),
         ...(outputs.length === 1 && (outputs[0].operator === '>' || outputs[0].operator === '>|') ? { stdoutReplaced: wordValue(outputs[0].target) } : {}),
-        ...(inputs.length === 1 && inputs[0].operator === '<<' && inputs[0].heredocQuoted ? { quotedHeredoc: String(inputs[0].content ?? '') } : {}),
+        ...(inputs.length === 1 && inputs[0].operator === '<<' && inputs[0].heredocQuoted && (inputs[0].fileDescriptor === undefined || inputs[0].fileDescriptor === 0)
+            ? { quotedHeredoc: String(inputs[0].content ?? '') } : {}),
     };
 }
 
@@ -12523,7 +12524,14 @@ export function sleepSync(ms: number): void {
 export type GateAction = 'request_destructive_gate' | 'request_bash_gate' | 'request_prod_gate' | 'request_send_gate';
 
 /** What the host is told beside the command: an email's card fields, or the exact text a Slack post delivers. */
-export type GateRequestCard = EmailCard & { sendParts?: string[]; textFlattened?: boolean };
+/** A Slack post's parts as the payload holds them, for a host card that describes the post instead of showing it. */
+export interface PostFields {
+    text: string;
+    channel?: string;
+    notification?: string;
+}
+
+export type GateRequestCard = EmailCard & { sendParts?: string[]; textFlattened?: boolean; textInFile?: boolean; postFields?: PostFields };
 
 /**
  * The staged request as the host reads it. `toolUseId` is set only for a gate that joins the shared one-card claim:
@@ -12553,6 +12561,8 @@ export function gateRequestContent(
         ...(card.wholeEmail !== undefined ? { wholeEmail: card.wholeEmail } : {}),
         ...(card.sendParts !== undefined ? { sendParts: card.sendParts } : {}),
         ...(card.textFlattened ? { textFlattened: true } : {}),
+        ...(card.textInFile ? { textInFile: true } : {}),
+        ...(card.postFields !== undefined ? { postFields: card.postFields } : {}),
         ...(toolUseId ? { toolUseId } : {}),
     });
 }
@@ -12631,6 +12641,14 @@ export function deliveredDecision(
 }
 
 /**
+ * The host's refusal of a request it posted no card for, which says how to send again rather than that a person
+ * declined; null for any other row.
+ */
+export function hostRefusal(row: { status?: string; error?: string | null } | undefined | null): string | null {
+    return row?.status === 'failed' && typeof row.error === 'string' && /^Email send refused before any card:/.test(row.error) ? row.error : null;
+}
+
+/**
  * The receipt to expect for a peer's request this hook would wait on: the stored request's own, when it matches the one
  * this hook would file, field for field apart from its id; null otherwise, so the hook stages its own card.
  */
@@ -12695,11 +12713,13 @@ export function pollDeliveredTable(
         const db = new Database(NANOCLAW_INBOUND_DB, { readonly: true });
         db.exec('PRAGMA busy_timeout = 2000');
         let decision: ReturnType<typeof deliveredDecision>;
+        let refusedBeforeCard: string | null;
         try {
             const row = db
-                .prepare('SELECT status, gate_receipt FROM delivered WHERE message_out_id = ?')
-                .get(requestId) as { status?: string; gate_receipt?: string | null } | undefined;
+                .prepare('SELECT * FROM delivered WHERE message_out_id = ?')
+                .get(requestId) as { status?: string; gate_receipt?: string | null; error?: string | null } | undefined;
             decision = deliveredDecision(row, receipt);
+            refusedBeforeCard = hostRefusal(row);
         } catch {
             // Schema mismatch (old session DB, table missing) — treat as
             // denied rather than busy-loop forever against a broken surface.
@@ -12708,9 +12728,10 @@ export function pollDeliveredTable(
         } finally {
             db.close();
         }
-        if (decision === 'refused') {
-            if (onRefused) onRefused(RECEIPT_REFUSAL);
-            else process.stderr.write(`${RECEIPT_REFUSAL}\n`);
+        if (decision === 'refused' || refusedBeforeCard !== null) {
+            const refusal = refusedBeforeCard ?? RECEIPT_REFUSAL;
+            if (onRefused) onRefused(refusal);
+            else process.stderr.write(`${refusal}\n`);
             return 'denied';
         }
         if (decision) return decision;
@@ -12890,10 +12911,17 @@ export function runSendGate(
     onStageError?: (err: unknown) => void,
     summary?: string,
     toolUseId?: string,
-    send: { sendParts?: string[]; textFlattened?: boolean } = {},
+    send: { sendParts?: string[]; textFlattened?: boolean; textInFile?: boolean; postFields?: PostFields } & EmailCard = {},
     payload?: { binding?: PayloadBinding; onChanged: (refusal: string) => void },
 ): GateDecision {
-    const card = send.sendParts ? { sendParts: send.sendParts, ...(send.textFlattened ? { textFlattened: true } : {}) } : {};
+    const card: GateRequestCard = {
+        ...(send.sendParts ? { sendParts: send.sendParts, ...(send.textFlattened ? { textFlattened: true } : {}) } : {}),
+        ...(send.pureSend ? { pureSend: true } : {}),
+        ...(send.fullSummary !== undefined ? { fullSummary: send.fullSummary } : {}),
+        ...(send.wholeEmail !== undefined ? { wholeEmail: send.wholeEmail } : {}),
+        ...(send.textInFile ? { textInFile: true } : {}),
+        ...(send.postFields ? { postFields: send.postFields } : {}),
+    };
     const decision = runGateRequest(command, reason, { action: 'request_send_gate', onStageError, summary, toolUseId, card, onRefused: payload?.onChanged });
     if (decision !== 'approved' || !payload?.binding) return decision;
     const refusal = payloadChangedSince(payload.binding);
@@ -14730,8 +14758,8 @@ function payloadMessage(raw: string): { text: string; notification?: string; exa
     if (fields.blocks !== undefined) {
         const text = blocksText(fields.blocks);
         if (text === null) return null;
-        const collapse = (t: string) => t.replace(/\s+/g, ' ').trim();
-        const notification = typeof fields.text === 'string' && collapse(fields.text) !== collapse(text) ? fields.text : undefined;
+        // The notification text is shown unless it is exactly the blocks' own characters, with no styling marks added.
+        const notification = typeof fields.text === 'string' && fields.text !== blocksText(fields.blocks, false) ? fields.text : undefined;
         const exact = typeof fields.channel === 'string' && Object.keys(fields).every(k => k === 'blocks' || EXACT_SLACK_FIELDS.has(k));
         return { text, exact, simplified: true, destination: payloadDestination(fields), ...(notification !== undefined ? { notification } : {}) };
     }
@@ -14740,7 +14768,7 @@ function payloadMessage(raw: string): { text: string; notification?: string; exa
 }
 
 /** Slack blocks as the text a reader sees; null for a block or element this doesn't render. */
-function blocksText(blocks: unknown): string | null {
+function blocksText(blocks: unknown, codeTicks = true): string | null {
     if (!Array.isArray(blocks)) return null;
     type Part = Record<string, unknown>;
     const inline = (elements: unknown): string | null => {
@@ -14748,7 +14776,9 @@ function blocksText(blocks: unknown): string | null {
         let out = '';
         for (const el of elements as Part[]) {
             const s = (k: string) => (typeof el?.[k] === 'string' ? el[k] as string : null);
-            const piece = el?.type === 'text' ? s('text')
+            // Code styling is written back as the backticks the post was drafted with, so the card shows which text it marks.
+            const style = el?.style as Part | undefined;
+            const piece = el?.type === 'text' ? (codeTicks && style?.code === true && s('text') !== null ? `\`${s('text')}\`` : s('text'))
                 : el?.type === 'link' ? (s('url') === null ? null : s('text') === null ? s('url') : `${s('text')} (${s('url')})`)
                 : el?.type === 'user' ? (s('user_id') && `<@${s('user_id')}>`)
                 : el?.type === 'channel' ? (s('channel_id') && `<#${s('channel_id')}>`)
@@ -14867,7 +14897,7 @@ function statementPlaces(command: string, commands: ResolvedCommand[]): Map<Reso
 
 /** What a card can show of a post's message, or why it shows none: only text that binds exactly to what is sent. */
 function postMessage(command: string, method: string, opts: { cwd?: string; nanoclaw: boolean }):
-    { text: string; notification?: string; exact: boolean; simplified?: boolean; from?: string; written?: boolean; payload?: PayloadBinding; body: string; destination: SlackDestination } | { notShown: string } {
+    { text: string; notification?: string; exact: boolean; simplified?: boolean; from?: string; written?: boolean; payload?: PayloadBinding; body: string; destination: SlackDestination; alone: boolean } | { notShown: string } {
     const notShown = (reason: string) => ({ notShown: reason });
     if (!EXACT_SLACK_METHODS.has(method)) return notShown(`the guard shows text only for ${[...EXACT_SLACK_METHODS].join(' and ')}`);
     let commands: ResolvedCommand[];
@@ -14902,12 +14932,15 @@ function postMessage(command: string, method: string, opts: { cwd?: string; nano
         return notShown('another command runs before the post and may change what it sends; post it in a command of its own');
     }
     if (commands[0]?.script && opts.cwd !== undefined) commands[0].script.cwd = opts.cwd;
+    // The post is all the line runs: no other command, not even a cd.
+    const onlyThePost = commands.length === 1;
     if (cmd.args.some(a => a === '--next' || a === '-:')) return notShown('the call makes more than one request');
     if (cmd.args.some(a => /[$`]/.test(a))) return notShown('a word on the call is only known when it runs');
     const setup = curlSetupUnproven(cmd, command);
     if (setup) return notShown(setup);
     const parsed = exactCurlOptions(cmd.args);
     if (!parsed) return notShown('the call uses a curl option the guard does not read');
+    const alone = onlyThePost && !parsed.options.some(o => o.flag === '--output');
     if (parsed.urls.length !== 1 || !/^https:\/\/(?:[a-z0-9-]+\.)?slack\.com\/api\/[A-Za-z.]+$/.test(parsed.urls[0])) return notShown('the call does not name one plain Slack API URL');
     if (parsed.options.some(o => (o.flag === '--request' && o.value !== 'POST') || (o.flag === '--header' && /^\s*host\s*:/i.test(o.value ?? '')))) {
         return notShown('the call changes its request method or host');
@@ -14919,7 +14952,7 @@ function postMessage(command: string, method: string, opts: { cwd?: string; nano
         if (ahead.length) return notShown('another command runs before the post and may change what it sends; post it in a command of its own');
         const written = [...cmd.raw.matchAll(/'([^']*)'/g)].map(m => m[1]);
         const message = written.includes(body.value!) ? payloadMessage(body.value!) : null;
-        return message ? { ...message, body: body.value! } : notShown('the body is not one single-quoted Slack message the guard can read');
+        return message ? { ...message, body: body.value!, alone } : notShown('the body is not one single-quoted Slack message the guard can read');
     }
     const named = body.value!.slice(1);
     if (named === '-' || !named) return notShown('the body is read from stdin');
@@ -14943,13 +14976,13 @@ function postMessage(command: string, method: string, opts: { cwd?: string; nano
         }
         const message = payloadMessage(written.text);
         if (message === null) return notShown(`the text the line writes to ${code(named)} has blocks or attachments the guard can't show, or isn't JSON`);
-        return { ...message, body: written.text, from: named, written: true, payload: { path, real: canonical, sha256: createHash('sha256').update(written.text).digest('hex'), written: true } };
+        return { ...message, alone, body: written.text, from: named, written: true, payload: { path, real: canonical, sha256: createHash('sha256').update(written.text).digest('hex'), written: true } };
     }
     const raw = readBodyFile(path, dir, PAYLOAD_EXTENSIONS);
     if (raw === null) return notShown(`${code(named)} is missing, not a .json or .txt file, or outside the working directories`);
     const message = payloadMessage(raw);
     if (message === null) return notShown(`${code(named)} holds blocks or attachments the guard can't show as text`);
-    return { ...message, body: raw, from: named, payload: { path, real: realpathSync(path), sha256: createHash('sha256').update(raw).digest('hex') } };
+    return { ...message, alone, body: raw, from: named, payload: { path, real: realpathSync(path), sha256: createHash('sha256').update(raw).digest('hex') } };
 }
 
 /**
@@ -14985,10 +15018,23 @@ export interface SlackGateVerdict {
     deny?: string;
     /** The exact text the post delivers, when the command is that one post stated literally. */
     sendParts?: string[];
+    /** In NanoClaw, the summary shows the whole post, so the card needs nothing else. */
+    pureSend?: boolean;
+    /** Set instead of `pureSend` when `summary` cut the text: the whole post, for a card with room for it. */
+    fullSummary?: string;
+    /** With `fullSummary`: the whole post as plain text, for a host to post beside a card with no room for it. */
+    wholeEmail?: string;
     /** Set when `sendParts` is text rendered from Slack blocks, whose formatting the rendering drops. */
     textFlattened?: boolean;
+    /**
+     * With `wholeEmail` and neither `pureSend` nor `fullSummary`: the text holds what would end the card's code block, so
+     * the summary shows all but the text, and the host posts the text in a file beside the card.
+     */
+    textInFile?: boolean;
     /** The payload file the card shows: once approved, the post goes ahead only if the file still holds that version. */
     payload?: PayloadBinding;
+    /** In NanoClaw, the post's text, channel and notification as the payload holds them, for a card that describes it. */
+    postFields?: PostFields;
 }
 
 /**
@@ -15022,8 +15068,9 @@ export function evaluateSlackPost(
     }
     const token = posts.some(p => p.userToken) ? ', with a Slack user token the line sends' : '';
     const as = (agents.length ? ` as you, through ${agents.map(who).join(' and ')}` : ' as you') + token;
+    const line = command.replace(RESPONSE_READER, '');
     const message = posts.length > 1 ? { notShown: 'the line makes more than one Slack call' }
-        : method ? postMessage(command, method, { cwd: opts.cwd, nanoclaw }) : { notShown: 'the shell fills in the method' };
+        : method ? postMessage(line, method, { cwd: opts.cwd, nanoclaw }) : { notShown: 'the shell fills in the method' };
     // The text the card would show, and the payload it comes from, are prose: no shell option or SQL is read in them.
     if (!('notShown' in message) && [message.text, message.notification, message.body].some(t => t !== undefined && proseHoldsCredential(t))) {
         return { action: 'gate', label, deny: LITERAL_CREDENTIAL_REASON };
@@ -15035,32 +15082,268 @@ export function evaluateSlackPost(
             deny: "Refused: the guard can't read whether this calls the Slack API, or which method. If it does, write the method in the URL, as in https://slack.com/api/conversations.history; if not, write its URL out. Either way: no -K/--config file, curl flags written out, variables only inside quoted data, search text with -G --data-urlencode. Never write a secret or a proxy password into the line: the gateway adds the Authorization header. If the URL is a webhook or anything else secret, or the line already does all this, stop and ask.",
         };
     }
+    const unshown = 'notShown' in message ? message.notShown
+        : !message.exact ? `the message names no channel, or carries a field the card does not show (it shows ${[...EXACT_SLACK_FIELDS].join(', ')} and blocks)`
+        : 'notShown' in message.destination ? `the destination is not shown: ${message.destination.notShown}`
+        : [message.text, message.notification ?? ''].some(t => t.includes('‹')) && [message.text, message.notification ?? ''].some(t => defuse(t) !== t)
+            ? 'the message holds a ‹ beside a mention or link, which the card shows as ‹ too'
+        : !plainSimpleCommand(line) ? 'the line is more than one plainly written curl call (a second command, a loop, a redirect, a variable or a joined quote)'
+        : !message.alone ? 'the line does more than the post: no cd and no --output'
+        : null;
     let summary: string;
-    if ('notShown' in message) {
+    let whole: { summary: string; text: string } | null = null;
+    // Text that would end the card's code block early goes in a file beside the card, whole and unchanged.
+    let inFile = false;
+    let factsPayload: PayloadBinding | undefined;
+    if ('notShown' in message && nanoclaw) {
+        const facts = slackCallFacts(line, method, opts.cwd);
+        factsPayload = facts.payload;
+        const posting = method !== undefined && /^chat\.(?:postMessage|update|postEphemeral|scheduleMessage)$/.test(method);
+        summary = [
+            `The agent wants to ${posting ? 'post to' : 'call'} Slack${as} (${first.why}). ⚠️ Message text not shown: ${message.notShown}.`,
+            '',
+            'What the command states, which this card cannot confirm is what Slack receives:',
+            ...facts.lines,
+        ].join('\n');
+    } else if ('notShown' in message) {
         summary = `The agent wants to post to Slack${as} (${first.why}). Message text not shown: ${message.notShown}. Destination not shown, for the same reason. Check the full command before approving.`;
     } else {
-        const cut = message.text.length > SLACK_TEXT_MAX_CHARS;
-        const lines = [
+        const angled = [message.text, message.notification ?? ''].some(t => defuse(t) !== t);
+        const cut = message.text.length > SLACK_TEXT_MAX_CHARS || (message.notification?.length ?? 0) > SLACK_NOTIFICATION_MAX_CHARS;
+        inFile = nanoclaw && unshown === null && [message.text, message.notification ?? ''].some(t => BREAKS_CODE_BLOCK.test(t));
+        const lines = (shown: string, cutNote: string[], notification = (message.notification ?? '').slice(0, SLACK_NOTIFICATION_MAX_CHARS)) => inFile ? [
+            `The agent wants to post to Slack${as}${message.from ? message.written ? ` (the line writes it to ${code(message.from)} before posting)` : ` (read from ${code(message.from)}; the post goes ahead only if the file still holds this)` : ''}:`,
+            '',
+            destinationLine(message.destination),
+            '',
+            `${message.simplified ? 'Message text (formatting simplified)' : 'Message text'}${message.notification !== undefined ? ' and notification text' : ''}: in the file beside this card, exactly as ${message.notification !== undefined ? 'they' : 'it'} will post. The text holds three backticks or tildes in a row, or an {{emoji:…}} placeholder, which would end this card's code block early.`,
+        ].join('\n') : [
             `The agent wants to post this to Slack${as}${message.from ? message.written ? ` (the line writes it to ${code(message.from)} before posting)` : ` (read from ${code(message.from)}; the post goes ahead only if the file still holds this)` : ''}:`,
             '',
             destinationLine(message.destination),
             '',
             ...(message.simplified ? ['Message text (formatting simplified):'] : []),
-            quoteBlock(cut ? message.text.slice(0, SLACK_TEXT_MAX_CHARS) : message.text),
-            ...(cut ? ['', `Text truncated: the first ${SLACK_TEXT_MAX_CHARS} of ${message.text.length} characters are shown.`] : []),
-            ...(message.notification !== undefined ? ['', 'Notification text (shown in alerts and search):', quoteBlock(clip(message.notification, 300))] : []),
-        ];
-        summary = lines.join('\n');
+            messageBlock(shown),
+            ...cutNote,
+            ...(message.notification !== undefined ? ['', 'Notification text (shown in alerts and search):', messageBlock(notification)] : []),
+            ...(message.notification !== undefined && notification.length < message.notification.length
+                ? [`Notification text cut: the first ${notification.length} of ${message.notification.length} characters are shown.`] : []),
+            ...(angled ? ['', ANGLE_NOTE] : []),
+        ].join('\n');
+        const textCut = message.text.length > SLACK_TEXT_MAX_CHARS;
+        summary = cut
+            ? lines(textCut ? message.text.slice(0, SLACK_TEXT_MAX_CHARS) : message.text, textCut ? ['', `Text truncated: the first ${SLACK_TEXT_MAX_CHARS} of ${message.text.length} characters are shown.`] : [])
+            : lines(message.text, []);
+        if (cut) {
+            whole = {
+                summary: lines(message.text, [], message.notification),
+                text: [destinationLine(message.destination), '', message.text,
+                    ...(message.notification !== undefined ? ['', 'Notification text (shown in alerts and search):', message.notification] : [])].join('\n'),
+            };
+        }
     }
-    const exact = !('notShown' in message) && message.exact && soleCommand(command);
+    const postFields: PostFields | undefined = nanoclaw && !('notShown' in message) ? {
+        text: message.text,
+        ...(!('notShown' in message.destination) ? { channel: message.destination.channel } : {}),
+        ...(message.notification !== undefined ? { notification: message.notification } : {}),
+    } : undefined;
+    // A NanoClaw card never shows the command: a post the card cannot show whole still gets its card, which says so.
+    if (nanoclaw && unshown !== null) {
+        const shownText = !('notShown' in message) && message.exact && soleCommand(command);
+        const caveat = `⚠️ This card may not show everything the call does: ${unshown}.\n\n`;
+        return {
+            action: 'gate',
+            label,
+            summary: 'notShown' in message ? summary : `${caveat}${summary}`,
+            ...(shownText ? { sendParts: [message.text, ...destinationParts(message.destination)] } : {}),
+            ...(shownText && message.simplified ? { textFlattened: true } : {}),
+            ...(whole ? { fullSummary: `${caveat}${whole.summary}`, wholeEmail: whole.text } : {}),
+            ...(!('notShown' in message) && message.payload ? { payload: message.payload } : factsPayload ? { payload: factsPayload } : {}),
+            ...(postFields ? { postFields } : {}),
+        };
+    }
+    const exact = unshown === null;
+    if (exact && inFile) {
+        const m = message as { text: string; notification?: string; destination: SlackDestination; payload?: PayloadBinding };
+        return {
+            action: 'gate',
+            label,
+            summary,
+            sendParts: [m.text, ...destinationParts(m.destination)],
+            ...((message as { simplified?: boolean }).simplified ? { textFlattened: true } : {}),
+            textInFile: true,
+            ...(postFields ? { postFields } : {}),
+            wholeEmail: [destinationLine(m.destination), '', m.text,
+                ...(m.notification !== undefined ? ['', 'Notification text (shown in alerts and search):', m.notification] : [])].join('\n'),
+            ...(m.payload ? { payload: m.payload } : {}),
+        };
+    }
     return {
         action: 'gate',
         label,
         summary,
-        ...(exact ? { sendParts: [message.text, ...destinationParts(message.destination)] } : {}),
+        ...(exact ? { sendParts: [(message as { text: string }).text, ...destinationParts((message as { destination: SlackDestination }).destination)] } : {}),
         ...(exact && (message as { simplified?: boolean }).simplified ? { textFlattened: true } : {}),
+        ...(exact && nanoclaw ? whole ? { fullSummary: whole.summary, wholeEmail: whole.text } : { pureSend: true } : {}),
+        ...(postFields ? { postFields } : {}),
         ...(!('notShown' in message) && message.payload ? { payload: message.payload } : {}),
     };
+}
+
+/** A Slack call's parameters as the command states them: its URL query, its form fields and its one JSON or form body. */
+function slackCallFields(command: string, method: string | undefined, cwd?: string):
+    { fields: Map<string, string>; payload?: PayloadBinding; from?: string; readWhenSent?: string } {
+    const fields = new Map<string, string>();
+    const out: { fields: Map<string, string>; payload?: PayloadBinding; from?: string; readWhenSent?: string } = { fields };
+    let commands: ResolvedCommand[];
+    try {
+        commands = extractCommands(command);
+    } catch {
+        return out;
+    }
+    if (commands[0]?.script && cwd !== undefined) commands[0].script.cwd = cwd;
+    // Only the call the card is about: a read on the same line names its own channel.
+    const named = commands.filter(c => c.name === 'curl' && method !== undefined && c.args.some(a => a.includes(`slack.com/api/${method}`)));
+    if (named.length !== 1) return out;
+    const [cmd] = named;
+    const parsed = parseOptions(cmd.args, CURL_OPTIONS);
+    const put = (k: string, v: unknown) => {
+        if (fields.has(k)) return;
+        if (typeof v === 'string' || typeof v === 'number') fields.set(k, String(v));
+        else if (Array.isArray(v)) fields.set(k, v.map(x => (x && typeof x === 'object' ? (x as Record<string, unknown>).title ?? (x as Record<string, unknown>).id : x)).filter(x => typeof x === 'string').join(', '));
+    };
+    const putForm = (text: string) => {
+        for (const pair of text.split('&')) {
+            const eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            try {
+                put(decodeURIComponent(pair.slice(0, eq).replace(/\+/g, ' ')), decodeURIComponent(pair.slice(eq + 1).replace(/\+/g, ' ')));
+            } catch {
+                put(pair.slice(0, eq), pair.slice(eq + 1));
+            }
+        }
+    };
+    const putBody = (text: string) => {
+        const trimmed = text.trim();
+        if (trimmed.startsWith('{')) {
+            try {
+                const json = JSON.parse(trimmed);
+                if (json && typeof json === 'object' && !Array.isArray(json)) for (const [k, v] of Object.entries(json)) put(k, v);
+            } catch {
+                // Not JSON the card can read: nothing from it is shown.
+            }
+        } else {
+            putForm(trimmed);
+        }
+    };
+    const dirs = commandDirs(cmd);
+    for (const [name, value] of parsed.options) {
+        if (value === undefined) continue;
+        if (name === 'form' || name === 'form-string') {
+            const eq = value.indexOf('=');
+            if (eq > 0 && name === 'form' && value[eq + 1] === '@') {
+                const [path, ...params] = value.slice(eq + 2).split(';');
+                const sentAs = params.map(p => /^\s*filename="?([^"]*)"?\s*$/.exec(p)?.[1]).find(n => n !== undefined);
+                put(value.slice(0, eq), sentAs !== undefined ? `${sentAs} (read from ${path})` : path);
+            } else if (eq > 0) {
+                put(value.slice(0, eq), value.slice(eq + 1));
+            }
+        } else if (['data', 'data-raw', 'data-binary', 'data-ascii', 'data-urlencode', 'json'].includes(name)) {
+            if (value.startsWith('@') && name !== 'data-raw') {
+                const file = value.slice(1);
+                const path = file.startsWith('/') ? file : dirs.length === 1 && dirs[0] ? join(dirs[0], file) : null;
+                // Another command on the line, or the file named again, may change it before curl reads it; a file read binds its bytes.
+                const base = file.split('/').pop() ?? file;
+                const raw = path === null || file.split('/').includes('..') || out.from !== undefined || commands.length > 1 || command.split(base).length - 1 > 1
+                    ? null : readBodyFile(path, cwd, PAYLOAD_EXTENSIONS);
+                if (raw === null) {
+                    out.readWhenSent ??= file;
+                } else {
+                    putBody(raw);
+                    out.from = file;
+                    out.payload = { path: path!, real: realpathSync(path!), sha256: createHash('sha256').update(raw).digest('hex') };
+                }
+            } else if (name === 'data-urlencode') {
+                const eq = value.indexOf('=');
+                if (eq > 0) put(value.slice(0, eq), value.slice(eq + 1));
+            } else {
+                putBody(value);
+            }
+        }
+    }
+    for (const url of [...parsed.operands, ...parsed.options.filter(([n]) => n === 'url').map(([, v]) => v ?? '')]) {
+        const q = url.indexOf('?');
+        if (/slack\.com\/api\//.test(url) && q >= 0) putForm(url.slice(q + 1));
+    }
+    return out;
+}
+
+// A Slack webhook's URL is itself the credential that posts to it.
+const SLACK_WEBHOOK_URL = /hooks\.slack\.com\/(?:services|workflows|triggers)\//i;
+
+// What a card shows of each kind of call it cannot show whole, by the parameter Slack reads it from.
+const SLACK_CALL_FIELDS: Array<[RegExp, Array<[string, string[]]>]> = [
+    [/^reactions\./, [['Emoji', ['name']], ['On the message', ['timestamp', 'ts']]]],
+    [/^chat\.delete/, [['Message', ['ts']]]],
+    [/^files\./, [['File', ['file', 'filename']], ['Title', ['title', 'files']], ['Comment', ['initial_comment']], ['Thread', ['thread_ts']]]],
+    [/^chat\./, [['Text', ['text']], ['Thread', ['thread_ts']], ['Message', ['ts']]]],
+];
+
+/**
+ * What a card can say of a Slack call it cannot show whole: the method, the channel, and what that kind of call names
+ * (a reaction's emoji and message, a delete's message, an upload's file and comment), as the command states them.
+ */
+function slackCallFacts(command: string, method: string | undefined, cwd?: string): { lines: string[]; payload?: PayloadBinding } {
+    const { fields, payload, from, readWhenSent } = slackCallFields(command, method, cwd);
+    const shown = (v: string) => /[$`]/.test(v) ? 'set when the command runs'
+        : proseHoldsCredential(v) || SLACK_WEBHOOK_URL.test(v) ? 'not shown: it looks like a credential'
+        : code(inline(clip(v, 300)));
+    const webhook = !method && /hook/i.test(command);
+    const lines = [`Method: ${method ? code(method) : webhook ? 'a Slack webhook (its URL is a credential, so it is not shown)' : 'not readable from the command'}`];
+    const channel = ['channel', 'channel_id', 'channels'].map(k => fields.get(k)).find(v => v !== undefined);
+    lines.push(`Channel: ${channel !== undefined ? shown(channel) : webhook ? 'the one the webhook posts to, which the command does not name' : 'not stated in the command'}`);
+    const kind = method ? SLACK_CALL_FIELDS.find(([re]) => re.test(method))?.[1] ?? [] : [];
+    for (const [title, keys] of kind) {
+        const value = keys.map(k => fields.get(k)).find(v => v !== undefined);
+        if (value !== undefined) lines.push(`${title}: ${shown(value)}`);
+    }
+    if (from !== undefined) lines.push(`Read from ${code(from)}; the call goes ahead only if the file still holds this.`);
+    if (readWhenSent !== undefined) lines.push(`More of the call is read from ${code(readWhenSent)} when it is sent, which this card does not show.`);
+    return { lines, ...(payload ? { payload } : {}) };
+}
+
+// Reading the response is the one step a post may share its line with: a pipe into head, tail or jq, none of which
+// writes a file or runs a program.
+const JQ_OUTPUT_OPTION = String.raw`(?:-[rcejMSaC]+|--(?:raw-output|compact-output|exit-status|join-output|monochrome-output|color-output|sort-keys|ascii-output))`;
+const RESPONSE_READER = new RegExp(String.raw`\s*(?:2>&1\s*)?\|\s*(?:(?:head|tail)(?:\s+(?:-n\s*\d+|-\d+))?|jq(?:\s+${JQ_OUTPUT_OPTION})*(?:\s+(?:'[^']*'|"[^"$\`\\!]*"|\.[\w.]*))?(?:\s+${JQ_OUTPUT_OPTION})*)\s*$`);
+const SLACK_NOTIFICATION_MAX_CHARS = 300;
+// Mentions and links in the post would ping or link in the approval chat, so the card shows their `<` as `‹`.
+const ANGLE_NOTE = 'Each ‹ above is a < in the post (a mention or link), shown so this card pings and links no one.';
+
+/**
+ * True when the line is one simple command written plainly: words of safe characters, single-quoted text, or
+ * double-quoted text with no expansion, each its own word, and none of the shell's operators, redirects or groups.
+ */
+function plainSimpleCommand(line: string): boolean {
+    const s = line.trim();
+    let i = 0;
+    while (i < s.length) {
+        if (s[i] === ' ' || s[i] === '\t') {
+            i++;
+            continue;
+        }
+        if (s[i] === "'" || s[i] === '"') {
+            const close = s.indexOf(s[i], i + 1);
+            if (close < 0 || (s[i] === '"' && /[$`\\!]/.test(s.slice(i + 1, close)))) return false;
+            i = close + 1;
+        } else {
+            const run = /^[\w@%+=:,./-]+/.exec(s.slice(i));
+            if (!run) return false;
+            i += run[0].length;
+        }
+        if (i < s.length && s[i] !== ' ' && s[i] !== '\t') return false;
+    }
+    return s.length > 0;
 }
 
 // The one Slack spelling whose text the guard offers: `curl` to a literal posting URL, options that add no request or

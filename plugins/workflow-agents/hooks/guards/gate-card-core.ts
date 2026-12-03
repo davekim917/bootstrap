@@ -42,7 +42,13 @@ export function oneLine(text: string): string {
 
 /** Inline code cannot contain a backtick in chat markdown; swap it so the span stays closed. */
 export function code(text: string): string {
-    return '`' + text.replace(/`/g, 'ʼ') + '`';
+    return '`' + unrendered(text.replace(/`/g, 'ʼ')) + '`';
+}
+
+// The chat library turns `{{emoji:name}}` into an emoji anywhere on a card, code included, so a card shows the
+// placeholder broken by a zero-width space: what it shows is the literal text that will be sent.
+export function unrendered(text: string): string {
+    return text.replace(/\{\{(?=emoji:)/gi, '{\u200b{');
 }
 
 // Slack turns `<!channel>`, `<@U…>`, `<#C…>` and `<url|label>` into pings and
@@ -58,7 +64,17 @@ export function inline(text: string): string {
 
 /** Untrusted multi-line text, quoted. */
 export function quoteBlock(text: string): string {
-    return defuse(text).split('\n').map(line => `> ${line}`).join('\n');
+    return unrendered(defuse(text)).split('\n').map(line => `> ${line}`).join('\n');
+}
+
+// The card reaches the approver as chat Markdown. A code block shows the body literally; a line that opens or closes a
+// fence would end it early, so such a body is shown quoted instead and never stands in for the command.
+// Slack's mrkdwn also ends a block at backticks mid-line, and the adapter rewrites `{{emoji:…}}` placeholders anywhere.
+export const BREAKS_CODE_BLOCK = /^\s*(?:`{3,}|~{3,})|`{3,}|\{\{emoji:/im;
+
+/** Untrusted multi-line text as the card shows a message: in a code block, so chat reads every character literally. */
+export function messageBlock(text: string): string {
+    return BREAKS_CODE_BLOCK.test(text) ? quoteBlock(text) : ['```', defuse(text), '```'].join('\n');
 }
 
 /** What a shell variable holds at a point in a command, as far as the text proves. */
@@ -1291,18 +1307,28 @@ export function inWorkingTree(path: string, cwd?: string): boolean {
     }
 }
 
-/** The account's Gmail signature as the host keeps it in `dir`, a directory the agent can't write or replace, or null. */
-export function signatureOnFile(account: string | null, dir: string): string | null {
+/**
+ * The account's Gmail signature as the host keeps it in `dir`, a directory the agent can't write or replace; null when
+ * the host keeps none for it. A file there that can't be trusted or read is `unreadable`, never taken for no signature.
+ */
+export function signatureOnFile(account: string | null, dir: string): string | null | { unreadable: string } {
     if (!account) return null;
+    const path = `${dir}/${account}.signature.html`;
+    let stat: ReturnType<typeof lstatSync>;
     try {
-        const path = `${dir}/${account}.signature.html`;
-        // A link could point at a file the agent can write.
-        const stat = lstatSync(path);
-        if (!stat.isFile() || stat.size > 64 * 1024) return null;
+        stat = lstatSync(path);
+    } catch (err) {
+        const why = (err as NodeJS.ErrnoException)?.code;
+        return why === 'ENOENT' ? null : { unreadable: `it could not be checked (${why ?? 'unknown error'})` };
+    }
+    // A link could point at a file the agent can write.
+    if (!stat.isFile()) return { unreadable: 'it is not a regular file' };
+    if (stat.size > 64 * 1024) return { unreadable: 'it is larger than 64 KiB' };
+    try {
         // The host writes the signature followed by one newline; the rest is compared byte for byte.
         return readFileSync(path, 'utf8').replace(/\n$/, '') || null;
     } catch {
-        return null;
+        return { unreadable: 'it could not be read' };
     }
 }
 
