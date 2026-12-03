@@ -57,8 +57,8 @@ const DBT_DEPENDS_ON = new RegExp(
 
 export const commentBody = (text) => text.replace(SYNTAX, '');
 
-function readByTool(raw) {
-  return DIRECTIVE.test(commentBody(raw)) || OPTIMIZER_HINT.test(raw) || DBT_DEPENDS_ON.test(raw);
+function readByTool(raw, standalone) {
+  return DIRECTIVE.test(commentBody(raw)) || OPTIMIZER_HINT.test(raw) || (standalone && DBT_DEPENDS_ON.test(raw));
 }
 
 function exemptionsOf(comments) {
@@ -77,7 +77,7 @@ function exemptionsOf(comments) {
     if (!exemptable) {
       mark(first, last, null);
       chain = null;
-    } else if (readByTool(raw)) {
+    } else if (readByTool(raw, standalone)) {
       mark(first, last, 'directive');
       chain = null;
     } else if (EXTERNAL.test(commentBody(raw))) {

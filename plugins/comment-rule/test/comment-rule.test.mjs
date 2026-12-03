@@ -472,6 +472,7 @@ test('in a covered SQL file, Jinja exempts only the dbt depends_on directive, ne
   assert.deepEqual(checkChange({ repo, base: 'main', head: 'HEAD' }).ratchet.grew, [{ path: 'models/a.sql', growth: 1 }]);
   assert.deepEqual(exemptLines('m.sql', "-- {{ var('start') }} is the first day we trust\n"), []);
   assert.deepEqual(exemptLines('m.sql', "-- depends_on: {{ ref('a') }} because the macro hides it\n"), []);
+  assert.deepEqual(exemptLines('m.sql', "select order_id -- depends_on: {{ ref('orders') }}\n"), []);
   assert.deepEqual(exemptLines('m.sql', "-- depends_on: {{ ref('pkg', 'a') }}\n-- depends_on: {{ ref('b', v=2) }}\n"), [[1, 'directive'], [2, 'directive']]);
 });
 
