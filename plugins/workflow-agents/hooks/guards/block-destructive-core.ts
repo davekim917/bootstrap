@@ -5720,8 +5720,15 @@ function snowflakeIdentifier(part: string): string | null {
     return /^[A-Za-z_][A-Za-z0-9_$]*$/.test(part) ? part.toUpperCase() : null;
 }
 
-/** True when `text` holds a template (`<% %>`, `&{ }` or bare `&name`; `&&` escapes, but `&&{` reopens as `&{`) that no -D/--variable on the command fills. */
+/**
+ * True when the SQL snow renders holds a template no -D/--variable on the command fills: under LEGACY `&{ }` or a bare
+ * `&name` (`&&` escapes, but `&&{` reopens as `&{`), under STANDARD `<% %>`, and under either a Jinja comment `{# #}`,
+ * which both strip.
+ */
 function unfilledSnowTemplate(text: string, cmd: ResolvedCommand): boolean {
+    const { legacy, standard } = snowTemplateSyntaxes(cmd);
+    if (!legacy && !standard) return false;
+    const sql = snowTemplateText(text, cmd);
     const given = new Set<string>();
     for (let i = 0; i < cmd.args.length; i++) {
         for (const o of ['-D', '--variable']) {
@@ -5729,8 +5736,28 @@ function unfilledSnowTemplate(text: string, cmd: ResolvedCommand): boolean {
             if (m) given.add(m[1]);
         }
     }
-    const rest = text.replace(/&&/g, '').replace(SNOW_TEMPLATE, (m, a, b, c) => (given.has(a ?? b ?? c) ? '' : m));
-    return /&&\{/.test(text) || /<%|&\{|&[A-Za-z_]/.test(rest);
+    const rest = (legacy ? sql.replace(/&&/g, '') : sql).replace(SNOW_TEMPLATE, (m, a, b, c) => (given.has(a ?? b ?? c) ? '' : m));
+    return sql.includes('{#') || (legacy && (/&&\{/.test(sql) || /&\{|&[A-Za-z_]/.test(rest))) || (standard && rest.includes('<%'));
+}
+
+/**
+ * The SQL snow fills templates in. Unless --retain-comments keeps them, the connector drops comments before snow renders
+ * (a block comment leaves nothing, a line comment its newline), so a template inside one never runs. Text the guard can't
+ * split exactly as the connector does is read as written, as is a `://`, which keeps a `--` or `/*` after it in its word.
+ */
+function snowTemplateText(text: string, cmd: ResolvedCommand): string {
+    if (cmd.args.some(a => a.startsWith('--retain-comments')) || text.includes('://')) return text;
+    const spliced = snowLexed(text, true);
+    return spliced.exact ? spliced.text : text;
+}
+
+/** The template syntaxes snow fills on this command. A value snow refuses, or NONE or ALL beside another, reads as the default. */
+function snowTemplateSyntaxes(cmd: ResolvedCommand): { legacy: boolean; standard: boolean } {
+    const values = snowTemplating(cmd);
+    const known = values.length > 0 && values.every(v => ['LEGACY', 'STANDARD', 'JINJA', 'ALL', 'NONE'].includes(v));
+    if (known && values.every(v => v === 'NONE')) return { legacy: false, standard: false };
+    if (!known || values.includes('ALL') || values.includes('NONE')) return { legacy: true, standard: true };
+    return { legacy: values.includes('LEGACY'), standard: values.includes('STANDARD') };
 }
 
 /** The values given to every `--enable-templating` option, upper-cased. */
@@ -8010,10 +8037,12 @@ export function checkGatedCommand(cmd: ResolvedCommand): string | null {
             return 'Snowflake SQL with Jinja templating can\'t be checked: snow renders it into new SQL before it runs.';
         }
         // STANDARD (`<% %>`) and LEGACY (`&{ }`) templating are on by default, and a value -D doesn't give comes from
-        // --env or project config the line doesn't show.
-        const templating = name === 'snow' ? snowTemplating(cmd) : [];
-        if (name === 'snow' && !(templating.length && templating.every(t => t === 'NONE')) && input.texts.some(t => unfilledSnowTemplate(t, cmd))) {
-            return 'Snowflake SQL with a template can\'t be checked: snow fills it in before it runs.';
+        // --env, SnowSQL [variables] or project config the line doesn't show.
+        if (name === 'snow' && input.texts.some(t => unfilledSnowTemplate(t, cmd))) {
+            // A shell expansion such as `${#SQL}` reads as a Jinja comment, but the line is refused for it first.
+            const unread = unreadSqlExpansion(cmd);
+            if (unread) return unreadSqlReason(sqlDialect, unread);
+            return 'Snowflake SQL with a template can\'t be checked: snow fills it in before it runs. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), add --enable-templating NONE and snow runs it as written.';
         }
         if (name === 'snow' && input.texts.some(t => /^\s*!(?:source|load)\s+\w+:\/\//im.test(t))) {
             return 'Snowflake SQL that snow fetches from a URL (!source/!load) can\'t be checked before it runs.';
@@ -8455,16 +8484,17 @@ function keywordAnywhereIn(sql: string): DestructiveMatch | null {
 
 /**
  * `sql` as Snowflake reads it, in text the scanner reads the same way: each comment (`--`, `//`, `/* *\/`) outside a
- * literal as one space, a backslash-escaped quote in a `'` literal written doubled, `$$` kept as a quote, and a `$`
- * opening a `$tag$` or a backtick as a space, since Snowflake quotes with neither. Literals are kept, so a comment opener
- * inside one (`'--'`) does not swallow the code after it.
+ * literal as one space (`spliced`: as nothing, as the connector drops it before snow fills templates), a backslash-escaped
+ * quote in a `'` literal written doubled, `$$` kept as a quote, and a `$` opening a `$tag$` or a backtick as a space, since
+ * Snowflake quotes with neither. Literals are kept, so a comment opener inside one (`'--'`) does not swallow the code
+ * after it.
  *
  * `exact` is false where this reading may not be Snowflake's, or snow may split the text into other statements than the
  * scanner does: a `$` inside a name, a literal, identifier or comment left open, a `/*` inside a block comment, `//` after a `:` (snow keeps a
  * `://` in a word), a backslash in an identifier or outside a literal, or text snow reads before splitting (a lone
  * carriage return, U+0085 or U+001C–U+001F, `;>`, a line starting with `!`).
  */
-function snowLexed(sql: string): { text: string; exact: boolean } {
+function snowLexed(sql: string, spliced = false): { text: string; exact: boolean } {
     let exact = !/[\u0085\x1c-\x1f]|\r(?!\n)|;\s*>|^\s*!/m.test(sql);
     let out = '';
     let i = 0;
@@ -8476,14 +8506,14 @@ function snowLexed(sql: string): { text: string; exact: boolean } {
             if (c2 === '//' && sql[i - 1] === ':') exact = false;
             const nl = sql.indexOf('\n', i);
             i = nl < 0 ? sql.length : nl;
-            out += ' ';
+            out += spliced ? '' : ' ';
             continue;
         }
         if (c2 === '/*') {
             const close = sql.indexOf('*/', i + 2);
             if (close < 0 || sql.slice(i + 2, close).includes('/*')) exact = false;
             i = close < 0 ? sql.length : close + 2;
-            out += ' ';
+            out += spliced ? '' : ' ';
             continue;
         }
         // Snowflake allows `$` inside an unquoted name (`a$$b`, `old$where$flag`), where neither quotes.
@@ -9224,7 +9254,7 @@ function sqlEgressOf(cmd: ResolvedCommand): SqlEgress | null {
                 // `&name` is left alone, since it is mostly text such as `P&L`.
                 const envNames = new Set(cmd.args.filter((_, i) => cmd.args[i - 1] === '--env').map(v => v.split('=')[0]));
                 const unfilled = (t: string) => unfilledSnowTemplate(t.replace(/&(?!\{)/g, ' ').replace(/<%\s*ctx\.env\.(\w+)\s*%>/g, (m, n) => (envNames.has(n) ? ' ' : m)), cmd);
-                if (!(templating.length && templating.every(t => t === 'NONE')) && input.texts.some(t => /<%|&\{/.test(t) && unfilled(t))) hidden = true;
+                if (input.texts.some(t => /<%|&\{|\{#/.test(t) && unfilled(t))) hidden = true;
                 if (input.texts.some(t => /^\s*!(?:source|load)\s+\w+:\/\//im.test(t))) hidden = true;
                 // A -D or --env value is text snow may put into the SQL: it is read on its own, and in place of its template.
                 const values = cmd.args.flatMap((a, i) => {
