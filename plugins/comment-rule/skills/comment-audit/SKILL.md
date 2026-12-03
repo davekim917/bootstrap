@@ -155,10 +155,12 @@ BigQuery and MySQL `#`) counts as one comment line. A string literal holding
 one therefore counts too; that false positive, like a genuine move, is what
 the allow line below is for. The inner lines of a multi-line `/* */` or
 `{# #}` block do not count, only the line that opens it, except that under a
-`#` dialect a `{# #}` block's closing line counts as well.
+`#` dialect a `{# #}` block's closing line counts as well. A line inside a
+string literal opened on an earlier line is read as if no string were open.
 
-Exempt: tool directives, dbt's `-- depends_on: {{ ref('...') }}` directive
-(nothing else on the line), and a comment that starts `external:` (`// external: ...`, `# external: ...`,
+Exempt, in SQL only on a line with no quote (`'`, `"`, a backtick) before
+its first marker: tool directives, dbt's `-- depends_on: {{ ref('...') }}`
+directive (nothing else on the line), and a comment that starts `external:` (`// external: ...`, `# external: ...`,
 `-- external: ...`, `{# external: ... #}`). A block comment is one comment;
 a line comment on its own line carries the marker on to the same kind of
 line comment on each line directly below it. The marker is self-declared, so

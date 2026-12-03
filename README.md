@@ -482,12 +482,13 @@ count, and paths limit it to part of the tree.
 **Ratchet, opt-in per repository.** With `ratchet` globs in the base's `.comment-rule.json`, `check` also fails
 when a covered file's counted comment lines grow. Not counted: tool directives (lint, type-checker, formatter and
 coverage markers, `# type: ignore`, `# noqa`, optimizer hints and the like), dbt's `-- depends_on: {{ ref('...') }}`
-directive with nothing else on the line, and a comment starting `external:`, for an outside system's quirk; on a line of its own, a line comment's marker
+directive with nothing else on the line, and a comment starting `external:` (in SQL, none of these on a line with a quote
+or backtick before its first marker), for an outside system's quirk; on a line of its own, a line comment's marker
 also covers the same kind of line comment on each line directly below. Each newly exempt line is listed for the
 reviewer, since the marker is self-declared. In a covered SQL file the ratchet does not lex: every line containing
 `--`, `/*`, `{#` or the `sqlDialect`'s line marker (`//`, `#`) counts, so a string literal holding one is a false
 positive, and only the opening line of a multi-line block counts (under a `#` dialect, a `{# #}` block's closing line
-too). A comment moved into a covered file is growth there; a reviewer who
+too); a line inside a string literal opened on an earlier line is read as if no string were open. A comment moved into a covered file is growth there; a reviewer who
 judges it a genuine move or a false positive has the gate pass `--allow <path>`, which reports that file's growth without failing on it.
 `--json` adds, per covered file, `ratchet` (`base`, `head`, `growth`, `allowed`, `exempt_new`) and a top-level
 `ratchet.grew`. Without `ratchet` globs, `check` fails nothing it did not fail before.

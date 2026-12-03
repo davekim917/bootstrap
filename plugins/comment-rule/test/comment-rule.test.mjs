@@ -475,6 +475,22 @@ test('in a covered SQL file, Jinja exempts only the dbt depends_on directive, ne
   assert.deepEqual(exemptLines('m.sql', "-- depends_on: {{ ref('pkg', 'a') }}\n-- depends_on: {{ ref('b', v=2) }}\n"), [[1, 'directive'], [2, 'directive']]);
 });
 
+test('in a covered SQL file, a quote before the first marker voids every exemption on that line', () => {
+  const hidden = [
+    "select '-- noqa' as x -- real prose",
+    "select '-- external: x' as l -- real prose",
+    "select '/*+ x' as l -- real prose",
+    'select "-- noqa" as x -- real prose',
+    'select `-- noqa` as x -- real prose',
+    "select 'a' as l -- external: the driver pads ids",
+  ].join('\n');
+  assert.deepEqual(exemptLines('m.sql', hidden), []);
+  assert.deepEqual(exemptLines('m.sql', "select 1 as x -- noqa: LT05\nselect 2 -- external: the driver's ids pad\n"), [[1, 'directive'], [2, 'external']]);
+  const repo = makeRepo({ '.comment-rule.json': JSON.stringify({ ratchet: ['models/**'] }), 'models/a.sql': 'select 1 as a\n' });
+  commit(repo, { 'models/a.sql': "select '-- noqa' as x -- real prose\n" });
+  assert.deepEqual(checkChange({ repo, base: 'main', head: 'HEAD' }).ratchet.grew, [{ path: 'models/a.sql', growth: 1 }]);
+});
+
 test('a frozen file renamed to a frozen path is neither counted nor growth', () => {
   const repo = makeRepo({
     '.comment-rule.json': JSON.stringify({ ratchet: ['**'], frozen: ['migrations/**'] }),

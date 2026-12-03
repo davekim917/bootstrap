@@ -71,10 +71,13 @@ function exemptionsOf(comments) {
     }
   };
   let chain = null;
-  for (const { first, last, raw, standalone } of comments) {
+  for (const { first, last, raw, standalone, exemptable = true } of comments) {
     const prefix = first === last && standalone ? raw.match(LINE_COMMENT)?.[1] : undefined;
     const continues = chain !== null && prefix === chain.prefix && first === chain.line + 1;
-    if (readByTool(raw)) {
+    if (!exemptable) {
+      mark(first, last, null);
+      chain = null;
+    } else if (readByTool(raw)) {
       mark(first, last, 'directive');
       chain = null;
     } else if (EXTERNAL.test(commentBody(raw))) {
@@ -118,7 +121,8 @@ export function sqlRatchetLines(text, dialect = 'ansi') {
     if (at < 0) return;
     const raw = content.slice(at).trim();
     lines.set(line, raw);
-    comments.push({ first: line, last: line, raw, standalone: content.slice(0, at).trim() === '' });
+    const before = content.slice(0, at);
+    comments.push({ first: line, last: line, raw, standalone: before.trim() === '', exemptable: !/['"`]/.test(before) });
   });
   return { lines, reasons: exemptionsOf(comments) };
 }
