@@ -47,7 +47,8 @@ files, from the audited repository or from `npm ci --ignore-scripts` in
   learns a dependency its parser can't see, and dbt renders Jinja inside `--`
   and `/* */` comments, so a SQL comment containing `{{ }}` or `{% %}` is
   code. `/*+ ... */` is an optimizer hint. Only `{# #}` comments and SQL
-  comments with no Jinja are comments.
+  comments with no Jinja are comments. The ratchet still counts a new SQL
+  comment holding Jinja, other than `depends_on`; the reviewer allows it.
 
 ## Six categories
 
@@ -149,14 +150,15 @@ The ratchet fails a change that adds counted comment lines to a covered file.
 Existing comments stay until a batch reaches them; new ones need an exemption.
 
 In a covered SQL file the ratchet does not lex: every line containing `--`,
-`/*` or `{#` counts as one comment line. A string literal holding `--` (or
-`/*`, `{#`) therefore counts too; that false positive, like a genuine move,
-is what the allow line below is for. The inner lines of a multi-line
-`/* */` or `{# #}` block do not count, only the line that opens it.
+`/*`, `{#` or the configured `sqlDialect`'s line marker (Snowflake `//`,
+BigQuery and MySQL `#`) counts as one comment line. A string literal holding
+one therefore counts too; that false positive, like a genuine move, is what
+the allow line below is for. The inner lines of a multi-line `/* */` or
+`{# #}` block do not count, only the line that opens it, except that under a
+`#` dialect a `{# #}` block's closing line counts as well.
 
-Exempt: tool directives, a dbt SQL comment holding a complete Jinja
-expression or tag (`{{ ... }}`, `{% ... %}`, closed outside quotes; as
-above), and a comment that starts `external:` (`// external: ...`, `# external: ...`,
+Exempt: tool directives, dbt's `-- depends_on: {{ ref('...') }}` directive
+(nothing else on the line), and a comment that starts `external:` (`// external: ...`, `# external: ...`,
 `-- external: ...`, `{# external: ... #}`). A block comment is one comment;
 a line comment on its own line carries the marker on to the same kind of
 line comment on each line directly below it. The marker is self-declared, so

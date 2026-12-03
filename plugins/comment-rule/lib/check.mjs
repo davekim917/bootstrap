@@ -104,13 +104,13 @@ function compareFile(entry, baseScan, headScan, context) {
   return record;
 }
 
-function ratchetSide(side) {
+function ratchetSide(side, sqlDialect) {
   const counted = new Map();
   const exempt = new Map();
   const reasons = new Map();
   if (!side) return { counted, exempt, reasons };
   const { lines, reasons: found } =
-    side.language === 'sql' ? sqlRatchetLines(side.text) : { lines: side.lines, reasons: exemptions(side.text, side.ranges, side.language) };
+    side.language === 'sql' ? sqlRatchetLines(side.text, sqlDialect) : { lines: side.lines, reasons: exemptions(side.text, side.ranges) };
   for (const [line, text] of lines) {
     const reason = found.get(line);
     if (reason) {
@@ -126,8 +126,8 @@ function applyRatchet(files, context) {
   for (const file of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
     if (!context.isRatcheted(file.path)) continue;
     const detail = DETAIL.get(file);
-    const base = ratchetSide(detail.base);
-    const head = ratchetSide(detail.head);
+    const base = ratchetSide(detail.base, context.sqlDialect);
+    const head = ratchetSide(detail.head, context.sqlDialect);
     const exemptNew = newCommentLines(base.exempt, head.exempt).map(({ line, text }) => ({
       line,
       reason: head.reasons.get(line - 1),

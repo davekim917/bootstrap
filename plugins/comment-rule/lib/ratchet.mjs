@@ -1,4 +1,4 @@
-import { jinjaScan } from './lang/sql.mjs';
+import { sqlCommentMarkers } from './lang/sql.mjs';
 import { lineOf, lineStarts } from './lines.mjs';
 
 const SYNTAX = /^(?:\/\/+|\/\*+!?|\*+(?!\/)|#+|--+|\{#-?|[rRbBuUfF]{0,2}(?:"""|'''))\s*/;
@@ -50,16 +50,18 @@ const DIRECTIVE = new RegExp(
 const OPTIMIZER_HINT = /^\/\*\+/;
 const EXTERNAL = /^external:\s*\S/i;
 const LINE_COMMENT = /^(\/\/|#|--)/;
+const REF_ARG = String.raw`(?:'[\w.-]+'|"[\w.-]+"|\w+\s*=\s*(?:\d+|'[\w.-]+'|"[\w.-]+"))`;
+const DBT_DEPENDS_ON = new RegExp(
+  String.raw`^--\s*depends_on:(?:\s*\{\{-?\s*ref\(\s*${REF_ARG}(?:\s*,\s*${REF_ARG})*\s*\)\s*-?\}\})+\s*$`,
+);
 
 export const commentBody = (text) => text.replace(SYNTAX, '');
 
-// dbt renders Jinja inside SQL comments, so such a comment is code.
-function readByTool(raw, language) {
-  const rendered = language === 'sql' && !raw.startsWith('{#') && jinjaScan(raw).rendered > 0;
-  return DIRECTIVE.test(commentBody(raw)) || OPTIMIZER_HINT.test(raw) || rendered;
+function readByTool(raw) {
+  return DIRECTIVE.test(commentBody(raw)) || OPTIMIZER_HINT.test(raw) || DBT_DEPENDS_ON.test(raw);
 }
 
-function exemptionsOf(comments, language) {
+function exemptionsOf(comments) {
   const reasons = new Map();
   const counted = new Set();
   const mark = (first, last, reason) => {
@@ -72,7 +74,7 @@ function exemptionsOf(comments, language) {
   for (const { first, last, raw, standalone } of comments) {
     const prefix = first === last && standalone ? raw.match(LINE_COMMENT)?.[1] : undefined;
     const continues = chain !== null && prefix === chain.prefix && first === chain.line + 1;
-    if (readByTool(raw, language)) {
+    if (readByTool(raw)) {
       mark(first, last, 'directive');
       chain = null;
     } else if (EXTERNAL.test(commentBody(raw))) {
@@ -90,7 +92,7 @@ function exemptionsOf(comments, language) {
   return reasons;
 }
 
-export function exemptions(text, ranges, language) {
+export function exemptions(text, ranges) {
   const starts = lineStarts(text);
   const comments = [...ranges]
     .sort((a, b) => a[0] - b[0])
@@ -99,23 +101,24 @@ export function exemptions(text, ranges, language) {
       const first = lineOf(starts, start);
       return { first, last: lineOf(starts, end - 1), raw: text.slice(start, end), standalone: text.slice(starts[first], start).trim() === '' };
     });
-  return exemptionsOf(comments, language);
+  return exemptionsOf(comments);
 }
 
-const SQL_MARKER = /--|\/\*|\{#/;
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 
 // Lexing SQL with Jinja in it can be fooled into hiding lines, so the ratchet reads SQL line by line.
-export function sqlRatchetLines(text) {
+export function sqlRatchetLines(text, dialect = 'ansi') {
+  const marker = new RegExp(sqlCommentMarkers(dialect).map(escapeRegExp).join('|'));
   const starts = lineStarts(text);
   const lines = new Map();
   const comments = [];
   starts.forEach((start, line) => {
     const content = text.slice(start, line + 1 < starts.length ? starts[line + 1] : text.length);
-    const at = content.search(SQL_MARKER);
+    const at = content.search(marker);
     if (at < 0) return;
     const raw = content.slice(at).trim();
     lines.set(line, raw);
     comments.push({ first: line, last: line, raw, standalone: content.slice(0, at).trim() === '' });
   });
-  return { lines, reasons: exemptionsOf(comments, 'sql') };
+  return { lines, reasons: exemptionsOf(comments) };
 }

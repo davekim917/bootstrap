@@ -334,11 +334,11 @@ test('without ratchet globs, growth is never failed and the result has no ratche
   assert.equal('ratchet' in result.files[0], false);
 });
 
-function exemptLines(file, text) {
+function exemptLines(file, text, sqlDialect = 'ansi') {
   const language = languageOf(file, text);
-  if (language === 'sql') return [...sqlRatchetLines(text).reasons].map(([line, reason]) => [line + 1, reason]);
+  if (language === 'sql') return [...sqlRatchetLines(text, sqlDialect).reasons].map(([line, reason]) => [line + 1, reason]);
   const [scan] = scanMany([{ file, text, language }]);
-  return [...exemptions(text, scan.ranges, language)].map(([line, reason]) => [line + 1, reason]);
+  return [...exemptions(text, scan.ranges)].map(([line, reason]) => [line + 1, reason]);
 }
 
 test('tool directives are exempt and narration that merely mentions a tool is not', () => {
@@ -448,6 +448,31 @@ test('an ordinary dbt model: Jinja, depends_on and external: lines are exempt, n
   const orders = result.files.find((file) => file.path === 'models/orders.sql').ratchet;
   assert.deepEqual([orders.base, orders.head, orders.growth], [0, 2, 2]);
   assert.deepEqual(exemptLines('models/orders.sql', model), [[2, 'directive'], [3, 'external']]);
+});
+
+test('the ratchet counts the line markers the configured SQL dialect adds', () => {
+  const grown = (sqlDialect, line) => {
+    const repo = makeRepo({ '.comment-rule.json': JSON.stringify({ ratchet: ['models/**'], sqlDialect }), 'models/a.sql': 'select 1 as a\n' });
+    commit(repo, { 'models/a.sql': `select 1 as a ${line}\n` });
+    return checkChange({ repo, base: 'main', head: 'HEAD' }).ratchet.grew;
+  };
+  assert.deepEqual(grown('bigquery', '# ordinary comment'), [{ path: 'models/a.sql', growth: 1 }]);
+  assert.deepEqual(grown('mysql', '# ordinary comment'), [{ path: 'models/a.sql', growth: 1 }]);
+  assert.deepEqual(grown('snowflake', '// ordinary comment'), [{ path: 'models/a.sql', growth: 1 }]);
+  assert.deepEqual(grown('ansi', '# not a comment'), []);
+  assert.deepEqual(grown('ansi', '// not a comment'), []);
+  assert.deepEqual(grown('snowflake', '# not a comment'), []);
+  const closing = sqlRatchetLines('{# opens\n   closes #}\nselect 1;\n', 'bigquery').lines;
+  assert.deepEqual([...closing.keys()], [0, 1]);
+});
+
+test('in a covered SQL file, Jinja exempts only the dbt depends_on directive, never a comment after a string literal', () => {
+  const repo = makeRepo({ '.comment-rule.json': JSON.stringify({ ratchet: ['models/**'] }), 'models/a.sql': 'select 1 as a\n' });
+  commit(repo, { 'models/a.sql': 'select \'-- {{ "x" }}\' as label -- ordinary prose\n' });
+  assert.deepEqual(checkChange({ repo, base: 'main', head: 'HEAD' }).ratchet.grew, [{ path: 'models/a.sql', growth: 1 }]);
+  assert.deepEqual(exemptLines('m.sql', "-- {{ var('start') }} is the first day we trust\n"), []);
+  assert.deepEqual(exemptLines('m.sql', "-- depends_on: {{ ref('a') }} because the macro hides it\n"), []);
+  assert.deepEqual(exemptLines('m.sql', "-- depends_on: {{ ref('pkg', 'a') }}\n-- depends_on: {{ ref('b', v=2) }}\n"), [[1, 'directive'], [2, 'directive']]);
 });
 
 test('a frozen file renamed to a frozen path is neither counted nor growth', () => {
