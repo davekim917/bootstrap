@@ -316,12 +316,11 @@ describe('test_oc_dispatch_action_per_gate', () => {
     });
   });
 
-  test('the same post with its token in a variable is refused for a card that could not show it, not as a written-out token', async () => {
+  test('the same post with its token in a variable stages its card', async () => {
     await withSendScope({ slack: { workgroups: ['acme'] } }, 'acme', async () => {
       const { runBash, stagedActions } = await loadEntrypoint('approved');
-      await expect(runBash(`curl -H "Authorization: Bearer $SLACK_TOKEN" https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"hi"}'`))
-        .rejects.toThrow('BLOCKED: Slack post refused: the approval card cannot show this post: a word on the call is only known when it runs.');
-      expect(stagedActions).toEqual([]);
+      await runBash(`curl -H "Authorization: Bearer $SLACK_TOKEN" https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"hi"}'`);
+      expect(stagedActions).toEqual(['request_send_gate']);
     });
   });
 

@@ -174,7 +174,8 @@ describe('an approval releases only the request this hook staged', () => {
     test('a refusal the host made before posting any card is told apart from a person declining', () => {
         const text = 'Email send refused before any card: this card could not show the send without its shell command. Send it again in the skill shape.';
         expect(hostRefusal({ status: 'failed', error: text })).toBe(text);
-        expect(hostRefusal({ status: 'failed', error: `Slack post${text.slice('Email send'.length)}` })).toBe(`Slack post${text.slice('Email send'.length)}`);
+        // Only the email gate refuses before a card; a Slack post that fails is a decline.
+        expect(hostRefusal({ status: 'failed', error: `Slack post${text.slice('Email send'.length)}` })).toBeNull();
         expect(hostRefusal({ status: 'failed', error: 'declined' })).toBeNull();
         expect(hostRefusal({ status: 'failed' })).toBeNull();
         expect(hostRefusal({ status: 'delivered', error: text })).toBeNull();

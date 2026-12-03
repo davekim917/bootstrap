@@ -276,9 +276,10 @@ describe('a call whose Slack API method the guard cannot read', () => {
         ['a webhook variable before a call to another host', `curl "$SLACK_WEBHOOK" --json @payload.json; curl https://example.com --request-target "$PATH_INFO"`],
         ['a webhook variable beside a method held in a variable', `curl "$SLACK_WEBHOOK" -d x; curl "https://slack.com/api/$M"`],
         ['a method held in a variable beside a webhook variable', `curl "https://slack.com/api/$M"; curl "$SLACK_WEBHOOK" -d x`],
-    ])('%s is refused before any card in NanoClaw, and asked about with its command at a terminal', (_label, command) => {
+    ])('%s keeps its card in NanoClaw, which says it cannot show the call whole and never prints the URL, and is asked about with its command at a terminal', (_label, command) => {
         const v = evaluateSlackPost(command, 'acme', { nanoclaw: true });
-        expect([v.action, v.deny?.startsWith('Slack post refused: the approval card cannot show this post: ')]).toEqual(['gate', true]);
+        expect([v.action, v.deny, v.pureSend]).toEqual(['gate', undefined, undefined]);
+        expect(v.summary).toContain('Message text not shown');
         const native = evaluateSlackPost(command, 'acme', { nanoclaw: false });
         expect([native.action, native.deny]).toEqual(['gate', undefined]);
         expect(native.summary).toContain('Check the full command before approving.');
@@ -342,16 +343,19 @@ describe('a Slack post that writes out a credential', () => {
         expect([v.action, v.deny, v.sendParts]).toEqual(['gate', undefined, ['The --api-key flag is optional.', 'channel=CEXAMPLE1']]);
     });
 
-    // Neither is a written-out credential. In NanoClaw both are refused for a card that could not show them, never as one.
     test('message text that names the token prefix is not taken for a token', () => {
         const command = `curl -s -X POST https://slack.com/api/chat.postMessage -d channel=CEXAMPLE1 -d 'text=Paste your xoxp- token, the one that looks like xoxp-…'`;
-        expect(evaluateSlackPost(command, 'acme', { nanoclaw: true }).deny).toStartWith('Slack post refused: the approval card cannot show this post: ');
+        const v = evaluateSlackPost(command, 'acme', { nanoclaw: true });
+        expect([v.action, v.deny]).toEqual(['gate', undefined]);
+        expect(v.summary).toContain('Message text not shown');
         expect([evaluateSlackPost(command, 'acme', { nanoclaw: false }).deny]).toEqual([undefined]);
     });
 
     test('a token held in a variable is not taken for a written-out one', () => {
         const command = `curl -s -X POST https://slack.com/api/chat.postMessage -H "Authorization: Bearer $SLACK_TOKEN" -d @payload.json`;
-        expect(evaluateSlackPost(command, 'acme', { nanoclaw: true }).deny).toContain('a word on the call is only known when it runs');
+        const v = evaluateSlackPost(command, 'acme', { nanoclaw: true });
+        expect([v.action, v.deny]).toEqual(['gate', undefined]);
+        expect(v.summary).toContain('a word on the call is only known when it runs');
         const native = evaluateSlackPost(command, 'acme', { nanoclaw: false });
         expect([native.action, native.deny]).toEqual(['gate', undefined]);
         expect(native.summary).toContain('The agent wants to post');
@@ -386,10 +390,10 @@ describe('a post made as a listed OneCLI identity', () => {
     test.each([
         ['held in a variable the line sets', `A=ag-acme; onecli run --agent "$A" -- ${POST}`],
         ['held in a variable the line does not set', `onecli run --agent "$AGENT" -- ${POST}`],
-    ])('in NanoClaw a post as an identity %s is refused, since the card cannot fix which identity it is', (_label, command) => {
+    ])('in NanoClaw a post as an identity %s gets a card that says it may not show the whole call', (_label, command) => {
         const v = evaluateSlackPost(command, 'acme', { nanoclaw: true });
-        expect(v.action).toBe('gate');
-        expect(v.deny).toContain('the line is more than one plainly written curl call');
+        expect([v.action, v.deny, v.pureSend]).toEqual(['gate', undefined, undefined]);
+        expect(v.summary).toContain('may not show everything the call does: the line is more than one plainly written curl call');
         expect(v.summary).toContain('through the OneCLI identity');
     });
 
@@ -434,8 +438,8 @@ describe('a post made as a listed OneCLI identity', () => {
 
     test('in NanoClaw a session-identity post after a listed identity\'s read is not that identity\'s refusal', () => {
         const v = evaluateSlackPost(`onecli run --agent ag-acme -- curl -s https://slack.com/api/conversations.list; ${POST}`, 'acme', { nanoclaw: true });
-        expect(v.action).toBe('gate');
-        expect(v.deny).toStartWith('Slack post refused: the approval card cannot show this post: a Slack call runs before the post');
+        expect([v.action, v.deny]).toEqual(['gate', undefined]);
+        expect(v.summary).toContain('Message text not shown: a Slack call runs before the post');
         expect(v.summary).toContain('wants to post to Slack as you (');
     });
 
@@ -566,11 +570,12 @@ describe('the message a card shows', () => {
         expect(v.summary).toContain('```\nNumbers are in.\n```');
     });
 
-    test('a post beside a cd shows its text, but offers none to the host, and in NanoClaw is refused', () => {
+    test('a post beside a cd shows its text, but offers none to the host, and in NanoClaw its card says it may not show the whole call', () => {
         const v = shown(`cd /tmp && ${POST}`);
         expect(v.summary).toContain('```\nNumbers are in.\n```');
         expect(v.sendParts).toBeUndefined();
-        expect(v.deny).toContain('the line is more than one plainly written curl call');
+        expect([v.deny, v.pureSend]).toEqual([undefined, undefined]);
+        expect(v.summary).toContain('may not show everything the call does: the line is more than one plainly written curl call');
     });
 
     test.each([
@@ -657,7 +662,8 @@ describe('the message a card shows', () => {
             expect(v.summary).toContain("Destination not shown: the payload's channel is a shell variable, which curl sends as written.");
             expect(v.summary).not.toContain('SLACK_CHANNEL');
             expect(v.sendParts).toBeUndefined();
-            expect(v.deny).toContain("the destination is not shown: the payload's channel is a shell variable");
+            expect(v.deny).toBeUndefined();
+            expect(v.summary).toContain("may not show everything the call does: the destination is not shown: the payload's channel is a shell variable");
         });
 
         test('a channel value the guard rejects is never repeated on the card', () => {
@@ -681,7 +687,8 @@ describe('the message a card shows', () => {
         test('a payload the guard cannot read shows no destination either', () => {
             let v: ReturnType<typeof shown> | undefined;
             inDir({}, cwd => { v = shown(SEND, cwd); });
-            expect(v!.summary).toContain('Destination not shown, for the same reason.');
+            expect(v!.summary).toContain('Message text not shown');
+            expect(v!.summary).toContain('Channel: not stated in the command');
             expect(v!.sendParts).toBeUndefined();
         });
     });
@@ -718,15 +725,25 @@ describe('the message a card shows', () => {
         });
     });
 
-    // Anything the line runs before the post may change what it sends, so even a payload written on the line is not shown.
-    test.each([
-        ['a quoted heredoc', `cat > payload.json <<'EOF'\n${MESSAGE}\nEOF\n${SEND}`],
-        ['a printf of a literal argument', `printf '%s\\n' '${MESSAGE}' > payload.json; ${SEND}`],
-    ])('a payload the line writes with %s: message text not shown', (_label, command) => {
+    // Each line is given the post as `post`, so bash can run the same line with `true` in its place.
+    const WRITTEN: Array<[string, (post: string) => string, string]> = [
+        ['a quoted heredoc', post => `cat > payload.json <<'EOF'\n${MESSAGE}\nEOF\n${post}`, `${MESSAGE}\n`],
+        ['a quoted heredoc chained to the post', post => `cat > payload.json <<'EOF' && ${post}\n${MESSAGE}\nEOF`, `${MESSAGE}\n`],
+        ['a printf of a literal argument', post => `printf '%s\\n' '${MESSAGE}' > payload.json; ${post}`, `${MESSAGE}\n`],
+        ['a printf of a literal format', post => `printf '${MESSAGE}' > payload.json; ${post}`, MESSAGE],
+        ['a heredoc in a directory an &&-chain cds to', post => `cd out && cat > payload.json <<'EOF' && ${post}\n${MESSAGE}\nEOF`, `${MESSAGE}\n`],
+    ];
+
+    test.each(WRITTEN)('a payload the line writes with %s shows that text, bound to what bash writes', (label, line, text) => {
         inDir({ 'out/keep.txt': '' }, cwd => {
-            const v = shown(command, cwd);
-            expect(v.summary).toContain('Message text not shown: another command runs before the post');
-            expect(v.payload).toBeUndefined();
+            const v = shown(line(SEND), cwd);
+            expect(v.summary).toContain('(the line writes it to `payload.json` before posting)');
+            expect(v.summary).toContain('```\nNumbers are in.\n```');
+            const file = join(realpathSync(cwd), label.includes('cds to') ? 'out' : '', 'payload.json');
+            expect(v.payload).toMatchObject({ real: file, written: true, sha256: createHash('sha256').update(text).digest('hex') });
+            const ran = Bun.spawnSync(['bash', '-c', line('true')], { cwd, env: { PATH: '/usr/bin:/bin' } });
+            expect(ran.exitCode).toBe(0);
+            expect(createHash('sha256').update(readFileSync(file, 'utf-8')).digest('hex')).toBe(v.payload!.sha256);
         });
     });
 
@@ -738,9 +755,9 @@ describe('the message a card shows', () => {
         ['an append', `printf '%s' '${MESSAGE}' >> payload.json; ${SEND}`, 'another command runs before the post'],
         ['a heredoc to another file', `cat > draft.json <<'EOF'\n${MESSAGE}\nEOF\n${SEND}`, 'another command runs before the post'],
         ['a heredoc to the same name in another directory', `cat > out/payload.json <<'EOF'\n${MESSAGE}\nEOF\n${SEND}`, 'another command runs before the post'],
-        ['a write in the background', `cat > payload.json <<'EOF' &\n${MESSAGE}\nEOF\n${SEND}`, 'another command runs before the post'],
-        ['a write the post runs after only if it fails', `cat > payload.json <<'EOF' || ${SEND}\n${MESSAGE}\nEOF`, 'another command runs before the post'],
-        ['a write piped into the post', `cat > payload.json <<'EOF' | ${SEND}\n${MESSAGE}\nEOF`, 'another command runs before the post'],
+        ['a write in the background', `cat > payload.json <<'EOF' &\n${MESSAGE}\nEOF\n${SEND}`, 'may not run, or runs beside the post'],
+        ['a write the post runs after only if it fails', `cat > payload.json <<'EOF' || ${SEND}\n${MESSAGE}\nEOF`, 'may not run, or runs beside the post'],
+        ['a write piped into the post', `cat > payload.json <<'EOF' | ${SEND}\n${MESSAGE}\nEOF`, 'may not run, or runs beside the post'],
     ])('a payload written by %s: message text not shown', (_label, command, reason) => {
         inDir({ 'out/keep.txt': '' }, cwd => {
             const v = shown(command, cwd);
@@ -769,7 +786,7 @@ describe('the message a card shows', () => {
     test('a payload the line writes over a file holding other text: message text not shown', () => {
         inDir({ 'payload.json': JSON.stringify({ channel: 'CEXAMPLE1', text: 'An older draft.' }) }, cwd => {
             const v = shown(`cat > payload.json <<'EOF'\n${MESSAGE}\nEOF\n${SEND}`, cwd);
-            expect(v.summary).toContain('Message text not shown: another command runs before the post');
+            expect(v.summary).toContain('Message text not shown: `payload.json` already holds other text');
             expect(v.payload).toBeUndefined();
         });
     });
@@ -898,24 +915,30 @@ describe('in NanoClaw a post card needs no command', () => {
         expect(evaluateSlackPost(post('No mentions here.'), 'acme', { nanoclaw: true }).summary).not.toContain('Each ‹ above');
     });
 
-    test('a mention only in the notification text gets the note too, and a literal ‹ beside one refuses the post', () => {
+    test('a mention only in the notification text gets the note too, and a literal ‹ beside one says the card may not show the post as sent', () => {
         const blocks = [{ type: 'section', text: { type: 'mrkdwn', text: 'Short.' } }];
         const command = (text: string) => `curl -sS https://slack.com/api/chat.postMessage --json '${JSON.stringify({ channel: 'CEXAMPLE1', text, blocks })}'`;
         const summary = evaluateSlackPost(command('Ping <@UEXAMPLE1>'), 'acme', { nanoclaw: true }).summary!;
         expect(summary.indexOf('Each ‹ above is a < in the post')).toBeGreaterThan(summary.indexOf('Ping ‹@UEXAMPLE1>'));
         expect(summary.indexOf('Ping ‹@UEXAMPLE1>')).toBeGreaterThan(-1);
-        expect(evaluateSlackPost(post('Use ‹this› with <@UEXAMPLE1>'), 'acme', { nanoclaw: true }).deny).toContain('the message holds a ‹ beside a mention or link');
+        const literal = evaluateSlackPost(post('Use ‹this› with <@UEXAMPLE1>'), 'acme', { nanoclaw: true });
+        expect([literal.action, literal.deny, literal.pureSend]).toEqual(['gate', undefined, undefined]);
+        expect(literal.summary).toContain('may not show everything the call does: the message holds a ‹ beside a mention or link');
     });
 
-    test('the refusal ends with the command to run, so nothing sticks to the payload path', () => {
-        const deny = evaluateSlackPost(`cd /tmp && ${post('Hi.')}`, 'acme', { nanoclaw: true }).deny!;
-        expect(deny.split('\n').at(-1)).toBe("curl -s -X POST https://slack.com/api/chat.postMessage -H 'Content-Type: application/json; charset=utf-8' --data @/absolute/path/to/payload.json");
+    test('a card for a post it cannot show whole holds no part of the command', () => {
+        const v = evaluateSlackPost(`cd /tmp && ${post('Hi.')}`, 'acme', { nanoclaw: true });
+        expect([v.action, v.deny]).toEqual(['gate', undefined]);
+        expect(v.summary).not.toContain('cd /tmp');
+        expect(v.summary).not.toContain('https://slack.com/api');
     });
 
     test('a post the card shows whole names where it goes', () => {
         const v = evaluateSlackPost(post('Numbers are in.'), 'acme', { nanoclaw: true });
         expect(v.summary).toContain('Destination: the channel `CEXAMPLE1`');
-        expect(evaluateSlackPost(post('Hi.').replace('CEXAMPLE1', 'C1'), 'acme', { nanoclaw: true }).deny).toContain('the destination is not shown');
+        const unnamed = evaluateSlackPost(post('Hi.').replace('CEXAMPLE1', 'C1'), 'acme', { nanoclaw: true });
+        expect([unnamed.deny, unnamed.pureSend]).toEqual([undefined, undefined]);
+        expect(unnamed.summary).toContain('the destination is not shown');
     });
 
     test('a notification text longer than the card shows makes the post cut, and the whole post carries all of it', () => {
@@ -946,29 +969,57 @@ describe('in NanoClaw a post card needs no command', () => {
         ['a jq program read from a file', `${post('Hi.')} | jq -f prog.jq`, 'the line is more than one plainly written curl call'],
         ['a method the card does not show', `curl -s -X POST https://slack.com/api/chat.scheduleMessage --json '{"channel":"CEXAMPLE1","text":"Hi.","post_at":1}'`, 'the guard shows text only for chat.postMessage and chat.update'],
         ['a field the card does not show', `curl -s https://slack.com/api/chat.postMessage --json '{"channel":"CEXAMPLE1","text":"Hi.","icon_emoji":":x:"}'`, 'carries a field the card does not show'],
-    ])('%s is refused before any card, saying why and how to post', (_label, command, why) => {
+    ])('%s keeps its card, which says why it may not show the whole call', (_label, command, why) => {
         const v = evaluateSlackPost(command, 'acme', { nanoclaw: true });
-        expect(v.deny).toStartWith(`Slack post refused: the approval card cannot show this post: `);
-        expect(v.deny).toContain(why);
-        expect(v.deny).toContain('--data @/absolute/path/to/payload.json');
-        expect([v.pureSend, v.fullSummary]).toEqual([undefined, undefined]);
+        expect([v.action, v.deny, v.pureSend, v.fullSummary]).toEqual(['gate', undefined, undefined, undefined]);
+        expect(v.summary).toContain(why);
+        expect(v.summary).toContain('⚠️');
     });
 
     test.each([
-        ['a reaction', `curl -s -X POST https://slack.com/api/reactions.add --json '{"channel":"CEXAMPLE1","name":"thumbsup","timestamp":"1.2"}'`, 'Slack reaction refused before any card: a card for \`reactions.add\` made with curl cannot show the message it lands on. If your post_as_owner tool offers a react operation, use it; otherwise ask the person to react themselves.'],
-        ['a reaction removed', `curl -s -X POST https://slack.com/api/reactions.remove --json '{"channel":"CEXAMPLE1","name":"thumbsup","timestamp":"1.2"}'`, 'Slack reaction refused before any card: a card for \`reactions.remove\` made with curl cannot show the message it lands on. If your post_as_owner tool offers a react operation, use it; otherwise ask the person to react themselves.'],
-        ['a delete', `curl -s -X POST https://slack.com/api/chat.delete --json '{"channel":"CEXAMPLE1","ts":"1.2"}'`, 'Slack delete refused before any card: a card for \`chat.delete\` made with curl cannot show the message it removes. If your post_as_owner tool offers a delete operation, use it; otherwise ask the person to delete it themselves.'],
-        ['an upload shared by id', `curl -s -X POST https://slack.com/api/files.completeUploadExternal --json '{"files":[{"id":"F1"}],"channel_id":"CEXAMPLE1"}'`, "Slack upload refused before any card: the call that shares an upload made with curl (\`files.completeUploadExternal\`) names only file ids, so a card cannot show the file. Use the upload_as_owner tool if you have it, whose card shows the file's name, size and hash; otherwise ask the person to upload the file themselves."],
-    ])('%s is refused with the way that can show it, not advice to post a payload', (_label, command, refusal) => {
-        expect(evaluateSlackPost(command, 'acme', { nanoclaw: true }).deny).toBe(refusal);
+        ['a reaction', `curl -s -X POST https://slack.com/api/reactions.add --json '{"channel":"CEXAMPLE1","name":"thumbsup","timestamp":"1.2"}'`, ['Method: \`reactions.add\`', 'Channel: \`CEXAMPLE1\`', 'Emoji: \`thumbsup\`', 'On the message: \`1.2\`']],
+        ['a reaction in form fields', `curl -s https://slack.com/api/reactions.add -d channel=CEXAMPLE1 -d name=eyes -d timestamp=1.2`, ['Method: \`reactions.add\`', 'Channel: \`CEXAMPLE1\`', 'Emoji: \`eyes\`', 'On the message: \`1.2\`']],
+        ['a reaction removed', `curl -s -X POST https://slack.com/api/reactions.remove --json '{"channel":"CEXAMPLE1","name":"thumbsup","timestamp":"1.2"}'`, ['Method: \`reactions.remove\`', 'Channel: \`CEXAMPLE1\`', 'Emoji: \`thumbsup\`', 'On the message: \`1.2\`']],
+        ['a delete', `curl -s -X POST https://slack.com/api/chat.delete --json '{"channel":"CEXAMPLE1","ts":"1.2"}'`, ['Method: \`chat.delete\`', 'Channel: \`CEXAMPLE1\`', 'Message: \`1.2\`']],
+        ['an upload with its file', `curl -s -F file=@/workspace/report.pdf -F channels=CEXAMPLE1 -F initial_comment='The report' https://slack.com/api/files.upload`, ['Method: \`files.upload\`', 'Channel: \`CEXAMPLE1\`', 'File: \`/workspace/report.pdf\`', 'Comment: \`The report\`']],
+        ['an upload shared by id', `curl -s -X POST https://slack.com/api/files.completeUploadExternal --json '{"files":[{"id":"F1"}],"channel_id":"CEXAMPLE1"}'`, ['Method: \`files.completeUploadExternal\`', 'Channel: \`CEXAMPLE1\`']],
+    ] as Array<[string, string, string[]]>)('%s keeps its card in NanoClaw, showing what the command states and no command', (_label, command, lines) => {
+        const v = evaluateSlackPost(command, 'acme', { nanoclaw: true });
+        expect([v.action, v.deny, v.pureSend, v.fullSummary]).toEqual(['gate', undefined, undefined, undefined]);
+        for (const line of lines) expect(v.summary).toContain(line);
+        expect(v.summary).not.toContain('https://slack.com/api');
         // A terminal prompt shows the command, so it still asks.
         const native = evaluateSlackPost(command, 'acme', { nanoclaw: false });
         expect([native.action, native.deny]).toEqual(['gate', undefined]);
     });
 
-    test('the refusal\'s own read example is not gated, and a terminal still asks with the command', () => {
+    test('a value the command fills in when it runs, or one shaped like a credential, is not repeated on the card', () => {
+        const v = evaluateSlackPost(`curl -s https://slack.com/api/reactions.add -d channel=CEXAMPLE1 -d "name=$EMOJI" -d timestamp=1.2`, 'acme', { nanoclaw: true });
+        expect(v.summary).toContain('Emoji: set when the command runs');
+        expect(v.summary).not.toContain('$EMOJI');
+    });
+
+    test('a read named in its URL is not gated, and a terminal still asks with the command', () => {
         expect(evaluateSlackPost('curl -s "https://slack.com/api/conversations.history?channel=C0123"', 'acme', { nanoclaw: true })).toEqual({ action: 'allow' });
         const native = evaluateSlackPost(`${post('Hi.')} > out.json; python3 -c "print(1)"`, 'acme', { nanoclaw: false });
         expect([native.action, native.deny, native.pureSend]).toEqual(['gate', undefined, undefined]);
+    });
+});
+
+describe('a payload the line writes, checked again when the post is approved', () => {
+    test('absent or holding the card\'s text, the post goes ahead; other text, or a link to another file, refuses it', () => {
+        const cwd = fresh('written');
+        const text = '{"channel":"CEXAMPLE1","text":"Numbers are in."}\n';
+        const path = join(cwd, 'payload.json');
+        const binding = { path, real: join(realpathSync(cwd), 'payload.json'), sha256: createHash('sha256').update(text).digest('hex'), written: true };
+        expect(payloadChangedSince(binding)).toBeNull();
+        writeFileSync(path, text);
+        expect(payloadChangedSince(binding)).toBeNull();
+        writeFileSync(path, '{"channel":"CEXAMPLE1","text":"Something else."}\n');
+        expect(payloadChangedSince(binding)).toContain('changed after the card showed it');
+        rmSync(path);
+        writeFileSync(join(cwd, 'elsewhere.json'), text);
+        symlinkSync(join(cwd, 'elsewhere.json'), path);
+        expect(payloadChangedSince(binding)).toContain('changed after the card showed it');
     });
 });
