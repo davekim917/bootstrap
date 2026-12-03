@@ -276,7 +276,7 @@ describe('a call whose Slack API method the guard cannot read', () => {
         ['a webhook variable before a call to another host', `curl "$SLACK_WEBHOOK" --json @payload.json; curl https://example.com --request-target "$PATH_INFO"`],
         ['a webhook variable beside a method held in a variable', `curl "$SLACK_WEBHOOK" -d x; curl "https://slack.com/api/$M"`],
         ['a method held in a variable beside a webhook variable', `curl "https://slack.com/api/$M"; curl "$SLACK_WEBHOOK" -d x`],
-    ])('%s keeps its card in NanoClaw, which says it cannot show the call whole and never prints the URL, and is asked about with its command at a terminal', (_label, command) => {
+    ])('%s keeps its card in NanoClaw, which says the message text is not shown, and is asked about with its command at a terminal', (_label, command) => {
         const v = evaluateSlackPost(command, 'acme', { nanoclaw: true });
         expect([v.action, v.deny, v.pureSend]).toEqual(['gate', undefined, undefined]);
         expect(v.summary).toContain('Message text not shown');
@@ -993,7 +993,7 @@ describe('in NanoClaw a post card needs no command', () => {
         expect([native.action, native.deny]).toEqual(['gate', undefined]);
     });
 
-    test('a value the command fills in when it runs, or one shaped like a credential, is not repeated on the card', () => {
+    test('a value the command fills in when it runs is not repeated on the card', () => {
         const v = evaluateSlackPost(`curl -s https://slack.com/api/reactions.add -d channel=CEXAMPLE1 -d "name=$EMOJI" -d timestamp=1.2`, 'acme', { nanoclaw: true });
         expect(v.summary).toContain('Emoji: set when the command runs');
         expect(v.summary).not.toContain('$EMOJI');
