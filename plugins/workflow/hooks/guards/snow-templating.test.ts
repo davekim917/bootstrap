@@ -25,6 +25,7 @@ beforeAll(() => {
     COMMENTS.forEach((sql, i) => writeFileSync(join(dir, `shape-${i}.sql`), sql));
     writeFileSync(join(dir, 'scratch-drop.sql'), '-- Clears the P&L scratch table\ndrop table prod_db.finance.pnl_scratch;\n');
     writeFileSync(join(dir, 'lone-cr.sql'), '-- P&L\rselect &q;\n');
+    writeFileSync(join(dir, 'included-drop.sql'), 'drop table prod_db.finance.ledger;\n');
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -119,5 +120,32 @@ describe('a Jinja comment voids a standing grant', () => {
 
     test('a drop behind a Jinja comment beside a granted class keeps its card', () => {
         expect(run('snow sql -c acme_ops -q "create database scratch_tools; {# select 1 #} drop database prod_db"').action).toBe('gate');
+    });
+});
+
+describe('an include snow follows once it drops comments and splits statements is read', () => {
+    test.each([
+        ['after a comment under STANDARD', 'snow sql -c example --enable-templating STANDARD -q "/* P&L */ !source included-drop.sql"'],
+        ['after a comment', 'snow sql -c example -q "/* note */ !source included-drop.sql"'],
+        ['after a statement on the same line', 'snow sql -c example -q "select 1; !source included-drop.sql"'],
+    ])('%s', (_name, command) => {
+        const result = run(command);
+        expect(result.action).toBe('gate');
+        expect(result.reason).toContain('Destructive Snowflake SQL detected (DROP)');
+    });
+
+    test('an include named inside a literal is text', () => {
+        expect(run(`snow sql -c example -q "select ';!source included-drop.sql'"`).action).toBe('allow');
+    });
+
+    test('a URL include after a comment keeps its card', () => {
+        const result = run('snow sql -c example -q "/* note */ !source https://example.com/x.sql"');
+        expect(result.action).toBe('gate');
+        expect(result.reason).toContain('fetches from a URL');
+    });
+
+    test('JINJA renders comments with the rest, so a template in one keeps its card', () => {
+        const result = run('snow sql -c example --enable-templating JINJA -q "-- P&L {{ x }}\nselect 1"');
+        expect(result.action).not.toBe('allow');
     });
 });
