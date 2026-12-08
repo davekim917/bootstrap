@@ -839,6 +839,9 @@ class DeclaredIdentifiers(LedgerCase):
         code, out = self.check(self.led([self.claim()]), 'Build `9f4b80e` shipped; 9f4b80e opened 7 stores.')
         self.assertEqual(code, 1)
         self.assertIn('"9" is not bound', out)
+        code, out = self.check(self.led([self.claim()]), 'Build `117000b` shipped; GDP was **117000**b in 7 stores.')
+        self.assertEqual(code, 1)
+        self.assertIn('"117000b" is not bound', out)
 
     def test_no_identifier_hint_for_a_number(self):
         code, out = self.check(self.led([self.claim()]), 'Quoted 1e00003 per share; 7 stores.')
@@ -930,6 +933,9 @@ class IdentifierShapes(unittest.TestCase):
                            ('Quoted @1e00003 per share', [('1e00003', D(1000), False)]),
                            ('Commit CAD100000 to the reserve', [('100000', D(100000), False)]),
                            ('Rate @123456e-7%', [('123456e-7%', D('0.0123456'), False)]),
+                           ('Rate 01b2c3d4-0000-4a1b-8c9d-000000000000' + chr(0x667) + '%',
+                            [('01b', D('1e9'), False), ('0000', D(0), False), ('4', D(4), False), ('8', D(8), False),
+                             ('000000000000' + chr(0x667) + '%', D(7), False)]),
                            ('12345678-1234-5678-9012-123456789012.50',
                             [('12345678', D(12345678), False), ('1234', D(1234), False), ('5678', D(5678), False),
                              ('9012', D(9012), False), ('123456789012.50', D('123456789012.50'), False)]),

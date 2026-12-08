@@ -379,11 +379,11 @@ def _read_number(raw, mult):
         return None, None
 
 
-_HEX_ID_END = r'(?![0-9A-Za-z_]|[-+.,]\d)'
+_HEX_ID_END = r'(?!\w|[-+.,]\d)'
 # Identifier shapes skipped without a declaration: positive evidence only. A full git or
 # SHA-256 hash, a canonical UUID, and a short hash where the text says it is one.
-_LONG_HEX = re.compile(r'(?<![0-9A-Za-z_.])(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{40})' + _HEX_ID_END)
-_UUID = re.compile(r'(?<![0-9A-Za-z_.])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}' + _HEX_ID_END)
+_LONG_HEX = re.compile(r'(?<![\w.])(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{40})' + _HEX_ID_END)
+_UUID = re.compile(r'(?<![\w.])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}' + _HEX_ID_END)
 _SHORT_HASH = re.compile(r'(?:\b(?i:commit|sha|hash)[ :#]*|@)([0-9a-f]{7,12})' + _HEX_ID_END)
 _CODE_SPAN = re.compile(r'`([^`\n]+)`')
 
@@ -397,9 +397,9 @@ def code_span_ids(raw):
     """Short lowercase hashes (7-12 characters) written as Markdown code spans, and nowhere
     outside one."""
     inside = {c.strip() for c in _CODE_SPAN.findall(raw)}
-    outside = _CODE_SPAN.sub(' ', raw)
+    outside = normalize(_CODE_SPAN.sub(' ', raw))
     return {c for c in inside if re.fullmatch(r'[0-9a-f]{7,12}', c) and _hex_id(c)
-            and not re.search(rf'(?<![0-9A-Za-z_]){re.escape(c)}(?![0-9A-Za-z_])', outside)}
+            and not re.search(rf'(?<!\w){re.escape(c)}(?!\w)', outside)}
 
 
 def _identifier_spans(text, context_ids=()):
@@ -407,7 +407,7 @@ def _identifier_spans(text, context_ids=()):
     spans += [m.span(1) for m in _SHORT_HASH.finditer(text) if _hex_id(m.group(1))]
     if context_ids:
         alts = '|'.join(re.escape(i) for i in sorted(context_ids, key=len, reverse=True))
-        spans += [m.span() for m in re.finditer(rf'(?<![0-9A-Za-z_])(?:{alts})' + _HEX_ID_END, text)]
+        spans += [m.span() for m in re.finditer(rf'(?<!\w)(?:{alts})' + _HEX_ID_END, text)]
     merged: list[tuple[int, int]] = []
     for a, b in sorted(spans):
         if merged and a < merged[-1][1]:
