@@ -350,6 +350,55 @@ def _suffixes(text, end):
     return end, mult, bool(pm)
 
 
+_ALNUM = re.compile(r'[A-Za-z0-9_]+')
+
+
+_UUID = re.compile(r'[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}')
+
+
+def _hex_id(chunk, least, switches=3):
+    return (len(chunk) >= least and re.fullmatch(r'[0-9a-f]+|[0-9A-F]+', chunk) is not None
+            and len(re.findall(r'\d', chunk)) >= 2 and len(re.findall(r'[A-Fa-f]', chunk)) >= 2
+            and len(re.findall(r'\d(?=[A-Fa-f])|[A-Fa-f](?=\d)', chunk)) >= switches)
+
+
+def _in_identifier(text, s, e, num):
+    """Whether the number text[s:e] is part of an identifier rather than a quantity: a UUID, a hex
+    run of seven or more characters, one case, with at least two letters and two digits that switch
+    between the two at least three times, more digits after the number read, and, unless
+    lowercase, no three letters in a row (a git hash, not 10000cd, 2025DEC31BCE, AED25E6 or 100e3-120e3cd), a
+    hyphen-joined chunk of an id beside a hex chunk of six or more with four switches (gate-417-9fa3b2, not 10e3-12e3cd), or the
+    long digit run of a prefixed id whose suffix switches between letters and digits twice (job-4170001-x9k, not Band-100000-200000Hz). A single letter is a scale or exponent
+    (100000B, 12345e6), so period labels (2023-Q1, H1-2025, 2024-25), units and scales (5k,
+    1000ms, 25e-3kg) and ranges (5-10, $100-200B) stay quantities."""
+    for u in _UUID.finditer(text, max(0, s - 36), min(len(text), e + 36)):
+        if u.start() <= s and e <= u.end():
+            return True
+    after = _ALNUM.match(text, e)
+    run = re.findall(r'[A-Za-z0-9_]*$', text[:s])[0] + text[s:e] + (after.group(0) if after else '')
+    if _hex_id(run, 7) and after and re.search(r'\d', after.group(0)) and (
+            run.islower() or not re.search(r'[A-Za-z]{3}', run)):
+        return True
+    if re.search(r'(?<![A-Za-z0-9_])[A-Za-z]+-$', text[:s]) and e - s >= 6 and ',' not in num and (
+            suffix := re.match(r'-([A-Za-z0-9]+)(?![A-Za-z0-9-])', text[e:])) and len(
+            re.findall(r'\d(?=[A-Za-z])|[A-Za-z](?=\d)', suffix.group(1))) >= 2:
+        return True
+    left = re.search(r'([A-Za-z0-9_]+)-$', text[:s])
+    right = re.match(r'-([A-Za-z0-9_]+)', text[e:])
+    return bool(left or right) and (_hex_id(run, 6, 4) or any(c and _hex_id(c.group(1), 6, 4) for c in (left, right)))
+
+
+def _identifier_run(text, s, e):
+    """The whole identifier around text[s:e], hyphen-joined chunks included."""
+    run = re.compile(r'[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*')
+    j = s
+    while j and (text[j - 1].isalnum() or text[j - 1] == '_' or (
+            text[j - 1] == '-' and j > 1 and (text[j - 2].isalnum() or text[j - 2] == '_'))):
+        j -= 1
+    m = run.match(text, j)
+    return m.group(0) if m and m.end() >= e else text[s:e]
+
+
 def tokenize(text: str):
     """Every number in normalized text, and the identifiers skipped. A digit run right after
     letters is an identifier (Q1, H2, B03001, Acme01), unless the letters are three
@@ -377,13 +426,21 @@ def tokenize(text: str):
             sign_problem = None
         else:
             lead, sign, sign_problem = _lead(text, s)
+        if _in_identifier(text, s, e, m.group(0)):
+            skipped.append(_identifier_run(text, s, e))
+            continue
         raw = m.group(0).replace(',', '')
-        value = Decimal(raw)
         end, mult, pct = _suffixes(text, e)
         op, end, problem, spans = _qualifiers(text, lead, end)
         used += spans
-        step = Decimal(1).scaleb(value.as_tuple().exponent) * mult
-        tokens.append(Token(s, end, text[s:end], value * mult, step, pct, sign, op, sign_problem or problem))
+        try:
+            value = Decimal(raw)
+            step = Decimal(1).scaleb(value.as_tuple().exponent) * mult
+            value *= mult
+        except (InvalidOperation, ArithmeticError):
+            value, step = Decimal(0), mult
+            problem = problem or f'"{m.group(0)}" is too large to read as a number'
+        tokens.append(Token(s, end, text[s:end], value, step, pct, sign, op, sign_problem or problem))
     for s, e, value, problem in _word_numbers(text):
         if any(t.start < e and s < t.end for t in tokens):
             continue  # "5 million": the digits already carry the word as their scale
