@@ -162,8 +162,9 @@ What needs a claim: [What needs a ledger entry](verifier-brief.md#what-needs-a-l
     code. The output lists every identifier it skipped.
   - A few identifier shapes are skipped without a declaration and listed in the note: a
     40- or 64-character hex hash, a canonical UUID (8-4-4-4-12 hex with a letter, not
-    followed by `.` and digits), and a 7–12 character hex hash with a letter when it is a
-    Markdown code span or follows "commit", "sha", "hash" or `@`. Digits joined by a lone
+    followed by `.`, `-` or `+` and digits), and a 7–12 character lowercase hex hash with a
+    letter that does not read as a number, when it follows "commit", "sha", "hash" or `@`,
+    or is written as a Markdown code span and nowhere outside one. Digits joined by a lone
     `x` are plain numbers: `10x20mm` is 10 and 20, never 20 million. A failure on a number
     inside a hex-like run of 7 or more characters says the run looks like an identifier.
   - Commit hashes, session ids and other identifiers with digits in them are read as

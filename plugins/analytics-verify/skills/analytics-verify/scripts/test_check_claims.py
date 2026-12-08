@@ -835,6 +835,17 @@ class DeclaredIdentifiers(LedgerCase):
                 self.assertEqual(code, 0, out)
                 self.assertIn('read as identifiers, not quantities: 9f4b80e', out)
 
+    def test_a_code_span_hash_is_skipped_only_where_it_is_a_code_span(self):
+        code, out = self.check(self.led([self.claim()]), 'Build `9f4b80e` shipped; 9f4b80e opened 7 stores.')
+        self.assertEqual(code, 1)
+        self.assertIn('"9" is not bound', out)
+
+    def test_no_identifier_hint_for_a_number(self):
+        code, out = self.check(self.led([self.claim()]), 'Quoted 1e00003 per share; 7 stores.')
+        self.assertEqual(code, 1)
+        self.assertIn('"1e00003" is not bound', out)
+        self.assertNotIn('looks like an identifier', out)
+
     def test_the_identifier_note_counts_what_it_leaves_out(self):
         text = ' '.join(f'commit abcdef{i:02d}' for i in range(14)) + ' opened 7 stores.'
         code, out = self.check(self.led([self.claim()]), text)
@@ -916,6 +927,9 @@ class IdentifierShapes(unittest.TestCase):
                            ('(1e3cc)', [('1e3', D(1000), False)]), ('1E3cd', [('1E3', D(1000), False)]),
                            ('10-20percent' + chr(0xB9), [('10', D(10), False), ('20', D(20), False)]),
                            ('Build 9f4b80e83b2 shipped', [('9', D(9), False)]),
+                           ('Quoted @1e00003 per share', [('1e00003', D(1000), False)]),
+                           ('Commit CAD100000 to the reserve', [('100000', D(100000), False)]),
+                           ('Rate @123456e-7%', [('123456e-7%', D('0.0123456'), False)]),
                            ('12345678-1234-5678-9012-123456789012.50',
                             [('12345678', D(12345678), False), ('1234', D(1234), False), ('5678', D(5678), False),
                              ('9012', D(9012), False), ('123456789012.50', D('123456789012.50'), False)]),
@@ -923,6 +937,10 @@ class IdentifierShapes(unittest.TestCase):
                             [('123e4567', None, True), ('12', D(12), False), ('426614174000.5', D('426614174000.5'), False)])):
             with self.subTest(text):
                 self.assertEqual(self.read(text)[0], toks)
+
+    def test_a_hyphen_after_an_identifier_is_not_a_sign(self):
+        toks = cc.tokenize(cc.normalize('Build 01b2c3d4-0000-4a1b-8c9d-000000000123-7 stores'))[0]
+        self.assertEqual((toks[-1].text, toks[-1].value, toks[-1].sign), ('7', Decimal(7), ''))
 
     def test_dimensions_are_plain_numbers(self):
         D = Decimal

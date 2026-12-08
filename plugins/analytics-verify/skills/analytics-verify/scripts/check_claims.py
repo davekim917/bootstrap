@@ -379,28 +379,32 @@ def _read_number(raw, mult):
         return None, None
 
 
-_HEX_ID_END = r'(?![0-9A-Za-z_]|\.\d)'
+_HEX_ID_END = r'(?![0-9A-Za-z_]|[-+.,]\d)'
 # Identifier shapes skipped without a declaration: positive evidence only. A full git or
 # SHA-256 hash, a canonical UUID, and a short hash where the text says it is one.
 _LONG_HEX = re.compile(r'(?<![0-9A-Za-z_.])(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{40})' + _HEX_ID_END)
 _UUID = re.compile(r'(?<![0-9A-Za-z_.])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}' + _HEX_ID_END)
-_SHORT_HASH = re.compile(r'(?:\b(?:commit|sha|hash)[ :#]*|@)([0-9a-fA-F]{7,12})' + _HEX_ID_END, re.I)
+_SHORT_HASH = re.compile(r'(?:\b(?i:commit|sha|hash)[ :#]*|@)([0-9a-f]{7,12})' + _HEX_ID_END)
 _CODE_SPAN = re.compile(r'`([^`\n]+)`')
 
 
-def _hex_with_letter(s):
-    return re.search(r'[a-fA-F]', s) is not None
+def _hex_id(s):
+    """A hex string that holds a letter and a digit and does not read as a number (1e00003)."""
+    return bool(re.search(r'[a-fA-F]', s) and re.search(r'\d', s)) and not _NUM.fullmatch(s)
 
 
 def code_span_ids(raw):
-    """Short hashes (7-12 hex characters with a letter) written as Markdown code spans."""
-    return {c.strip() for c in _CODE_SPAN.findall(raw)
-            if re.fullmatch(r'[0-9a-fA-F]{7,12}', c.strip()) and _hex_with_letter(c.strip())}
+    """Short lowercase hashes (7-12 characters) written as Markdown code spans, and nowhere
+    outside one."""
+    inside = {c.strip() for c in _CODE_SPAN.findall(raw)}
+    outside = _CODE_SPAN.sub(' ', raw)
+    return {c for c in inside if re.fullmatch(r'[0-9a-f]{7,12}', c) and _hex_id(c)
+            and not re.search(rf'(?<![0-9A-Za-z_]){re.escape(c)}(?![0-9A-Za-z_])', outside)}
 
 
 def _identifier_spans(text, context_ids=()):
-    spans = [m.span() for rx in (_LONG_HEX, _UUID) for m in rx.finditer(text) if _hex_with_letter(m.group(0))]
-    spans += [m.span(1) for m in _SHORT_HASH.finditer(text) if _hex_with_letter(m.group(1))]
+    spans = [m.span() for rx in (_LONG_HEX, _UUID) for m in rx.finditer(text) if _hex_id(m.group(0))]
+    spans += [m.span(1) for m in _SHORT_HASH.finditer(text) if _hex_id(m.group(1))]
     if context_ids:
         alts = '|'.join(re.escape(i) for i in sorted(context_ids, key=len, reverse=True))
         spans += [m.span() for m in re.finditer(rf'(?<![0-9A-Za-z_])(?:{alts})' + _HEX_ID_END, text)]
@@ -414,10 +418,11 @@ def _identifier_spans(text, context_ids=()):
 
 
 def _blank(text, spans):
-    """text with each span turned into spaces, so offsets hold and nothing inside is read."""
+    """text with each span turned into letters, as the declared-identifier mask does, so
+    offsets hold, nothing inside is read, and a hyphen after one is still not a sign."""
     chars = list(text)
     for a, b in spans:
-        chars[a:b] = ' ' * (b - a)
+        chars[a:b] = 'x' * (b - a)
     return ''.join(chars)
 
 
@@ -430,7 +435,7 @@ def identifier_hint(text, tok):
     while b < len(text) and text[b].isalnum():
         b += 1
     run = text[a:b]
-    if re.fullmatch(r'[0-9a-fA-F]{7,}', run) and _hex_with_letter(run) and re.search(r'\d', run):
+    if re.fullmatch(r'[0-9a-fA-F]{7,}', run) and _hex_id(run):
         return f' ("{run}" looks like an identifier: if it is one, add it to "identifiers" in the ledger)'
     return ''
 
