@@ -926,7 +926,7 @@ class IdentifierShapes(unittest.TestCase):
                            ('Output @2e003cc per cycle', [('2e003', D(2000), False)]),
                            ('Orders filled @12345b' + chr(0xB9), [('12345b', D('12345e9'), False)]),
                            ('Input mask `0x10`', [('0', D(0), False)]),
-                           ('Commit CAD100000 to the reserve', [('100000', D(100000), False)]),
+                           ('Commit EUR100000 to the reserve', [('100000', D(100000), False)]),
                            ('Rate @123456e-7%', [('123456e-7%', D('0.0123456'), False)]),
                            ('Rate 01b2c3d4-0000-4a1b-8c9d-000000000000' + chr(0x667) + '%',
                             [('01b', D('1e9'), False), ('0000', D(0), False), ('4', D(4), False), ('8', D(8), False),
