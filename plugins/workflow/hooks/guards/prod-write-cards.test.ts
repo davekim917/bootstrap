@@ -357,8 +357,10 @@ describe('database code run by an interpreter goes through the same readers', ()
             expect(verdict.reason).toContain('node code that writes to a database or sends data out of one takes a card wherever it connects, a scratch Postgres in this container included');
             expect(verdict.reason).toContain(hint);
             const summary = card(command, verdict.reason ?? '', dir).summary;
-            expect(summary.split(hint).length - 1).toBe(1);
-            expect(summary.indexOf(hint)).toBeGreaterThan(summary.indexOf('Step needing approval'));
+            const note = "node code that reaches a database takes a card even against a scratch Postgres; the same SQL run with /app/skills/scratch-postgres/scratch-pg psql <db> -c '<sql>' needs none.";
+            expect(summary.split(note).length - 1).toBe(1);
+            expect(summary).not.toContain(hint);
+            expect(summary.indexOf(note)).toBeGreaterThan(summary.indexOf('Step needing approval'));
             // The line the hint names runs without a card.
             expect(evaluateFn("/app/skills/scratch-postgres/scratch-pg psql review_undo -c 'TRUNCATE app.widgets, app.gadgets RESTART IDENTITY'", { cwd: dir }).action).toBe('allow');
         }

@@ -8992,7 +8992,12 @@ function placeText(place: CodePlace): string {
  * takes a card whatever it connects to: its connections can't be read, and nothing here can stop it opening another.
  */
 export function interpreterDbFix(name: string): string {
-    return `The guard reads SQL only from psql and snow sql, so ${name} code that writes to a database or sends data out of one takes a card wherever it connects, a scratch Postgres in this container included. For a scratch Postgres, run the SQL with ${SCRATCH_PG} psql <db> -c '<sql>': SQL the helper accepts, which holds no backslash, runs without approval. For any other database, run it through psql or snow sql with the host or connection written out; a write to a listed dev target then runs without approval.`;
+    return `The guard reads SQL only from psql and snow sql, so ${name} code that writes to a database or sends data out of one takes a card wherever it connects, a scratch Postgres in this container included. For a scratch Postgres, run the SQL with ${SCRATCH_PG} psql <db> -c '<sql>': SQL the helper accepts, which holds no backslash, runs without approval. For any other database, run it through psql or snow sql with the host or connection written out, so the guard can check where it goes.`;
+}
+
+/** The card's shorter form of interpreterDbFix: the card's length budget goes to what approving runs, so this comes last. */
+function interpreterDbCardNote(name: string): string {
+    return `${name} code that reaches a database takes a card even against a scratch Postgres; the same SQL run with ${SCRATCH_PG} psql <db> -c '<sql>' needs none.`;
 }
 
 /** Why an interpreter step that reaches a database needs approval, or null when it reaches none or only reads. */
@@ -11754,7 +11759,7 @@ export function describeGate(command: string, reason: string, cwd: string = curr
             lines.push('', `Approving runs the whole command (${commands.length} steps), not only the step${gated.length > 1 ? 's' : ''} described here.`);
         }
         const interpreter = gated.map(step => /code that reaches a database/.test(step.reason) ? interpreterOf(step.cmd) : null).find(run => run !== null);
-        if (interpreter) lines.push('', interpreterDbFix(interpreter.name));
+        if (interpreter) lines.push('', interpreterDbCardNote(interpreter.name));
         const prodChange = (step: GatedStep): boolean => onProduction(step) && !heldRead(step);
         const prodSteps = gated.filter(prodChange);
         if (prodSteps.length && !lines[0].includes('treat it as production')) {
