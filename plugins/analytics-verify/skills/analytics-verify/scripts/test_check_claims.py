@@ -923,6 +923,9 @@ class LeadingDigitIdentifiers(unittest.TestCase):
                             ('10x20cm' + chr(0xB2) + ' and 10x20inches', [('10', 10), ('20', 20), ('10', 10), ('20', 20)]),
                             ('Revenue: -US$45M' + chr(0xB9), [('45M', 45000000)]),
                             ('Run 123e4567-e89b-12d3-a456-42661417400e-7 orders', [('7', 7)]),
+                            ('Revenue: 1e3CAD, elapsed 2h30m', [('1e3', 1000), ('2', 2)]),
+                            ('.12345678-1234-5678-9012-123456789012', [('.12345678', Decimal('.12345678')), ('1234', 1234),
+                                                                      ('5678', 5678), ('9012', 9012), ('123456789012', 123456789012)]),
                             ('1e-123abcde-e89b-12d3-a456-426614174000 two and 7 stores', [('1', 1), ('two', 2), ('7', 7)])):
             with self.subTest(text):
                 self.assertEqual([(t, v) for t, v, *_ in self.read(text)[0]], shown)

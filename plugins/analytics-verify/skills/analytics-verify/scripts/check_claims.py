@@ -379,18 +379,19 @@ def _read_number(raw, mult):
         return None, None
 
 
-_UUID = re.compile(r'(?<![0-9A-Za-z_])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?![0-9A-Za-z_])')
+_UUID = re.compile(r'(?<![0-9A-Za-z_.])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?![0-9A-Za-z_])')
 _TAIL = re.compile(r'[0-9A-Za-z]*')
 _KEEPS_NUMBER = re.compile(
     r'(?:[xX]\d+)+[A-Za-z]*\d?'     # 10x20, 10x20cm2: two numbers
     r'|[A-Za-z]{1,3}\d'             # 4500m2, 4.5M1 (a footnote): a unit power or a note mark
+    r'|(?:[dhmsDHMS]\d+)+[hmsHMS]?'  # 2h30m, 1d12h: a duration
     r'|[Tt]\d.*')                   # the day of an ISO timestamp, 23T17:00
 
 
 def _leading_identifier(text, m):
     """End of the identifier a number match starts, or None when it is a number. Letters
     after the digits are a suffix (4606b, 3x, 2nd, 10px) unless a digit follows them, which
-    makes one token of an id (9f4b80e, 4606b9e8); so do hex letters after an exponent (9e4cafe).
+    makes one token of an id (9f4b80e, 4606b9e8); so do lowercase hex letters after an exponent (9e4cafe).
     Only a bare digit run can start one: 1,234 and 4.5 are formatted figures, and any token
     that could be a figure stays a number, which fails closed."""
     if re.search(r'[.,]', m.group(0)):
@@ -399,8 +400,8 @@ def _leading_identifier(text, m):
     tail = tm.group(0) if tm else ''
     if not tail or _KEEPS_NUMBER.fullmatch(tail):
         return None
-    if re.search(r'[A-Za-z]\d', tail) or (re.fullmatch(r'\d+[eE]\d+[0-9a-fA-F]+', m.group(0) + tail)
-                                          and tail not in ('b', 'B')):
+    if re.search(r'[A-Za-z]\d', tail) or (re.fullmatch(r'\d+[eE]\d+', m.group(0))
+                                          and re.fullmatch(r'[a-f][0-9a-f]*', tail) and tail != 'b'):
         return m.end() + len(tail)
     return None
 
