@@ -376,55 +376,59 @@ class Displays(unittest.TestCase):
 
 
 class NumbersInsideIdentifiers(unittest.TestCase):
-    def read(self, text):
-        return cc.tokenize(cc.normalize(text))
+    """Outside a code span every number is read, except inside a full UUID or 40-character SHA;
+    inside one, identifier-shaped tokens are skipped. A real figure skipped is never checked."""
 
-    def test_identifiers_yield_no_claims(self):
-        for text in ('deployed commit 9f4b80e83b2 today',
-                     'sha 9f4b80e83b2c1d0e9f4b80e83b2c1d0e9f4b80e8 merged',
-                     'commit 30fbab600b3cabdf7caeeb038e4320afabe18fea reverted',
-                     'request 123e4567-e89b-12d3-a456-426614174000 failed',
+    def texts(self, text):
+        return [t.text for t in cc.tokenize(cc.normalize(text))[0]]
+
+    def test_full_ids_are_skipped_anywhere(self):
+        for text in ('request 123e4567-e89b-12d3-a456-426614174000 failed',
                      'request 2b93df75-7192-4384-8170-282163077830 failed',
-                     'gate gate-417-9fa3b2 opened',
-                     'session job-4170001-x9k ended',
-                     'release v2.0rc1 shipped',
-                     'commit 4606b9e8 landed'):
-            toks, skipped = self.read(text)
-            self.assertEqual(toks, [], text)
-            self.assertTrue(skipped, text)
+                     'commit 30fbab600b3cabdf7caeeb038e4320afabe18fea reverted'):
+            self.assertEqual(self.texts(text), [], text)
 
-    def test_period_labels_still_yield_numbers(self):
-        for text, nums in (('2023-Q1 revenue', ['2023']), ('closed 2025-12-08', ['2025', '12', '08']),
-                           ('H1-2025 sales', ['2025']), ('Q3 2025 sales', ['2025']),
-                           ('FY 2024-25 budget', ['2024', '25'])):
-            self.assertEqual([x.text for x in self.read(text)[0]], nums, text)
+    def test_ids_in_code_spans_are_skipped(self):
+        for text in ('deployed `9f4b80e83b2` today', 'deployed `4606b9e8`',
+                     'session `job-4170001-xk` ended', 'gate `gate-417-9fa3b2` opened',
+                     'id `123e4567-e89b-12d3-a456-426614174000`'):
+            self.assertEqual(self.texts(text), [], text)
 
-    def test_huge_exponent_is_refused_not_a_crash(self):
-        toks, _ = self.read('9.5e99999999 rows')
-        self.assertEqual(len(toks), 1)
-        self.assertIn('too large', toks[0].problem)
-        self.assertFalse([t for t in self.read('sha 4e12345678ab')[0] if not t.problem])
+    def test_other_numbers_in_code_spans_are_read(self):
+        self.assertEqual(self.texts('ran `limit 500` on `2025-12-08`'), ['500', '2025', '12', '08'])
 
-    def test_standalone_numbers_unchanged(self):
-        for text, value in (('12345e6 rows', Decimal('12345e6')), ('$100000B raised', Decimal('100000e9')),
-                            ('25e-3kg dose', Decimal('0.025'))):
-            self.assertEqual([t.value for t in self.read(text)[0]], [value], text)
-        self.assertEqual([t.text for t in self.read('$100-200B range')[0]], ['100', '200B'])
-        self.assertEqual([t.text for t in self.read('due 2025-Dec31')[0]], ['2025'])
-        for text, nums in (('Revenue was CAD2500.', ['2500']), ('Peak was 10000cd.', ['10000']),
-                           ('Closed 2025Dec31.', ['2025']), ('Ranged from 1000-1500cd.', ['1000', '1500']),
-                           ('A 1-in-100,000-year flood.', ['1', '100,000']), ('Revenue was CAD25e6.', ['25e6']),
-                           ('Dated 2025Dec31BCE.', ['2025']), ('Output 10e3-12e3cd.', ['10e3', '12e3']),
-                           ('Band-100000-200000Hz pass', ['100000', '200000']), ('Price AED25E6', ['25E6']),
-                           ('Date 2025DEC31BCE', ['2025']), ('Peak 100e3-120e3cd', ['100e3', '120e3'])):
-            self.assertEqual([t.text.removesuffix('cd') for t in self.read(text)[0]], nums, text)
-        toks, skipped = self.read('1.5e6 rows, 1,234 users, 12.5% churn, -3.2 pts, 5-10 days, 5k, 1000ms, COVID-19')
-        self.assertEqual([(t.text, t.value, t.sign, t.pct) for t in toks], [
-            ('1.5e6', Decimal('1.5e6'), '', False), ('1,234', Decimal(1234), '', False),
-            ('12.5%', Decimal('12.5'), '', True), ('3.2', Decimal('3.2'), '-', False),
-            ('5', Decimal(5), '', False), ('10', Decimal(10), '', False), ('5k', Decimal(5000), '', False),
-            ('1000', Decimal(1000), '', False), ('19', Decimal(19), '', False)])
-        self.assertEqual(skipped, [])
+    def test_bare_ids_outside_code_spans_are_read_as_on_main(self):
+        self.assertEqual(self.texts('commit 9f4b80e83b2 shipped'), ['9'])
+        self.assertEqual(self.texts('job-4170001-xk ended'), ['4170001'])
+
+    def test_an_anchor_without_backticks_still_finds_a_code_span_id(self):
+        text = cc.normalize('Shipped in `9f4b80e83b2`: 7 stores.')
+        self.assertEqual(len(cc._occurrences(text, cc.normalize('Shipped in 9f4b80e83b2: 7 stores'))), 1)
+
+    def test_quantities_and_labels_still_yield_numbers(self):
+        for text, nums in (('1.5e6 rows, 1,234 users, 12.5% churn, -3.2 pts', ['1.5e6', '1,234', '12.5%', '3.2']),
+                           ('5-10 days, 5k, 1000ms, COVID-19', ['5', '10', '5k', '1000', '19']),
+                           ('2023-Q1 revenue', ['2023']), ('closed 2025-12-08', ['2025', '12', '08']),
+                           ('H1-2025 sales', ['2025']), ('Q3 2025 sales', ['2025']), ('FY 2024-25', ['2024', '25']),
+                           ('Archived 2025dec31bce', ['2025']), ('Area-100000-200000m2', ['100000', '200000m']),
+                           ('Revenue was CAD2500.', ['2500']), ('Peak 100e3-120e3cd', ['100e3', '120e3']),
+                           ('A 1-in-100,000-year flood.', ['1', '100,000']), ('Raised $1.2M', ['1.2M']),
+                           ('USD 300k budget', ['300k']), ('came 3rd, then 21st', ['3', '21']),
+                           ('**42** stores (17), and 5.', ['42', '17', '5'])):
+            self.assertEqual(self.texts(text), nums, text)
+
+    def test_out_of_range_numbers_fail_loud_without_a_value(self):
+        for text in ('9e99999999 rows', '1e-1000027 rows', '-9e999999 rows', '9.5e99999999'):
+            toks = cc.tokenize(cc.normalize(text))[0]
+            self.assertEqual(len(toks), 1, text)
+            self.assertIn('too large or too small', toks[0].problem)
+            self.assertIsNone(toks[0].value)
+        self.assertEqual(cc._number_labels('9e99999999'), set())
+
+    def test_comparing_huge_values_does_not_raise(self):
+        tok = cc.tokenize(cc.normalize('-5 rows'))[0][0]
+        self.assertFalse(cc.displays(tok, Decimal('9e999999'), 'ratio'))
+        self.assertFalse(cc.displays(tok, Decimal('-9e999999')))
 
 
 class Mechanics(Tmp):

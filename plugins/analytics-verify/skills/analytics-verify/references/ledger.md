@@ -160,6 +160,12 @@ What needs a claim: [What needs a ledger entry](verifier-brief.md#what-needs-a-l
   - A digit run right after other letters is an identifier and is skipped (Q1, H2,
     B03001, Acme01), unless the letters are three capitals, which read as a currency
     code. The output lists every identifier it skipped.
+  - Put commit hashes, UUIDs and ids in backticks. Inside an inline code span, a token
+    shaped like an id (hex of 7 or more characters mixing letters and digits, a UUID, a
+    prefixed id such as `sess-123-ab`) is skipped; every other number there is still
+    read. Outside a code span only a full UUID or full 40-character SHA is skipped, so a
+    bare `9f4b80e` is read as the number 9 and fails as unbound.
+  - A number past 1e100 or below 1e-100 in size fails as unreadable.
   - Displays it can't read exactly fail with "rephrase": spelled-out numbers with
     hundred, thousand or dozen, negated qualifiers ("not over 50"), a spaced minus
     after a word ("Revenue - 7%", which may be a dash).

@@ -32,7 +32,11 @@ import shutil
 import subprocess
 import sys
 import unicodedata
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import MAX_EMAX, MIN_EMIN, Decimal, InvalidOperation, localcontext
+from decimal import getcontext as decimal_context
+
+_CTX = decimal_context()
+_CTX.Emax, _CTX.Emin = MAX_EMAX, MIN_EMIN  # comparing two huge values must not overflow into a traceback
 
 MECHANICAL_ONLY = (
     'Mechanical check only: it shows the numbers match the ledger and the ledger matches '
@@ -121,6 +125,7 @@ def read_text(path: str, links=False) -> str:
 _TRANSLATE = str.maketrans({
     '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"', '\u2212': '-', '\u00a0': ' ',
     '\u2010': '-', '\u2011': '-',  # typographic hyphens: "plus\u2011sized" is one word
+    '\u2060': None,  # reserved for CODE_ID
 })
 _MD_LINK = re.compile(r'\[([^\]]*)\]\([^)]*\)')
 _URL = re.compile(r'(?:https?://|www\.)\S+|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}/\S*', re.I)
@@ -140,6 +145,7 @@ def normalize(text: str) -> str:
     t = _LIST_MARKER.sub(f'{BOUNDARY} ', t)
     t = re.sub(r'\n[ \t]*\n', f'\n{BOUNDARY} ', t)
     t = _FOOTNOTE.sub(' ', t)
+    t = _mark_code_ids(t)
     for mark in ('**', '__', '`', '*'):
         t = t.replace(mark, '')
     t = re.sub(r'\s+', ' ', t)
@@ -353,39 +359,35 @@ def _suffixes(text, end):
 _ALNUM = re.compile(r'[A-Za-z0-9_]+')
 
 
-_UUID = re.compile(r'[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}')
+_UUID = r'[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}'
+_FULL_ID = re.compile(rf'(?<![\w-])(?:{_UUID}|[0-9a-f]{{40}}|[0-9A-F]{{40}})(?![\w-])')
+CODE_ID = '\u2060'
+_CODE_ID_SHAPE = re.compile(
+    rf'(?:{_UUID}|(?=[0-9A-Fa-f]*\d)(?=[0-9A-Fa-f]*[A-Fa-f])[0-9A-Fa-f]{{7,}}|[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*[-_]\d[A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*)')
+_CODE_SPAN = re.compile(r'`([^`\n]+)`')
 
 
-def _hex_id(chunk, least, switches=3):
-    return (len(chunk) >= least and re.fullmatch(r'[0-9a-f]+|[0-9A-F]+', chunk) is not None
-            and len(re.findall(r'\d', chunk)) >= 2 and len(re.findall(r'[A-Fa-f]', chunk)) >= 2
-            and len(re.findall(r'\d(?=[A-Fa-f])|[A-Fa-f](?=\d)', chunk)) >= switches)
+def _mark_code_ids(text):
+    """Wrap each identifier-shaped token of an inline code span in CODE_ID, so tokenize skips it."""
+    def span(m):
+        return '`' + re.sub(r'[^\s,;:()\[\]{}"\']+',
+                            lambda w: f'{CODE_ID}{w.group(0)}{CODE_ID}' if _CODE_ID_SHAPE.fullmatch(w.group(0)) else w.group(0),
+                            m.group(1)) + '`'
+    return _CODE_SPAN.sub(span, text)
 
 
-def _in_identifier(text, s, e, num):
-    """Whether the number text[s:e] is part of an identifier rather than a quantity: a UUID, a hex
-    run of seven or more characters, one case, with at least two letters and two digits that switch
-    between the two at least three times, more digits after the number read, and, unless
-    lowercase, no three letters in a row (a git hash, not 10000cd, 2025DEC31BCE, AED25E6 or 100e3-120e3cd), a
-    hyphen-joined chunk of an id beside a hex chunk of six or more with four switches (gate-417-9fa3b2, not 10e3-12e3cd), or the
-    long digit run of a prefixed id whose suffix switches between letters and digits twice (job-4170001-x9k, not Band-100000-200000Hz). A single letter is a scale or exponent
-    (100000B, 12345e6), so period labels (2023-Q1, H1-2025, 2024-25), units and scales (5k,
-    1000ms, 25e-3kg) and ranges (5-10, $100-200B) stay quantities."""
-    for u in _UUID.finditer(text, max(0, s - 36), min(len(text), e + 36)):
-        if u.start() <= s and e <= u.end():
+def _in_identifier(text, s, e):
+    """Whether the number text[s:e] is inside an identifier rather than a quantity: anywhere, a
+    full UUID or a full 40-character hex SHA; inside an inline code span, any identifier-shaped
+    token (see _CODE_ID_SHAPE). Everything else is read as a number, because a figure skipped
+    as an identifier is never checked."""
+    for m in _FULL_ID.finditer(text, max(0, s - 40), min(len(text), e + 40)):
+        if m.start() <= s and e <= m.end():
             return True
-    after = _ALNUM.match(text, e)
-    run = re.findall(r'[A-Za-z0-9_]*$', text[:s])[0] + text[s:e] + (after.group(0) if after else '')
-    if _hex_id(run, 7) and after and re.search(r'\d', after.group(0)) and (
-            run.islower() or not re.search(r'[A-Za-z]{3}', run)):
-        return True
-    if re.search(r'(?<![A-Za-z0-9_])[A-Za-z]+-$', text[:s]) and e - s >= 6 and ',' not in num and (
-            suffix := re.match(r'-([A-Za-z0-9]+)(?![A-Za-z0-9-])', text[e:])) and len(
-            re.findall(r'\d(?=[A-Za-z])|[A-Za-z](?=\d)', suffix.group(1))) >= 2:
-        return True
-    left = re.search(r'([A-Za-z0-9_]+)-$', text[:s])
-    right = re.match(r'-([A-Za-z0-9_]+)', text[e:])
-    return bool(left or right) and (_hex_id(run, 6, 4) or any(c and _hex_id(c.group(1), 6, 4) for c in (left, right)))
+    left = text.rfind(CODE_ID, 0, s)
+    right = text.find(CODE_ID, e)
+    return left != -1 and right != -1 and text.count(CODE_ID, 0, left) % 2 == 0 and not re.search(
+        r'\s', text[left:right])
 
 
 def _identifier_run(text, s, e):
@@ -397,6 +399,9 @@ def _identifier_run(text, s, e):
         j -= 1
     m = run.match(text, j)
     return m.group(0) if m and m.end() >= e else text[s:e]
+
+
+_MAX_EXP = 100  # no figure in a deliverable is past 1e100; one that is was misread
 
 
 def tokenize(text: str):
@@ -426,20 +431,20 @@ def tokenize(text: str):
             sign_problem = None
         else:
             lead, sign, sign_problem = _lead(text, s)
-        if _in_identifier(text, s, e, m.group(0)):
+        if _in_identifier(text, s, e):
             skipped.append(_identifier_run(text, s, e))
             continue
         raw = m.group(0).replace(',', '')
         end, mult, pct = _suffixes(text, e)
         op, end, problem, spans = _qualifiers(text, lead, end)
         used += spans
-        try:
-            value = Decimal(raw)
+        value = Decimal(raw)
+        if value and not -_MAX_EXP <= value.adjusted() <= _MAX_EXP:
+            value, step = None, mult
+            problem = f'"{m.group(0)}" is too large or too small to read as a number'
+        else:
             step = Decimal(1).scaleb(value.as_tuple().exponent) * mult
             value *= mult
-        except (InvalidOperation, ArithmeticError):
-            value, step = Decimal(0), mult
-            problem = problem or f'"{m.group(0)}" is too large to read as a number'
         tokens.append(Token(s, end, text[s:end], value, step, pct, sign, op, sign_problem or problem))
     for s, e, value, problem in _word_numbers(text):
         if any(t.start < e and s < t.end for t in tokens):
@@ -488,6 +493,8 @@ def _unit_value(tok: Token, value: Decimal, unit, magnitude: bool):
 
 
 def _shown(tok: Token) -> Decimal:
+    if tok.value is None:
+        return None
     return -tok.value if tok.sign == '-' else tok.value
 
 
@@ -814,7 +821,7 @@ def _where_labels(raw):
 
 
 def _number_labels(text):
-    return {t.value for t in tokenize(normalize(str(text)))[0] if not t.pct and not t.sign}
+    return {t.value for t in tokenize(normalize(str(text)))[0] if not t.pct and not t.sign and not t.problem}
 
 
 class Claim:
@@ -1305,11 +1312,13 @@ def _check_derivation_roots(by_id, f: Findings):
 
 
 def _occurrences(text, needle):
-    out, i = [], text.find(needle)
-    while needle and i != -1:
-        out.append((i, i + len(needle)))
-        i = text.find(needle, i + len(needle))
-    return out
+    """Where needle occurs in text, ignoring the CODE_ID marks either one carries, so an anchor
+    written without backticks still finds an id the deliverable put in a code span."""
+    needle = needle.replace(CODE_ID, '')
+    if not needle:
+        return []
+    pattern = re.compile(f'{CODE_ID}?'.join(re.escape(ch) for ch in needle))
+    return [m.span() for m in pattern.finditer(text)]
 
 
 def _residue(snippet, tokens_inside, start):
@@ -1535,7 +1544,7 @@ def check_deliverables(paths, claims, exempt, f: Findings):
                         if not any(ok for *_, ok, _ in dates):
                             f.fail('anchor', f'{claim.id}: "{na}" shows no part of {claim.raw.get("value")}')
                     for i, t in inside:
-                        if t.op == 'eq' and not t.pct and not t.sign and t.value in claim.labels:
+                        if t.op == 'eq' and not t.pct and not t.sign and not t.problem and t.value in claim.labels:
                             label_wanted.append((p, i, claim))
             if not found:
                 f.fail('anchor', f'{claim.id}: "{na}" is not in the deliverable (edited since the ledger was written?)')
