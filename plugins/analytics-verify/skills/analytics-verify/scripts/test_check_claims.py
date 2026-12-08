@@ -809,8 +809,8 @@ class ReviewRegressionsRound3(LedgerCase):
 
 
 class DeclaredIdentifiers(LedgerCase):
-    """Identifiers are declared in the ledger, never guessed: only exact declared strings are
-    masked, and every other number is read as before."""
+    """Declared identifiers: only exact declared strings are masked. Apart from a token that
+    starts with digits and has a digit after its letters, every other number is read."""
 
     def claim(self):
         return {'id': 's', 'value': 7, 'source': 'd', 'anchors': ['7 stores']}
@@ -822,16 +822,16 @@ class DeclaredIdentifiers(LedgerCase):
         self.assertTrue(out.startswith("Declared identifiers (numbers inside are not read; review them like exemptions): "
                                        "'9f4b80e', 'sess-4170001-xk'"), out)
 
-    def test_an_undeclared_hash_is_still_read(self):
+    def test_an_undeclared_hash_starting_with_a_digit_is_skipped_and_reported(self):
         code, out = self.check(self.led([self.claim()]), 'Commit 9f4b80e opened 7 stores.')
-        self.assertEqual(code, 1)
-        self.assertIn('"9" is not bound', out)
+        self.assertEqual(code, 0, out)
+        self.assertIn('read as identifiers, not quantities: 9f4b80e', out)
 
     def test_only_whole_occurrences_are_masked(self):
-        led = self.led([self.claim()], identifiers=['9f4b80e'])
-        code, out = self.check(led, 'Commit 9f4b80e1 opened 7 stores.')
+        led = self.led([self.claim()], identifiers=['sess-4170001-xk'])
+        code, out = self.check(led, 'Run sess-4170001-xk2 opened 7 stores.')
         self.assertEqual(code, 1)
-        self.assertIn('not bound', out)
+        self.assertIn('"4170001" is not bound', out)
 
     def test_too_short_or_letterless_declarations_are_refused(self):
         for ident in ('2025', '1,234', '12345678', 'abc12', 7, '7 stores', '(job-1234)', 'job-1234-', '1e10000',
@@ -868,10 +868,54 @@ class DeclaredIdentifiers(LedgerCase):
     def test_numbers_are_read_exactly_as_before(self):
         def texts(text):
             return [t.text for t in cc.tokenize(cc.normalize(text))[0]]
-        for text, nums in (('2025dec31bce', ['2025']), ('Area-100000-200000m2', ['100000', '200000m']),
+        for text, nums in (('2025dec31bce', []), ('Area-100000-200000m2', ['100000']),
                            ('2023-Q1 and 2024-25', ['2023', '2024', '25']), ('1.5e6, 1,234, 12.5%', ['1.5e6', '1,234', '12.5%']),
                            ('$1.2M and USD 300k', ['1.2M', '300k']), ('3rd and **42** (17).', ['3', '42', '17'])):
             self.assertEqual(texts(text), nums, text)
+
+
+class LeadingDigitIdentifiers(unittest.TestCase):
+    """A token that starts with digits and has a digit after its letters is one identifier;
+    a suffix or separator that ends the token keeps its number."""
+
+    @staticmethod
+    def read(text):
+        toks, skipped = cc.tokenize(cc.normalize(text))
+        return [(t.text, t.value, t.pct, t.sign) for t in toks], skipped
+
+    def test_a_token_mixing_letters_and_digits_is_one_identifier(self):
+        for text, ident in (('Commit 9f4b80e83b2 shipped', '9f4b80e83b2'),
+                            ('4606b9e8c1d2a7f3e5b9c0d1e2f3a4b5c6d7e8f9', '4606b9e8c1d2a7f3e5b9c0d1e2f3a4b5c6d7e8f9'),
+                            ('123e4567-e89b-12d3-a456-426614174000', '123e4567-e89b-12d3-a456-426614174000'),
+                            ('Query 01b2c3d4-0000-4a1b-8c9d-000000000123 ran', '01b2c3d4-0000-4a1b-8c9d-000000000123'),
+                            ('Build 9e8c1d2 shipped', '9e8c1d2')):
+            with self.subTest(text):
+                self.assertEqual(self.read(text), ([], [ident]))
+
+    def test_suffixes_and_separators_keep_their_numbers(self):
+        D = Decimal
+        for text, toks, skipped in (
+                ('1.5e6', [('1.5e6', D('1.5e6'), False, '')], []),
+                ('1,234', [('1,234', D(1234), False, '')], []),
+                ('12.5%', [('12.5%', D('12.5'), True, '')], []),
+                ('-3.2', [('3.2', D('3.2'), False, '-')], []),
+                ('$4.5M', [('4.5M', D('4.5e6'), False, '')], []),
+                ('3x and 2.5x', [('3', D(3), False, ''), ('2.5', D('2.5'), False, '')], []),
+                ('2023-Q1', [('2023', D(2023), False, '')], ['Q1']),
+                ('4606b', [('4606b', D('4606e9'), False, '')], []),
+                ('4K', [('4K', D(4000), False, '')], []),
+                ('Q1 2024, H1, FY24', [('2024', D(2024), False, '')], ['Q1', 'H1', 'FY24']),
+                ('2nd', [('2', D(2), False, '')], []),
+                ('a 10x20 grid', [('10', D(10), False, ''), ('20', D(20), False, '')], []),
+                ('a 10' + chr(0xD7) + '20 grid', [('10', D(10), False, ''), ('20', D(20), False, '')], []),
+                ('1920x1080', [('1920', D(1920), False, ''), ('1080', D(1080), False, '')], []),
+                ('ab10x20', [], ['ab10', 'x20'])):
+            with self.subTest(text):
+                self.assertEqual(self.read(text), (toks, skipped))
+
+    def test_an_iso_timestamp_keeps_its_day(self):
+        toks, _ = self.read('2026-09-23T17:00Z')
+        self.assertIn(('23', Decimal(23), False, ''), toks)
 
 
 class MalformedNumbers(LedgerCase):

@@ -379,16 +379,46 @@ def _read_number(raw, mult):
         return None, None
 
 
+_UUID = re.compile(r'(?<![0-9A-Za-z_-])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?![0-9A-Za-z_-])')
+_TAIL = re.compile(r'[0-9A-Za-z]*')
+_TIMES = re.compile(r'(?:[xX]\d+)+')
+
+
+def _leading_identifier(text, m):
+    """End of the identifier a number match starts, or None when it is a number. Letters
+    after the digits are a suffix (4606b, 3x, 2nd, 10px) only when nothing but letters
+    follow; a digit after them makes one token of an id (9f4b80e, 4606b9e8, 9e8c1d2).
+    Digits joined by a lone x (10x20) and an ISO timestamp's T stay numbers."""
+    tm = _TAIL.match(text, m.end())
+    tail = tm.group(0) if tm else ''
+    if not re.search(r'\d', tail) or _TIMES.fullmatch(tail):
+        return None
+    if any(a <= m.start() < b for a, b in (x.span() for x in _ISO_STAMP.finditer(text))):
+        return None
+    return m.end() + len(tail)
+
+
 def tokenize(text: str):
     """Every number in normalized text, and the identifiers skipped. A digit run right after
     letters is an identifier (Q1, H2, B03001, Acme01), unless the letters are three
-    capitals (a currency code such as SEK1200) or a currency word, which are quantities."""
+    capitals (a currency code such as SEK1200) or a currency word, which are quantities.
+    So is one that starts a token mixing letters and digits (a hash, a UUID)."""
     tokens: list[Token] = []
     skipped: list[str] = []
     used: list[tuple[int, int]] = []
+    ids = [u.span() for u in _UUID.finditer(text)]
     for m in _NUM.finditer(text):
         s, e = m.span()
-        if s and (text[s - 1].isalpha() or text[s - 1] == '_'):
+        if any(a <= s < b for a, b in ids):
+            continue
+        ident_end = None if s and text[s - 1].isalnum() else _leading_identifier(text, m)
+        if ident_end:
+            ids.append((s, ident_end))
+            continue
+        times = s >= 2 and text[s - 1] in 'xX' and tokens and tokens[-1].end == s - 1
+        if times:
+            lead, sign, sign_problem = s, '', None
+        elif s and (text[s - 1].isalpha() or text[s - 1] == '_'):
             j = s
             while j and text[j - 1].isalpha():
                 j -= 1
@@ -414,8 +444,9 @@ def tokenize(text: str):
         if value is None:
             problem = f'"{text[s:end]}" is too large or too small to read as a number'
         tokens.append(Token(s, end, text[s:end], value, step, pct, sign, op, _first_problem(sign_problem, problem)))
+    skipped += [text[a:b] for a, b in sorted(ids)]
     for s, e, value, problem in _word_numbers(text):
-        if any(t.start < e and s < t.end for t in tokens):
+        if any(t.start < e and s < t.end for t in tokens) or any(a < e and s < b for a, b in ids):
             continue  # "5 million": the digits already carry the word as their scale
         lead, sign, sign_problem = _lead(text, s)
         end, mult, pct = _suffixes(text, e)
@@ -516,9 +547,10 @@ def _displays(tok: Token, v: Decimal, bound) -> bool:
 
 _MONTHS = {m: i for i, m in enumerate(
     'jan feb mar apr may jun jul aug sep oct nov dec'.split(), start=1)}
+_ISO_STAMP = re.compile(r'\b(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}:?\d{2})?')
 _MON = r'(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?'
 _DATE_PATTERNS = [
-    ('iso', re.compile(r'\b(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}:?\d{2})?')),
+    ('iso', _ISO_STAMP),
     ('ymd', re.compile(r'\b(\d{4})-(\d{1,2})-(\d{1,2})\b')),
     ('mdy', re.compile(r'\b(\d{1,2})/(\d{1,2})(?:/(\d{4}|\d{2}))?\b')),
     ('dMy', re.compile(r'\b(\d{1,2})(?:st|nd|rd|th)?\s+' + _MON + r'(?:,?\s+(\d{4}))?\b', re.I)),

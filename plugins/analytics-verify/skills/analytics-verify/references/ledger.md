@@ -160,7 +160,12 @@ What needs a claim: [What needs a ledger entry](verifier-brief.md#what-needs-a-l
   - A digit run right after other letters is an identifier and is skipped (Q1, H2,
     B03001, Acme01), unless the letters are three capitals, which read as a currency
     code. The output lists every identifier it skipped.
-  - Commit hashes, session ids and other identifiers with digits in them are read as
+  - A token that starts with digits and has a digit after its letters is one identifier
+    and is skipped and listed: a commit hash (`9f4b80e`, `4606b9e8…`), a UUID with all
+    its groups, `2025dec31bce`, `200000m2`. Letters that end the token are a suffix and
+    keep the number (`4606b`, `3x`, `2nd`, `4K`), and digits joined by a lone `x`
+    (`10x20`) are two numbers.
+  - Other identifiers with digits in them (`sess-4170001-xk`, an all-digit hash) are read as
     numbers unless you declare them. Add `"identifiers": ["9f4b80e", "sess-4170001-xk"]`
     to the ledger. Each is an exact string of at least 7 characters from letters, digits
     and `_ . : -`, starting and ending with a letter or digit, with at least one letter,
