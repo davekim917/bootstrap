@@ -5945,9 +5945,11 @@ function trustedDevLogin(name: string, login: DevLogin | undefined): boolean {
     }
 }
 
-// Environment names that decide which config, binary or code snow runs with.
+// Environment names that decide which config, binary or code snow runs with: its own and the connector's (snowflake-cli
+// 3.34 and the connector it ships read SNOWFLAKE_*, SNOWCLI_*, SF_*, CORTEX_*, cloud identity and TLS settings, and
+// requests' proxy and CA variables in either case), and Python's.
 // EXECIGNORE is not inherited, but this shell's PATH search for `snow` skips what it names.
-const SNOW_ENVIRONMENT_NAME = /^(?:HOME|PATH|EXECIGNORE|SNOWFLAKE_\w*|PYTHON\w*|LD_\w+)$/;
+const SNOW_ENVIRONMENT_NAME = /^(?:HOME|PATH|EXECIGNORE|TMPDIR|NETRC|VIRTUAL_ENV|EDITOR|_?SNOW\w*|SF_\w*|CORTEX_\w+|PRIVATE_KEY\w*|PYTHON\w*|LD_\w+|XDG_\w+|SSL\w*|REQUESTS_\w+|CURL_\w+|AWS_\w+|AZURE_\w+|IDENTITY_\w+|MANAGED_IDENTITY\w*|GOOGLE_\w+|PIP_\w+|CONDA_\w+|ARROW_\w+|[A-Za-z]+_[Pp][Rr][Oo][Xx][Yy])$/;
 // The same for the render CLI, the psql and ssh it starts, and curl to the Render API.
 // PGPASSWORD only authenticates, so it can't move a client to another server; every other PG variable can.
 const RENDER_ENVIRONMENT_NAME = /^(?:HOME|PATH|EXECIGNORE|RENDER_\w*|CURL_HOME|XDG_\w+|SSL_\w+|SSH_\w+|PG(?!PASSWORD$)\w+|LD_\w+)$/;
@@ -6018,13 +6020,19 @@ function staysOneWord(word: string): boolean {
     return true;
 }
 
+/** Whether a plain assignment to `name` stays in this shell: the environment doesn't hold it, `steering` doesn't match it, and bash gives it no meaning of its own. */
+function assignableName(name: unknown, steering: RegExp): name is string {
+    return typeof name === 'string' && /^[A-Za-z_]\w*$/.test(name)
+        && !(name in process.env) && !steering.test(name) && !BASH_SPECIAL_NAME.test(name);
+}
+
 /**
  * True when nothing on the line can change the environment `step` (a top-level `snow sql`) inherits. It is decided by
  * what is allowed rather than by listing bash's ways to assign: before the step, in the same shell, only plain
  * assignments to names the environment doesn't hold and a few commands that change no environment; the step's own
  * words expand nothing that assigns. A pipeline's other stages and anything after the step can't reach it.
  */
-function stepEnvironmentProven(command: string, step: ResolvedCommand, steering = SNOW_ENVIRONMENT_NAME, compounds = false): boolean {
+function stepEnvironmentProven(command: string, step: ResolvedCommand, steering = SNOW_ENVIRONMENT_NAME, compounds = false, oneWord: ReadonlySet<string> = new Set()): boolean {
     type Node = { type?: string; name?: unknown; prefix?: Node[]; suffix?: Node[]; commands?: Node[]; command?: Node; text?: string; index?: unknown; pos?: number; end?: number };
     let script: Node;
     try {
@@ -6037,8 +6045,7 @@ function stepEnvironmentProven(command: string, step: ResolvedCommand, steering 
     // A here-document body expands `$` inside quote marks, so only words lose their single-quoted parts.
     const words = (n: Node) => [...(n.prefix ?? []), ...(n.suffix ?? [])].map(w => withoutSingleQuoted(String(w?.text ?? '')))
         .concat(((n as { redirects?: Redirect[] }).redirects ?? []).flatMap(r => [withoutSingleQuoted(String(r.target?.text ?? '')), String(r.content ?? '')]));
-    const variableSafe = (name: unknown): name is string => typeof name === 'string' && /^[A-Za-z_]\w*$/.test(name)
-        && !(name in process.env) && !steering.test(name) && !BASH_SPECIAL_NAME.test(name);
+    const variableSafe = (name: unknown): name is string => assignableName(name, steering);
     const assignmentSafe = (a: Node) => a.type === 'Assignment' && variableSafe(a.name) && a.index === undefined && (a as { array?: unknown }).array === undefined
         && assignsNothing(withoutSingleQuoted(String(a.text ?? '')));
     const quiet = (n: Node) => ((n as { redirects?: Array<{ operator?: string; target?: { text?: string } }> }).redirects ?? []).every(r =>
@@ -6139,7 +6146,7 @@ function stepEnvironmentProven(command: string, step: ResolvedCommand, steering 
     const reaches = (n: Node): boolean => {
         if (n.type === 'Command') {
             return n.pos === step.pos && words(n).every(assignsNothing)
-                && (n.suffix ?? []).every(w => staysOneWord(String(w?.text ?? '')));
+                && (n.suffix ?? []).every(w => staysOneWord(String(w?.text ?? '')) || [...oneWord].some(v => ['$' + v, '${' + v + '}'].includes(String(w?.text))));
         }
         if (n.type === 'Pipeline') {
             return (n.commands ?? []).some(st => {
@@ -6203,17 +6210,92 @@ function trustedLoginConnection(cmd: ResolvedCommand): string | null {
  */
 export const DEV_ONLY_LOGIN = 'dev-only login';
 
+// Snowflake opens a transaction with BEGIN TRANSACTION or BEGIN WORK, each with an optional NAME, as with START
+// TRANSACTION. A bare BEGIN can open a Snowflake Scripting block instead, so it is not one of them.
+const SNOW_TRANSACTION_BEGIN = /^BEGIN\s+(?:TRANSACTION|WORK)(?:\s+NAME\s+(?:[A-Za-z_][\w$]*|"[^"\n]+"))?$/i;
+const SNOW_BLOCK_BEGIN = /\bBEGIN\b/i;
+const SNOW_INDIRECT_SQL = /[$&]|<%|\{#|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bDECLARE\b|\bCALL\b|^\s*DO\b|[!\\]\w/im;
+
+/** `sql` with each statement that only opens a transaction blanked, so a BEGIN still in it may open a block. */
+function withoutTransactionBegins(sql: string): string {
+    const { skeleton } = sqlSkeleton(sql);
+    let out = '';
+    let offset = 0;
+    for (const segment of skeleton.split(';')) {
+        const end = offset + segment.length;
+        const text = sql.slice(offset, end);
+        out += SNOW_TRANSACTION_BEGIN.test(text.replace(/^(?:\s*--[^\n]*(?:\n|$))*/, '').trim()) ? ' '.repeat(text.length) : text;
+        out += sql.slice(end, end + 1);
+        offset = end + 1;
+    }
+    return out;
+}
+
+/** Whether a `snow sql` step's SQL has a BEGIN that can open a Snowflake Scripting block. */
+function snowBlockBegin(texts: string[]): boolean {
+    return texts.some(t => SNOW_BLOCK_BEGIN.test(withoutTransactionBegins(t)));
+}
+
+/** Shape checks a dev `snow sql` step is judged without, to tell whether they alone hold it. Never part of a verdict. */
+type SnowShapeWaiver = { variables?: boolean; scripting?: boolean };
+
+/**
+ * The variables the line may set around a dev `snow sql` step: each set once, by an assignment that is a statement of its
+ * own before the step, to a value that can't split, glob or expand, under a name the environment doesn't hold and snow
+ * doesn't read, and used only as the step's -f path or as a file its output goes to. The shell exports none of them, so
+ * none reaches snow, and the guard reads the -f path through the same assignment. Null when the line sets any other.
+ * `anyUse` also takes a variable used elsewhere or not at all, to tell when that use is all that holds the step.
+ */
+function snowLineVariables(step: ResolvedCommand, command: string, anyUse = false): Set<string> | null {
+    type Node = { type?: string; pos?: number; end?: number; command?: Node; commands?: Node[]; prefix?: Node[]; suffix?: Node[]; name?: unknown;
+        text?: string; background?: boolean; operator?: string; target?: Node; redirects?: Node[]; append?: unknown; index?: unknown; array?: unknown };
+    let script: Node;
+    try {
+        script = parseShell(command) as Node;
+    } catch {
+        return null;
+    }
+    const assignments: Node[] = [];
+    collectAssignmentNodes(script, assignments);
+    const names = new Set<string>();
+    if (!assignments.length) return names;
+    const statements = script.commands ?? [];
+    const own = statements.find(st => st.command?.type === 'Command' && st.command.pos === step.pos)?.command;
+    if (!own || step.pos === undefined) return null;
+    const suffix = own.suffix ?? [];
+    const read: Array<[number, number]> = suffix.filter((_, i) => /^(?:-f|--filename)$/.test(suffix[i - 1]?.text ?? '')).map(w => [w.pos!, w.end!]);
+    for (const r of own.redirects ?? []) {
+        if (r.target && ['>', '>>', '>|', '&>', '&>>'].includes(r.operator ?? '')) read.push([r.target.pos!, r.target.end!]);
+    }
+    for (const a of assignments) {
+        const name = a.name;
+        if (!assignableName(name, SNOW_ENVIRONMENT_NAME) || names.has(name) || a.append || a.index !== undefined || a.array !== undefined) return null;
+        names.add(name);
+        const holder = statements.find(st => st.pos! <= a.pos! && a.pos! < st.end!);
+        const set = holder?.command;
+        if (!holder || holder.background || holder.end! > own.pos! || set?.type !== 'Command' || set.name !== undefined || (set.suffix ?? []).length
+            || !(set.prefix ?? []).includes(a)) return null;
+        const value = String(a.text ?? '').slice(name.length + 1);
+        if (!/^[\w./@%+,:=-]+$/.test(/^(['"])(.*)\1$/.exec(value)?.[2] ?? value)) return null;
+        if (anyUse) continue;
+        const uses = [...command.matchAll(new RegExp('\\$\\{?[#!]?' + name + '(?!\\w)', 'g'))];
+        if (!uses.length || uses.some(u => !read.some(([start, end]) => start <= u.index! && u.index! < end))) return null;
+    }
+    return names;
+}
+
 /**
  * A top-level `snow sql` step whose connection and SQL the line shows plainly: one written-out connection, only the
  * options that change neither the account, user, role nor SQL, nothing on the line that changes its environment, no
  * templating, and SQL that splits as snow splits it with nothing run indirectly. Null for anything else.
  */
-function plainSnowSql(cmd: ResolvedCommand, commands: ResolvedCommand[], command: string, files = false): { connection: string; texts: string[] } | null {
+function plainSnowSql(cmd: ResolvedCommand, commands: ResolvedCommand[], command: string, files = false, waive: SnowShapeWaiver = {}): { connection: string; texts: string[] } | null {
     if (cmd.name !== 'snow' || cmd.args[0] !== 'sql' || cmd.snowConfigFile !== undefined) return null;
     if ((cmd.env ?? []).length || cmd.chdir !== undefined || !SNOW_UNDER_SAFE_WRAPPERS_RE.test(cmd.raw)) return null;
     if (Object.keys(process.env).some(k => k.toUpperCase().startsWith('SNOWFLAKE_'))) return null;
-    if (commands.some(c => ENVIRONMENT_CHANGERS.has(c.name) || setsVariableByOption(c)) || changesShellState(command)) return null;
-    if (!stepEnvironmentProven(command, cmd, SNOW_ENVIRONMENT_NAME, true)) return null;
+    const variables = snowLineVariables(cmd, command, waive.variables);
+    if (variables === null || commands.some(c => ENVIRONMENT_CHANGERS.has(c.name) || setsVariableByOption(c)) || changesShellState(command, name => variables.has(name))) return null;
+    if (!stepEnvironmentProven(command, cmd, SNOW_ENVIRONMENT_NAME, true, variables)) return null;
     let connection: string | undefined;
     for (let i = 1; i < cmd.args.length; i++) {
         const a = cmd.args[i];
@@ -6232,10 +6314,14 @@ function plainSnowSql(cmd: ResolvedCommand, commands: ResolvedCommand[], command
     // The input the step's own checks read, so reading it again spends no second trace budget.
     const input = sqlInputFor(cmd);
     if (input.unreadable) return null;
+    // Every word is read as SQL too; a variable's own word is only ever the -f path snowLineVariables allows it to be.
+    const paths = new Set([...variables].flatMap(v => ['$' + v, '${' + v + '}']));
     for (const arg of input.texts) {
+        if (paths.has(arg)) continue;
         if (!splitsLikeSnow(arg)) return null;
-        if (/[$&]|<%|\{#|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bBEGIN\b|\bDECLARE\b|\bCALL\b|^\s*DO\b|[!\\]\w/im.test(arg)) return null;
+        if (SNOW_INDIRECT_SQL.test(arg)) return null;
     }
+    if (!waive.scripting && snowBlockBegin(input.texts)) return null;
     return { connection, texts: input.texts };
 }
 
@@ -6291,7 +6377,7 @@ function standingGrantOf(cmd: ResolvedCommand, commands: ResolvedCommand[], comm
     return used.size ? `standing grant ${[...used].join(', ')} on snowflake connection ${plain.connection}` : null;
 }
 
-export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand[], command: string, topLevel = true): string | null {
+export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand[], command: string, topLevel = true, waive: SnowShapeWaiver = {}): string | null {
     if (cmd.name === 'render') return topLevel && renderEnvironmentProven(cmd, command) ? renderDevTarget(cmd) : null;
     if (RENDER_API_CLIENTS.has(cmd.name)) return topLevel && renderEnvironmentProven(cmd, command) ? renderApiDevTarget(cmd, commands, command) : null;
     if (cmd.name !== 'snow' || cmd.args[0] !== 'sql' || cmd.snowConfigFile !== undefined) return null;
@@ -6310,8 +6396,10 @@ export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand
     if (trustedEntry && stepEnvironmentProven(command, cmd) && trustedDevLogin(trustedEntry.connection, trustedEntry.login)) {
         return `snowflake connection ${trustedEntry.connection}, ${DEV_ONLY_LOGIN} ${trustedEntry.login!.user}`;
     }
-    if (changers.length || changesShellState(command) || !stepEnvironmentProven(command, cmd, SNOW_ENVIRONMENT_NAME, true)) return null;
-    const plain = plainSnowSql(cmd, commands, command, true);
+    const variables = snowLineVariables(cmd, command, waive.variables);
+    if (changers.length || variables === null || changesShellState(command, name => variables.has(name))
+        || !stepEnvironmentProven(command, cmd, SNOW_ENVIRONMENT_NAME, true, variables)) return null;
+    const plain = plainSnowSql(cmd, commands, command, true, waive);
     const entry = plain && scope.snowflake.find(e => e.connection === plain.connection);
     if (!plain || !entry) return null;
     // A file read with -f proves a dev write, as inline SQL does; destructive SQL from a file keeps its card, as on main.
@@ -6356,6 +6444,34 @@ export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand
         }
     }
     return matched ? `snowflake connection ${entry.connection}, database ${entry.databases.join('/')}` : null;
+}
+
+const SNOW_DEV_HOLD = 'Held on dev Snowflake connection';
+
+/**
+ * The reason a `snow sql` write on a listed dev connection gives when only how the line is written holds it: a variable
+ * the line sets and uses elsewhere or not at all, or a bare BEGIN. It names that and how to write the step so it runs
+ * without approval. Anything else that holds it (a target, the environment, an export, a name snow reads) leaves
+ * `reason` as it is. Wording only: the verdict is devScopeTargetOf's.
+ */
+function snowDevHoldReason(cmd: ResolvedCommand, commands: ResolvedCommand[], command: string, reason: string): string {
+    if (cmd.name !== 'snow' || cmd.args[0] !== 'sql' || sqlEgressOf(cmd)) return reason;
+    const waived = { variables: true, scripting: true };
+    const plain = plainSnowSql(cmd, commands, command, true, waived);
+    if (!plain || devScopeTargetOf(cmd, commands, command, true, waived) === null) return reason;
+    const variables = snowLineVariables(cmd, command) === null ? [...snowLineVariables(cmd, command, true) ?? []] : [];
+    const held = [];
+    if (variables.length) {
+        held.push(`the line sets ${variables.map(code).join(', ')}, and a dev step runs without approval only when each variable the line sets `
+            + 'is used just as its -f path or the file its output goes to. Drop the assignment, write the value out, '
+            + `or use the variable only there (F=/path/query.sql; snow sql -c ${plain.connection} -f "$F" > "$F.out.json")`);
+    }
+    if (snowBlockBegin(plain.texts)) {
+        held.push('its SQL has a bare BEGIN, which can open a Snowflake Scripting block, and a block always needs approval. '
+            + 'If the statements need no block, open the transaction with BEGIN TRANSACTION (or START TRANSACTION) and end it with COMMIT; '
+            + 'then it runs without approval when every write is in a listed dev database');
+    }
+    return held.length ? `${SNOW_DEV_HOLD} ${plain.connection}: ${held.join('. Also, ')}.` : reason;
 }
 
 // ── Local scratch Postgres exemption ─────────────────────────────────────────
@@ -10258,7 +10374,7 @@ function unresolvedSnowConnectionFix(cmd: ResolvedCommand, reason: string): stri
 }
 
 /** What a write statement does, for its card. `reads` are the sources outside the dev databases it fills a dev table from. */
-function writeEffect(st: { pattern: string; text: string }, dialect: string, reads: string[] = []): SqlEffect {
+function writeEffect(st: { pattern: string; text: string }, dialect: string, reads: string[] = [], held = false): SqlEffect {
     const target = writeTarget(st.text);
     const object = target ? target.parts.join('.') : null;
     if (reads.length && object) {
@@ -10271,9 +10387,10 @@ function writeEffect(st: { pattern: string; text: string }, dialect: string, rea
     }
     return {
         title: `${st.pattern} in ${dialect}${object ? ` ${object}` : ''}`,
-        effect: `Runs ${st.pattern}${object ? ` on ${code(object)}` : ''}, on a target the guard can't prove is dev: ${code(clip(oneLine(st.text), 160))}.`,
+        effect: held ? `Runs ${st.pattern}${object ? ` on ${code(object)}` : ''}: ${code(clip(oneLine(st.text), 160))}.`
+            : `Runs ${st.pattern}${object ? ` on ${code(object)}` : ''}, on a target the guard can't prove is dev: ${code(clip(oneLine(st.text), 160))}.`,
         plain: `Changes ${object ? code(object) : 'data'} with ${st.pattern}`,
-        note: "(a target the guard can't prove is dev)",
+        note: held ? '(held for how the step is written)' : "(a target the guard can't prove is dev)",
     };
 }
 
@@ -10780,7 +10897,7 @@ function databasePlace(cmd: ResolvedCommand, dialect: string): string {
     return db || servers.length || hidden ? `in the ${dialect} database${db ? ` ${code(db)}` : ''}${on}${named}` : `in a ${dialect} database`;
 }
 
-function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
+function sqlStep(dialect: string, cmd: ResolvedCommand, held?: string): StepCard {
     // psql may read a backslash command as running to the end of its line, which the gate also checks; a statement
     // only that reading finds was guessed at, not parsed.
     const snowRead = (t: string) => {
@@ -10909,7 +11026,7 @@ function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
                 if (egressIn(st.text) || fileArgs.has(st.text.trim()) || textKeys.has(textKey(st.text)) || (byObject !== null && objectKeys.has(byObject))) continue;
                 textKeys.add(textKey(st.text));
                 if (byObject !== null) objectKeys.add(byObject);
-                writes.push(writeEffect(st, dialect, readsAt(reading, writeSegment.get(st))));
+                writes.push(writeEffect(st, dialect, readsAt(reading, writeSegment.get(st)), held !== undefined));
             }
             return;
         }
@@ -10923,7 +11040,7 @@ function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
             if (byObject !== null && destructiveElsewhere.has(byObject) && !statements.some(s => s.reading === reading && objectKey(s.text) === byObject)) continue;
             textKeys.add(textKey(st.text));
             if (byObject !== null) objectKeys.add(byObject);
-            writes.push(writeEffect(st, dialect, readsAt(reading, writeSegment.get(st))));
+            writes.push(writeEffect(st, dialect, readsAt(reading, writeSegment.get(st)), held !== undefined));
         }
     });
     const effects = [...egress, ...statements.map(st => st.effect), ...writes];
@@ -10941,6 +11058,7 @@ function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
     const plain = first
         ? `${first.plain} ${databasePlace(cmd, dialect)}${first.note ? ` ${first.note}` : ''}${more}`
         : `Runs ${dialect} commands the guard couldn't fully check ${databasePlace(cmd, dialect)}, so it can't say what they change`;
+    if (held !== undefined) lines.push(held);
     const undo = cardUndo(effects, egress, dialect === 'Snowflake' ? 'account' : 'database');
     lines.push(undo ? `Undo: ${undo.undo}` : dialect === 'Snowflake'
         ? 'Undo: only through Snowflake Time Travel or UNDROP, and only within the retention window.'
@@ -11667,7 +11785,7 @@ function* gatedSteps(
                 : cmd.name === 'psql'
                     ? "psql SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -c. Write the SQL in -c with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: psql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask."
                     : "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: snow sql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask.";
-            yield { cmd, reason: cmd === outer ? renderDevHoldReason(cmd, reason) : reason, outer, moves, fix };
+            yield { cmd, reason: cmd === outer ? snowDevHoldReason(cmd, commands, command, renderDevHoldReason(cmd, reason)) : reason, outer, moves, fix };
         }
     }
 }
@@ -11728,7 +11846,7 @@ export function describeGate(command: string, reason: string, cwd: string = curr
             const override = typeof found === 'string' ? found : null;
             const step: StepCard =
                 override ? overrideStep(cmd, override)
-                : sqlDialect ? sqlStep(sqlDialect, cmd)
+                : sqlDialect ? sqlStep(sqlDialect, cmd, why.startsWith(SNOW_DEV_HOLD) ? why : undefined)
                 : dbtCommandOf(cmd) && dbtSubcommand(dbtCommandOf(cmd)!.args) !== 'run-operation' ? dbtStep(dbtCommandOf(cmd)!, dirBefore)
                 : cmd.name === 'git-clean' ? gitCleanStep({ ...cmd, args: ['clean', ...cmd.args] })
                 : cmd.name === 'git' && [GIT_EXEC_PATH_MOVED, GIT_NOT_OWN_COMMAND, GIT_RISKY_CONFIG].some(r => why.includes(r)) ? genericStep(cmd, why)
