@@ -330,6 +330,49 @@ describe('database code run by an interpreter goes through the same readers', ()
     ])('%s stays card-free', (_name, command) => {
         expect(evaluate(command).action).toBe('allow');
     });
+
+    // Only psql and snow sql have their target checked. Code that reaches a database takes the card even when it starts
+    // and names a scratch Postgres itself, so the card and the reason say so, and say which way runs without one.
+    test('code against a scratch Postgres it starts takes the card, and the card names the scratch-pg psql line that needs none', () => {
+        const command = [
+            'set -e',
+            'spg=/app/skills/scratch-postgres/scratch-pg',
+            'export SCRATCH_PG_ROOT',
+            'SCRATCH_PG_ROOT="$(mktemp -d /tmp/review-pg.XXXXXX)"',
+            '"$spg" start --port 55969',
+            '"$spg" createdb review_undo',
+            'export REVIEW_DATABASE_URL',
+            'REVIEW_DATABASE_URL="$("$spg" url review_undo)"',
+            "node --input-type=module <<'NODE'",
+            "import pg from 'pg';",
+            'const pool = new pg.Pool({ connectionString: process.env.REVIEW_DATABASE_URL });',
+            'await pool.query("TRUNCATE app.widgets, app.gadgets RESTART IDENTITY");',
+            'await pool.end();',
+            'NODE',
+        ].join('\n');
+        const hint = "run the SQL with /app/skills/scratch-postgres/scratch-pg psql <db> -c '<sql>': it runs without approval only when the helper finds its own scratch cluster running on the port it recorded (it checks before connecting, and refuses otherwise) and the SQL holds no backslash.";
+        const note = "node code that reaches a database takes a card even against a scratch Postgres. /app/skills/scratch-postgres/scratch-pg psql <db> -c '<sql>' runs without one only against the helper's own running scratch cluster, which it checks first, and only for SQL with no backslash.";
+        for (const [evaluateFn, card] of [[evaluateBashCommand, describeGate], [vendoredEvaluate, vendoredDescribeGate]] as const) {
+            const verdict = evaluateFn(command, { cwd: dir });
+            expect(verdict.action).toBe('gate');
+            expect(verdict.reason).toContain('node code that writes to a database or sends data out of one takes a card wherever it connects, a scratch Postgres in this container included');
+            expect(verdict.reason).toContain(hint);
+            const summary = card(command, verdict.reason ?? '', dir).summary;
+            expect(summary.split(note).length - 1).toBe(1);
+            expect(summary).not.toContain(hint);
+            expect(summary.endsWith(note)).toBe(true);
+            expect(summary.indexOf(note)).toBeGreaterThan(summary.indexOf('Guard rule:'));
+            // A card with room for its approval details and guard rule but not the whole note leaves the note out.
+            const without = summary.length - note.length - 2;
+            const longDir = join(dir, 'p'.repeat(1300 - without - 20));
+            const tight = card(command, verdict.reason ?? '', longDir).summary;
+            expect(tight).toContain(`Directory: \`${longDir}\``);
+            expect(tight).toContain('Guard rule:');
+            expect(tight).not.toContain('scratch Postgres. /app/skills');
+            // The line the hint names runs without a card.
+            expect(evaluateFn("/app/skills/scratch-postgres/scratch-pg psql review_undo -c 'TRUNCATE app.widgets, app.gadgets RESTART IDENTITY'", { cwd: dir }).action).toBe('allow');
+        }
+    });
 });
 
 describe('SQL a verified dev login runs where the guard cannot read it runs as it does on main', () => {
