@@ -379,31 +379,38 @@ def _read_number(raw, mult):
         return None, None
 
 
-_UUID = re.compile(r'(?<![0-9A-Za-z_.])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?![0-9A-Za-z_])')
-_TAIL = re.compile(r'[0-9A-Za-z]*')
-_KEEPS_NUMBER = re.compile(
-    r'(?:[xX]\d+)+[A-Za-z]*\d?'     # 10x20, 10x20cm2: two numbers
-    r'|[A-Za-z]{1,3}\d'             # 4500m2, 4.5M1 (a footnote): a unit power or a note mark
-    r'|(?:[dhmsDHMS]\d+)+[hmsHMS]?'  # 2h30m, 1d12h: a duration
-    r'|[Tt]\d.*')                   # the day of an ISO timestamp, 23T17:00
+_HEX_ID_END = r'(?![0-9A-Za-z_]|\.\d)'
+# Identifier shapes skipped without a declaration: positive evidence only. A full git or
+# SHA-256 hash, a canonical UUID, and a short hash where the text says it is one.
+_LONG_HEX = re.compile(r'(?<![0-9A-Za-z_.])(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{40})' + _HEX_ID_END)
+_UUID = re.compile(r'(?<![0-9A-Za-z_.])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}' + _HEX_ID_END)
+_SHORT_HASH = re.compile(r'(?:\b(?:commit|sha|hash)[ :#]*|@)([0-9a-fA-F]{7,12})' + _HEX_ID_END, re.I)
+_CODE_SPAN = re.compile(r'`([^`\n]+)`')
 
 
-def _leading_identifier(text, m):
-    """End of the identifier a number match starts, or None when it is a number. Letters
-    after the digits are a suffix (4606b, 3x, 2nd, 10px) unless a digit follows them, which
-    makes one token of an id (9f4b80e, 4606b9e8); so do lowercase hex letters after an exponent (9e4cafe).
-    Only a bare digit run can start one: 1,234 and 4.5 are formatted figures, and any token
-    that could be a figure stays a number, which fails closed."""
-    if re.search(r'[.,]', m.group(0)):
-        return None
-    tm = _TAIL.match(text, m.end())
-    tail = tm.group(0) if tm else ''
-    if not tail or _KEEPS_NUMBER.fullmatch(tail):
-        return None
-    if re.search(r'[A-Za-z]\d', tail) or (re.fullmatch(r'\d+[eE]\d+', m.group(0))
-                                          and re.fullmatch(r'[a-f][0-9a-f]*', tail) and tail != 'b'):
-        return m.end() + len(tail)
-    return None
+def _hex_with_letter(s):
+    return re.search(r'[a-fA-F]', s) is not None
+
+
+def code_span_ids(raw):
+    """Short hashes (7-12 hex characters with a letter) written as Markdown code spans."""
+    return {c.strip() for c in _CODE_SPAN.findall(raw)
+            if re.fullmatch(r'[0-9a-fA-F]{7,12}', c.strip()) and _hex_with_letter(c.strip())}
+
+
+def _identifier_spans(text, context_ids=()):
+    spans = [m.span() for rx in (_LONG_HEX, _UUID) for m in rx.finditer(text) if _hex_with_letter(m.group(0))]
+    spans += [m.span(1) for m in _SHORT_HASH.finditer(text) if _hex_with_letter(m.group(1))]
+    if context_ids:
+        alts = '|'.join(re.escape(i) for i in sorted(context_ids, key=len, reverse=True))
+        spans += [m.span() for m in re.finditer(rf'(?<![0-9A-Za-z_])(?:{alts})' + _HEX_ID_END, text)]
+    merged: list[tuple[int, int]] = []
+    for a, b in sorted(spans):
+        if merged and a < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(b, merged[-1][1]))
+        else:
+            merged.append((a, b))
+    return merged
 
 
 def _blank(text, spans):
@@ -414,69 +421,93 @@ def _blank(text, spans):
     return ''.join(chars)
 
 
-def tokenize(text: str):
+def identifier_hint(text, tok):
+    """A note for a number that sits in a hex-like run of 7 or more characters: it may be an
+    identifier, which the ledger can declare."""
+    a = b = tok.start
+    while a and text[a - 1].isalnum():
+        a -= 1
+    while b < len(text) and text[b].isalnum():
+        b += 1
+    run = text[a:b]
+    if re.fullmatch(r'[0-9a-fA-F]{7,}', run) and _hex_with_letter(run) and re.search(r'\d', run):
+        return f' ("{run}" looks like an identifier: if it is one, add it to "identifiers" in the ledger)'
+    return ''
+
+
+def _dimension_suffixes(text, end, followed):
+    """Suffixes of one side of 10x20: a letter after it is a unit (10x20mm is 20, not 20
+    million), and a scale word is left for the word reader, which refuses it."""
+    if followed:
+        return end, Decimal(1), False
+    sm = _SCALE.match(text, end)
+    if sm and sm.group(2):
+        end = sm.end()
+    pm = _PCT.match(text, end)
+    return (pm.end() if pm else end), Decimal(1), bool(pm)
+
+
+def tokenize(text: str, context_ids=()):
     """Every number in normalized text, and the identifiers skipped. A digit run right after
     letters is an identifier (Q1, H2, B03001, Acme01), unless the letters are three
     capitals (a currency code such as SEK1200) or a currency word, which are quantities.
-    So is one that starts a token mixing letters and digits (a hash, a UUID)."""
+    Hashes and UUIDs are skipped only in the shapes _identifier_spans names; context_ids
+    are short hashes the deliverable wrote as code spans."""
     tokens: list[Token] = []
-    skipped: list[str] = []
     used: list[tuple[int, int]] = []
-    ids = [u.span() for u in _UUID.finditer(text)]
-    scan, skip_to = _blank(text, ids), 0
+    ids = _identifier_spans(text, context_ids)
+    skipped: list[str] = [text[a:b] for a, b in ids]
+    scan = _blank(text, ids)
+    dim_end = -1
     for m in _NUM.finditer(scan):
         s, e = m.span()
-        if s < skip_to:
-            continue
-        ident_end = None if s and scan[s - 1].isalnum() else _leading_identifier(scan, m)
-        if ident_end:
-            ids.append((s, ident_end))
-            skip_to = ident_end
-            continue
-        times = s >= 2 and text[s - 1] in 'xX' and tokens and tokens[-1].end == s - 1
-        if times:
+        joined = s >= 2 and scan[s - 1] in 'xX' and dim_end == s - 1
+        followed = e + 1 < len(scan) and scan[e] in 'xX' and scan[e + 1].isdigit()
+        if joined:
             lead, sign, sign_problem = s, '', None
-        elif s and (text[s - 1].isalpha() or text[s - 1] == '_'):
+        elif s and (scan[s - 1].isalpha() or scan[s - 1] == '_'):
             j = s
-            while j and text[j - 1].isalpha():
+            while j and scan[j - 1].isalpha():
                 j -= 1
-            prefix = text[j:s]
-            standalone = j == 0 or not text[j - 1].isalnum()
+            prefix = scan[j:s]
+            standalone = j == 0 or not scan[j - 1].isalnum()
             if not (standalone and (re.fullmatch(r'[A-Z]{3}', prefix) or prefix.lower() in ('rs', 'us'))):
-                skipped.append(text[j:e])
+                skipped.append(scan[j:e])
                 continue
             lead, sign = j, ''
             k = j
-            while k and text[k - 1] == ' ':
+            while k and scan[k - 1] == ' ':
                 k -= 1
-            if k and text[k - 1] in '+-' and (k < 2 or not text[k - 2].isalnum()):
-                lead, sign = k - 1, text[k - 1]
+            if k and scan[k - 1] in '+-' and (k < 2 or not scan[k - 2].isalnum()):
+                lead, sign = k - 1, scan[k - 1]
             sign_problem = None
         else:
-            lead, sign, sign_problem = _lead(text, s)
+            lead, sign, sign_problem = _lead(scan, s)
         raw = m.group(0).replace(',', '')
-        end, mult, pct = _suffixes(text, e)
-        op, end, problem, spans = _qualifiers(text, lead, end)
+        if joined or followed:
+            end, mult, pct = _dimension_suffixes(scan, e, followed)
+        else:
+            end, mult, pct = _suffixes(scan, e)
+        dim_end = e if followed else -1
+        op, end, problem, spans = _qualifiers(scan, lead, end)
         used += spans
         value, step = _read_number(raw, mult)
         if value is None:
             problem = f'"{text[s:end]}" is too large or too small to read as a number'
         tokens.append(Token(s, end, text[s:end], value, step, pct, sign, op, _first_problem(sign_problem, problem)))
-    ids.sort()
-    skipped += [text[a:b] for a, b in ids]
-    for s, e, value, problem in _word_numbers(_blank(text, ids)):
+    for s, e, value, problem in _word_numbers(scan):
         if any(t.start < e and s < t.end for t in tokens):
             continue  # "5 million": the digits already carry the word as their scale
-        lead, sign, sign_problem = _lead(text, s)
-        end, mult, pct = _suffixes(text, e)
-        op, end, qproblem, spans = _qualifiers(text, lead, end)
+        lead, sign, sign_problem = _lead(scan, s)
+        end, mult, pct = _suffixes(scan, e)
+        op, end, qproblem, spans = _qualifiers(scan, lead, end)
         used += spans
         if problem == _ABSORB:
             continue
         v = Decimal(value) * mult if value is not None else None
         tokens.append(Token(s, end, text[s:end], v, mult, pct, sign, op, _first_problem(problem, sign_problem, qproblem)))
     tokens.sort(key=lambda t: t.start)
-    _refuse_leftover_bounds(text, tokens, used)
+    _refuse_leftover_bounds(scan, tokens, used)
     return tokens, skipped
 
 
@@ -1564,9 +1595,10 @@ def _mask(text, pattern):
 
 
 def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None):
-    texts = {p: normalize(read_text(p)) for p in paths}
+    raws = {p: read_text(p) for p in paths}
+    texts = {p: normalize(raws[p]) for p in paths}
     declared = _identifier_pattern(identifiers, f)
-    tokenized = {p: tokenize(_mask(t, declared)) for p, t in texts.items()}
+    tokenized = {p: tokenize(_mask(t, declared), code_span_ids(raws[p])) for p, t in texts.items()}
     tokens = {p: tokenized[p][0] for p in paths}
     # Every number has one role: a value or date owned by exactly one claim, a label (a row
     # key or a name) any number of claims may share, or part of an exempt snippet. Labels
@@ -1681,7 +1713,8 @@ def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None):
             total += 1
             around = texts[p][max(0, t.start - 50):t.end + 50]
             if t.problem:
-                f.fail('unclear', f'"{t.text}" can\'t be read exactly ({t.problem}). Rephrase it with digits and a '
+                f.fail('unclear', f'"{t.text}" can\'t be read exactly ({t.problem}){identifier_hint(texts[p], t)}. '
+                                  f'Rephrase it with digits and a '
                                   f'plain qualifier, or declare it in "identifiers" if it is part of one: ...{around}...')
                 continue
             if any(s <= t.start and t.end <= e for s, e in exempt_spans[p]):
@@ -1689,18 +1722,19 @@ def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None):
             if i in owner[p] or i in labelled[p]:
                 continue
             if i in in_anchor[p]:
-                f.fail('unbound', f'"{t.text}" sits in the anchor for {", ".join(in_anchor[p][i])} but no claim '
+                f.fail('unbound', f'"{t.text}" sits in the anchor for {", ".join(in_anchor[p][i])} but no claim{identifier_hint(texts[p], t)} '
                                   f'accounts for it: give it its own claim (a range is two claims), or a label '
                                   f'if it names the row: ...{around}...')
                 continue
             cands = [c.id for c in claims.values() if c.value is not None
                      and displays(t, c.value, c.unit, c.magnitude, c.bound)][:3]
             hint = f' (value matches {", ".join(cands)}: anchor it)' if cands else ''
-            f.fail('unbound', f'"{t.text}" is not bound to any claim{hint}: ...{around}...')
+            f.fail('unbound', f'"{t.text}" is not bound to any claim{hint}{identifier_hint(texts[p], t)}: ...{around}...')
         _strength(texts[p], anchor_spans[p] + exempt_spans[p], f, p)
         skipped = tokenized[p][1]
         if skipped:
-            shown = ', '.join(sorted(set(skipped))[:12])
+            uniq = sorted(set(skipped))
+            shown = ', '.join(uniq[:12]) + (f', and {len(uniq) - 12} more' if len(uniq) > 12 else '')
             f.note('skipped', f'{p}: read as identifiers, not quantities: {shown}')
     if labels_used:
         f.note('labels', f'{labels_used} number(s) accepted as row or name labels; the verifier should read them')

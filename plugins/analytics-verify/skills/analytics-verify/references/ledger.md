@@ -160,16 +160,14 @@ What needs a claim: [What needs a ledger entry](verifier-brief.md#what-needs-a-l
   - A digit run right after other letters is an identifier and is skipped (Q1, H2,
     B03001, Acme01), unless the letters are three capitals, which read as a currency
     code. The output lists every identifier it skipped.
-  - A token that starts with a bare digit run and has a digit after its letters, or
-    letters after an exponent, is one identifier and is skipped and listed: a commit hash
-    (`9f4b80e`, `4606b9e8…`, `9e4cafe`) or a UUID with all its groups. Letters that end
-    the token are a suffix and keep the number (`4606b`, `3x`, `2nd`, `4K`). Anything that
-    could be a figure stays a number: `1,234…` and `4.5…`, a unit power or note mark
-    (`4500m2`, `4.5M¹`), an exponent with a unit (`1e3percent`), an ISO timestamp's day,
-    and digits joined by a lone `x` (`10x20cm` is two).
-  - Other identifiers with digits in them (`sess-4170001-xk`) are read as numbers unless
-    you declare them. An all-digit string is always a number and can't be declared: exempt
-    the snippet that holds it, such as `"Commit 12345678"`. Add `"identifiers": ["9f4b80e", "sess-4170001-xk"]`
+  - A few identifier shapes are skipped without a declaration and listed in the note: a
+    40- or 64-character hex hash, a canonical UUID (8-4-4-4-12 hex with a letter, not
+    followed by `.` and digits), and a 7–12 character hex hash with a letter when it is a
+    Markdown code span or follows "commit", "sha", "hash" or `@`. Digits joined by a lone
+    `x` are plain numbers: `10x20mm` is 10 and 20, never 20 million. A failure on a number
+    inside a hex-like run of 7 or more characters says the run looks like an identifier.
+  - Commit hashes, session ids and other identifiers with digits in them are read as
+    numbers unless you declare them. Add `"identifiers": ["9f4b80e", "sess-4170001-xk"]`
     to the ledger. Each is an exact string of at least 7 characters from letters, digits
     and `_ . : -`, starting and ending with a letter or digit, with at least one letter,
     not itself a number, and not declared twice. Only whole occurrences
