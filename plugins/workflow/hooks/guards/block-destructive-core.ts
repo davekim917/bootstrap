@@ -6208,28 +6208,21 @@ export const DEV_ONLY_LOGIN = 'dev-only login';
 
 // Snowflake opens a transaction with BEGIN TRANSACTION or BEGIN WORK, each with an optional NAME, as with START
 // TRANSACTION. A bare BEGIN can open a Snowflake Scripting block instead, so it is not one of them.
-const SNOW_TRANSACTION_BEGIN = /^BEGIN\s+(?:TRANSACTION|WORK)(?:\s+NAME\s+(?:[A-Za-z_][\w$]*|"[^"\n]+"))?$/i;
+// Read on the statement's skeleton, where a quoted name is blanked.
+const SNOW_TRANSACTION_BEGIN = /^BEGIN\s+(?:TRANSACTION|WORK)(?:\s+NAME\s*(?:[A-Za-z_][\w$]*|"[^"\n]*"))?$/i;
 const SNOW_BLOCK_BEGIN = /\bBEGIN\b/i;
 const SNOW_INDIRECT_SQL = /[$&]|<%|\{#|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bDECLARE\b|\bCALL\b|^\s*DO\b|[!\\]\w/im;
 
-/** `sql` with each statement that only opens a transaction blanked, so a BEGIN still in it may open a block. */
-function withoutTransactionBegins(sql: string): string {
-    const { skeleton } = sqlSkeleton(sql);
-    let out = '';
-    let offset = 0;
-    for (const segment of skeleton.split(';')) {
-        const end = offset + segment.length;
-        const text = sql.slice(offset, end);
-        out += SNOW_TRANSACTION_BEGIN.test(text.replace(/^(?:\s*--[^\n]*(?:\n|$))*/, '').trim()) ? ' '.repeat(text.length) : text;
-        out += sql.slice(end, end + 1);
-        offset = end + 1;
-    }
-    return out;
-}
-
-/** Whether a `snow sql` step's SQL has a BEGIN that can open a Snowflake Scripting block. */
+/**
+ * Whether a `snow sql` step's SQL has a BEGIN that can open a Snowflake Scripting block: one outside literals and comments
+ * that is not a whole statement opening a transaction. A literal or comment that never closes is read as it stands.
+ */
 function snowBlockBegin(texts: string[]): boolean {
-    return texts.some(t => SNOW_BLOCK_BEGIN.test(withoutTransactionBegins(t)));
+    return texts.some(text => {
+        const { skeleton, openAt } = sqlSkeleton(text);
+        if (openAt >= 0) return SNOW_BLOCK_BEGIN.test(text);
+        return skeleton.split(';').some(statement => SNOW_BLOCK_BEGIN.test(statement) && !SNOW_TRANSACTION_BEGIN.test(statement.trim()));
+    });
 }
 
 /** Shape checks a dev `snow sql` step is judged without, to tell whether they alone hold it. Never part of a verdict. */
@@ -6259,7 +6252,8 @@ function snowLineVariables(step: ResolvedCommand, command: string, anyUse = fals
     const own = statements.find(st => st.command?.type === 'Command' && st.command.pos === step.pos)?.command;
     if (!own || step.pos === undefined) return null;
     const suffix = own.suffix ?? [];
-    const read: Array<[number, number]> = suffix.filter((_, i) => /^(?:-f|--filename)$/.test(suffix[i - 1]?.text ?? '')).map(w => [w.pos!, w.end!]);
+    const paths = suffix.filter((_, i) => /^(?:-f|--filename)$/.test(suffix[i - 1]?.text ?? ''));
+    const read: Array<[number, number]> = [];
     for (const r of own.redirects ?? []) {
         if (r.target && ['>', '>>', '>|', '&>', '&>>'].includes(r.operator ?? '')) read.push([r.target.pos!, r.target.end!]);
     }
@@ -6274,8 +6268,10 @@ function snowLineVariables(step: ResolvedCommand, command: string, anyUse = fals
         const value = String(a.text ?? '').slice(name.length + 1);
         if (!/^[\w./@%+,:=-]+$/.test(/^(['"])(.*)\1$/.exec(value)?.[2] ?? value)) return null;
         if (anyUse) continue;
+        // A -f word is read through the variable only when it is that expansion alone; quoted otherwise, it is other text.
+        const spans = [...read, ...paths.filter(w => ['$' + name, '${' + name + '}'].some(e => w.text === e || w.text === `"${e}"`)).map((w): [number, number] => [w.pos!, w.end!])];
         const uses = [...command.matchAll(new RegExp('\\$\\{?[#!]?' + name + '(?!\\w)', 'g'))];
-        if (!uses.length || uses.some(u => !read.some(([start, end]) => start <= u.index! && u.index! < end))) return null;
+        if (!uses.length || uses.some(u => !spans.some(([start, end]) => start <= u.index! && u.index! < end))) return null;
     }
     return names;
 }
@@ -6452,6 +6448,8 @@ const SNOW_DEV_HOLD = 'Held on dev Snowflake connection';
  */
 function snowDevHoldReason(cmd: ResolvedCommand, commands: ResolvedCommand[], command: string, reason: string): string {
     if (cmd.name !== 'snow' || cmd.args[0] !== 'sql' || sqlEgressOf(cmd)) return reason;
+    // Only the SQL reasons, and none the production route reads from the text, which the new reason would drop.
+    if (!(reason.includes(SQL_WRITE) || reason.startsWith('Destructive Snowflake SQL detected')) || onProduction({ cmd, reason, outer: cmd })) return reason;
     const waived = { variables: true, scripting: true };
     const plain = plainSnowSql(cmd, commands, command, true, waived);
     if (!plain || devScopeTargetOf(cmd, commands, command, true, waived) === null) return reason;

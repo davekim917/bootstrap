@@ -295,8 +295,14 @@ describe('transaction control and plain path variables keep a dev step exempt', 
         ['BEGIN TRANSACTION', 'snow sql -c acme_dev -q "begin transaction; insert into dev_db.s.t select 1; commit"'],
         ['BEGIN WORK', 'snow sql -c acme_dev -q "BEGIN WORK; INSERT INTO DEV_DB.S.T SELECT 1; COMMIT"'],
         ['BEGIN TRANSACTION NAME', 'snow sql -c acme_dev -q "BEGIN TRANSACTION NAME t1; INSERT INTO DEV_DB.S.T SELECT 1; COMMIT"'],
+        ['BEGIN TRANSACTION NAME with a quoted name', `snow sql -c acme_dev -q 'BEGIN TRANSACTION NAME "t 1"; INSERT INTO DEV_DB.S.T SELECT 1; COMMIT'`],
+        ['BEGIN TRANSACTION with a comment before its end', 'snow sql -c acme_dev -q "BEGIN TRANSACTION -- t\n; INSERT INTO DEV_DB.S.T SELECT 1; COMMIT"'],
     ])('%s is transaction control, as START TRANSACTION is', (_name, command) => {
         expect(verdict(command)).toBe('allow');
+    });
+
+    test('BEGIN inside a string literal opens nothing', () => {
+        expect(verdict(`snow sql -c acme_dev -q "INSERT INTO DEV_DB.S.T SELECT 'BEGIN'"`)).toBe('allow');
     });
 
     test('a file that opens a transaction with BEGIN TRANSACTION', () => {
@@ -306,7 +312,8 @@ describe('transaction control and plain path variables keep a dev step exempt', 
     test.each([
         ['a bare BEGIN … END block', 'snow sql -c acme_dev -q "begin insert into dev_db.s.t select 1; end"'],
         ['a bare BEGIN', 'snow sql -c acme_dev -q "begin; insert into dev_db.s.t select 1; commit"'],
-        ['a block after a transaction opens', 'snow sql -c acme_dev -q "begin transaction; begin drop table prod_db.a.b; end; commit"'],
+        ['a block after a transaction opens', 'snow sql -c acme_dev -q "begin transaction; begin insert into dev_db.s.t select 1; end; commit"'],
+        ['a bare BEGIN behind a comment', 'snow sql -c acme_dev -q "begin -- x\n insert into dev_db.s.t select 1; end"'],
         ['a prod write in a transaction', 'snow sql -c acme_dev -q "begin transaction; insert into prod_db.s.t select 1; commit"'],
         ['a prod drop in a transaction', 'snow sql -c acme_prod -q "begin work; drop table scratch_db.a.b; drop table prod_db.a.b; commit"'],
         ['a dev table built from prod in a transaction', 'snow sql -c acme_prod -q "begin transaction name t; create or replace table scratch_db.tmp.t as select * from prod_db.core.t; commit"'],
@@ -345,7 +352,8 @@ describe('transaction control and plain path variables keep a dev step exempt', 
         ['a variable set in the background', (f: string) => `F=${f} &\nsnow sql -c acme_dev -f $F`, 'block'],
         ['a variable also used by another command', (f: string) => `F=${f}; echo $F; snow sql -c acme_dev -f $F`, 'gate'],
         ['a variable the step does not use', (f: string) => `X=1; snow sql -c acme_dev -f ${f}`, 'gate'],
-        ['a variable used as another option', (f: string) => `F=-q; snow sql -c acme_dev -f ${f} $F "drop table prod_db.a.b"`, 'gate'],
+        ['a variable used as another option', (f: string) => `F=json; snow sql -c acme_dev -f ${f} --format $F`, 'gate'],
+        ['a single-quoted -f word, which bash passes as it stands', (f: string) => `F=${f}; snow sql -c acme_dev -f '$F'`, 'gate'],
     ])('%s keeps its card or refusal', (_name, line, action) => {
         expect(verdict(line(write))).toBe(action);
     });
@@ -386,6 +394,13 @@ describe('a dev step held only for how it is written says so, and how to write i
         expect(reason).toStartWith('Held on dev Snowflake connection acme_dev: its SQL has a bare BEGIN');
         expect(summary).toContain('open the transaction with BEGIN TRANSACTION (or START TRANSACTION) and end it with COMMIT');
         expect(summary).not.toContain("can't prove is dev");
+    });
+
+    test.each([
+        ['a disk device the line names', `X=1; snow sql -c acme_dev -q "insert into dev_db.s.t select '/dev/disk/x'"`, 'names a disk device'],
+        ['SQL text the production route reads', `X=1; snow sql -c acme_dev -q "insert into dev_db.s.t select 'Production change on Render'"`, 'not proven dev'],
+    ])('%s keeps its own reason', (_name, command, kept) => {
+        expect(held(command).reason).toContain(kept);
     });
 
     test.each([
