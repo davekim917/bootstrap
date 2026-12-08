@@ -269,9 +269,9 @@ def _qualifiers(text, lead, end):
         op = _PREFIX_OP.get(word, 'eq')  # about/around/~/roughly: still exact at the shown precision
         used.append((base + m.start(1), base + m.end(1)))
         if not word.startswith(('no ', 'not ')) and _NEGATION.search(pre[:m.start()]):
-            problem = f'a negated qualifier ("{pre[max(0, m.start() - 12):].strip()}")'
+            problem = f'{NEGATED} qualifier ("{pre[max(0, m.start() - 12):].strip()}")'
     elif _NEGATION.search(pre) and not re.search(r'\bno\s*$', pre, re.I):
-        problem = f'a negation right before it ("{pre[-12:].strip()}")'
+        problem = f'{NEGATED} word right before it ("{pre[-12:].strip()}")'
     sm = _SUFFIX.match(text, end)
     if sm:
         word = sm.group(1).lower()
@@ -350,6 +350,35 @@ def _suffixes(text, end):
     return end, mult, bool(pm)
 
 
+NEGATED = 'a negated'
+_MAX_EXP = 100  # no figure in a deliverable is past 1e100 in size; one that is was misread
+
+
+def _first_problem(*problems):
+    """The problem a token reports: a negation outranks every other, since it reverses the bound."""
+    found = [p for p in problems if p]
+    return next((p for p in found if p.startswith(NEGATED)), found[0] if found else None)
+
+
+def _read_number(raw, mult):
+    """(value, step) of a digit string times its scale, or (None, None) when it can't be
+    represented or its scaled size is past 1e100 or below 1e-100."""
+    try:
+        value = Decimal(raw)
+        exp = value.as_tuple().exponent
+        if not value.is_finite() or not isinstance(exp, int) or abs(exp) > 10 * _MAX_EXP:
+            return None, None
+        with localcontext() as ctx:
+            ctx.prec = len(value.as_tuple().digits) + len(mult.as_tuple().digits) + 2
+            exact = value * mult
+        scaled = value * mult
+        if exact and not all(Decimal('1e-100') <= v.copy_abs() < Decimal('1e100') for v in (exact, scaled)):
+            return None, None
+        return scaled, Decimal(1).scaleb(exp) * mult
+    except (ArithmeticError, ValueError):
+        return None, None
+
+
 def tokenize(text: str):
     """Every number in normalized text, and the identifiers skipped. A digit run right after
     letters is an identifier (Q1, H2, B03001, Acme01), unless the letters are three
@@ -378,12 +407,13 @@ def tokenize(text: str):
         else:
             lead, sign, sign_problem = _lead(text, s)
         raw = m.group(0).replace(',', '')
-        value = Decimal(raw)
         end, mult, pct = _suffixes(text, e)
         op, end, problem, spans = _qualifiers(text, lead, end)
         used += spans
-        step = Decimal(1).scaleb(value.as_tuple().exponent) * mult
-        tokens.append(Token(s, end, text[s:end], value * mult, step, pct, sign, op, sign_problem or problem))
+        value, step = _read_number(raw, mult)
+        if value is None:
+            problem = f'"{text[s:end]}" is too large or too small to read as a number'
+        tokens.append(Token(s, end, text[s:end], value, step, pct, sign, op, _first_problem(sign_problem, problem)))
     for s, e, value, problem in _word_numbers(text):
         if any(t.start < e and s < t.end for t in tokens):
             continue  # "5 million": the digits already carry the word as their scale
@@ -393,8 +423,8 @@ def tokenize(text: str):
         used += spans
         if problem == _ABSORB:
             continue
-        v = Decimal(value) * mult if value is not None else Decimal(0)
-        tokens.append(Token(s, end, text[s:end], v, mult, pct, sign, op, problem or sign_problem or qproblem))
+        v = Decimal(value) * mult if value is not None else None
+        tokens.append(Token(s, end, text[s:end], v, mult, pct, sign, op, _first_problem(problem, sign_problem, qproblem)))
     tokens.sort(key=lambda t: t.start)
     _refuse_leftover_bounds(text, tokens, used)
     return tokens, skipped
@@ -414,6 +444,15 @@ def _refuse_leftover_bounds(text, tokens, used):
 
 def _unit_value(tok: Token, value: Decimal, unit, magnitude: bool):
     """The ledger value in the token's terms, or None when they can't be compared."""
+    if tok.value is None:
+        return None
+    try:
+        return _unit_value_of(tok, value, unit, magnitude)
+    except ArithmeticError:
+        return None
+
+
+def _unit_value_of(tok: Token, value: Decimal, unit, magnitude: bool):
     unit = (unit or '').strip().lower()
     v = value
     if tok.pct:
@@ -443,6 +482,20 @@ def displays(tok: Token, value: Decimal, unit=None, magnitude=False, bound=None)
     v = _unit_value(tok, value, unit, magnitude)
     if v is None:
         return False
+    try:
+        return _displays(tok, v, bound)
+    except ArithmeticError:
+        return False
+
+
+def _within_step(v: Decimal, tok: Token) -> bool:
+    try:
+        return abs(v - _shown(tok)) <= tok.step / 2
+    except ArithmeticError:
+        return False
+
+
+def _displays(tok: Token, v: Decimal, bound) -> bool:
     x, half = _shown(tok), tok.step / 2
     if bound:
         return tok.op == bound and v == x  # a rounded threshold is a different, stronger claim
@@ -757,7 +810,7 @@ def _where_labels(raw):
 
 
 def _number_labels(text):
-    return {t.value for t in tokenize(normalize(str(text)))[0] if not t.pct and not t.sign}
+    return {t.value for t in tokenize(normalize(str(text)))[0] if not t.pct and not t.sign and not t.problem}
 
 
 class Claim:
@@ -959,6 +1012,12 @@ def check_ledger(ledger, base, today, stale_days, f: Findings):
             f.fail('claim', f'{cid}: duplicate id')
             continue
         claim = Claim(raw)
+        if claim.unit is not None and not isinstance(claim.unit, str):
+            f.fail('claim', f'{cid}: "unit" must be a string')
+            claim.unit = None
+        if raw.get('labels') is not None and not isinstance(raw.get('labels'), list):
+            f.fail('label', f'{cid}: "labels" must be a list of numbers')
+            raw = {**raw, 'labels': []}
         by_id[cid] = claim
         value = raw.get('value')
         if claim.value is None and not (isinstance(value, str) and value.strip() and dec(value) is None):
@@ -1020,7 +1079,7 @@ def check_ledger(ledger, base, today, stale_days, f: Findings):
             bounds = []
             for t in shown:
                 v = None if t.op == 'eq' or t.problem else _unit_value(t, claim.value, claim.unit, claim.magnitude)
-                if v is not None and abs(v - _shown(t)) <= t.step / 2:
+                if v is not None and _within_step(v, t):
                     bounds.append(t)
             unclear = [t for t in shown if t.problem]
             declared = _BOUND_OPS.get(str(raw.get('bound', '')).strip().lower())
@@ -1031,7 +1090,8 @@ def check_ledger(ledger, base, today, stale_days, f: Findings):
             elif declared and bounds and bounds[0].op != declared:
                 f.fail('quote', f'{cid}: "bound" says {raw["bound"]} but the quote says "{bounds[0].text}"')
             elif declared:
-                same = [t for t in shown if _unit_value(t, claim.value, claim.unit, claim.magnitude) == _shown(t)]
+                same = [t for t in shown if t.value is not None and not (t.problem or '').startswith(NEGATED)
+                        and _unit_value(t, claim.value, claim.unit, claim.magnitude) == _shown(t)]
                 if same:
                     claim.bound = declared
                 else:
@@ -1406,9 +1466,57 @@ def _strength(text, covered, f: Findings, path):
                            '"coincides with" for timing)')
 
 
-def check_deliverables(paths, claims, exempt, f: Findings):
+_IDENT = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9_.:-]*[A-Za-z0-9])?', re.ASCII)
+
+
+def declared_identifiers(ledger):
+    """The ledger's identifiers list as shown to the verifier, valid or not."""
+    ids = ledger.get('identifiers') if isinstance(ledger, dict) else None
+    return [ascii(i) for i in ids] if isinstance(ids, list) else ([] if ids is None else [ascii(ids)])
+
+
+def _identifier_pattern(identifiers, f: Findings):
+    """One pattern for the ledger's declared identifiers, or None. Each must be a string of at
+    least 7 characters holding a letter, so no figure (2025, 1,234) can be declared away."""
+    if identifiers is None:
+        return None
+    if not isinstance(identifiers, list):
+        f.fail('identifiers', '"identifiers" must be a list of exact strings')
+        return None
+    good = []
+    for ident in identifiers:
+        if not (isinstance(ident, str) and _IDENT.fullmatch(ident) and len(ident) >= 7 and re.search(r'[A-Za-z]', ident)
+                and not _NUM.fullmatch(ident)):
+            f.fail('identifiers', f'{ascii(ident)} is not an identifier: give the exact string, at least 7 characters '
+                                  'of letters, digits and _.:- with a letter, starting and ending with a letter or '
+                                  'digit (a commit hash, a session id)')
+            continue
+        clash = next((g for g in good if _bounded(g).search(ident) or _bounded(ident).search(g)), None)
+        if clash:
+            f.fail('identifiers', f'"{ident}" and "{clash}" hold one another; declare each identifier once, whole')
+            continue
+        good.append(ident)
+    if not good:
+        return None
+    return _bounded(*sorted(good, key=len, reverse=True))
+
+
+def _bounded(*idents):
+    """Whole, boundary-delimited occurrences of any of idents."""
+    alts = '|'.join(re.escape(i) for i in idents)
+    return re.compile(rf'(?<![\w.:-])(?:{alts})(?![\w-]|[.:]\w)')
+
+
+def _mask(text, pattern):
+    """text with every declared identifier replaced by letters of the same length, so offsets
+    still line up with the unmasked text and no digit inside one is read."""
+    return pattern.sub(lambda m: 'x' * len(m.group(0)), text) if pattern else text
+
+
+def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None):
     texts = {p: normalize(read_text(p)) for p in paths}
-    tokenized = {p: tokenize(t) for p, t in texts.items()}
+    declared = _identifier_pattern(identifiers, f)
+    tokenized = {p: tokenize(_mask(t, declared)) for p, t in texts.items()}
     tokens = {p: tokenized[p][0] for p in paths}
     # Every number has one role: a value or date owned by exactly one claim, a label (a row
     # key or a name) any number of claims may share, or part of an exempt snippet. Labels
@@ -1478,7 +1586,7 @@ def check_deliverables(paths, claims, exempt, f: Findings):
                         if not any(ok for *_, ok, _ in dates):
                             f.fail('anchor', f'{claim.id}: "{na}" shows no part of {claim.raw.get("value")}')
                     for i, t in inside:
-                        if t.op == 'eq' and not t.pct and not t.sign and t.value in claim.labels:
+                        if t.op == 'eq' and not t.pct and not t.sign and not t.problem and t.value in claim.labels:
                             label_wanted.append((p, i, claim))
             if not found:
                 f.fail('anchor', f'{claim.id}: "{na}" is not in the deliverable (edited since the ledger was written?)')
@@ -1521,12 +1629,12 @@ def check_deliverables(paths, claims, exempt, f: Findings):
     for p in paths:
         for i, t in enumerate(tokens[p]):
             total += 1
-            if any(s <= t.start and t.end <= e for s, e in exempt_spans[p]):
-                continue
             around = texts[p][max(0, t.start - 50):t.end + 50]
             if t.problem:
                 f.fail('unclear', f'"{t.text}" can\'t be read exactly ({t.problem}). Rephrase it with digits and a '
-                                  f'plain qualifier, or exempt it if it isn\'t a quantity: ...{around}...')
+                                  f'plain qualifier, or declare it in "identifiers" if it is part of one: ...{around}...')
+                continue
+            if any(s <= t.start and t.end <= e for s, e in exempt_spans[p]):
                 continue
             if i in owner[p] or i in labelled[p]:
                 continue
@@ -1554,7 +1662,10 @@ def cmd_check(args):
     today = dt.date.fromisoformat(args.today) if args.today else dt.date.today()
     f = Findings()
     claims = check_ledger(ledger, os.path.dirname(os.path.abspath(args.ledger)), today, args.stale_days, f)
-    total = check_deliverables(args.deliverables, claims, ledger.get('exempt'), f)
+    shown = declared_identifiers(ledger)
+    print('Declared identifiers (numbers inside are not read; review them like exemptions): '
+          + (', '.join(shown) or 'none'))
+    total = check_deliverables(args.deliverables, claims, ledger.get('exempt'), f, ledger.get('identifiers'))
     rels = len(ledger.get('relations') or [])
     return f.emit(f'{total} number(s) in {len(args.deliverables)} file(s), {len(claims)} claim(s), {rels} relation(s).')
 
@@ -2024,12 +2135,16 @@ def cmd_changed(args):
             return str(r.get('expr') if isinstance(r, dict) else r)
 
         def listed(ledger, key):
-            return {json.dumps(x, sort_keys=True, default=str): x for x in ledger.get(key) or []}
+            items = ledger.get(key) or []
+            if not isinstance(items, list):
+                raise InputError(f'"{key}" must be a list')
+            return {json.dumps(x, sort_keys=True, default=str): x for x in items}
 
         rels = [rel_text(r) for r in lb.get('relations') or []]
         hit_rels = [r for r in rels if expr_names(r) & (moved | deps)]
         ra, rb = listed(la, 'relations'), listed(lb, 'relations')
         ea, eb = listed(la, 'exempt'), listed(lb, 'exempt')
+        ia, ib = listed(la, 'identifiers'), listed(lb, 'identifiers')
         ask_moved = json.dumps(la.get('ask'), sort_keys=True, default=str) != json.dumps(lb.get('ask'), sort_keys=True, default=str)
         print('Ask changed: ' + ('yes, so re-check the question first' if ask_moved else 'no'))
         print('Evidence files changed: ' + ('; '.join(evidence_moved) or 'none'))
@@ -2040,6 +2155,8 @@ def cmd_changed(args):
         print('Relations removed or edited: ' + ('; '.join(rel_text(ra[k]) for k in ra if k not in rb) or 'none'))
         print('Exemptions added: ' + ('; '.join(str(eb[k]) for k in eb if k not in ea) or 'none'))
         print('Exemptions removed: ' + ('; '.join(str(ea[k]) for k in ea if k not in eb) or 'none'))
+        print('Identifiers added: ' + ('; '.join(str(ib[k]) for k in ib if k not in ia) or 'none'))
+        print('Identifiers removed: ' + ('; '.join(str(ia[k]) for k in ia if k not in ib) or 'none'))
     print('Then run `check` on the whole final deliverable: a change can falsify a sentence it did not touch.')
     return 0
 
@@ -2268,6 +2385,8 @@ def cmd_receipt(args):
     for p in args.deliverables:
         if sha256(p) not in arts:
             f.fail('receipt', f'{p} is not the file that was verified (edited after the check, or never checked)')
+    print('Declared identifiers (numbers inside are not read; review them like exemptions): '
+          + (', '.join(declared_identifiers(load_json(args.ledger))) or 'none'))
     ledger_hash = (fields.get('ledger-sha256') or [''])[0].split()
     if not ledger_hash or ledger_hash[0].lower() != sha256(args.ledger):
         f.fail('receipt', f'{args.ledger} is not the ledger that was verified')
@@ -2389,6 +2508,9 @@ def main(argv=None):
         return 2
     except OSError as exc:
         print(f'ERROR: {exc}', file=sys.stderr)
+        return 2
+    except Exception as exc:  # fail closed: any unexpected input fails the run, never a traceback
+        print(f'ERROR: could not run ({type(exc).__name__}: {ascii(str(exc))[:200]})', file=sys.stderr)
         return 2
 
 
