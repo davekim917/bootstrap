@@ -162,11 +162,16 @@ What needs a claim: [What needs a ledger entry](verifier-brief.md#what-needs-a-l
     code. The output lists every identifier it skipped.
   - Commit hashes, session ids and other identifiers with digits in them are read as
     numbers unless you declare them. Add `"identifiers": ["9f4b80e", "sess-4170001-xk"]`
-    to the ledger: each is an exact string of at least 7 characters with a letter in it.
-    Only whole occurrences are masked (not `9f4b80e1`), `check` lists them in its
-    output for the verifier, and `changed` reports any added or removed.
-  - A number that can't be represented, or whose size after its scale is 1e100 or more
-    or under 1e-100, fails as unreadable and matches nothing, whatever is exempt.
+    to the ledger. Each is an exact string of at least 7 characters from letters, digits
+    and `_ . : -`, starting and ending with a letter or digit, with at least one letter,
+    not itself a number, and not overlapping another declared one. Only whole occurrences
+    are masked (not `9f4b80e1` or `é...` words, and not one followed by a hyphen).
+    `check` and `receipt` print the declared list first: the verifier reviews it like
+    an exemption, since a declaration such as `FY2024-revenue-12M` hides its figure.
+  - A number that can't be represented, or whose exact size after its scale is 1e100 or
+    more or under 1e-100, fails as unreadable and matches nothing, whatever is exempt.
+    Known limit: a number written with more than 1,000 digits after the point (e.g.
+    `1.000…0`) is refused as unreadable even when its value is ordinary.
   - Displays it can't read exactly fail with "rephrase": spelled-out numbers with
     hundred, thousand or dozen, negated qualifiers ("not over 50"), a spaced minus
     after a word ("Revenue - 7%", which may be a dash).

@@ -819,7 +819,8 @@ class DeclaredIdentifiers(LedgerCase):
         led = self.led([self.claim()], identifiers=['9f4b80e', 'sess-4170001-xk'])
         code, out = self.check(led, 'Commit 9f4b80e (session sess-4170001-xk) opened 7 stores.')
         self.assertEqual(code, 0, out)
-        self.assertIn('9f4b80e, sess-4170001-xk', out)
+        self.assertTrue(out.startswith("Declared identifiers (numbers inside are not read; review them like exemptions): "
+                                       "'9f4b80e', 'sess-4170001-xk'"), out)
 
     def test_an_undeclared_hash_is_still_read(self):
         code, out = self.check(self.led([self.claim()]), 'Commit 9f4b80e opened 7 stores.')
@@ -833,10 +834,30 @@ class DeclaredIdentifiers(LedgerCase):
         self.assertIn('not bound', out)
 
     def test_too_short_or_letterless_declarations_are_refused(self):
-        for ident in ('2025', '1,234', '12345678', 'abc12', 7):
+        for ident in ('2025', '1,234', '12345678', 'abc12', 7, '7 stores', '(job-1234)', 'job-1234-', '1e10000',
+                      'job-1234' + chr(0xD800), 'job/1234x'):
             code, out = self.check(self.led([self.claim()], identifiers=[ident]), 'Opened 7 stores in 2025.')
             self.assertEqual(code, 1, ident)
             self.assertIn('is not an identifier', out, ident)
+
+    def test_overlapping_declarations_are_refused(self):
+        led = self.led([self.claim()], identifiers=['alpha-1-beta', 'beta-2-gamma'])
+        code, out = self.check(led, 'Run alpha-1-beta-2-gamma opened 7 stores.')
+        self.assertEqual(code, 1)
+        self.assertIn('overlaps', out)
+
+    def test_a_declared_figure_is_shown_to_the_verifier(self):
+        led = self.led([self.claim()], identifiers=['FY2024-revenue-12M'])
+        code, out = self.check(led, 'See FY2024-revenue-12M: 7 stores.')
+        self.assertEqual(code, 0, out)
+        self.assertIn("'FY2024-revenue-12M'", out.splitlines()[0])
+
+    def test_boundaries_are_unicode_and_never_flip_a_sign(self):
+        led = self.led([self.claim()], identifiers=['batch-12x'])
+        self.assertEqual(self.check(led, 'In ' + chr(0xE9) + 'batch-12x 7 stores.')[0], 1)
+        led = self.led([{'id': 's', 'value': 7, 'source': 'd', 'anchors': ['job-1234x-7 stores']}], identifiers=['job-1234x'])
+        code, out = self.check(led, 'Run job-1234x-7 stores.')
+        self.assertEqual(code, 1, out)
 
     def test_numbers_are_read_exactly_as_before(self):
         def texts(text):
@@ -883,6 +904,33 @@ class MalformedNumbers(LedgerCase):
         code, out = self.check(led, 'Phase 9e101 started.')
         self.assertEqual(code, 1)
         self.assertIn('unclear', out)
+
+    def test_the_range_is_checked_on_the_exact_value(self):
+        toks = cc.tokenize('9.999999999999999999999999999999e-101')[0]
+        self.assertIsNotNone(toks[0].problem)
+
+    def test_a_negated_qualifier_cannot_back_a_declared_bound(self):
+        claim = {'id': 'm', 'value': 50, 'source': 'w', 'quote': 'not over 50 stores', 'bound': '>=',
+                 'anchors': ['at least 50 stores']}
+        self.assertEqual(self.check(self.led([claim]), 'It has at least 50 stores.')[0], 1)
+
+    def test_malformed_ledgers_fail_closed_without_a_traceback(self):
+        for claim in ({'id': 'u', 'value': 7, 'unit': 7, 'source': 'd', 'anchors': ['7 stores']},
+                      {'id': 'l', 'value': 7, 'source': 'w', 'quote': '7 stores', 'labels': 7, 'anchors': ['7 stores']}):
+            code, out = self.check(self.led([claim]), '7 stores')
+            self.assertEqual(code, 1, out)
+            self.assertNotIn('Traceback', out)
+        led = self.write('huge.json', '9e999999999999999999999999999')
+        code, out = run(['check', led, self.write('d.md', '7 stores')])
+        self.assertEqual(code, 2, out)
+        self.assertNotIn('Traceback', out)
+        seven = {'id': 's', 'value': 7, 'source': 'd', 'anchors': ['7 stores']}
+        old = self.led([seven])
+        new = self.write('new.json', {'sources': {'d': {'type': 'doc', 'ref': 'x'}}, 'claims': [seven], 'identifiers': 7})
+        code, out = run(['changed', self.write('a.md', '7 stores'), self.write('b.md', '7 stores'),
+                         '--old-ledger', old, '--new-ledger', new])
+        self.assertEqual(code, 2, out)
+        self.assertNotIn('Traceback', out)
 
     def test_a_huge_ledger_ratio_does_not_raise(self):
         claim = {'id': 'r', 'value': '9e999999999999999999', 'unit': 'ratio', 'source': 'd', 'anchors': ['7% of stores']}
