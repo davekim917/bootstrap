@@ -8983,6 +8983,14 @@ function placeText(place: CodePlace): string {
     return `near line ${place.line} of ${name}`;
 }
 
+/**
+ * How to run the SQL without a card. Only psql and snow sql have their target checked, so code that reaches a database
+ * takes a card whatever it connects to: its connections can't be read, and nothing here can stop it opening another.
+ */
+export function interpreterDbFix(name: string): string {
+    return `The guard reads SQL only from psql and snow sql, so ${name} code that reaches a database takes a card wherever it connects, a scratch Postgres in this container included. For a scratch Postgres, run the SQL with ${SCRATCH_PG} psql <db> -c '<sql>', which needs no approval. For any other database, run it through psql or snow sql with the host or connection written out, and a listed dev target runs without approval.`;
+}
+
 /** Why an interpreter step that reaches a database needs approval, or null when it reaches none or only reads. */
 function interpreterDbReason(cmd: ResolvedCommand): string | null {
     return interpreterDbVerdict(cmd).reason;
@@ -9009,7 +9017,7 @@ function readInterpreterDb(cmd: ResolvedCommand): InterpreterDbVerdict {
     const read = interpreterCode(cmd, run);
     const code = read.sources.map(s => s.text).join('\n');
     const how = `${run.name} code that reaches a database`;
-    const fix = 'The guard reads SQL only from psql and snow sql: run the SQL through one of them, with the host or connection written out, and a listed dev target runs without approval.';
+    const fix = interpreterDbFix(run.name);
     // Only SQL the code spells out is judged: SQL it builds, loads from a computed path or can't be read is left alone.
     if (!importsDbDriver(run.name, code) && !launchesDbClient(code)) return none;
     // Each literal keeps the offset it starts at; only the statement a card quotes is located.
@@ -11445,6 +11453,12 @@ function renderReadEffect(cmd: ResolvedCommand, reason: string): [effect: string
     return [`Reads from Render. It is held because ${why}.${where}`, 'approve it only if the step below is the read it looks like'];
 }
 
+/** An interpreter step that reaches a database: what it does, cut to fit, then how it could have run without a card, whole. */
+function interpreterDbEffect(cmd: ResolvedCommand, reason: string): [effect: string, loss: string] {
+    const fix = interpreterDbFix(interpreterOf(cmd)?.name ?? cmd.name);
+    return [`Runs ${cmd.name} code that can reach a database. ${clip(reason.replace(` ${fix}`, ''), 400)} ${fix}`, 'what it writes may not be undoable'];
+}
+
 function genericStep(cmd: ResolvedCommand, reason: string): StepCard {
     const verbs = cmd.args.filter(a => /^[a-z][\w:-]*$/i.test(a)).slice(0, 2);
     const run = code([cmd.name, ...verbs].join(' '));
@@ -11465,7 +11479,7 @@ function genericStep(cmd: ResolvedCommand, reason: string): StepCard {
         : cmd.name === 'pg_restore' && reason.startsWith('pg_restore --clean --create')
         ? ['Drops and recreates the whole PostgreSQL database the archive names; the -d database in the step below is only where it connects first, and the archive chooses which database it replaces.', 'everything in the replaced database is lost unless a backup has it']
         : /code that reaches a database|names a database driver/.test(reason)
-        ? [`Runs ${cmd.name} code that can reach a database. ${clip(reason, 400)}`, 'what it writes may not be undoable']
+        ? interpreterDbEffect(cmd, reason)
         : cmd.name === 'terraform' && targets.length
         ? [`Destroys or changes the targeted resources: ${code(clip(targets.join(', '), 300))}.`, "anything it destroys can't be brought back"]
         : GENERIC_EFFECTS[`${cmd.name} ${cmd.args[0] ?? ''}`] ?? GENERIC_EFFECTS[cmd.name]
