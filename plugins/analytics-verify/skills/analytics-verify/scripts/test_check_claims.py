@@ -823,25 +823,18 @@ class DeclaredIdentifiers(LedgerCase):
                                        "'9f4b80e', 'sess-4170001-xk'"), out)
 
     def test_an_undeclared_hash_is_still_read(self):
-        code, out = self.check(self.led([self.claim()]), 'Build 9f4b80e opened 7 stores.')
+        code, out = self.check(self.led([self.claim()]), 'Commit 9f4b80e opened 7 stores.')
         self.assertEqual(code, 1)
         self.assertIn('"9" is not bound', out)
         self.assertIn('"9f4b80e" looks like an identifier: if it is one, add it to "identifiers"', out)
 
-    def test_a_short_hash_the_text_names_is_skipped_and_reported(self):
-        for text in ('Commit 9f4b80e opened 7 stores.', 'Build `9f4b80e` opened 7 stores.'):
+    def test_a_suffixed_figure_in_a_code_span_is_still_read(self):
+        for text in ('GDP was $`117000b` in 7 stores.', 'Build `117000b` shipped. GDP was `117000b USD` in 7 stores.',
+                     'Build `117000b` shipped. GDP was **117000**`b` in 7 stores.'):
             with self.subTest(text):
                 code, out = self.check(self.led([self.claim()]), text)
-                self.assertEqual(code, 0, out)
-                self.assertIn('read as identifiers, not quantities: 9f4b80e', out)
-
-    def test_a_code_span_hash_is_skipped_only_where_it_is_a_code_span(self):
-        code, out = self.check(self.led([self.claim()]), 'Build `9f4b80e` shipped; 9f4b80e opened 7 stores.')
-        self.assertEqual(code, 1)
-        self.assertIn('"9" is not bound', out)
-        code, out = self.check(self.led([self.claim()]), 'Build `117000b` shipped; GDP was **117000**b in 7 stores.')
-        self.assertEqual(code, 1)
-        self.assertIn('"117000b" is not bound', out)
+                self.assertEqual(code, 1)
+                self.assertIn('"117000b" is not bound', out)
 
     def test_no_identifier_hint_for_a_number(self):
         code, out = self.check(self.led([self.claim()]), 'Quoted 1e00003 per share; 7 stores.')
@@ -850,14 +843,14 @@ class DeclaredIdentifiers(LedgerCase):
         self.assertNotIn('looks like an identifier', out)
 
     def test_the_identifier_note_counts_what_it_leaves_out(self):
-        text = ' '.join(f'commit abcdef{i:02d}' for i in range(14)) + ' opened 7 stores.'
+        text = ' '.join(f'{i:02d}' + 'a' * 38 for i in range(14)) + ' opened 7 stores.'
         code, out = self.check(self.led([self.claim()]), text)
         self.assertEqual(code, 0, out)
-        self.assertIn('abcdef11, and 2 more', out)
+        self.assertIn('11' + 'a' * 38 + ', and 2 more', out)
 
     def test_only_whole_occurrences_are_masked(self):
         led = self.led([self.claim()], identifiers=['9f4b80e'])
-        code, out = self.check(led, 'Build 9f4b80e1 opened 7 stores.')
+        code, out = self.check(led, 'Commit 9f4b80e1 opened 7 stores.')
         self.assertEqual(code, 1)
         self.assertIn('not bound', out)
 
@@ -912,9 +905,7 @@ class IdentifierShapes(unittest.TestCase):
         return [(t.text, t.value, bool(t.problem)) for t in toks], skipped
 
     def test_canonical_shapes_are_skipped_whole(self):
-        for text, ident in (('Commit 9f4b80e83b2 shipped', '9f4b80e83b2'), ('sha 9e4cafe', '9e4cafe'),
-                            ('@9e4cafe', '9e4cafe'), ('commit: 9f4b80e1.', '9f4b80e1'),
-                            ('4606b9e8c1d2a7f3e5b9c0d1e2f3a4b5c6d7e8f9', '4606b9e8c1d2a7f3e5b9c0d1e2f3a4b5c6d7e8f9'), ('4606b9e8c1d2a7f3e5b9c0d1e2f3a4b5c6d7e8f90123456789abcdef01234567', '4606b9e8c1d2a7f3e5b9c0d1e2f3a4b5c6d7e8f90123456789abcdef01234567'),
+        for text, ident in (('4606b9e8c1d2a7f3e5b9c0d1e2f3a4b5c6d7e8f9', '4606b9e8c1d2a7f3e5b9c0d1e2f3a4b5c6d7e8f9'), ('4606b9e8c1d2a7f3e5b9c0d1e2f3a4b5c6d7e8f90123456789abcdef01234567', '4606b9e8c1d2a7f3e5b9c0d1e2f3a4b5c6d7e8f90123456789abcdef01234567'),
                             ('123e4567-e89b-12d3-a456-426614174000', '123e4567-e89b-12d3-a456-426614174000'),
                             ('report-01b2c3d4-0000-4a1b-8c9d-000000000123.csv', '01b2c3d4-0000-4a1b-8c9d-000000000123')):
             with self.subTest(text):
@@ -931,6 +922,10 @@ class IdentifierShapes(unittest.TestCase):
                            ('10-20percent' + chr(0xB9), [('10', D(10), False), ('20', D(20), False)]),
                            ('Build 9f4b80e83b2 shipped', [('9', D(9), False)]),
                            ('Quoted @1e00003 per share', [('1e00003', D(1000), False)]),
+                           ('Commit 9f4b80e83b2 shipped', [('9', D(9), False)]),
+                           ('Output @2e003cc per cycle', [('2e003', D(2000), False)]),
+                           ('Orders filled @12345b' + chr(0xB9), [('12345b', D('12345e9'), False)]),
+                           ('Input mask `0x10`', [('0', D(0), False)]),
                            ('Commit CAD100000 to the reserve', [('100000', D(100000), False)]),
                            ('Rate @123456e-7%', [('123456e-7%', D('0.0123456'), False)]),
                            ('Rate 01b2c3d4-0000-4a1b-8c9d-000000000000' + chr(0x667) + '%',

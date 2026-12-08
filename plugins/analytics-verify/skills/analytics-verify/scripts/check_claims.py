@@ -380,12 +380,10 @@ def _read_number(raw, mult):
 
 
 _HEX_ID_END = r'(?!\w|[-+.,]\d)'
-# Identifier shapes skipped without a declaration: positive evidence only. A full git or
-# SHA-256 hash, a canonical UUID, and a short hash where the text says it is one.
+# Identifier shapes skipped without a declaration: positive evidence only, a full git or
+# SHA-256 hash and a canonical UUID. A short hash is read and fails with a hint to declare it.
 _LONG_HEX = re.compile(r'(?<![\w.])(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{40})' + _HEX_ID_END)
 _UUID = re.compile(r'(?<![\w.])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}' + _HEX_ID_END)
-_SHORT_HASH = re.compile(r'(?:\b(?i:commit|sha|hash)[ :#]*|@)([0-9a-f]{7,12})' + _HEX_ID_END)
-_CODE_SPAN = re.compile(r'`([^`\n]+)`')
 
 
 def _hex_id(s):
@@ -393,21 +391,8 @@ def _hex_id(s):
     return bool(re.search(r'[a-fA-F]', s) and re.search(r'\d', s)) and not _NUM.fullmatch(s)
 
 
-def code_span_ids(raw):
-    """Short lowercase hashes (7-12 characters) written as Markdown code spans, and nowhere
-    outside one."""
-    inside = {c.strip() for c in _CODE_SPAN.findall(raw)}
-    outside = normalize(_CODE_SPAN.sub(' ', raw))
-    return {c for c in inside if re.fullmatch(r'[0-9a-f]{7,12}', c) and _hex_id(c)
-            and not re.search(rf'(?<!\w){re.escape(c)}(?!\w)', outside)}
-
-
-def _identifier_spans(text, context_ids=()):
+def _identifier_spans(text):
     spans = [m.span() for rx in (_LONG_HEX, _UUID) for m in rx.finditer(text) if _hex_id(m.group(0))]
-    spans += [m.span(1) for m in _SHORT_HASH.finditer(text) if _hex_id(m.group(1))]
-    if context_ids:
-        alts = '|'.join(re.escape(i) for i in sorted(context_ids, key=len, reverse=True))
-        spans += [m.span() for m in re.finditer(rf'(?<!\w)(?:{alts})' + _HEX_ID_END, text)]
     merged: list[tuple[int, int]] = []
     for a, b in sorted(spans):
         if merged and a < merged[-1][1]:
@@ -452,22 +437,21 @@ def _dimension_suffixes(text, end, followed):
     return (pm.end() if pm else end), Decimal(1), bool(pm)
 
 
-def tokenize(text: str, context_ids=()):
+def tokenize(text: str):
     """Every number in normalized text, and the identifiers skipped. A digit run right after
     letters is an identifier (Q1, H2, B03001, Acme01), unless the letters are three
     capitals (a currency code such as SEK1200) or a currency word, which are quantities.
-    Hashes and UUIDs are skipped only in the shapes _identifier_spans names; context_ids
-    are short hashes the deliverable wrote as code spans."""
+    Hashes and UUIDs are skipped only in the shapes _identifier_spans names."""
     tokens: list[Token] = []
     used: list[tuple[int, int]] = []
-    ids = _identifier_spans(text, context_ids)
+    ids = _identifier_spans(text)
     skipped: list[str] = [text[a:b] for a, b in ids]
     scan = _blank(text, ids)
     dim_end = -1
     for m in _NUM.finditer(scan):
         s, e = m.span()
         joined = s >= 2 and scan[s - 1] in 'xX' and dim_end == s - 1
-        followed = e + 1 < len(scan) and scan[e] in 'xX' and scan[e + 1].isdigit()
+        followed = e + 1 < len(scan) and scan[e] in 'xX' and scan[e + 1].isdigit() and m.group(0) != '0'
         if joined:
             lead, sign, sign_problem = s, '', None
         elif s and (scan[s - 1].isalpha() or scan[s - 1] == '_'):
@@ -1600,10 +1584,9 @@ def _mask(text, pattern):
 
 
 def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None):
-    raws = {p: read_text(p) for p in paths}
-    texts = {p: normalize(raws[p]) for p in paths}
+    texts = {p: normalize(read_text(p)) for p in paths}
     declared = _identifier_pattern(identifiers, f)
-    tokenized = {p: tokenize(_mask(t, declared), code_span_ids(raws[p])) for p, t in texts.items()}
+    tokenized = {p: tokenize(_mask(t, declared)) for p, t in texts.items()}
     tokens = {p: tokenized[p][0] for p in paths}
     # Every number has one role: a value or date owned by exactly one claim, a label (a row
     # key or a name) any number of claims may share, or part of an exempt snippet. Labels
