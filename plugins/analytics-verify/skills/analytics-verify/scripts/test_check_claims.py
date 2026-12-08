@@ -848,8 +848,8 @@ class DeclaredIdentifiers(LedgerCase):
         self.assertIn('"1" is not bound', out)
         led = self.led([self.claim()], identifiers=['job-1234x', 'job-1234x'])
         self.assertIn('hold one another', self.check(led, '7 stores')[1])
-        led = self.led([self.claim()], identifiers=['1234abc5', '5678def9'])
-        code, out = self.check(led, 'Runs 1234abc5 and 5678def9 opened 7 stores.')
+        led = self.led([self.claim()], identifiers=['job-1234x', 'job-5678y'])
+        code, out = self.check(led, 'Runs job-1234x and job-5678y opened 7 stores.')
         self.assertEqual(code, 0, out)
 
     def test_a_declared_figure_is_shown_to_the_verifier(self):
@@ -868,7 +868,7 @@ class DeclaredIdentifiers(LedgerCase):
     def test_numbers_are_read_exactly_as_before(self):
         def texts(text):
             return [t.text for t in cc.tokenize(cc.normalize(text))[0]]
-        for text, nums in (('2025dec31bce', []), ('Area-100000-200000m2', ['100000']),
+        for text, nums in (('2025dec31bce', []), ('Area-100000-200000m2', ['100000', '200000m']),
                            ('2023-Q1 and 2024-25', ['2023', '2024', '25']), ('1.5e6, 1,234, 12.5%', ['1.5e6', '1,234', '12.5%']),
                            ('$1.2M and USD 300k', ['1.2M', '300k']), ('3rd and **42** (17).', ['3', '42', '17'])):
             self.assertEqual(texts(text), nums, text)
@@ -888,7 +888,8 @@ class LeadingDigitIdentifiers(unittest.TestCase):
                             ('4606b9e8c1d2a7f3e5b9c0d1e2f3a4b5c6d7e8f9', '4606b9e8c1d2a7f3e5b9c0d1e2f3a4b5c6d7e8f9'),
                             ('123e4567-e89b-12d3-a456-426614174000', '123e4567-e89b-12d3-a456-426614174000'),
                             ('Query 01b2c3d4-0000-4a1b-8c9d-000000000123 ran', '01b2c3d4-0000-4a1b-8c9d-000000000123'),
-                            ('Build 9e8c1d2 shipped', '9e8c1d2')):
+                            ('Build 9e8c1d2 shipped', '9e8c1d2'), ('Commit 9e4cafe shipped', '9e4cafe'),
+                            ('report-123e4567-e89b-12d3-a456-426614174000.csv', '123e4567-e89b-12d3-a456-426614174000')):
             with self.subTest(text):
                 self.assertEqual(self.read(text), ([], [ident]))
 
@@ -913,9 +914,16 @@ class LeadingDigitIdentifiers(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(self.read(text), (toks, skipped))
 
-    def test_an_iso_timestamp_keeps_its_day(self):
-        toks, _ = self.read('2026-09-23T17:00Z')
-        self.assertIn(('23', Decimal(23), False, ''), toks)
+    def test_a_token_that_could_be_a_figure_stays_a_number(self):
+        for text, shown in (('Conversion rate: 12,3456%.', [('12,345', 12345), ('6%', 6)]),
+                            ('Floor area: 4,500m' + chr(0xB2), [('4,500m', 4500000000)]),
+                            ('Revenue: US$4.5M' + chr(0xB2), [('4.5M', 4500000)]),
+                            ('We closed ticket 7f8one and two related tickets.', [('two', 2)])):
+            with self.subTest(text):
+                self.assertEqual([(t, v) for t, v, *_ in self.read(text)[0]], shown)
+        for text in ('2026-09-23T17:00Z', '2026-09-23t17:00Z', '2026-09-23T1700Z'):
+            with self.subTest(text):
+                self.assertIn(('23', Decimal(23), False, ''), self.read(text)[0])
 
 
 class MalformedNumbers(LedgerCase):
