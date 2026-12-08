@@ -840,11 +840,17 @@ class DeclaredIdentifiers(LedgerCase):
             self.assertEqual(code, 1, ident)
             self.assertIn('is not an identifier', out, ident)
 
-    def test_overlapping_declarations_are_refused(self):
+    def test_only_contained_declarations_are_refused(self):
         led = self.led([self.claim()], identifiers=['alpha-1-beta', 'beta-2-gamma'])
         code, out = self.check(led, 'Run alpha-1-beta-2-gamma opened 7 stores.')
         self.assertEqual(code, 1)
-        self.assertIn('overlaps', out)
+        self.assertNotIn('hold one another', out)  # a shared edge is allowed: neither matches there
+        self.assertIn('"1" is not bound', out)
+        led = self.led([self.claim()], identifiers=['job-1234x', 'job-1234x'])
+        self.assertIn('hold one another', self.check(led, '7 stores')[1])
+        led = self.led([self.claim()], identifiers=['1234abc5', '5678def9'])
+        code, out = self.check(led, 'Runs 1234abc5 and 5678def9 opened 7 stores.')
+        self.assertEqual(code, 0, out)
 
     def test_a_declared_figure_is_shown_to_the_verifier(self):
         led = self.led([self.claim()], identifiers=['FY2024-revenue-12M'])
@@ -906,13 +912,19 @@ class MalformedNumbers(LedgerCase):
         self.assertIn('unclear', out)
 
     def test_the_range_is_checked_on_the_exact_value(self):
-        toks = cc.tokenize('9.999999999999999999999999999999e-101')[0]
-        self.assertIsNotNone(toks[0].problem)
+        for text in ('9.999999999999999999999999999999e-101', '9.999999999999999999999999999999e99',
+                     '9.999999999999999999999999999999e96k'):
+            self.assertIsNotNone(cc.tokenize(text)[0][0].problem, text)
+        for text in ('1e-100', '9.99e99', '1e-103k'):
+            self.assertIsNone(cc.tokenize(text)[0][0].problem, text)
 
     def test_a_negated_qualifier_cannot_back_a_declared_bound(self):
         claim = {'id': 'm', 'value': 50, 'source': 'w', 'quote': 'not over 50 stores', 'bound': '>=',
                  'anchors': ['at least 50 stores']}
         self.assertEqual(self.check(self.led([claim]), 'It has at least 50 stores.')[0], 1)
+        claim['quote'] = 'not over - 50 stores'
+        self.assertEqual(self.check(self.led([claim]), 'It has at least 50 stores.')[0], 1)
+        self.assertTrue(cc.tokenize(cc.normalize('not over - 50 stores'))[0][0].problem.startswith(cc.NEGATED))
 
     def test_malformed_ledgers_fail_closed_without_a_traceback(self):
         for claim in ({'id': 'u', 'value': 7, 'unit': 7, 'source': 'd', 'anchors': ['7 stores']},

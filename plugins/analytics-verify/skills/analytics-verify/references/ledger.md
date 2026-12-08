@@ -164,7 +164,7 @@ What needs a claim: [What needs a ledger entry](verifier-brief.md#what-needs-a-l
     numbers unless you declare them. Add `"identifiers": ["9f4b80e", "sess-4170001-xk"]`
     to the ledger. Each is an exact string of at least 7 characters from letters, digits
     and `_ . : -`, starting and ending with a letter or digit, with at least one letter,
-    not itself a number, and not overlapping another declared one. Only whole occurrences
+    not itself a number, and not declared twice. Only whole occurrences
     are masked (not `9f4b80e1` or `é...` words, and not one followed by a hyphen).
     `check` and `receipt` print the declared list first: the verifier reviews it like
     an exemption, since a declaration such as `FY2024-revenue-12M` hides its figure.

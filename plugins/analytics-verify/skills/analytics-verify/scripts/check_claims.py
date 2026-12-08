@@ -354,6 +354,12 @@ NEGATED = 'a negated'
 _MAX_EXP = 100  # no figure in a deliverable is past 1e100 in size; one that is was misread
 
 
+def _first_problem(*problems):
+    """The problem a token reports: a negation outranks every other, since it reverses the bound."""
+    found = [p for p in problems if p]
+    return next((p for p in found if p.startswith(NEGATED)), found[0] if found else None)
+
+
 def _read_number(raw, mult):
     """(value, step) of a digit string times its scale, or (None, None) when it can't be
     represented or its scaled size is past 1e100 or below 1e-100."""
@@ -362,9 +368,13 @@ def _read_number(raw, mult):
         exp = value.as_tuple().exponent
         if not value.is_finite() or not isinstance(exp, int) or abs(exp) > 10 * _MAX_EXP:
             return None, None
-        if value and not -_MAX_EXP <= value.adjusted() + mult.adjusted() < _MAX_EXP:
+        with localcontext() as ctx:
+            ctx.prec = len(value.as_tuple().digits) + len(mult.as_tuple().digits) + 2
+            exact = value * mult
+        scaled = value * mult
+        if exact and not all(Decimal('1e-100') <= v.copy_abs() < Decimal('1e100') for v in (exact, scaled)):
             return None, None
-        return value * mult, Decimal(1).scaleb(exp) * mult
+        return scaled, Decimal(1).scaleb(exp) * mult
     except (ArithmeticError, ValueError):
         return None, None
 
@@ -403,7 +413,7 @@ def tokenize(text: str):
         value, step = _read_number(raw, mult)
         if value is None:
             problem = f'"{text[s:end]}" is too large or too small to read as a number'
-        tokens.append(Token(s, end, text[s:end], value, step, pct, sign, op, sign_problem or problem))
+        tokens.append(Token(s, end, text[s:end], value, step, pct, sign, op, _first_problem(sign_problem, problem)))
     for s, e, value, problem in _word_numbers(text):
         if any(t.start < e and s < t.end for t in tokens):
             continue  # "5 million": the digits already carry the word as their scale
@@ -414,7 +424,7 @@ def tokenize(text: str):
         if problem == _ABSORB:
             continue
         v = Decimal(value) * mult if value is not None else None
-        tokens.append(Token(s, end, text[s:end], v, mult, pct, sign, op, problem or sign_problem or qproblem))
+        tokens.append(Token(s, end, text[s:end], v, mult, pct, sign, op, _first_problem(problem, sign_problem, qproblem)))
     tokens.sort(key=lambda t: t.start)
     _refuse_leftover_bounds(text, tokens, used)
     return tokens, skipped
@@ -1481,20 +1491,20 @@ def _identifier_pattern(identifiers, f: Findings):
                                   'of letters, digits and _.:- with a letter, starting and ending with a letter or '
                                   'digit (a commit hash, a session id)')
             continue
-        clash = next((g for g in good if _overlap(g, ident)), None)
+        clash = next((g for g in good if _bounded(g).search(ident) or _bounded(ident).search(g)), None)
         if clash:
-            f.fail('identifiers', f'"{ident}" overlaps "{clash}"; declare identifiers that cannot share text')
+            f.fail('identifiers', f'"{ident}" and "{clash}" hold one another; declare each identifier once, whole')
             continue
         good.append(ident)
     if not good:
         return None
-    alts = '|'.join(re.escape(g) for g in sorted(good, key=len, reverse=True))
+    return _bounded(*sorted(good, key=len, reverse=True))
+
+
+def _bounded(*idents):
+    """Whole, boundary-delimited occurrences of any of idents."""
+    alts = '|'.join(re.escape(i) for i in idents)
     return re.compile(rf'(?<![\w.:-])(?:{alts})(?![\w-]|[.:]\w)')
-
-
-def _overlap(a, b):
-    """Whether two identifiers could share text: one holds the other, or one ends as the other begins."""
-    return a in b or b in a or any(a.endswith(b[:k]) or b.endswith(a[:k]) for k in range(1, min(len(a), len(b))))
 
 
 def _mask(text, pattern):
