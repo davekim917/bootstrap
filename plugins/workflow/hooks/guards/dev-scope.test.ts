@@ -1,7 +1,7 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 
 import { DEV_SCOPE_FILE_ENV, describeGate, evaluateBashCommand, parseDevScope } from './block-destructive-core';
 import { isProtectedEditPath } from './file-protection-core';
@@ -278,5 +278,185 @@ describe('an unmapped connection is refused with the fix', () => {
         const result = evaluateBashCommand(command, { cwd: '/tmp' });
         expect(result.action).toBe('block');
         expect(result.reason).toContain('Write the connection out: snow sql -c <connection>');
+    });
+});
+
+describe('transaction control and plain path variables keep a dev step exempt', () => {
+    let write = '';
+    let txn = '';
+    beforeAll(() => {
+        write = join(dir, 'write.sql');
+        writeFileSync(write, 'INSERT INTO DEV_DB.S.T (A) SELECT 1;\n');
+        txn = join(dir, 'txn.sql');
+        writeFileSync(txn, "ALTER SESSION SET TIMEZONE = 'UTC';\nBEGIN TRANSACTION;\nINSERT INTO DEV_DB.S.T (A) SELECT 1;\nCOMMIT;\n");
+    });
+
+    test.each([
+        ['BEGIN TRANSACTION', 'snow sql -c acme_dev -q "begin transaction; insert into dev_db.s.t select 1; commit"'],
+        ['BEGIN WORK', 'snow sql -c acme_dev -q "BEGIN WORK; INSERT INTO DEV_DB.S.T SELECT 1; COMMIT"'],
+        ['BEGIN TRANSACTION NAME', 'snow sql -c acme_dev -q "BEGIN TRANSACTION NAME t1; INSERT INTO DEV_DB.S.T SELECT 1; COMMIT"'],
+        ['BEGIN TRANSACTION NAME with a quoted name', `snow sql -c acme_dev -q 'BEGIN TRANSACTION NAME "t 1"; INSERT INTO DEV_DB.S.T SELECT 1; COMMIT'`],
+        ['BEGIN TRANSACTION with a comment before its end', 'snow sql -c acme_dev -q "BEGIN TRANSACTION -- t\n; INSERT INTO DEV_DB.S.T SELECT 1; COMMIT"'],
+    ])('%s is transaction control, as START TRANSACTION is', (_name, command) => {
+        expect(verdict(command)).toBe('allow');
+    });
+
+    test('BEGIN inside a string literal opens nothing', () => {
+        expect(verdict(`snow sql -c acme_dev -q "INSERT INTO DEV_DB.S.T SELECT 'BEGIN'"`)).toBe('allow');
+    });
+
+    test('a copy from the quoted "DEV_DB", the listed database itself, is exempt', () => {
+        expect(verdict(`snow sql -c acme_dev -q 'begin transaction; insert into DEV_DB.S.T select * from "DEV_DB".s.t; commit'`)).toBe('allow');
+    });
+
+    test('a dev write in a transaction whose output goes to a disk device keeps the disk reason', () => {
+        const v = evaluateBashCommand('snow sql -c acme_dev -q "begin transaction; insert into dev_db.s.t select 1; commit" > /dev/sda', { cwd: '/tmp' });
+        expect(v.action).toBe('gate');
+        expect(v.reason).toContain('names a disk device');
+    });
+
+    test('a file that opens a transaction with BEGIN TRANSACTION', () => {
+        expect(verdict(`snow sql -c acme_dev -f ${txn} --format json > ${txn}.out.json 2> ${txn}.err`)).toBe('allow');
+    });
+
+    test.each([
+        ['a bare BEGIN … END block', 'snow sql -c acme_dev -q "begin insert into dev_db.s.t select 1; end"'],
+        ['a bare BEGIN', 'snow sql -c acme_dev -q "begin; insert into dev_db.s.t select 1; commit"'],
+        ['a block after a transaction opens', 'snow sql -c acme_dev -q "begin transaction; begin insert into dev_db.s.t select 1; end; commit"'],
+        ['a bare BEGIN behind a comment', 'snow sql -c acme_dev -q "begin -- x\n insert into dev_db.s.t select 1; end"'],
+        ['a prod write in a transaction', 'snow sql -c acme_dev -q "begin transaction; insert into prod_db.s.t select 1; commit"'],
+        ['a prod drop in a transaction', 'snow sql -c acme_prod -q "begin work; drop table scratch_db.a.b; drop table prod_db.a.b; commit"'],
+        ['a dev table built from prod in a transaction', 'snow sql -c acme_prod -q "begin transaction name t; create or replace table scratch_db.tmp.t as select * from prod_db.core.t; commit"'],
+        ['an unqualified name in a transaction', 'snow sql -c acme_dev -q "begin transaction; drop table orders; commit"'],
+        ['EXECUTE IMMEDIATE in a transaction', `snow sql -c acme_prod -q "begin transaction; execute immediate 'drop table prod_db.a.b'; commit"`],
+        ['IDENTIFIER() in a transaction', `snow sql -c acme_prod -q "begin transaction; drop table identifier('scratch_db.a.b'); commit"`],
+        ['a prod SWAP in a transaction', 'snow sql -c acme_prod -q "begin transaction; alter table prod_db.a.b swap with prod_db.a.c; commit"'],
+        ['a copy from the quoted database "dev_db", which is not DEV_DB', `snow sql -c acme_dev -q 'begin transaction; insert into DEV_DB.S.T select * from "dev_db".s.t; commit'`],
+        ['a copy from the quoted database "dev_db" outside a transaction', `snow sql -c acme_dev -q 'insert into DEV_DB.S.T select * from "dev_db".s.t'`],
+        ['a copy after USE DATABASE "dev_db"', `snow sql -c acme_dev -q 'use database "dev_db"; insert into DEV_DB.S.T select * from s.t'`],
+    ])('%s still gates', (_name, command) => {
+        expect(verdict(command)).toBe('gate');
+    });
+
+    test.each([
+        ['the -f path', (f: string) => `F=${f}; snow sql -c acme_dev -f $F`],
+        ['the -f path, quoted', (f: string) => `F=${f}; snow sql -c acme_dev -f "\${F}"`],
+        ['the file the output goes to', (f: string) => `F=out; snow sql -c acme_dev -f ${f} > $F.out.json 2> $F.err`],
+        ['both', (f: string) => `F=${f}; snow sql -c acme_dev -f "$F" --format json > "$F.out.json" 2> "$F.err"`],
+    ])('a plain variable used only as %s', (_name, line) => {
+        expect(verdict(line(write))).toBe('allow');
+    });
+
+    test.each([
+        ['an exported variable', (f: string) => `export F=${f}; snow sql -c acme_dev -f $F`, 'gate'],
+        ['allexport turned on', (f: string) => `set -a; F=${f}; snow sql -c acme_dev -f $F`, 'gate'],
+        ['allexport by name', (f: string) => `set -o allexport; F=${f}; snow sql -c acme_dev -f $F`, 'gate'],
+        ['declare -x', (f: string) => `declare -x F=${f}; snow sql -c acme_dev -f $F`, 'block'],
+        ['a prefix assignment', (f: string) => `F=${f} snow sql -c acme_dev -f $F`, 'block'],
+        ['a SNOWFLAKE_ name', (f: string) => `SNOWFLAKE_SQL=${f}; snow sql -c acme_dev -f $SNOWFLAKE_SQL`, 'gate'],
+        ['a SNOW_ name', (f: string) => `SNOW_SQL=${f}; snow sql -c acme_dev -f $SNOW_SQL`, 'gate'],
+        ['a PRIVATE_KEY_ name', (f: string) => `PRIVATE_KEY_FILE=${f}; snow sql -c acme_dev -f $PRIVATE_KEY_FILE`, 'gate'],
+        ['HOME', (f: string) => `HOME=/tmp/h; snow sql -c acme_dev -f ${f} > $HOME.out`, 'gate'],
+        ['XDG_CONFIG_HOME', (f: string) => `XDG_CONFIG_HOME=/tmp/h; snow sql -c acme_dev -f ${f} > $XDG_CONFIG_HOME.out`, 'gate'],
+        ['a value from a command substitution', (f: string) => `F=$(echo ${f}); snow sql -c acme_dev -f $F`, 'block'],
+        ['a value that globs', (f: string) => `F='${dirname(f)}/*.sql'; snow sql -c acme_dev -f $F`, 'block'],
+        ['a variable set twice', (f: string) => `F=${f}; F=${f}; snow sql -c acme_dev -f $F`, 'gate'],
+        ['a variable set in an && chain', (f: string) => `F=${f} && snow sql -c acme_dev -f $F`, 'gate'],
+        ['a variable set in the background', (f: string) => `F=${f} &\nsnow sql -c acme_dev -f $F`, 'block'],
+        ['a variable also used by another command', (f: string) => `F=${f}; echo $F; snow sql -c acme_dev -f $F`, 'gate'],
+        ['a variable the step does not use', (f: string) => `X=1; snow sql -c acme_dev -f ${f}`, 'gate'],
+        ['a variable used as another option', (f: string) => `F=json; snow sql -c acme_dev -f ${f} --format $F`, 'gate'],
+        ['a single-quoted -f word, which bash passes as it stands', (f: string) => `F=${f}; snow sql -c acme_dev -f '$F'`, 'gate'],
+        ['a single-quoted output file, which uses no variable', (f: string) => `F=out; snow sql -c acme_dev -f ${f} > '$F.out'`, 'gate'],
+        ['an escaped output file, which uses no variable', (f: string) => `F=out; snow sql -c acme_dev -f ${f} > \\$F.out`, 'gate'],
+    ])('%s keeps its card or refusal', (_name, line, action) => {
+        expect(verdict(line(write))).toBe(action);
+    });
+
+    test('a name this environment already holds keeps its card, since a plain assignment to it reaches snow', () => {
+        process.env.DEV_SCOPE_INHERITED = 'x';
+        try {
+            expect(verdict(`DEV_SCOPE_INHERITED=${write}; snow sql -c acme_dev -f $DEV_SCOPE_INHERITED`)).toBe('gate');
+        } finally {
+            delete process.env.DEV_SCOPE_INHERITED;
+        }
+    });
+});
+
+describe('a dev step held only for how it is written says so, and how to write it', () => {
+    let write = '';
+    beforeAll(() => {
+        write = join(dir, 'held.sql');
+        writeFileSync(write, 'INSERT INTO DEV_DB.S.T (A) SELECT 1;\n');
+    });
+    const held = (command: string) => {
+        const v = evaluateBashCommand(command, { cwd: '/tmp' });
+        expect(v.action).toBe('gate');
+        return { reason: v.reason!, summary: describeGate(command, v.reason!, '/tmp').summary };
+    };
+
+    test('a variable the step does not use', () => {
+        const { reason, summary } = held(`X=1; snow sql -c acme_dev -f ${write}`);
+        expect(reason).toStartWith('Held on dev Snowflake connection acme_dev: the line sets `X`');
+        expect(reason).toContain('snow sql -c acme_dev -f "$F"');
+        expect(summary).toContain('Drop the assignment, write the value out');
+        expect(reason + summary).not.toContain('not proven dev');
+        expect(summary).not.toContain("can't prove is dev");
+    });
+
+    test('a single-quoted -f word is not called a shape-only hold, since bash opens a file named $F', () => {
+        const { reason, summary } = held(`F=${write}; snow sql -c acme_dev -f '$F'`);
+        expect(reason).not.toStartWith('Held on dev Snowflake connection');
+        expect(summary).not.toContain('held for how the step is written');
+    });
+
+    test('a bare BEGIN', () => {
+        const { reason, summary } = held('snow sql -c acme_dev -q "begin insert into dev_db.s.t select 1; end"');
+        expect(reason).toStartWith('Held on dev Snowflake connection acme_dev: its SQL has a bare BEGIN');
+        expect(summary).toContain('open the transaction with BEGIN TRANSACTION (or START TRANSACTION) and end it with COMMIT');
+        expect(summary).not.toContain("can't prove is dev");
+    });
+
+    test.each([
+        ['a disk device the line names', `X=1; snow sql -c acme_dev -q "insert into dev_db.s.t select '/dev/disk/x'"`, 'names a disk device'],
+        ['SQL text the production route reads', `X=1; snow sql -c acme_dev -q "insert into dev_db.s.t select 'Production change on Render'"`, 'not proven dev'],
+    ])('%s keeps its own reason', (_name, command, kept) => {
+        expect(held(command).reason).toContain(kept);
+    });
+
+    test.each([
+        ['a prod target beside a variable', 'X=1; snow sql -c acme_dev -q "insert into prod_db.s.t select 1"'],
+        ['a prod target in a bare BEGIN', 'snow sql -c acme_dev -q "begin; insert into prod_db.s.t select 1; commit"'],
+        ['an exported variable', (`export X=1; snow sql -c acme_dev -q "insert into dev_db.s.t select 1"`)],
+        ['a SNOWFLAKE_ assignment', 'SNOWFLAKE_X=1; snow sql -c acme_dev -q "insert into dev_db.s.t select 1"'],
+    ])('%s keeps the card that names the target', (_name, command) => {
+        const { reason, summary } = held(command);
+        expect(reason).toContain('not proven dev');
+        expect(summary).toContain("can't prove is dev");
+    });
+});
+
+describe('a standing grant keeps the stricter reading of transactions and variables', () => {
+    let granted = '';
+    let file = '';
+    beforeAll(() => {
+        granted = join(dir, 'granted.json');
+        writeFileSync(granted, JSON.stringify({ snowflake: [{ connection: 'acme_dev', databases: ['dev_db'] }], standingGrants: { acme_ops: ['CREATE DATABASE'] } }));
+        file = join(dir, 'grant.sql');
+        writeFileSync(file, 'create database scratch_tools;\n');
+    });
+    beforeEach(() => {
+        process.env[DEV_SCOPE_FILE_ENV] = granted;
+    });
+
+    test('the granted statement alone runs without a card', () => {
+        expect(verdict('snow sql -c acme_ops -q "create database scratch_tools"')).toBe('allow');
+    });
+
+    test.each([
+        ['inside BEGIN TRANSACTION', () => 'snow sql -c acme_ops -q "begin transaction; create database scratch_tools; commit"'],
+        ['from a file a variable names', () => `F=${file}; snow sql -c acme_ops -f "$F"`],
+    ])('%s keeps its card', (_name, line) => {
+        expect(verdict(line())).toBe('gate');
     });
 });
