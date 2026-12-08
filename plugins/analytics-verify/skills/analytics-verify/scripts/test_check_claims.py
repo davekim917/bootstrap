@@ -918,7 +918,12 @@ class LeadingDigitIdentifiers(unittest.TestCase):
         for text, shown in (('Conversion rate: 12,3456%.', [('12,345', 12345), ('6%', 6)]),
                             ('Floor area: 4,500m' + chr(0xB2), [('4,500m', 4500000000)]),
                             ('Revenue: US$4.5M' + chr(0xB2), [('4.5M', 4500000)]),
-                            ('We closed ticket 7f8one and two related tickets.', [('two', 2)])):
+                            ('We closed ticket 7f8one and two related tickets.', [('two', 2)]),
+                            ('1e3percent and 1e-3kg', [('1e3percent', 1000), ('1e-3', Decimal('0.001'))]),
+                            ('10x20cm' + chr(0xB2) + ' and 10x20inches', [('10', 10), ('20', 20), ('10', 10), ('20', 20)]),
+                            ('Revenue: -US$45M' + chr(0xB9), [('45M', 45000000)]),
+                            ('Run 123e4567-e89b-12d3-a456-42661417400e-7 orders', [('7', 7)]),
+                            ('1e-123abcde-e89b-12d3-a456-426614174000 two and 7 stores', [('1', 1), ('two', 2), ('7', 7)])):
             with self.subTest(text):
                 self.assertEqual([(t, v) for t, v, *_ in self.read(text)[0]], shown)
         for text in ('2026-09-23T17:00Z', '2026-09-23t17:00Z', '2026-09-23T1700Z'):

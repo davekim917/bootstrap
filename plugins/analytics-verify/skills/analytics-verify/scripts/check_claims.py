@@ -382,15 +382,15 @@ def _read_number(raw, mult):
 _UUID = re.compile(r'(?<![0-9A-Za-z_])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?![0-9A-Za-z_])')
 _TAIL = re.compile(r'[0-9A-Za-z]*')
 _KEEPS_NUMBER = re.compile(
-    r'(?:[xX]\d+)+[A-Za-z]{0,3}'   # 10x20, 10x20cm: two numbers
-    r'|[A-Za-z]{1,3}[23]'           # 4500m2, 4.5M2 (a footnote): a unit power, read and checked
+    r'(?:[xX]\d+)+[A-Za-z]*\d?'     # 10x20, 10x20cm2: two numbers
+    r'|[A-Za-z]{1,3}\d'             # 4500m2, 4.5M1 (a footnote): a unit power or a note mark
     r'|[Tt]\d.*')                   # the day of an ISO timestamp, 23T17:00
 
 
 def _leading_identifier(text, m):
     """End of the identifier a number match starts, or None when it is a number. Letters
     after the digits are a suffix (4606b, 3x, 2nd, 10px) unless a digit follows them, which
-    makes one token of an id (9f4b80e, 4606b9e8); so do letters after an exponent (9e4cafe).
+    makes one token of an id (9f4b80e, 4606b9e8); so do hex letters after an exponent (9e4cafe).
     Only a bare digit run can start one: 1,234 and 4.5 are formatted figures, and any token
     that could be a figure stays a number, which fails closed."""
     if re.search(r'[.,]', m.group(0)):
@@ -399,18 +399,18 @@ def _leading_identifier(text, m):
     tail = tm.group(0) if tm else ''
     if not tail or _KEEPS_NUMBER.fullmatch(tail):
         return None
-    if re.search(r'[A-Za-z]\d', tail) or (re.search(r'[eE]', m.group(0)) and not re.fullmatch(r'bn|mm|[kKmMbBxX]', tail)):
+    if re.search(r'[A-Za-z]\d', tail) or (re.fullmatch(r'\d+[eE]\d+[0-9a-fA-F]+', m.group(0) + tail)
+                                          and tail not in ('b', 'B')):
         return m.end() + len(tail)
     return None
 
 
 def _blank(text, spans):
-    """text with each span turned into spaces, so offsets hold and no word inside is read."""
-    parts, at = [], 0
+    """text with each span turned into spaces, so offsets hold and nothing inside is read."""
+    chars = list(text)
     for a, b in spans:
-        parts += [text[at:a], ' ' * (b - a)]
-        at = b
-    return ''.join(parts + [text[at:]])
+        chars[a:b] = ' ' * (b - a)
+    return ''.join(chars)
 
 
 def tokenize(text: str):
@@ -422,14 +422,12 @@ def tokenize(text: str):
     skipped: list[str] = []
     used: list[tuple[int, int]] = []
     ids = [u.span() for u in _UUID.finditer(text)]
-    uuid_at, skip_to = 0, 0
-    for m in _NUM.finditer(text):
+    scan, skip_to = _blank(text, ids), 0
+    for m in _NUM.finditer(scan):
         s, e = m.span()
-        while uuid_at < len(ids) and ids[uuid_at][1] <= s:
-            uuid_at += 1
-        if s < skip_to or (uuid_at < len(ids) and ids[uuid_at][0] <= s):
+        if s < skip_to:
             continue
-        ident_end = None if s and text[s - 1].isalnum() else _leading_identifier(text, m)
+        ident_end = None if s and scan[s - 1].isalnum() else _leading_identifier(scan, m)
         if ident_end:
             ids.append((s, ident_end))
             skip_to = ident_end

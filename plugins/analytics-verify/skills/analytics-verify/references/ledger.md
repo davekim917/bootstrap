@@ -164,10 +164,12 @@ What needs a claim: [What needs a ledger entry](verifier-brief.md#what-needs-a-l
     letters after an exponent, is one identifier and is skipped and listed: a commit hash
     (`9f4b80e`, `4606b9e8…`, `9e4cafe`) or a UUID with all its groups. Letters that end
     the token are a suffix and keep the number (`4606b`, `3x`, `2nd`, `4K`). Anything that
-    could be a figure stays a number: `1,234…` and `4.5…`, a unit power (`4500m2`,
-    `4.5M²`), an ISO timestamp's day, and digits joined by a lone `x` (`10x20cm` is two).
+    could be a figure stays a number: `1,234…` and `4.5…`, a unit power or note mark
+    (`4500m2`, `4.5M¹`), an exponent with a unit (`1e3percent`), an ISO timestamp's day,
+    and digits joined by a lone `x` (`10x20cm` is two).
   - Other identifiers with digits in them (`sess-4170001-xk`) are read as numbers unless
-    you declare them. An all-digit string is always a number and can't be declared: exempt it. Add `"identifiers": ["9f4b80e", "sess-4170001-xk"]`
+    you declare them. An all-digit string is always a number and can't be declared: exempt
+    the snippet that holds it, such as `"Commit 12345678"`. Add `"identifiers": ["9f4b80e", "sess-4170001-xk"]`
     to the ledger. Each is an exact string of at least 7 characters from letters, digits
     and `_ . : -`, starting and ending with a letter or digit, with at least one letter,
     not itself a number, and not declared twice. Only whole occurrences
