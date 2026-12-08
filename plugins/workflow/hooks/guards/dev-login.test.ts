@@ -107,6 +107,7 @@ describe('a verified dev login runs any SQL without a card', () => {
         ['a steering name inside the SQL itself', `snow sql -c acme_dev -q "select 'PATH', home_dir from s.t"`],
         ['a file under HOME', 'snow sql -c acme_dev -f "$HOME/q.sql"'],
         ['a shell variable the environment does not hold', 'S=dev_db.scratch; snow sql -c acme_dev -q "drop table $S.t"'],
+        ['a name the Snowflake connector reads, assigned but not exported', 'TMPDIR=/tmp/w; snow sql -c acme_dev -q "drop table t"'],
         ['a quoted variable as an option value', 'R=DEV_RW; snow sql -c acme_dev --role "$R" -q "drop table t"'],
         ['echo before the step', 'echo hi; snow sql -c acme_dev -q "drop table t"'],
         ['echo to stderr before the step', 'echo start >&2 && snow sql -c acme_dev -q "drop table t"'],

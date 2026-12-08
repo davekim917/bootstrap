@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
@@ -305,6 +305,16 @@ describe('transaction control and plain path variables keep a dev step exempt', 
         expect(verdict(`snow sql -c acme_dev -q "INSERT INTO DEV_DB.S.T SELECT 'BEGIN'"`)).toBe('allow');
     });
 
+    test('a copy from the quoted "DEV_DB", the listed database itself, is exempt', () => {
+        expect(verdict(`snow sql -c acme_dev -q 'begin transaction; insert into DEV_DB.S.T select * from "DEV_DB".s.t; commit'`)).toBe('allow');
+    });
+
+    test('a dev write in a transaction whose output goes to a disk device keeps the disk reason', () => {
+        const v = evaluateBashCommand('snow sql -c acme_dev -q "begin transaction; insert into dev_db.s.t select 1; commit" > /dev/sda', { cwd: '/tmp' });
+        expect(v.action).toBe('gate');
+        expect(v.reason).toContain('names a disk device');
+    });
+
     test('a file that opens a transaction with BEGIN TRANSACTION', () => {
         expect(verdict(`snow sql -c acme_dev -f ${txn} --format json > ${txn}.out.json 2> ${txn}.err`)).toBe('allow');
     });
@@ -321,6 +331,9 @@ describe('transaction control and plain path variables keep a dev step exempt', 
         ['EXECUTE IMMEDIATE in a transaction', `snow sql -c acme_prod -q "begin transaction; execute immediate 'drop table prod_db.a.b'; commit"`],
         ['IDENTIFIER() in a transaction', `snow sql -c acme_prod -q "begin transaction; drop table identifier('scratch_db.a.b'); commit"`],
         ['a prod SWAP in a transaction', 'snow sql -c acme_prod -q "begin transaction; alter table prod_db.a.b swap with prod_db.a.c; commit"'],
+        ['a copy from the quoted database "dev_db", which is not DEV_DB', `snow sql -c acme_dev -q 'begin transaction; insert into DEV_DB.S.T select * from "dev_db".s.t; commit'`],
+        ['a copy from the quoted database "dev_db" outside a transaction', `snow sql -c acme_dev -q 'insert into DEV_DB.S.T select * from "dev_db".s.t'`],
+        ['a copy after USE DATABASE "dev_db"', `snow sql -c acme_dev -q 'use database "dev_db"; insert into DEV_DB.S.T select * from s.t'`],
     ])('%s still gates', (_name, command) => {
         expect(verdict(command)).toBe('gate');
     });
@@ -354,6 +367,8 @@ describe('transaction control and plain path variables keep a dev step exempt', 
         ['a variable the step does not use', (f: string) => `X=1; snow sql -c acme_dev -f ${f}`, 'gate'],
         ['a variable used as another option', (f: string) => `F=json; snow sql -c acme_dev -f ${f} --format $F`, 'gate'],
         ['a single-quoted -f word, which bash passes as it stands', (f: string) => `F=${f}; snow sql -c acme_dev -f '$F'`, 'gate'],
+        ['a single-quoted output file, which uses no variable', (f: string) => `F=out; snow sql -c acme_dev -f ${f} > '$F.out'`, 'gate'],
+        ['an escaped output file, which uses no variable', (f: string) => `F=out; snow sql -c acme_dev -f ${f} > \\$F.out`, 'gate'],
     ])('%s keeps its card or refusal', (_name, line, action) => {
         expect(verdict(line(write))).toBe(action);
     });
@@ -389,6 +404,12 @@ describe('a dev step held only for how it is written says so, and how to write i
         expect(summary).not.toContain("can't prove is dev");
     });
 
+    test('a single-quoted -f word is not called a shape-only hold, since bash opens a file named $F', () => {
+        const { reason, summary } = held(`F=${write}; snow sql -c acme_dev -f '$F'`);
+        expect(reason).not.toStartWith('Held on dev Snowflake connection');
+        expect(summary).not.toContain('held for how the step is written');
+    });
+
     test('a bare BEGIN', () => {
         const { reason, summary } = held('snow sql -c acme_dev -q "begin insert into dev_db.s.t select 1; end"');
         expect(reason).toStartWith('Held on dev Snowflake connection acme_dev: its SQL has a bare BEGIN');
@@ -412,5 +433,30 @@ describe('a dev step held only for how it is written says so, and how to write i
         const { reason, summary } = held(command);
         expect(reason).toContain('not proven dev');
         expect(summary).toContain("can't prove is dev");
+    });
+});
+
+describe('a standing grant keeps the stricter reading of transactions and variables', () => {
+    let granted = '';
+    let file = '';
+    beforeAll(() => {
+        granted = join(dir, 'granted.json');
+        writeFileSync(granted, JSON.stringify({ snowflake: [{ connection: 'acme_dev', databases: ['dev_db'] }], standingGrants: { acme_ops: ['CREATE DATABASE'] } }));
+        file = join(dir, 'grant.sql');
+        writeFileSync(file, 'create database scratch_tools;\n');
+    });
+    beforeEach(() => {
+        process.env[DEV_SCOPE_FILE_ENV] = granted;
+    });
+
+    test('the granted statement alone runs without a card', () => {
+        expect(verdict('snow sql -c acme_ops -q "create database scratch_tools"')).toBe('allow');
+    });
+
+    test.each([
+        ['inside BEGIN TRANSACTION', () => 'snow sql -c acme_ops -q "begin transaction; create database scratch_tools; commit"'],
+        ['from a file a variable names', () => `F=${file}; snow sql -c acme_ops -f "$F"`],
+    ])('%s keeps its card', (_name, line) => {
+        expect(verdict(line())).toBe('gate');
     });
 });
