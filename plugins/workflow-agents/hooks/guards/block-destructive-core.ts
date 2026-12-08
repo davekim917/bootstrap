@@ -8992,12 +8992,12 @@ function placeText(place: CodePlace): string {
  * takes a card whatever it connects to: its connections can't be read, and nothing here can stop it opening another.
  */
 export function interpreterDbFix(name: string): string {
-    return `The guard reads SQL only from psql and snow sql, so ${name} code that writes to a database or sends data out of one takes a card wherever it connects, a scratch Postgres in this container included. For a scratch Postgres, run the SQL with ${SCRATCH_PG} psql <db> -c '<sql>': SQL the helper accepts, which holds no backslash, runs without approval. For any other database, run it through psql or snow sql with the host or connection written out, so the guard can check where it goes.`;
+    return `The guard reads SQL only from psql and snow sql, so ${name} code that writes to a database or sends data out of one takes a card wherever it connects, a scratch Postgres in this container included. For a scratch Postgres, run the SQL with ${SCRATCH_PG} psql <db> -c '<sql>': it runs without approval only when the helper finds its own scratch cluster running on the port it recorded (it checks before connecting, and refuses otherwise) and the SQL holds no backslash. For any other database, run it through psql or snow sql with the host or connection written out, so the guard can check where it goes.`;
 }
 
-/** The card's shorter form of interpreterDbFix: the card's length budget goes to what approving runs, so this comes last. */
+/** The card's shorter form of interpreterDbFix, added only when the rest of the card fits and it fits whole. */
 function interpreterDbCardNote(name: string): string {
-    return `${name} code that reaches a database takes a card even against a scratch Postgres; the same SQL run with ${SCRATCH_PG} psql <db> -c '<sql>' needs none.`;
+    return `${name} code that reaches a database takes a card even against a scratch Postgres. ${SCRATCH_PG} psql <db> -c '<sql>' runs without one only against the helper's own running scratch cluster, which it checks first, and only for SQL with no backslash.`;
 }
 
 /** Why an interpreter step that reaches a database needs approval, or null when it reaches none or only reads. */
@@ -11758,8 +11758,6 @@ export function describeGate(command: string, reason: string, cwd: string = curr
         if (commands.length > gated.length) {
             lines.push('', `Approving runs the whole command (${commands.length} steps), not only the step${gated.length > 1 ? 's' : ''} described here.`);
         }
-        const interpreter = gated.map(step => /code that reaches a database/.test(step.reason) ? interpreterOf(step.cmd) : null).find(run => run !== null);
-        if (interpreter) lines.push('', interpreterDbCardNote(interpreter.name));
         const prodChange = (step: GatedStep): boolean => onProduction(step) && !heldRead(step);
         const prodSteps = gated.filter(prodChange);
         if (prodSteps.length && !lines[0].includes('treat it as production')) {
@@ -11771,7 +11769,11 @@ export function describeGate(command: string, reason: string, cwd: string = curr
                 : 'Treat this as production: its target is not listed as dev.', '');
         }
         lines.push(`Guard rule: ${clip(oneLine(reason), 200)}`);
-        return { label: clip(label, CARD_LABEL_MAX_CHARS), summary: fitLines(lines, CARD_SUMMARY_MAX_CHARS) };
+        const summary = fitLines(lines, CARD_SUMMARY_MAX_CHARS);
+        const interpreter = gated.map(step => /code that reaches a database/.test(step.reason) ? interpreterOf(step.cmd) : null).find(run => run !== null);
+        const note = interpreter ? `\n\n${interpreterDbCardNote(interpreter.name)}` : '';
+        const fits = note && summary === lines.join('\n') && summary.length + note.length <= CARD_SUMMARY_MAX_CHARS;
+        return { label: clip(label, CARD_LABEL_MAX_CHARS), summary: fits ? summary + note : summary };
     } catch {
         return fallback;
     }

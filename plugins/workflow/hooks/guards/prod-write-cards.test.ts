@@ -350,17 +350,25 @@ describe('database code run by an interpreter goes through the same readers', ()
             'await pool.end();',
             'NODE',
         ].join('\n');
-        const hint = "run the SQL with /app/skills/scratch-postgres/scratch-pg psql <db> -c '<sql>': SQL the helper accepts, which holds no backslash, runs without approval";
+        const hint = "run the SQL with /app/skills/scratch-postgres/scratch-pg psql <db> -c '<sql>': it runs without approval only when the helper finds its own scratch cluster running on the port it recorded (it checks before connecting, and refuses otherwise) and the SQL holds no backslash.";
+        const note = "node code that reaches a database takes a card even against a scratch Postgres. /app/skills/scratch-postgres/scratch-pg psql <db> -c '<sql>' runs without one only against the helper's own running scratch cluster, which it checks first, and only for SQL with no backslash.";
         for (const [evaluateFn, card] of [[evaluateBashCommand, describeGate], [vendoredEvaluate, vendoredDescribeGate]] as const) {
             const verdict = evaluateFn(command, { cwd: dir });
             expect(verdict.action).toBe('gate');
             expect(verdict.reason).toContain('node code that writes to a database or sends data out of one takes a card wherever it connects, a scratch Postgres in this container included');
             expect(verdict.reason).toContain(hint);
             const summary = card(command, verdict.reason ?? '', dir).summary;
-            const note = "node code that reaches a database takes a card even against a scratch Postgres; the same SQL run with /app/skills/scratch-postgres/scratch-pg psql <db> -c '<sql>' needs none.";
             expect(summary.split(note).length - 1).toBe(1);
             expect(summary).not.toContain(hint);
-            expect(summary.indexOf(note)).toBeGreaterThan(summary.indexOf('Step needing approval'));
+            expect(summary.endsWith(note)).toBe(true);
+            expect(summary.indexOf(note)).toBeGreaterThan(summary.indexOf('Guard rule:'));
+            // A card with room for its approval details and guard rule but not the whole note leaves the note out.
+            const without = summary.length - note.length - 2;
+            const longDir = join(dir, 'p'.repeat(1300 - without - 20));
+            const tight = card(command, verdict.reason ?? '', longDir).summary;
+            expect(tight).toContain(`Directory: \`${longDir}\``);
+            expect(tight).toContain('Guard rule:');
+            expect(tight).not.toContain('scratch Postgres. /app/skills');
             // The line the hint names runs without a card.
             expect(evaluateFn("/app/skills/scratch-postgres/scratch-pg psql review_undo -c 'TRUNCATE app.widgets, app.gadgets RESTART IDENTITY'", { cwd: dir }).action).toBe('allow');
         }
