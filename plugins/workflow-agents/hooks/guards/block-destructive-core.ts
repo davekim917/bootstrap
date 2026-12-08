@@ -8992,7 +8992,7 @@ function placeText(place: CodePlace): string {
  * takes a card whatever it connects to: its connections can't be read, and nothing here can stop it opening another.
  */
 export function interpreterDbFix(name: string): string {
-    return `The guard reads SQL only from psql and snow sql, so ${name} code that reaches a database takes a card wherever it connects, a scratch Postgres in this container included. For a scratch Postgres, run the SQL with ${SCRATCH_PG} psql <db> -c '<sql>', which needs no approval. For any other database, run it through psql or snow sql with the host or connection written out, and a listed dev target runs without approval.`;
+    return `The guard reads SQL only from psql and snow sql, so ${name} code that writes to a database or sends data out of one takes a card wherever it connects, a scratch Postgres in this container included. For a scratch Postgres, run the SQL with ${SCRATCH_PG} psql <db> -c '<sql>': SQL the helper accepts, which holds no backslash, runs without approval. For any other database, run it through psql or snow sql with the host or connection written out; a write to a listed dev target then runs without approval.`;
 }
 
 /** Why an interpreter step that reaches a database needs approval, or null when it reaches none or only reads. */
@@ -11457,10 +11457,10 @@ function renderReadEffect(cmd: ResolvedCommand, reason: string): [effect: string
     return [`Reads from Render. It is held because ${why}.${where}`, 'approve it only if the step below is the read it looks like'];
 }
 
-/** An interpreter step that reaches a database: what it does, cut to fit, then how it could have run without a card, whole. */
+/** An interpreter step that reaches a database: what it does. How it could have run without a card goes once, at the card's end. */
 function interpreterDbEffect(cmd: ResolvedCommand, reason: string): [effect: string, loss: string] {
     const fix = interpreterDbFix(interpreterOf(cmd)?.name ?? cmd.name);
-    return [`Runs ${cmd.name} code that can reach a database. ${clip(reason.replace(` ${fix}`, ''), 400)} ${fix}`, 'what it writes may not be undoable'];
+    return [`Runs ${cmd.name} code that can reach a database. ${clip(reason.replace(` ${fix}`, ''), 400)}`, 'what it writes may not be undoable'];
 }
 
 function genericStep(cmd: ResolvedCommand, reason: string): StepCard {
@@ -11753,6 +11753,8 @@ export function describeGate(command: string, reason: string, cwd: string = curr
         if (commands.length > gated.length) {
             lines.push('', `Approving runs the whole command (${commands.length} steps), not only the step${gated.length > 1 ? 's' : ''} described here.`);
         }
+        const interpreter = gated.map(step => /code that reaches a database/.test(step.reason) ? interpreterOf(step.cmd) : null).find(run => run !== null);
+        if (interpreter) lines.push('', interpreterDbFix(interpreter.name));
         const prodChange = (step: GatedStep): boolean => onProduction(step) && !heldRead(step);
         const prodSteps = gated.filter(prodChange);
         if (prodSteps.length && !lines[0].includes('treat it as production')) {

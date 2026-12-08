@@ -350,13 +350,17 @@ describe('database code run by an interpreter goes through the same readers', ()
             'await pool.end();',
             'NODE',
         ].join('\n');
-        const hint = "run the SQL with /app/skills/scratch-postgres/scratch-pg psql <db> -c '<sql>', which needs no approval";
+        const hint = "run the SQL with /app/skills/scratch-postgres/scratch-pg psql <db> -c '<sql>': SQL the helper accepts, which holds no backslash, runs without approval";
         for (const [evaluateFn, card] of [[evaluateBashCommand, describeGate], [vendoredEvaluate, vendoredDescribeGate]] as const) {
             const verdict = evaluateFn(command, { cwd: dir });
             expect(verdict.action).toBe('gate');
-            expect(verdict.reason).toContain('node code that reaches a database takes a card wherever it connects, a scratch Postgres in this container included');
+            expect(verdict.reason).toContain('node code that writes to a database or sends data out of one takes a card wherever it connects, a scratch Postgres in this container included');
             expect(verdict.reason).toContain(hint);
-            expect(card(command, verdict.reason ?? '', dir).summary).toContain(hint);
+            const summary = card(command, verdict.reason ?? '', dir).summary;
+            expect(summary.split(hint).length - 1).toBe(1);
+            expect(summary.indexOf(hint)).toBeGreaterThan(summary.indexOf('Step needing approval'));
+            // The line the hint names runs without a card.
+            expect(evaluateFn("/app/skills/scratch-postgres/scratch-pg psql review_undo -c 'TRUNCATE app.widgets, app.gadgets RESTART IDENTITY'", { cwd: dir }).action).toBe('allow');
         }
     });
 });
