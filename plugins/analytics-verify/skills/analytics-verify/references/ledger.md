@@ -160,6 +160,12 @@ What needs a claim: [What needs a ledger entry](verifier-brief.md#what-needs-a-l
   - A digit run right after other letters is an identifier and is skipped (Q1, H2,
     B03001, Acme01), unless the letters are three capitals, which read as a currency
     code. The output lists every identifier it skipped.
+  - Two identifier shapes are skipped without a declaration and listed in the note: a
+    40- or 64-character hex hash and a canonical UUID (8-4-4-4-12 hex), each holding a
+    letter and a digit and not followed by `.`, `-` or `+` and digits. A failure on a
+    number inside a hex-like run of 7 or more characters, such as a short commit hash,
+    says the run looks like an identifier: declare it. Digits joined by a lone `x` are
+    plain numbers (`10x20mm` is 10 and 20, never 20 million); `0x10` reads as before.
   - Commit hashes, session ids and other identifiers with digits in them are read as
     numbers unless you declare them. Add `"identifiers": ["9f4b80e", "sess-4170001-xk"]`
     to the ledger. Each is an exact string of at least 7 characters from letters, digits
