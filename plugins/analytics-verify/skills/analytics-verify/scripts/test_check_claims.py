@@ -375,62 +375,6 @@ class Displays(unittest.TestCase):
         self.assertTrue(self.ok('-6.6%', -6.6, '%'))
 
 
-class NumbersInsideIdentifiers(unittest.TestCase):
-    """Outside a code span every number is read, except inside a full UUID or 40-character SHA;
-    inside one, identifier-shaped tokens are skipped. A real figure skipped is never checked."""
-
-    def texts(self, text):
-        return [t.text for t in cc.tokenize(cc.normalize(text))[0]]
-
-    def test_full_ids_are_skipped_anywhere(self):
-        for text in ('request 123e4567-e89b-12d3-a456-426614174000 failed',
-                     'request 2b93df75-7192-4384-8170-282163077830 failed',
-                     'commit 30fbab600b3cabdf7caeeb038e4320afabe18fea reverted'):
-            self.assertEqual(self.texts(text), [], text)
-
-    def test_ids_in_code_spans_are_skipped(self):
-        for text in ('deployed `9f4b80e83b2` today', 'deployed `4606b9e8`',
-                     'session `job-4170001-xk` ended', 'gate `gate-417-9fa3b2` opened',
-                     'id `123e4567-e89b-12d3-a456-426614174000`'):
-            self.assertEqual(self.texts(text), [], text)
-
-    def test_other_numbers_in_code_spans_are_read(self):
-        self.assertEqual(self.texts('ran `limit 500` on `2025-12-08`'), ['500', '2025', '12', '08'])
-
-    def test_bare_ids_outside_code_spans_are_read_as_on_main(self):
-        self.assertEqual(self.texts('commit 9f4b80e83b2 shipped'), ['9'])
-        self.assertEqual(self.texts('job-4170001-xk ended'), ['4170001'])
-
-    def test_an_anchor_without_backticks_still_finds_a_code_span_id(self):
-        text = cc.normalize('Shipped in `9f4b80e83b2`: 7 stores.')
-        self.assertEqual(len(cc._occurrences(text, cc.normalize('Shipped in 9f4b80e83b2: 7 stores'))), 1)
-
-    def test_quantities_and_labels_still_yield_numbers(self):
-        for text, nums in (('1.5e6 rows, 1,234 users, 12.5% churn, -3.2 pts', ['1.5e6', '1,234', '12.5%', '3.2']),
-                           ('5-10 days, 5k, 1000ms, COVID-19', ['5', '10', '5k', '1000', '19']),
-                           ('2023-Q1 revenue', ['2023']), ('closed 2025-12-08', ['2025', '12', '08']),
-                           ('H1-2025 sales', ['2025']), ('Q3 2025 sales', ['2025']), ('FY 2024-25', ['2024', '25']),
-                           ('Archived 2025dec31bce', ['2025']), ('Area-100000-200000m2', ['100000', '200000m']),
-                           ('Revenue was CAD2500.', ['2500']), ('Peak 100e3-120e3cd', ['100e3', '120e3']),
-                           ('A 1-in-100,000-year flood.', ['1', '100,000']), ('Raised $1.2M', ['1.2M']),
-                           ('USD 300k budget', ['300k']), ('came 3rd, then 21st', ['3', '21']),
-                           ('**42** stores (17), and 5.', ['42', '17', '5'])):
-            self.assertEqual(self.texts(text), nums, text)
-
-    def test_out_of_range_numbers_fail_loud_without_a_value(self):
-        for text in ('9e99999999 rows', '1e-1000027 rows', '-9e999999 rows', '9.5e99999999'):
-            toks = cc.tokenize(cc.normalize(text))[0]
-            self.assertEqual(len(toks), 1, text)
-            self.assertIn('too large or too small', toks[0].problem)
-            self.assertIsNone(toks[0].value)
-        self.assertEqual(cc._number_labels('9e99999999'), set())
-
-    def test_comparing_huge_values_does_not_raise(self):
-        tok = cc.tokenize(cc.normalize('-5 rows'))[0][0]
-        self.assertFalse(cc.displays(tok, Decimal('9e999999'), 'ratio'))
-        self.assertFalse(cc.displays(tok, Decimal('-9e999999')))
-
-
 class Mechanics(Tmp):
     def base(self, claims, sources=None, **extra):
         sources = sources or {'f': {'type': 'file', 'path': 't.csv', 'as_of': '2026-09-24T12:00:00Z'}}
@@ -862,6 +806,88 @@ class ReviewRegressionsRound3(LedgerCase):
         self.assertIn('gives an approximate time', out)
         self.assertIn('resting on a doc source', out)
 
+
+
+class DeclaredIdentifiers(LedgerCase):
+    """Identifiers are declared in the ledger, never guessed: only exact declared strings are
+    masked, and every other number is read as before."""
+
+    def claim(self):
+        return {'id': 's', 'value': 7, 'source': 'd', 'anchors': ['7 stores']}
+
+    def test_declared_short_hash_and_session_id_are_masked(self):
+        led = self.led([self.claim()], identifiers=['9f4b80e', 'sess-4170001-xk'])
+        code, out = self.check(led, 'Commit 9f4b80e (session sess-4170001-xk) opened 7 stores.')
+        self.assertEqual(code, 0, out)
+        self.assertIn('9f4b80e, sess-4170001-xk', out)
+
+    def test_an_undeclared_hash_is_still_read(self):
+        code, out = self.check(self.led([self.claim()]), 'Commit 9f4b80e opened 7 stores.')
+        self.assertEqual(code, 1)
+        self.assertIn('"9" is not bound', out)
+
+    def test_only_whole_occurrences_are_masked(self):
+        led = self.led([self.claim()], identifiers=['9f4b80e'])
+        code, out = self.check(led, 'Commit 9f4b80e1 opened 7 stores.')
+        self.assertEqual(code, 1)
+        self.assertIn('not bound', out)
+
+    def test_too_short_or_letterless_declarations_are_refused(self):
+        for ident in ('2025', '1,234', '12345678', 'abc12', 7):
+            code, out = self.check(self.led([self.claim()], identifiers=[ident]), 'Opened 7 stores in 2025.')
+            self.assertEqual(code, 1, ident)
+            self.assertIn('is not an identifier', out, ident)
+
+    def test_numbers_are_read_exactly_as_before(self):
+        def texts(text):
+            return [t.text for t in cc.tokenize(cc.normalize(text))[0]]
+        for text, nums in (('2025dec31bce', ['2025']), ('Area-100000-200000m2', ['100000', '200000m']),
+                           ('2023-Q1 and 2024-25', ['2023', '2024', '25']), ('1.5e6, 1,234, 12.5%', ['1.5e6', '1,234', '12.5%']),
+                           ('$1.2M and USD 300k', ['1.2M', '300k']), ('3rd and **42** (17).', ['3', '42', '17'])):
+            self.assertEqual(texts(text), nums, text)
+
+
+class MalformedNumbers(LedgerCase):
+    """A number that can't be represented, or is out of range once scaled, is a problem token
+    that satisfies nothing, and no input reaches a traceback."""
+
+    def test_out_of_range_numbers_are_problems_without_a_value(self):
+        for text in ('9e99999999', '1e-1000027', '1e999999999999999999999999999', '9e100', '1e100B', '-9e999999'):
+            toks = cc.tokenize(cc.normalize(text))[0]
+            self.assertEqual(len(toks), 1, text)
+            self.assertIsNotNone(toks[0].problem, text)
+            self.assertIsNone(toks[0].value, text)
+        self.assertIsNone(cc.tokenize('1e-101B')[0][0].problem)
+        self.assertEqual(cc._number_labels('9e99999999'), set())
+
+    def test_fuzzed_numbers_never_raise(self):
+        rng = random.Random(286)
+        parts = ['9', '0', '1', '.', ',', 'e', 'E', '-', '+', 'B', 'k', '%', '$', ' ', 'e99999999', 'e-99999999',
+                 '9' * 30, 'e' + '9' * 30]
+        for _ in range(3000):
+            text = ''.join(rng.choice(parts) for _ in range(rng.randint(1, 8)))
+            toks = cc.tokenize(cc.normalize(text))[0]
+            for t in toks:
+                for value in (Decimal('9e999999999999999999'), Decimal('-9e999999'), Decimal(7)):
+                    for unit in (None, 'ratio', '%'):
+                        cc.displays(t, value, unit, magnitude=True)
+
+    def test_a_problem_token_does_not_satisfy_a_declared_bound(self):
+        claim = {'id': 'r', 'value': 0.07, 'unit': 'ratio', 'source': 'w', 'quote': '9e101 rows', 'bound': '>=',
+                 'anchors': ['at least 7% of stores']}
+        code, out = self.check(self.led([claim]), 'at least 7% of stores')
+        self.assertEqual(code, 1, out)
+
+    def test_an_exemption_cannot_hide_an_unreadable_number(self):
+        led = self.led([], exempt=['Phase 9e101'])
+        code, out = self.check(led, 'Phase 9e101 started.')
+        self.assertEqual(code, 1)
+        self.assertIn('unclear', out)
+
+    def test_a_huge_ledger_ratio_does_not_raise(self):
+        claim = {'id': 'r', 'value': '9e999999999999999999', 'unit': 'ratio', 'source': 'd', 'anchors': ['7% of stores']}
+        code, out = self.check(self.led([claim]), '7% of stores')
+        self.assertEqual(code, 1, out)
 
 
 class ReviewRegressionsRound4(LedgerCase):

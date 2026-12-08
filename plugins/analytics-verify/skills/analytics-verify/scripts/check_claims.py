@@ -32,11 +32,7 @@ import shutil
 import subprocess
 import sys
 import unicodedata
-from decimal import MAX_EMAX, MIN_EMIN, Decimal, InvalidOperation, localcontext
-from decimal import getcontext as decimal_context
-
-_CTX = decimal_context()
-_CTX.Emax, _CTX.Emin = MAX_EMAX, MIN_EMIN  # comparing two huge values must not overflow into a traceback
+from decimal import Decimal, InvalidOperation, localcontext
 
 MECHANICAL_ONLY = (
     'Mechanical check only: it shows the numbers match the ledger and the ledger matches '
@@ -125,7 +121,6 @@ def read_text(path: str, links=False) -> str:
 _TRANSLATE = str.maketrans({
     '\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"', '\u2212': '-', '\u00a0': ' ',
     '\u2010': '-', '\u2011': '-',  # typographic hyphens: "plus\u2011sized" is one word
-    '\u2060': None,  # reserved for CODE_ID
 })
 _MD_LINK = re.compile(r'\[([^\]]*)\]\([^)]*\)')
 _URL = re.compile(r'(?:https?://|www\.)\S+|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}/\S*', re.I)
@@ -145,7 +140,6 @@ def normalize(text: str) -> str:
     t = _LIST_MARKER.sub(f'{BOUNDARY} ', t)
     t = re.sub(r'\n[ \t]*\n', f'\n{BOUNDARY} ', t)
     t = _FOOTNOTE.sub(' ', t)
-    t = _mark_code_ids(t)
     for mark in ('**', '__', '`', '*'):
         t = t.replace(mark, '')
     t = re.sub(r'\s+', ' ', t)
@@ -356,52 +350,23 @@ def _suffixes(text, end):
     return end, mult, bool(pm)
 
 
-_ALNUM = re.compile(r'[A-Za-z0-9_]+')
+_MAX_EXP = 100  # no figure in a deliverable is past 1e100 in size; one that is was misread
 
 
-_UUID = r'[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}'
-_FULL_ID = re.compile(rf'(?<![\w-])(?:{_UUID}|[0-9a-f]{{40}}|[0-9A-F]{{40}})(?![\w-])')
-CODE_ID = '\u2060'
-_CODE_ID_SHAPE = re.compile(
-    rf'(?:{_UUID}|(?=[0-9A-Fa-f]*\d)(?=[0-9A-Fa-f]*[A-Fa-f])[0-9A-Fa-f]{{7,}}|[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*[-_]\d[A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*)')
-_CODE_SPAN = re.compile(r'`([^`\n]+)`')
-
-
-def _mark_code_ids(text):
-    """Wrap each identifier-shaped token of an inline code span in CODE_ID, so tokenize skips it."""
-    def span(m):
-        return '`' + re.sub(r'[^\s,;:()\[\]{}"\']+',
-                            lambda w: f'{CODE_ID}{w.group(0)}{CODE_ID}' if _CODE_ID_SHAPE.fullmatch(w.group(0)) else w.group(0),
-                            m.group(1)) + '`'
-    return _CODE_SPAN.sub(span, text)
-
-
-def _in_identifier(text, s, e):
-    """Whether the number text[s:e] is inside an identifier rather than a quantity: anywhere, a
-    full UUID or a full 40-character hex SHA; inside an inline code span, any identifier-shaped
-    token (see _CODE_ID_SHAPE). Everything else is read as a number, because a figure skipped
-    as an identifier is never checked."""
-    for m in _FULL_ID.finditer(text, max(0, s - 40), min(len(text), e + 40)):
-        if m.start() <= s and e <= m.end():
-            return True
-    left = text.rfind(CODE_ID, 0, s)
-    right = text.find(CODE_ID, e)
-    return left != -1 and right != -1 and text.count(CODE_ID, 0, left) % 2 == 0 and not re.search(
-        r'\s', text[left:right])
-
-
-def _identifier_run(text, s, e):
-    """The whole identifier around text[s:e], hyphen-joined chunks included."""
-    run = re.compile(r'[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*')
-    j = s
-    while j and (text[j - 1].isalnum() or text[j - 1] == '_' or (
-            text[j - 1] == '-' and j > 1 and (text[j - 2].isalnum() or text[j - 2] == '_'))):
-        j -= 1
-    m = run.match(text, j)
-    return m.group(0) if m and m.end() >= e else text[s:e]
-
-
-_MAX_EXP = 100  # no figure in a deliverable is past 1e100; one that is was misread
+def _read_number(raw, mult):
+    """(value, step) of a digit string times its scale, or (None, None) when it can't be
+    represented or its scaled size is past 1e100 or below 1e-100."""
+    try:
+        value = Decimal(raw)
+        exp = value.as_tuple().exponent
+        if not value.is_finite() or not isinstance(exp, int) or abs(exp) > 10 * _MAX_EXP:
+            return None, None
+        scaled = value * mult
+        if scaled and not -_MAX_EXP <= scaled.adjusted() < _MAX_EXP:
+            return None, None
+        return scaled, Decimal(1).scaleb(exp) * mult
+    except (ArithmeticError, ValueError):
+        return None, None
 
 
 def tokenize(text: str):
@@ -431,20 +396,13 @@ def tokenize(text: str):
             sign_problem = None
         else:
             lead, sign, sign_problem = _lead(text, s)
-        if _in_identifier(text, s, e):
-            skipped.append(_identifier_run(text, s, e))
-            continue
         raw = m.group(0).replace(',', '')
         end, mult, pct = _suffixes(text, e)
         op, end, problem, spans = _qualifiers(text, lead, end)
         used += spans
-        value = Decimal(raw)
-        if value and not -_MAX_EXP <= value.adjusted() <= _MAX_EXP:
-            value, step = None, mult
-            problem = f'"{m.group(0)}" is too large or too small to read as a number'
-        else:
-            step = Decimal(1).scaleb(value.as_tuple().exponent) * mult
-            value *= mult
+        value, step = _read_number(raw, mult)
+        if value is None:
+            problem = f'"{text[s:end]}" is too large or too small to read as a number'
         tokens.append(Token(s, end, text[s:end], value, step, pct, sign, op, sign_problem or problem))
     for s, e, value, problem in _word_numbers(text):
         if any(t.start < e and s < t.end for t in tokens):
@@ -455,7 +413,7 @@ def tokenize(text: str):
         used += spans
         if problem == _ABSORB:
             continue
-        v = Decimal(value) * mult if value is not None else Decimal(0)
+        v = Decimal(value) * mult if value is not None else None
         tokens.append(Token(s, end, text[s:end], v, mult, pct, sign, op, problem or sign_problem or qproblem))
     tokens.sort(key=lambda t: t.start)
     _refuse_leftover_bounds(text, tokens, used)
@@ -476,6 +434,15 @@ def _refuse_leftover_bounds(text, tokens, used):
 
 def _unit_value(tok: Token, value: Decimal, unit, magnitude: bool):
     """The ledger value in the token's terms, or None when they can't be compared."""
+    if tok.value is None:
+        return None
+    try:
+        return _unit_value_of(tok, value, unit, magnitude)
+    except ArithmeticError:
+        return None
+
+
+def _unit_value_of(tok: Token, value: Decimal, unit, magnitude: bool):
     unit = (unit or '').strip().lower()
     v = value
     if tok.pct:
@@ -493,8 +460,6 @@ def _unit_value(tok: Token, value: Decimal, unit, magnitude: bool):
 
 
 def _shown(tok: Token) -> Decimal:
-    if tok.value is None:
-        return None
     return -tok.value if tok.sign == '-' else tok.value
 
 
@@ -507,6 +472,20 @@ def displays(tok: Token, value: Decimal, unit=None, magnitude=False, bound=None)
     v = _unit_value(tok, value, unit, magnitude)
     if v is None:
         return False
+    try:
+        return _displays(tok, v, bound)
+    except ArithmeticError:
+        return False
+
+
+def _within_step(v: Decimal, tok: Token) -> bool:
+    try:
+        return abs(v - _shown(tok)) <= tok.step / 2
+    except ArithmeticError:
+        return False
+
+
+def _displays(tok: Token, v: Decimal, bound) -> bool:
     x, half = _shown(tok), tok.step / 2
     if bound:
         return tok.op == bound and v == x  # a rounded threshold is a different, stronger claim
@@ -1084,7 +1063,7 @@ def check_ledger(ledger, base, today, stale_days, f: Findings):
             bounds = []
             for t in shown:
                 v = None if t.op == 'eq' or t.problem else _unit_value(t, claim.value, claim.unit, claim.magnitude)
-                if v is not None and abs(v - _shown(t)) <= t.step / 2:
+                if v is not None and _within_step(v, t):
                     bounds.append(t)
             unclear = [t for t in shown if t.problem]
             declared = _BOUND_OPS.get(str(raw.get('bound', '')).strip().lower())
@@ -1095,7 +1074,8 @@ def check_ledger(ledger, base, today, stale_days, f: Findings):
             elif declared and bounds and bounds[0].op != declared:
                 f.fail('quote', f'{cid}: "bound" says {raw["bound"]} but the quote says "{bounds[0].text}"')
             elif declared:
-                same = [t for t in shown if _unit_value(t, claim.value, claim.unit, claim.magnitude) == _shown(t)]
+                same = [t for t in shown if t.value is not None
+                        and _unit_value(t, claim.value, claim.unit, claim.magnitude) == _shown(t)]
                 if same:
                     claim.bound = declared
                 else:
@@ -1312,13 +1292,11 @@ def _check_derivation_roots(by_id, f: Findings):
 
 
 def _occurrences(text, needle):
-    """Where needle occurs in text, ignoring the CODE_ID marks either one carries, so an anchor
-    written without backticks still finds an id the deliverable put in a code span."""
-    needle = needle.replace(CODE_ID, '')
-    if not needle:
-        return []
-    pattern = re.compile(f'{CODE_ID}?'.join(re.escape(ch) for ch in needle))
-    return [m.span() for m in pattern.finditer(text)]
+    out, i = [], text.find(needle)
+    while needle and i != -1:
+        out.append((i, i + len(needle)))
+        i = text.find(needle, i + len(needle))
+    return out
 
 
 def _residue(snippet, tokens_inside, start):
@@ -1472,9 +1450,39 @@ def _strength(text, covered, f: Findings, path):
                            '"coincides with" for timing)')
 
 
-def check_deliverables(paths, claims, exempt, f: Findings):
+def _identifier_pattern(identifiers, f: Findings):
+    """One pattern for the ledger's declared identifiers, or None. Each must be a string of at
+    least 7 characters holding a letter, so no figure (2025, 1,234) can be declared away."""
+    if identifiers is None:
+        return None
+    if not isinstance(identifiers, list):
+        f.fail('identifiers', '"identifiers" must be a list of exact strings')
+        return None
+    good = []
+    for ident in identifiers:
+        ns = normalize(ident) if isinstance(ident, str) else ''
+        if len(ns) < 7 or not re.search(r'[A-Za-z]', ns):
+            f.fail('identifiers', f'{ident!r} is not an identifier: give the exact string, at least 7 characters '
+                                  'with a letter (a commit hash, a session id)')
+        else:
+            good.append(ns)
+    if not good:
+        return None
+    f.note('identifiers', f'numbers inside these declared identifiers are not read: {", ".join(good)}')
+    alts = '|'.join(re.escape(g) for g in sorted(set(good), key=len, reverse=True))
+    return re.compile(rf'(?<![A-Za-z0-9_])(?:{alts})(?![A-Za-z0-9_])')
+
+
+def _mask(text, pattern):
+    """text with every declared identifier replaced by letters of the same length, so offsets
+    still line up with the unmasked text and no digit inside one is read."""
+    return pattern.sub(lambda m: 'x' * len(m.group(0)), text) if pattern else text
+
+
+def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None):
     texts = {p: normalize(read_text(p)) for p in paths}
-    tokenized = {p: tokenize(t) for p, t in texts.items()}
+    declared = _identifier_pattern(identifiers, f)
+    tokenized = {p: tokenize(_mask(t, declared)) for p, t in texts.items()}
     tokens = {p: tokenized[p][0] for p in paths}
     # Every number has one role: a value or date owned by exactly one claim, a label (a row
     # key or a name) any number of claims may share, or part of an exempt snippet. Labels
@@ -1587,12 +1595,12 @@ def check_deliverables(paths, claims, exempt, f: Findings):
     for p in paths:
         for i, t in enumerate(tokens[p]):
             total += 1
-            if any(s <= t.start and t.end <= e for s, e in exempt_spans[p]):
-                continue
             around = texts[p][max(0, t.start - 50):t.end + 50]
             if t.problem:
                 f.fail('unclear', f'"{t.text}" can\'t be read exactly ({t.problem}). Rephrase it with digits and a '
-                                  f'plain qualifier, or exempt it if it isn\'t a quantity: ...{around}...')
+                                  f'plain qualifier, or declare it in "identifiers" if it is part of one: ...{around}...')
+                continue
+            if any(s <= t.start and t.end <= e for s, e in exempt_spans[p]):
                 continue
             if i in owner[p] or i in labelled[p]:
                 continue
@@ -1620,7 +1628,7 @@ def cmd_check(args):
     today = dt.date.fromisoformat(args.today) if args.today else dt.date.today()
     f = Findings()
     claims = check_ledger(ledger, os.path.dirname(os.path.abspath(args.ledger)), today, args.stale_days, f)
-    total = check_deliverables(args.deliverables, claims, ledger.get('exempt'), f)
+    total = check_deliverables(args.deliverables, claims, ledger.get('exempt'), f, ledger.get('identifiers'))
     rels = len(ledger.get('relations') or [])
     return f.emit(f'{total} number(s) in {len(args.deliverables)} file(s), {len(claims)} claim(s), {rels} relation(s).')
 
@@ -2096,6 +2104,7 @@ def cmd_changed(args):
         hit_rels = [r for r in rels if expr_names(r) & (moved | deps)]
         ra, rb = listed(la, 'relations'), listed(lb, 'relations')
         ea, eb = listed(la, 'exempt'), listed(lb, 'exempt')
+        ia, ib = listed(la, 'identifiers'), listed(lb, 'identifiers')
         ask_moved = json.dumps(la.get('ask'), sort_keys=True, default=str) != json.dumps(lb.get('ask'), sort_keys=True, default=str)
         print('Ask changed: ' + ('yes, so re-check the question first' if ask_moved else 'no'))
         print('Evidence files changed: ' + ('; '.join(evidence_moved) or 'none'))
@@ -2106,6 +2115,8 @@ def cmd_changed(args):
         print('Relations removed or edited: ' + ('; '.join(rel_text(ra[k]) for k in ra if k not in rb) or 'none'))
         print('Exemptions added: ' + ('; '.join(str(eb[k]) for k in eb if k not in ea) or 'none'))
         print('Exemptions removed: ' + ('; '.join(str(ea[k]) for k in ea if k not in eb) or 'none'))
+        print('Identifiers added: ' + ('; '.join(str(ib[k]) for k in ib if k not in ia) or 'none'))
+        print('Identifiers removed: ' + ('; '.join(str(ia[k]) for k in ia if k not in ib) or 'none'))
     print('Then run `check` on the whole final deliverable: a change can falsify a sentence it did not touch.')
     return 0
 
