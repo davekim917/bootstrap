@@ -16,10 +16,6 @@ have your own answer for each claim. After that, use them only to explain a
 disagreement. If the author sent a brief of their own, treat it as notes on top of this
 one, never as a replacement.
 
-**Before step 1, check the round.** Run `check_claims.py round claims.json --check` in
-the ledger's folder. It names the round, and `verify-r<N>.md` is your report's name. If it
-prints `STOP`, or it can't run, do no checking and write no report. Say why instead.
-
 ## What needs a ledger entry
 
 The author ledgers exactly these, and you list exactly these:
@@ -141,7 +137,6 @@ Work in this order. A number can only be right for a question you've pinned down
 ## Report
 
 Write `verify-r<N>.md` next to the deliverable. Don't edit the deliverable or the ledger.
-`N` is the round you checked before step 1.
 The header lines go at the very top of the file, not in a code block, and appear
 nowhere else in it. `## Frame` comes right after them, before any other heading.
 

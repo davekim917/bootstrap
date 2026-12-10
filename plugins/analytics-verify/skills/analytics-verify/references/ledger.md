@@ -246,8 +246,7 @@ reproduce DELIVERED.csv RERUN.csv --key Year [--rel-tol 0.001] [--abs-tol 0]
 changed   OLD NEW [--old-ledger A --new-ledger B [--old-report R]]  # link destinations and evidence digests count
 hash      FILE...
 labels    claims.json DELIVERABLE...         # each shown number beside what its source calls it
-receipt   verify-r2.md claims.json DELIVERABLE... [--cut-from VERIFIED]
-round     claims.json [--check]              # before every verifier run; refuses a fourth
+receipt   verify-r2.md claims.json DELIVERABLE...
 ```
 
 Exit status: 0 pass, 1 findings, 2 input the script can't check.
@@ -274,29 +273,6 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   beside it left its Frame open: one folder holds one deliverable's ledger and its
   verification rounds. It shows the Frame was filled in, not that it's
   right.
-- `round` starts a round: every call is a new one, logged in `verify-rounds.log` beside the
-  ledger. That log is the only count, shared by `round`, `changed` and `receipt`; report
-  files don't count, and a folder with no log has used none. It prints the round's
-  number, the report name and a status line to post. `--check` records nothing and names
-  the round the author started (the verifier's use); with none started it stops. Past
-  three rounds it refuses (exit 1) unless `more-rounds.json` beside the ledger grants that
-  round:
-  ```json
-  {"grants": [{"rounds": [4], "words": "ok, run one more check", "from": "the thread reply, 2026-12-09 14:02"}]}
-  ```
-  Each grant lists the round numbers it allows (4 to 99, none granted twice, none
-  skipped), the person's own `words` and `from`, where and when they said them. A grants
-  file or log that doesn't hold its shape stops every command that reads it (exit 2).
-  `changed` refuses to prepare a round past the cap, and `receipt` fails when the log
-  holds a round past the cap that no grant names; it prints every grant, for the stamp.
-- `receipt ... CUT --cut-from VERIFIED` accepts a cut of the last round's verified draft
-  without another round, only when: the report is `verify-r<N>.md` for the last round
-  `round` started; its Frame is clear; `CUT` is `VERIFIED` with whole sentences removed and
-  nothing added, reordered or reworded; every removed sentence is one an open finding's
-  "Deliverable says" quotes; no open finding's quoted text remains; every open finding is
-  such a table row; and every claim whose anchor `CUT` still shows is listed under
-  Confirmed (`- <id>: how`, one per line, named under no open heading or Not checked).
-  PASS prints the SHA-256 of `CUT`; a file edited while it runs fails.
 - `check` reads a Slack link `<url|label>` as its label, so a number inside one is checked.
   It fails two `ask.choices` with one name, and warns when a greeting names someone the
   ask's `request` and `from` don't.

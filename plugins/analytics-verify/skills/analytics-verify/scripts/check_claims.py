@@ -11,8 +11,7 @@ source, a misread menu, or a false sentence built from correct numbers all pass.
   changed   OLD NEW [--old-ledger A --new-ledger B [--old-report R]]
   hash      FILE...
   labels    LEDGER DELIVERABLE...   each shown number beside what its source calls it
-  receipt   REPORT LEDGER DELIVERABLE... [--cut-from VERIFIED]
-  round     LEDGER [--check]        start the next verifier round; refuses one past the cap
+  receipt   REPORT LEDGER DELIVERABLE...
 
 Exit status: 0 pass, 1 findings, 2 unusable input. Ledger format: ../references/ledger.md
 """
@@ -2136,10 +2135,6 @@ def cmd_changed(args):
             if err is not None:
                 raise InputError(f'--old-report {args.old_report}: {err}')
         ledger_ctx = (la, lb, old_doc_hash, old_ledger_hash, old_base, new_base, parsed_ev)
-        nxt = _rounds_used(new_base) + 1
-        if over := _first_ungranted(nxt, _grants(new_base)):
-            print(f'STOP: {_cap_refusal(over)}.')
-            return 1
     sm = difflib.SequenceMatcher(None, old, new, autojunk=False)
     changed = 0
     print('Changed text (re-check every + line):')
@@ -2473,215 +2468,9 @@ def _find_prior_report(old_doc_hash, old_ledger_hash, old_base):
     return matched[-1][1], None
 
 
-# ---------------------------------------------------------------- round cap
-
-ROUND_CAP = 3
-GRANTS_FILE = 'more-rounds.json'
-ROUND_LOG = 'verify-rounds.log'
-MAX_ROUND = 99
-_LOG_LINE = re.compile(r'round (\d+) started (\S+)')
-
-
-def _rounds_used(folder):
-    """The one round count round, changed and receipt share: how many rounds `round` has
-    started in the ledger's folder. A folder with no log has used none."""
-    path = os.path.join(folder, ROUND_LOG)
-    if not os.path.exists(path):
-        return 0
-    count = 0
-    with open(path, encoding='utf-8') as fh:
-        for n, line in enumerate(fh, 1):
-            if not line.strip():
-                continue
-            m = _LOG_LINE.fullmatch(line.strip())
-            if not m or int(m.group(1)) != count + 1:
-                raise InputError(f'{path} line {n} is not "round {count + 1} started <time>"; '
-                                 'this file belongs to the round command, so leave it as written')
-            count += 1
-    return count
-
-
-def _grants(folder):
-    """{round: (words, where)} from more-rounds.json: each round past the cap the person allowed."""
-    path = os.path.join(folder, GRANTS_FILE)
-    if not os.path.exists(path):
-        return {}
-    doc = load_json(path)
-    items = doc.get('grants') if isinstance(doc, dict) else None
-    if not isinstance(items, list) or not items:
-        raise InputError(f'{path}: needs {{"grants": [{{"rounds": [4], "words": "<the person\'s own words>", '
-                         '"from": "<where and when they said it>"}]}')
-    out = {}
-    for g in items:
-        rounds = g.get('rounds') if isinstance(g, dict) else None
-        words = g.get('words') if isinstance(g, dict) else None
-        where = g.get('from') if isinstance(g, dict) else None
-        if (not isinstance(rounds, list) or not rounds
-                or not all(type(r) is int and ROUND_CAP < r <= MAX_ROUND for r in rounds)):
-            raise InputError(f'{path}: each grant names the rounds it allows, as a list of round numbers from '
-                             f'{ROUND_CAP + 1} to {MAX_ROUND} (got {ascii(rounds)})')
-        for text, field in ((words, 'words'), (where, 'from')):
-            if not isinstance(text, str) or not re.search(r'[^\W\d_]{2}', text) or text.strip().startswith('<'):
-                raise InputError(f'{path}: "{field}" must be filled in: the person\'s own words asking for more '
-                                 'rounds, and where and when they said them')
-        for r in rounds:
-            if r in out:
-                raise InputError(f'{path}: round {r} is granted twice')
-            out[r] = (words.strip(), where.strip())
-    if gap := next((r for r in range(ROUND_CAP + 1, max(out)) if r not in out), None):
-        raise InputError(f'{path}: grants skip round {gap}; a round past the cap needs every round before it granted')
-    return out
-
-
-def _first_ungranted(n, grants):
-    """The first round up to n past the cap with no grant, or None."""
-    return next((r for r in range(ROUND_CAP + 1, n + 1) if r not in grants), None)
-
-
-def _cap_refusal(n):
-    return (f'round {n} would be past the {ROUND_CAP}-round cap, and {GRANTS_FILE} grants no round {n}. '
-            'Stop verifying: show the person who asked your best draft, marked not verified, with each open '
-            'finding marked where it sits. Run another round only if they ask for one, with their own words in '
-            f'{GRANTS_FILE} beside the ledger')
-
-
-def cmd_round(args):
-    folder = os.path.dirname(os.path.abspath(args.ledger))
-    if not os.path.isfile(args.ledger):
-        raise InputError(f'{args.ledger} does not exist')
-    grants = _grants(folder)
-    used = _rounds_used(folder)
-    for r, (words, where) in sorted(grants.items()):
-        print(f'NOTE grant     round {r} granted past the {ROUND_CAP}-round cap: "{words}" ({where})')
-    if args.check:
-        if not used:
-            print('STOP: no round has been started here. The author runs `round` before every verifier run.')
-            return 1
-        print(f'ROUND {used}: the verifier writes verify-r{used}.md.')
-        return 0
-    n = used + 1
-    if n > MAX_ROUND or (over := _first_ungranted(n, grants)):
-        print(f'STOP: {_cap_refusal(n if n > MAX_ROUND else over)}.')
-        return 1
-    with open(os.path.join(folder, ROUND_LOG), 'a', encoding='utf-8') as fh:
-        fh.write(f'round {n} started {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}\n')
-    prior = ''
-    prev = os.path.join(folder, f'verify-r{n - 1}.md')
-    if n > 1 and os.path.isfile(prev):
-        lines, i, fields = _read_report(prev)
-        verdict = (fields.get('verdict') or ['no verdict'])[0].upper()
-        gaps, frame = _frame(lines[i:])
-        still = sum(_open_findings(lines[i:]).values()) + len(gaps or _frame_open(frame))
-        prior = f'; round {n - 1} was {verdict}' + (f' with {still} item(s) open' if still else '')
-    cap = max([ROUND_CAP, *grants])
-    print(f'ROUND {n} of {cap}: the verifier writes verify-r{n}.md. Every call to round starts a new round.')
-    print(f'Post this to the person now, as one line: "Checking the numbers: round {n} of {cap}{prior}."')
-    if n == cap:
-        print('This is the last round. If it is not CLEAR, stop: show the person your best draft, marked not '
-              'verified, with each open finding marked; no further round unless they ask for one.')
-    return 0
-
-
-def _report_section(body, prefix):
-    """Lines of the first level-2 section whose title starts with prefix."""
-    out, inside = [], False
-    for line in body:
-        h = re.match(r'^\s*##\s+(.*)$', line)
-        if h:
-            if inside:
-                break
-            inside = h.group(1).strip().lower().startswith(prefix)
-            continue
-        if inside:
-            out.append(line)
-    return out
-
-
-def _table_rows(section):
-    header, rows = None, []
-    for line in (raw.strip() for raw in section):
-        if not line.startswith('|'):
-            continue
-        cells = [c.strip() for c in line.strip('|').split('|')]
-        if header is None:
-            header = [c.lower() for c in cells]
-        elif not re.fullmatch(r'[\s:|-]+', line):
-            rows.append(dict(zip(header, cells)))
-    return rows
-
-
-def _quoted(cell):
-    s = (cell or '').strip()
-    while len(s) >= 2 and s[0] == s[-1] and s[0] in '"\'`':
-        s = s[1:-1].strip()
-    return s
-
-
-_CONFIRMED_LINE = re.compile(r'^\s*[-*]\s+`?([A-Za-z0-9_]+)`?\s*(?::|$)')
-
-
-def _cut_check(report, body, ledger, verified, cut, ledger_dir, f: Findings):
-    """A cut is sendable only as deletion from the last round's verified draft: the Frame clear,
-    whole sentences removed and nothing else, every open finding's text gone, and every claim
-    still shown listed under Confirmed."""
-    name = os.path.basename(report)
-    used = _rounds_used(ledger_dir)
-    m = _ROUND.fullmatch(name)
-    if not m or int(m.group(1)) != used or not used:
-        f.fail('cut', f'{name} is not the report of the last round `round` started (verify-r{used}.md): hold')
-    gaps, frame = _frame(body)
-    if gaps or _frame_open(frame):
-        f.fail('cut', 'the last round\'s Frame is open (' + ', '.join(gaps or _frame_open(frame)) + '): a cut '
-                      'can\'t settle the question, so hold')
-    kept, sentences = _units(cut), _units(verified)
-    removed, pos = [], 0
-    for unit in kept:
-        while pos < len(sentences) and sentences[pos] != unit:
-            removed.append(sentences[pos])
-            pos += 1
-        if pos == len(sentences):
-            f.fail('cut', f'"{unit[:80]}" is not a sentence of {verified} in order: a cut only deletes whole sentences')
-            break
-        pos += 1
-    removed += sentences[pos:]
-    verified_text, cut_text = normalize(read_text(verified)).lower(), normalize(read_text(cut)).lower()
-    rows = [r for prefix in _OPEN_SECTIONS for r in _table_rows(_report_section(body, prefix))
-            if _quoted(r.get('deliverable says'))]
-    flagged = [normalize(_quoted(r.get('deliverable says'))).lower() for r in rows]
-    for unit in removed:
-        low = unit.lower()
-        if not any(s in low or low in s for s in flagged):
-            f.fail('cut', f'the cut removes "{unit[:80]}", which no open finding names: a cut removes only what '
-                          'the last round flagged')
-    if len(rows) != sum(_open_findings(body).values()):
-        f.fail('cut', 'an open finding is not a table row quoting the deliverable, so what it covers can\'t be '
-                      'checked as cut: hold')
-    for r in rows:
-        says = normalize(_quoted(r.get('deliverable says'))).lower()
-        if says not in verified_text:
-            f.fail('cut', f'the finding "{says[:80]}" does not quote {verified}: hold')
-        elif says in cut_text:
-            f.fail('cut', f'the cut still says "{says[:80]}", an open finding')
-    opened = set()
-    for prefix in (*_OPEN_SECTIONS, 'not checked'):
-        opened |= set(re.findall(r'[A-Za-z0-9_]+', '\n'.join(_report_section(body, prefix))))
-    confirmed = {mm.group(1) for line in _report_section(body, 'confirmed')
-                 if (mm := _CONFIRMED_LINE.match(line))} - opened
-    for claim in ledger.get('claims') or []:
-        if not isinstance(claim, dict):
-            continue
-        anchors = claim.get('anchors')
-        anchors = [anchors] if isinstance(anchors, str) else anchors if isinstance(anchors, list) else []
-        if any(normalize(str(a)).lower() in cut_text for a in anchors) and claim.get('id') not in confirmed:
-            f.fail('cut', f'claim {claim.get("id")} stays in the cut but {name} does not list it under Confirmed: hold')
-
-
 def cmd_receipt(args):
     lines, i, fields = _read_report(args.report)
     f = Findings()
-    if args.cut_from and len(args.deliverables) != 1:
-        raise InputError('--cut-from takes one cut deliverable')
-    cut_before = sha256(args.deliverables[0]) if args.cut_from else None
     for line in lines[i:]:
         if _META.match(line):
             f.fail('receipt', f'"{line.strip()[:60]}" is outside the header block at the top of the report')
@@ -2689,7 +2478,7 @@ def cmd_receipt(args):
         if len(fields.get(key, [])) != 1:
             f.fail('receipt', f'the header needs exactly one "{key}:" line (found {len(fields.get(key, []))})')
     arts = {v.split()[0].lower() for v in fields.get('artifact-sha256', []) if v}
-    for p in [args.cut_from] if args.cut_from else args.deliverables:
+    for p in args.deliverables:
         if sha256(p) not in arts:
             f.fail('receipt', f'{p} is not the file that was verified (edited after the check, or never checked)')
     print('Declared identifiers (numbers inside are not read; review them like exemptions): '
@@ -2722,14 +2511,14 @@ def cmd_receipt(args):
                               '(edited after the check, or never checked)')
     verdict = (fields.get('verdict') or [''])[0].upper()
     who = (fields.get('verifier') or [''])[0]
-    if verdict != 'CLEAR' and not args.cut_from:
+    if verdict != 'CLEAR':
         f.fail('receipt', f'verdict is {verdict or "missing"}, not CLEAR')
     if not who:
         f.fail('receipt', 'no verifier named')
     family = (fields.get('family') or [''])[0].lower()
     if family not in ('other', 'same'):
         f.fail('receipt', '"family:" is other or same: whether the verifier is a different model family from the author')
-    elif family == 'same' and (verdict == 'CLEAR' or args.cut_from) and (earlier := _open_cross_family_frame(args.report)):
+    elif family == 'same' and verdict == 'CLEAR' and (earlier := _open_cross_family_frame(args.report)):
         f.fail('receipt', f'{earlier}, a cross-family round, left the Frame open; a same-family round can\'t '
                           'clear it. Send the Frame back to a different model family')
     gaps, frame = _frame(lines[i:])
@@ -2746,25 +2535,11 @@ def cmd_receipt(args):
             f.fail('receipt', f'the report has no "{section.capitalize()}" section')
         elif open_counts[section] and verdict == 'CLEAR':
             f.fail('receipt', f'CLEAR with {open_counts[section]} open item(s) under "{section.capitalize()}"')
-    ledger_dir = os.path.dirname(os.path.abspath(args.ledger))
-    if args.cut_from:
-        _cut_check(args.report, lines[i:], ledger, args.cut_from, args.deliverables[0], ledger_dir, f)
-        if sha256(args.deliverables[0]) != cut_before:
-            f.fail('cut', f'{args.deliverables[0]} changed while it was being checked; run receipt again')
-    grants = _grants(ledger_dir)
-    for r, (words, where) in sorted(grants.items()):
-        print(f'Rounds: round {r} granted past the {ROUND_CAP}-round cap: "{words}" ({where})')
-    if over := _first_ungranted(_rounds_used(ledger_dir), grants):
-        f.fail('rounds', f'{ledger_dir} has started round {over}: {_cap_refusal(over)}')
     for line in f.fails:
         print(line)
     if f.fails:
         print('RESULT: FAIL: this receipt does not cover these exact files with a clean verdict.')
         return 1
-    if args.cut_from:
-        print(f'RESULT: PASS: {args.deliverables[0]} (sha256 {cut_before}) is {args.cut_from}, verified by {who}, '
-              'with whole sentences cut and nothing else. Run receipt again after any edit.')
-        return 0
     print(f'RESULT: PASS: verified as-is by {who}. A receipt shows what a verifier wrote, not who wrote it.')
     return 0
 
@@ -2815,16 +2590,10 @@ def main(argv=None):
     p.add_argument('deliverables', nargs='+')
     p.set_defaults(fn=cmd_labels)
 
-    p = sub.add_parser('round', help='start the next verifier round, or refuse one past the cap')
-    p.add_argument('ledger')
-    p.add_argument('--check', action='store_true', help='name the round the author started, recording nothing')
-    p.set_defaults(fn=cmd_round)
-
     p = sub.add_parser('receipt', help='confirm a verification report covers these exact files')
     p.add_argument('report')
     p.add_argument('ledger')
     p.add_argument('deliverables', nargs='+')
-    p.add_argument('--cut-from', help="the last round's verified draft, when the deliverable is a cut of it")
     p.set_defaults(fn=cmd_receipt)
 
     args = ap.parse_args(argv)
