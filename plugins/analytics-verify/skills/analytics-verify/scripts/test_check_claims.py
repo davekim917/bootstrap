@@ -116,10 +116,12 @@ def run(argv):
 
 class Tmp(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.mkdtemp()
+        self.root = tempfile.mkdtemp()
+        self.dir = os.path.join(self.root, 'work')
+        os.mkdir(self.dir)
 
     def tearDown(self):
-        shutil.rmtree(self.dir)
+        shutil.rmtree(self.root)
 
     def write(self, name, content):
         if isinstance(content, dict) and 'claims' in content and 'ask' not in content:
@@ -2358,7 +2360,7 @@ class RoundCap(ReceiptCase):
         return self.write('more-rounds.json', {'grants': [{'rounds': rounds, 'words': words, 'from': where}]})
 
     def round(self, *extra):
-        return run(['round', self.led, *extra])
+        return run(['round', self.led, *(extra or ('--family', 'other'))])
 
     def test_rounds_one_to_three_run_and_a_fourth_is_refused(self):
         for n in (1, 2, 3):
@@ -2463,13 +2465,11 @@ class RoundCap(ReceiptCase):
         self.assertIn('STOP: round 4 would be past the 3-round cap', out)
 
 
-class VoiceLast(ReceiptCase):
-    """The voice pass runs on the verified draft. voice binds the final to the ledger: each
-    shown claim's anchor (the draft's, or the one --anchors gives) shows its value in the
-    final, and every number there is bound, without another verifier round."""
+class Reformat(ReceiptCase):
+    """After the receipt only formatting may change. reformat binds the final to the ledger with
+    check's own rules and each claim's displayed form; any wording change needs a verifier round."""
 
     DRAFT = 'In 2024 new Online customers were 94K; in 2025 they were 99K. Studio grew in the Riverton region.\n'
-    MOVED = {'online_2024': ['94K new Online customers in 2024'], 'online_2025': ['99K in 2025']}
 
     def setUp(self):
         super().setUp()
@@ -2488,84 +2488,29 @@ class VoiceLast(ReceiptCase):
         self.rep = self.write('verify-r1.md', self.header() + SECTIONS)
         self.assertEqual(run(['check', self.led, self.doc])[0], 0)
 
-    def voice(self, final, moved=None):
-        argv = ['voice', self.rep, self.led, self.doc, self.write('final.md', final)]
-        if moved is not None:
-            argv += ['--anchors', self.write('final-anchors.json', moved)]
-        return run(argv)
+    def reformat(self, final):
+        return run(['reformat', self.rep, self.led, self.doc, self.write('final.md', final)])
 
-    def test_a_reworded_final_bound_to_the_same_claims_passes(self):
-        final = 'Hey Sam - we got 94K new Online customers in 2024 and 99K in 2025. Studio grew in the Riverton region too\n'
-        code, out = self.voice(final, self.MOVED)
+    def test_formatting_only_passes(self):
+        final = ('- In 2024 new Online customers were **94K**; in 2025 they were 99K.\n'
+                 '- Studio grew in the <https://example.test/r|Riverton region>.\n')
+        code, out = self.reformat(final)
         self.assertEqual(code, 0, out)
-        self.assertIn(f'(sha256 {cc.sha256(os.path.join(self.dir, "final.md"))}) shows every claim', out)
-        code, out = self.voice(final.replace('94K new Online customers in 2024',
-                                             '<https://example.test/report|94K new Online customers in 2024>'), self.MOVED)
-        self.assertEqual(code, 0, out)
+        self.assertIn(f'(sha256 {cc.sha256(os.path.join(self.dir, "final.md"))}) reformats', out)
 
-    def test_a_number_swapped_changed_added_or_dropped_fails(self):
-        base = 'Hey Sam - we got 94K new Online customers in 2024 and 99K in 2025. Studio grew in the Riverton region too\n'
-        cases = {
-            'swapped': (base.replace('94K', 'X').replace('99K', '94K').replace('X', '99K'),
-                        {'online_2024': ['99K new Online customers in 2024'], 'online_2025': ['94K in 2025']},
-                        'online_2024: "99K new Online customers in 2024" shows 99K, 2024; the ledger value is 94012'),
-            'rounded': (base.replace('99K', '100K'), {**self.MOVED, 'online_2025': ['100K in 2025']},
-                        'online_2025: "100K in 2025" shows 100K, 2025; the ledger value is 98977'),
-            'added': (base + 'That is 5% growth.\n', self.MOVED, '"5%" is not bound to any claim'),
-            'dropped': (base.replace(' and 99K in 2025', ''), {'online_2024': self.MOVED['online_2024']},
-                        'online_2025: "2025 they were 99K" is not in the deliverable'),
-            'text claim': (base.replace('the Riverton region', 'the north'), self.MOVED,
-                           'region: "the Riverton region" is not in the deliverable'),
-            'coarser but true': (base.replace('99K', '99.0K'), {**self.MOVED, 'online_2025': ['99.0K in 2025']},
-                                 'online_2025: the draft shows it as eq:99k, label:2025; the final as eq:99.0k, label:2025'),
-        }
-        for name, (final, moved, expected) in cases.items():
-            code, out = self.voice(final, moved)
-            self.assertEqual(code, 1, (name, out))
-            self.assertIn(expected, out, name)
-            self.assertIn('this is not a verifier round', out, name)
+    def test_any_wording_or_number_change_fails(self):
+        for final in (self.DRAFT.replace('were 94K', 'came to 94K'), self.DRAFT.replace('99K', '99.0K'),
+                      self.DRAFT.replace('99K', '98K'), self.DRAFT + 'That is 5% growth.\n',
+                      self.DRAFT.replace('the Riverton region', 'the north')):
+            code, out = self.reformat(final)
+            self.assertEqual(code, 1, (final, out))
+            self.assertIn('this is more than formatting', out)
 
-    def test_a_dropped_row_year_or_a_changed_spaced_currency_code_fails(self):
-        final = 'Hey Sam - we got 94K new Online customers and 99K in 2025. Studio grew in the Riverton region too\n'
-        code, out = self.voice(final, {**self.MOVED, 'online_2024': ['94K new Online customers']})
-        self.assertEqual(code, 1, out)
-        self.assertIn('online_2024: the draft shows it as eq:94k, label:2024; the final as eq:94k.', out)
-        with open(self.led, encoding='utf-8') as fh:
-            led = json.load(fh)
-        led['claims'][0]['anchors'] = ['2024 new Online customers were USD 94K']
-        self.write('claims.json', led)
-        self.write('draft.md', self.DRAFT.replace('were 94K', 'were USD 94K'))
-        self.write('verify-r1.md', self.header() + SECTIONS)
-        code, out = self.voice(self.DRAFT.replace('were 94K', 'were EUR 94K'),
-                               {'online_2024': ['2024 new Online customers were EUR 94K']})
-        self.assertEqual(code, 1, out)
-        self.assertIn('online_2024: the draft shows it as eq:USD94k, label:2024; the final as eq:EUR94k', out)
-
-    def test_a_source_edited_after_the_receipt_fails(self):
-        self.write('results.csv', 'Year,Online\n2024,94012\n2025,91000\n')
-        final = 'Hey Sam - we got 94K new Online customers in 2024 and 99K in 2025. Studio grew in the Riverton region too\n'
-        code, out = self.voice(final, self.MOVED)
-        self.assertEqual(code, 1, out)
-        self.assertIn('online_2025', out)
-
-    def test_anchors_must_name_shown_claims(self):
-        code, out = self.voice(self.DRAFT, {'nope': ['In 2024']})
-        self.assertEqual(code, 1, out)
-        self.assertIn('nope: no such claim in the ledger', out)
-        code, out = self.voice(self.DRAFT, {'online_2024': []})
-        self.assertEqual(code, 2, out)
-
-    def test_the_draft_must_hold_a_clean_receipt(self):
+    def test_the_verified_file_must_hold_a_clean_receipt(self):
         self.write('verify-r1.md', self.header(verdict='CHANGES') + SECTIONS)
-        code, out = self.voice(self.DRAFT)
+        code, out = self.reformat(self.DRAFT)
         self.assertEqual(code, 1, out)
         self.assertIn('verdict is CHANGES, not CLEAR', out)
-        self.write('verify-r1.md', self.header() + SECTIONS)
-        with open(self.doc, 'a', encoding='utf-8') as fh:
-            fh.write('edited after the check\n')
-        code, out = self.voice(self.DRAFT)
-        self.assertEqual(code, 1, out)
-        self.assertIn('is not the file that was verified', out)
 
     def test_a_final_edited_during_the_check_fails(self):
         original = cc.check_deliverables
@@ -2577,12 +2522,11 @@ class VoiceLast(ReceiptCase):
             return result
         cc.check_deliverables = edit_midway
         try:
-            code, out = self.voice(self.DRAFT)
+            code, out = self.reformat(self.DRAFT)
         finally:
             cc.check_deliverables = original
         self.assertEqual(code, 1, out)
         self.assertIn('final.md changed while it was being checked', out)
-
 
 class Tiers(ReceiptCase):
     """A light-tier ledger (one chat reply, few numbers) gets two verifier rounds, not three;
@@ -2591,28 +2535,36 @@ class Tiers(ReceiptCase):
     def light(self, **extra):
         self.led = self.write('claims.json', {'tier': 'light', 'sources': {}, 'claims': [], **extra})
 
+    def test_a_salutation_name_is_checked_against_the_ask(self):
+        self.light(ask={**ASK, 'from': "Sam's email, 2026-09-22"})
+        code, out = run(['check', self.led, self.write('hi.md', 'Hey Pat - all set.\n')])
+        self.assertIn('WARN salutation', out)
+        self.assertIn('greets Pat, who is not named in the ask', out)
+        code, out = run(['check', self.led, self.write('hi.md', 'Hey Sam - all set.\n')])
+        self.assertNotIn('WARN salutation', out)
+
     def test_light_tier_stops_after_two_rounds_unless_granted(self):
         self.light()
         for n in (1, 2):
-            code, out = run(['round', self.led])
+            code, out = run(['round', self.led, '--family', 'other'])
             self.assertIn(f'ROUND {n} of 2', out)
             self.write(f'verify-r{n}.md', self.header(verdict='CHANGES') + SECTIONS)
-        code, out = run(['round', self.led])
+        code, out = run(['round', self.led, '--family', 'other'])
         self.assertEqual(code, 1, out)
         self.assertIn('round 3 would be past the 2-round cap', out)
         self.write('more-rounds.json', {'grants': [{'rounds': [3], 'words': 'one more please', 'from': 'the thread'}]})
-        code, out = run(['round', self.led])
+        code, out = run(['round', self.led, '--family', 'other'])
         self.assertEqual(code, 0, out)
         self.assertIn('ROUND 3 of 3', out)
 
     def test_a_tier_raised_after_round_one_keeps_the_first_cap(self):
         self.light()
-        run(['round', self.led])
+        run(['round', self.led, '--family', 'other'])
         self.write('verify-r1.md', self.header(verdict='CHANGES') + SECTIONS)
-        run(['round', self.led])
+        run(['round', self.led, '--family', 'other'])
         self.write('verify-r2.md', self.header(verdict='CHANGES') + SECTIONS)
         self.led = self.write('claims.json', {'tier': 'full', 'sources': {}, 'claims': []})
-        code, out = run(['round', self.led])
+        code, out = run(['round', self.led, '--family', 'other'])
         self.assertEqual(code, 1, out)
         self.assertIn('round 3 would be past the 2-round cap', out)
 
@@ -2624,25 +2576,27 @@ class Tiers(ReceiptCase):
         self.assertEqual(code, 1, out)
         self.assertIn('round 3 would be past the 2-round cap', out)
 
-    def test_check_holds_the_light_tier_to_one_short_text_file(self):
+    def test_check_holds_the_light_tier_to_one_plain_data_source(self):
         self.light()
         self.assertEqual(run(['check', self.led, self.doc])[0], 0)
-        many = self.write('many.md', 'Counts: ' + ', '.join(str(n) for n in range(11, 20)) + '.\n')
-        code, out = run(['check', self.led, many])
-        self.assertIn('the light tier shows at most 8 numbers and this shows 9', out)
-        page = self.write('page.html', '<p>final text</p>')
-        code, out = run(['check', self.led, page])
-        self.assertEqual(code, 1, out)
-        self.assertIn('the light tier is one chat reply in one .md or .txt file', out)
-        code, out = run(['check', self.led, self.doc, self.write('notes.md', 'more text')])
-        self.assertIn('the light tier is one chat reply', out)
+        q = {'type': 'file', 'path': 'a.csv', 'as_of': '2026-12-01T00:00:00Z'}
+        self.write('a.csv', 'k,v\n1,2\n')
+        self.write('train.py', 'print(1)\n')
+        for sources, expected in (({'a': q, 'b': q}, 'reads one data source and this ledger has 2'),
+                                  ({'a': {**q, 'code': 'train.py'}}, 'a figure from a script or model'),
+                                  ({'w': {'type': 'web', 'url': 'https://example.test', 'retrieved': '2026-12-01',
+                                          'entity': 'Example Co'}}, 'a web fact takes the full tier')):
+            self.light(sources=sources)
+            code, out = run(['check', self.led, self.doc])
+            self.assertEqual(code, 1, out)
+            self.assertIn(expected, out)
 
     def test_an_unknown_tier_is_refused(self):
         self.led = self.write('claims.json', {'tier': 'quick', 'sources': {}, 'claims': []})
         code, out = run(['check', self.led, self.doc])
         self.assertEqual(code, 1, out)
         self.assertIn('"tier" is "full" or "light"', out)
-        self.assertEqual(run(['round', self.led])[0], 2)
+        self.assertEqual(run(['round', self.led, '--family', 'other'])[0], 2)
 
 
 class DeltaRecheck(Tmp):
@@ -2662,10 +2616,11 @@ class DeltaRecheck(Tmp):
         self.ledger = self.write('claims.json', {'sources': self.SRC, 'claims': self.CLAIMS})
 
     def verified_round_one(self):
-        self.assertEqual(run(['round', self.ledger])[0], 0)
+        self.assertEqual(run(['round', self.ledger, '--family', 'other'])[0], 0)
         old = self.write('old.json', {'sources': self.SRC, 'claims': self.CLAIMS})
         self.write('verify-r1.md', f'artifact-sha256: {cc.sha256(self.old_doc)}\nledger-sha256: {cc.sha256(old)}\n'
-                                   'verdict: CHANGES\nverifier: x\nfamily: other\n\n' + SECTIONS)
+                                   'verdict: CHANGES\nverifier: x\nfamily: other\n\n'
+                                   + SECTIONS.replace('- every number', '- a, c: read against the planning email'))
         self.write('claims.json', {'sources': self.SRC,
                                    'claims': [self.CLAIMS[0], {**self.CLAIMS[1], 'value': 'z', 'anchors': ['beta z']},
                                               self.CLAIMS[2]]})
