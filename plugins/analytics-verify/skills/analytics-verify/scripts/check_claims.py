@@ -124,6 +124,7 @@ _TRANSLATE = str.maketrans({
 })
 _MD_LINK = re.compile(r'\[([^\]]*)\]\([^)]*\)')
 _URL = re.compile(r'(?:https?://|www\.)\S+|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}/\S*', re.I)
+_SLACK_LINK = re.compile(r'<(?:https?://|mailto:)[^<>|\s]+\|([^<>]+)>')
 _CHAT_TOKEN = re.compile(r'<(?:[@#!][^>]*|t:\d+(?::[A-Za-z])?)>')
 _LIST_MARKER = re.compile(r'^[ \t]*(?:\d{1,3}[.)]|[-*\u2022+])[ \t]+', re.M)
 BOUNDARY = '\u2016'  # marks a bullet or paragraph start in normalized text; ends a sentence
@@ -134,6 +135,7 @@ def normalize(text: str) -> str:
     """One normal form for deliverables and anchors alike, so an anchor copied from
     either the source or the rendered text still matches."""
     t = unicodedata.normalize('NFKC', text).translate(_TRANSLATE)
+    t = _SLACK_LINK.sub(r'\1', t)
     t = _CHAT_TOKEN.sub(' ', t)
     t = _MD_LINK.sub(r'\1', t)
     t = _URL.sub(' ', t)
@@ -1260,9 +1262,13 @@ def _check_ask_shape(ask, f: Findings):
         f.fail('ask', '"ask" needs "choices": every decision that could change the headline (period, '
                       'population, exclusions, basis, date field), [] if the request fixes all of them')
         return reruns
+    seen_names = set()
     for i, ch in enumerate(choices):
         name = ch.get('name') if isinstance(ch, dict) else None
         label = f'choices[{i}]' + (f' ({name})' if _text(name) else '')
+        if _text(name) and name in seen_names:
+            f.fail('choice', f'{label}: another choice has this name; give each choice its own name')
+        seen_names.add(name)
         if not isinstance(ch, dict) or not _text(name) or not _text(ch.get('chosen')):
             f.fail('choice', f'{label}: needs "name" and "chosen"')
             continue
@@ -1729,6 +1735,23 @@ def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None):
     return total
 
 
+def _check_salutation(ledger, paths, f: Findings):
+    """A greeting's name is checked against the ask, so no verifier spends a finding on it."""
+    ask = ledger.get('ask') if isinstance(ledger, dict) else None
+    if not isinstance(ask, dict):
+        return
+    known = (str(ask.get('from') or '') + ' ' + str(ask.get('request') or '')).lower()
+    for p in paths:
+        m = re.match(r'\s*(?i:hey|hi|hello|dear)[\s,]+([A-Z][\w\'-]+)', read_text(p))
+        if not m:
+            continue
+        name = m.group(1)
+        if re.search(rf'(?<!\w){re.escape(name.lower())}(?!\w)', known):
+            f.note('salutation', f'{p}: greets {name}, who is named in the ask')
+        else:
+            f.warn('salutation', f'{p}: greets {name}, who is not named in the ask\'s request or from; check the name')
+
+
 def cmd_check(args):
     ledger = load_json(args.ledger)
     today = dt.date.fromisoformat(args.today) if args.today else dt.date.today()
@@ -1738,6 +1761,7 @@ def cmd_check(args):
     print('Declared identifiers (numbers inside are not read; review them like exemptions): '
           + (', '.join(shown) or 'none'))
     total = check_deliverables(args.deliverables, claims, ledger.get('exempt'), f, ledger.get('identifiers'))
+    _check_salutation(ledger, args.deliverables, f)
     rels = len(ledger.get('relations') or [])
     return f.emit(f'{total} number(s) in {len(args.deliverables)} file(s), {len(claims)} claim(s), {rels} relation(s).')
 

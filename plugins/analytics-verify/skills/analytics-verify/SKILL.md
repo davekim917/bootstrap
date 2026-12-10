@@ -75,8 +75,9 @@ If you're unsure which loop a data claim needs, use the full loop.
 3. **Keep a ledger as you work:** `claims.json` next to the deliverable, in the format
    in [references/ledger.md](references/ledger.md). Every claim in
    [What needs a ledger entry](references/verifier-brief.md#what-needs-a-ledger-entry)
-   gets one: the verifier lists exactly those and reports any without an entry as
-   Unsupported.
+   gets one: the verifier lists exactly those, and reports any without an entry as a
+   ledger note to add when it can confirm it, or as Unsupported when the source doesn't
+   establish it.
    - Numbers are read from result files, never typed. `scaffold` turns a result CSV
      into claims that point at their cells. Name each result column for what it counts
      (`AS new_customers`, not `value` or `col1`): the verifier reads every number against
@@ -158,7 +159,10 @@ If you're unsure which loop a data claim needs, use the full loop.
    A same-family round can't clear a Frame that a cross-family round left open (the
    receipt refuses it). If the other family isn't reachable again, stop and deliver with
    the open Frame finding listed.
-6. **Fix in one pass.** Change only what the findings name. A new sentence or number
+6. **Fix in one pass.** Change only what the findings name. For every Wrong, Stale and
+   Unsupported finding the verifier writes the exact replacement text, or "cut": apply
+   those as written. A ledger note (a fact the verifier confirmed that has no ledger
+   entry) is fixed by adding its claim; it doesn't block. A new sentence or number
    goes into the ledger first. Re-run step 4, then send the verifier what changed:
    ```
    python3 <skill-dir>/scripts/check_claims.py changed old.md new.md --old-ledger old.json --new-ledger claims.json
@@ -226,6 +230,22 @@ If you're unsure which loop a data claim needs, use the full loop.
    A restated figure can be retyped wrong, and the receipt can't see it. Anything that
    states a figure, comparison or claim from the analysis, in this message or a later
    status post, goes back to step 6.
+
+## Drafts sent under a person's name
+
+A chat message or post you draft for someone to send as themselves:
+
+1. Round 1 checks a plain-language draft with its final structure (what leads, what's a
+   list). Don't run a voice skill such as `slack-humanizer` before it.
+2. Apply the voice with your first fix pass, so every later round checks the voiced
+   text. If round 1 is already CLEAR, voicing it takes one more round on the reworded
+   text.
+3. On voiced text the verifier raises only meaning findings: a claim made wrong or
+   unsupported, or a unit or hedge changed so that the reader would rely on something
+   the evidence doesn't give. Each comes with its exact replacement in the same voice.
+   Wording preferences go under Notes and never block.
+4. The receipt binds the final bytes: what gets sent is the verified file, byte for byte.
+   Any edit, formatting included, goes back to step 6.
 
 ## Domain checks
 

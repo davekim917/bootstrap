@@ -2347,5 +2347,37 @@ class SourceArtifactsAndRowCaps(LedgerCase):
             os.chdir(prev_cwd)
 
 
+
+class CheckRules(LedgerCase):
+    """check's mechanical rules for what a verifier shouldn't spend a finding on."""
+
+    ASK2 = {**ASK, 'from': "the Requester's email, 2026-09-22"}
+
+    def test_a_salutation_name_is_checked_against_the_ask(self):
+        led = self.write('claims.json', {'ask': self.ASK2, 'sources': {}, 'claims': []})
+        code, out = run(['check', led, self.write('hi.md', 'Hey Analyst - noted.\n')])
+        self.assertIn('WARN salutation', out)
+        self.assertIn('greets Analyst, who is not named in the ask', out)
+        code, out = run(['check', led, self.write('hi.md', 'Hey Requester - noted.\n')])
+        self.assertNotIn('WARN salutation', out)
+        self.assertIn('greets Requester, who is named in the ask', out)
+        code, out = run(['check', led, self.write('hi.md', 'Hi, Analyst. Noted.\n')])
+        self.assertIn('greets Analyst, who is not named in the ask', out)
+
+    def test_duplicate_choice_names_fail(self):
+        choice = {'name': 'window', 'chosen': 'calendar 2025', 'decided_by': 'requester', 'where': 'the email'}
+        led = self.write('claims.json', {'ask': {**ASK, 'choices': [choice, {**choice, 'chosen': 'YTD'}]},
+                                         'sources': {}, 'claims': []})
+        code, out = run(['check', led, self.write('d.md', 'Noted.\n')])
+        self.assertEqual(code, 1, out)
+        self.assertIn('choices[1] (window): another choice has this name', out)
+
+    def test_a_number_inside_a_slack_link_label_is_checked(self):
+        led = self.write('claims.json', {'sources': {}, 'claims': []})
+        code, out = run(['check', led, self.write('d.md', 'See <https://example.test/r|99K new orders>.\n')])
+        self.assertEqual(code, 1, out)
+        self.assertIn('"99K" is not bound to any claim', out)
+
+
 if __name__ == '__main__':
     unittest.main()

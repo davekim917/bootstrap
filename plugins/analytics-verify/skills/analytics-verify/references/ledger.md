@@ -273,6 +273,9 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   beside it left its Frame open: one folder holds one deliverable's ledger and its
   verification rounds. It shows the Frame was filled in, not that it's
   right.
+- `check` reads a Slack link `<url|label>` as its label, so a number inside one is checked.
+  It fails two `ask.choices` with one name, and warns when a greeting names someone the
+  ask's `request` and `from` don't.
 - `labels` prints each number the deliverable shows, with the heading (or table header)
   above it, beside what its source calls it: the column and row, the quote, the doc or
   the formula. Every appearance is listed, in the deliverable's order. It judges
