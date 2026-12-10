@@ -287,7 +287,8 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   (the highest `N`, or how many there are, whichever is larger) and the
   `verify-rounds.log` it appends to. It prints the next round's number, the report name
   and a status line to post, and records the round. Running it again before that round's
-  report exists names the same round. Each start also writes `verify-inputs-r<N>.json`:
+  report exists names the same round, unless the ledger or a source file changed since it
+  started: then it is a new round. Each start also writes `verify-inputs-r<N>.json`:
   the ledger's SHA-256 and every source file's (`sql`, `result`, `path`, `code`,
   `diagnostics`). `--check` records nothing (the verifier's use).
   Past the tier's cap (3 rounds for `"tier": "full"`, 2 for `"light"`) it refuses
@@ -299,23 +300,17 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   twice, none skipped), the
   person's own `words` and `from`, where and when they said them. A file that doesn't
   hold this shape stops every command that reads it (exit 2). `changed` with ledgers
-  refuses to prepare an ungranted round past the cap. It lists a claim as carried (no
-  re-query or re-derivation in the re-check) only when a `verify-r<N>.md` covers the old
-  deliverable and ledger, that round's `verify-inputs-r<N>.json` recorded the old ledger,
-  and none of the claim's source files changed since. Otherwise it carries nothing and
-  says why. A source file edited in place reopens every claim on that source. `receipt` fails a report when its
+  refuses to prepare an ungranted round past the cap. `receipt` fails a report when its
   folder holds one, counting a report under any other name as one more round. It also
   fails a report when a later `verify-r<k>.md` on the same ledger and deliverable isn't
   CLEAR: the latest round decides. It prints every grant, for the stamp.
 - `changed` with ledgers scopes the re-check. It restarts the Frame only when the
   request, measure, premise or reference changed, and lists choices added or edited to
-  check alone. A claim is carried only when a `verify-r<N>.md` covers the old
-  deliverable and ledger, lists the claim on its own line under Confirmed (`- <id>: how`;
-  never under an open heading or Not checked),
-  that round's `verify-inputs-r<N>.json` recorded the old ledger, and none of the
-  claim's source files, source fields or dependencies changed since. Unchanged claims
-  the report didn't confirm are re-checked. It lists changed text and claims no finding
-  of that report names. `--prompt P` writes the verifier's re-check prompt.
+  check alone. It finds the `verify-r<N>.md` that covers the old deliverable and ledger
+  and reopens every claim on a source whose files changed since that round's
+  `verify-inputs-r<N>.json`. It lists changed text and claims no finding of that report
+  names. `--prompt P` writes the verifier's re-check prompt: what changed comes first, and
+  it says that nothing is exempt.
 - Slack link labels (`<url|99K>`) read as their label in `check`, so a number inside one
   is checked.
 - `labels` prints each number the deliverable shows, with the heading (or table header)

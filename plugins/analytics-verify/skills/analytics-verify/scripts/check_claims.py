@@ -1263,9 +1263,13 @@ def _check_ask_shape(ask, f: Findings):
         f.fail('ask', '"ask" needs "choices": every decision that could change the headline (period, '
                       'population, exclusions, basis, date field), [] if the request fixes all of them')
         return reruns
+    seen_names = set()
     for i, ch in enumerate(choices):
         name = ch.get('name') if isinstance(ch, dict) else None
         label = f'choices[{i}]' + (f' ({name})' if _text(name) else '')
+        if _text(name) and name in seen_names:
+            f.fail('choice', f'{label}: another choice has this name; give each choice its own name')
+        seen_names.add(name)
         if not isinstance(ch, dict) or not _text(name) or not _text(ch.get('chosen')):
             f.fail('choice', f'{label}: needs "name" and "chosen"')
             continue
@@ -2136,9 +2140,9 @@ def _units(path):
     return out
 
 
-def _carry_baseline(args, old_doc_hash, old_ledger_hash, old_base):
+def _prior_round(args, old_doc_hash, old_ledger_hash, old_base):
     """(None, round, its recorded source files, the report, its body) when a numbered report verified
-    the old deliverable and ledger and its round recorded them; otherwise (why nothing can be carried, ...)."""
+    the old deliverable and ledger and its round recorded them; otherwise (why not, 0, {}, None, [])."""
     if args.old_report:
         names = [os.path.basename(args.old_report)]
         folder = os.path.dirname(os.path.abspath(args.old_report))
@@ -2216,7 +2220,7 @@ def _brief_section(title):
     return '\n'.join(out)
 
 
-def _write_prompt(args, lb, prior_path, prior_body, scope, carried, hunks, core_moved, summary):
+def _write_prompt(args, lb, prior_path, prior_body, scope, hunks, core_moved, summary):
     """The re-check prompt, built from what changed: the verifier gets this, not the whole brief."""
     ask = lb.get('ask') if isinstance(lb.get('ask'), dict) else {}
     brief = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'references',
@@ -2229,11 +2233,9 @@ def _write_prompt(args, lb, prior_path, prior_body, scope, carried, hunks, core_
              'It names your report, verify-r<N>.md. If it prints STOP, do no checking and write no report.')
     if prior_path:
         files.append(f'- Last round\'s report: {prior_path}')
-    if core_moved or not prior_path:
-        why = (f'the ask changed ({", ".join(core_moved)})' if core_moved
-               else 'no earlier report confirms any claim')
-        text = ['# Verification round: full', '', first, '', f'This round is a full one because {why}. Follow the '
-                f'whole brief at {brief}, from step 1.', '', '## Files', *files, '']
+    if core_moved:
+        text = ['# Verification round: full', '', first, '', f'This round is a full one because the ask changed '
+                f'({", ".join(core_moved)}). Follow the whole brief at {brief}, from step 1.', '', '## Files', *files, '']
     else:
         changes = []
         for was, now in hunks:
@@ -2241,12 +2243,14 @@ def _write_prompt(args, lb, prior_path, prior_body, scope, carried, hunks, core_
         in_scope = [c for c in lb.get('claims') or [] if isinstance(c, dict) and c.get('id') in scope]
         text = ['# Verification round: re-check', '', first, '', _brief_section('re-check rounds'), '', _brief_section('report'), '',
                 '## Files', *files, '', '## What changed', *(changes or ['(no text changed)']), '',
-                '## Claims to check: changed, added, derived from a change, or not confirmed last round',
-                '```json', json.dumps(in_scope, indent=1, ensure_ascii=False), '```', '',
+                '## Nothing is exempt',
+                'Every claim in the deliverable stays in scope this round. Start with what changed and the claims '
+                'below, then read the whole deliverable: anything wrong anywhere is a finding.', '',
+                '## Claims that changed, were added, or derive from a change',
+                '```json', json.dumps(in_scope, indent=1, ensure_ascii=False, default=str), '```', '',
                 '## What changed in the ledger and its evidence', *[f'- {s}' for s in summary], '',
-                f'## Carried, confirmed in {os.path.basename(prior_path)}: ' + (', '.join(carried) or 'none'),
-                "Don't re-query or re-derive these. Reopen one only if a change above makes it false.", '',
-                "## The last round's findings", *[line for line in prior_body if line.strip()], '']
+                "## The last round's findings",
+                *([line for line in prior_body if line.strip()] or ['(no earlier report covers the old files)']), '']
     with open(args.prompt, 'w', encoding='utf-8') as fh:
         fh.write('\n'.join(text))
 
@@ -2364,8 +2368,8 @@ def cmd_changed(args):
             if (sid, field, os.path.normpath(rel)) not in new_by_rel and (sid, field, old_full) not in new_by_full:
                 src_moved.add(sid)
                 evidence_moved.append(f'{rel} ({field} on {sid}: removed)')
-        carry_block, k, recorded, prior_path, prior_body = _carry_baseline(args, old_doc_hash, old_ledger_hash, old_base)
-        if carry_block is None:
+        prior_block, k, recorded, prior_path, prior_body = _prior_round(args, old_doc_hash, old_ledger_hash, old_base)
+        if prior_block is None:
             now_inputs = _source_inputs(lb, new_base)
             for sid, files in now_inputs.items():
                 was = recorded.get(sid)
@@ -2407,9 +2411,6 @@ def cmd_changed(args):
         ra, rb = listed(la, 'relations'), listed(lb, 'relations')
         ea, eb = listed(la, 'exempt'), listed(lb, 'exempt')
         ia, ib = listed(la, 'identifiers'), listed(lb, 'identifiers')
-        confirmed = _confirmed_ids(prior_body, cb) if not carry_block else set()
-        carried = sorted(k for k in confirmed if k not in moved and k not in deps)
-        unconfirmed = sorted(k for k in cb if k and k not in moved and k not in deps and k not in confirmed)
         summary = [
             'Ask changed: ' + (f'yes ({", ".join(core_moved)}), so the re-check starts the Frame again at step 1'
                                if core_moved else 'no'),
@@ -2418,12 +2419,9 @@ def cmd_changed(args):
             'Evidence files changed: ' + ('; '.join(evidence_moved) or 'none'),
             'Claims changed, added or removed: ' + (', '.join(sorted(k for k in moved if k)) or 'none'),
             'Claims derived from them: ' + (', '.join(sorted(deps)) or 'none'),
-            'Carried from the last round, mechanical check only: ' + (', '.join(carried) or 'none')
-            + (f' ({carry_block}, so every claim is re-checked)' if carry_block else ''),
+            "Last round's report: " + (os.path.basename(prior_path) if prior_path else f'none ({prior_block})'),
         ]
-        if not carry_block:
-            summary.append(f'Unchanged but not confirmed in {os.path.basename(prior_path)}, so re-checked: '
-                           + (', '.join(unconfirmed) or 'none'))
+        if not prior_block:
             untraced_hunks, untraced_claims = _untraced(prior_body, hunks, moved & set(cb), cb)
             summary.append('Not traced to any finding (change only what findings name; cut each or say why): '
                            + ('; '.join(untraced_hunks + [f'claim {c}' for c in untraced_claims]) or 'none'))
@@ -2439,8 +2437,8 @@ def cmd_changed(args):
         for line in summary:
             print(line)
         if args.prompt:
-            scope = sorted(k for k in (moved | deps | set(unconfirmed if not carry_block else cb)) if k in cb)
-            _write_prompt(args, lb, prior_path, prior_body, scope, carried, hunks, core_moved, summary)
+            scope = sorted(k for k in moved | deps if k in cb)
+            _write_prompt(args, lb, prior_path, prior_body, scope, hunks, core_moved, summary)
             print(f'Re-check prompt: {args.prompt}')
     print('Then run `check` on the whole final deliverable: a change can falsify a sentence it did not touch.')
     return 0
@@ -2830,14 +2828,18 @@ def cmd_round(args):
     base = _base_cap(folder, ledger)
     grants = _grants(folder, base)
     n, resumed = _next_round(folder)
+    started = _recorded_inputs(folder, n) if resumed else None
+    if resumed and (not started or started.get('ledger-sha256') != sha256(args.ledger)
+                    or started.get('sources') != _source_inputs(ledger, folder)):
+        print(f'NOTE round     round {n} started on other inputs and has no report: this is a new round')
+        n, resumed = n + 1, False
     if _past_cap(n, grants, base):
         print(f'STOP: {_cap_refusal(n, base)}.')
         return 1
     cap = _cap(grants, base)
-    if not args.check:
+    if not args.check and not resumed:
         with open(_inputs_file(folder, n), 'w', encoding='utf-8') as fh:
             json.dump({'ledger-sha256': sha256(args.ledger), 'sources': _source_inputs(ledger, folder)}, fh, indent=1)
-    if not args.check and not resumed:
         with open(os.path.join(folder, ROUND_LOG), 'a', encoding='utf-8') as fh:
             fh.write(f'round {n} started {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")} '
                      f'tier {_tier(ledger)}\n')
@@ -2902,21 +2904,6 @@ def _unquote(s):
     while len(s) >= 2 and s[0] + s[-1] in _QUOTE_PAIRS:
         s = s[1:-1].strip()
     return s
-
-
-_CONFIRMED_LINE = re.compile(r'^\s*[-*]\s+`?([A-Za-z0-9_]+)`?\s*(?::|$)')
-
-
-def _confirmed_ids(body, ids):
-    """Claim ids the report confirms: each the first word of its own list line under Confirmed
-    ("- <id>: how"), and named under no open heading and not under Not checked."""
-    def words(part):
-        return set(re.findall(r'[A-Za-z0-9_]+', '\n'.join(part)))
-    opened = set()
-    for prefix in (*_OPEN_SECTIONS, 'not checked'):
-        opened |= words(_report_section(body, prefix))
-    listed = {m.group(1) for line in _report_section(body, 'confirmed') if (m := _CONFIRMED_LINE.match(line))}
-    return (listed & set(ids)) - opened
 
 
 def _later_verdict_on_same_files(report, fields):

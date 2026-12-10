@@ -183,9 +183,7 @@ Answers it: <yes, partly or no, and why>
   `cut`. "Deliverable says" quotes the deliverable exactly, enough to appear once. When
   the fix needs something you can't write (a new query, the requester's answer), say so
   unquoted ("needs the YTD rerun"). The author applies your replacements as written.
-- **Confirmed** lists each claim id you confirmed on its own line: `- <id>: how`. Only
-  those, and none named under an open heading or under Not checked, can be carried into
-  the next round without re-checking.
+- **Confirmed** lists each claim id you confirmed on its own line: `- <id>: how`.
 - **Notes** hold wording preferences and anything that changes nothing the reader can
   rely on. They never block, and neither do Ledger notes.
 - The Frame states the question you checked against, from steps 1-3. A wrong measure,
@@ -220,10 +218,8 @@ loads) whenever a figure comes from a query or extract, and skip the other secti
 
 A re-check round's prompt is built by `check_claims.py changed --prompt`: this section,
 the Report format, the files, what changed, the claims in scope and the last round's
-findings. A re-check verifies what changed, not the whole deliverable again. A carried
-claim was confirmed last round and nothing it rests on changed: don't re-query or
-re-derive it. Reopen it only when a change makes it false. List it under Confirmed as
-carried from `verify-r<N-1>.md`.
+findings. It starts you on what changed; nothing is exempt. Every claim in the
+deliverable stays in scope, and anything wrong anywhere is a finding.
 
 1. If the prompt says the round is a full one (the request, measure, premise or
    reference changed), follow the whole brief from step 1. If the last round left a

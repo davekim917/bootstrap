@@ -193,11 +193,11 @@ Pick the tier with this test, before the first round, and record it in the ledge
      ```
      Give the verifier `recheck.md` and nothing of your own: no brief pasted again, no
      claim list you wrote. It holds the re-check instructions, the changed lines, the
-     claims in scope and the last report's findings. In scope: claims changed, added or
-     derived from a change, choices added or edited (each checked alone), and any claim
-     the last report didn't confirm. A claim is carried, not re-checked, only when the
-     last report lists it under Confirmed and its source, files, cutoff and dependencies
-     are unchanged. The Frame starts again only when the request, measure, premise or
+     claims that changed and the last report's findings. It focuses the round on claims
+     changed, added or derived from a change, on claims whose source files changed, and on
+     choices added or edited (each checked alone). Nothing is exempt: the verifier still
+     reads the whole deliverable, and anything wrong anywhere is a finding. The Frame
+     starts again only when the request, measure, premise or
      reference changed; then the prompt says the round is a full one. `changed` also
      lists every change no finding names: cut it, or say why the reader needs it.
 

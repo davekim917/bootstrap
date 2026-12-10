@@ -2388,6 +2388,14 @@ class RoundCap(ReceiptCase):
         with open(os.path.join(self.dir, 'verify-rounds.log'), encoding='utf-8') as fh:
             self.assertEqual([line.split()[1] for line in fh], ['1', '2'])
 
+    def test_a_round_retried_on_changed_inputs_is_a_new_round(self):
+        self.assertEqual(self.round()[0], 0)
+        self.led = self.write('claims.json', {'sources': {}, 'claims': [], 'exempt': ['Suite 200']})
+        code, out = self.round()
+        self.assertEqual(code, 0, out)
+        self.assertIn('round 1 started on other inputs and has no report: this is a new round', out)
+        self.assertIn('ROUND 2 of 3', out)
+
     def test_reports_count_without_the_log(self):
         for n in (1, 2, 3):
             self.report(n)
@@ -2538,8 +2546,8 @@ class Tiers(ReceiptCase):
 
 
 class DeltaRecheck(Tmp):
-    """A claim is carried into a re-check only when a numbered report verified the old deliverable
-    and ledger, its round recorded the sources' files, and none of those files changed since."""
+    """changed finds the report that verified the old files, and reopens every claim on a source
+    whose files changed since that round started."""
 
     SRC = {'m': {'type': 'doc', 'ref': 'the planning email'}, 'f': {'type': 'file', 'path': 'data.csv'}}
     CLAIMS = [{'id': 'a', 'value': 'x', 'source': 'm', 'anchors': ['alpha x']},
@@ -2567,21 +2575,21 @@ class DeltaRecheck(Tmp):
     def changed(self, old):
         return run(['changed', self.old_doc, self.new_doc, '--old-ledger', old, '--new-ledger', self.ledger])
 
-    def test_changed_lists_the_claims_carried_unchanged(self):
+    def test_changed_names_the_report_on_the_old_files(self):
         code, out = self.changed(self.verified_round_one())
         self.assertIn('Claims changed, added or removed: b', out)
-        self.assertIn('Carried from the last round, mechanical check only: a, c\n', out)
+        self.assertIn("Last round's report: verify-r1.md", out)
 
-    def test_nothing_is_carried_without_a_report_on_the_old_files(self):
+    def test_no_report_on_the_old_files_is_said(self):
         old = self.write('old.json', {'sources': self.SRC, 'claims': self.CLAIMS})
         code, out = self.changed(old)
-        self.assertIn('Carried from the last round, mechanical check only: none (no verify-r<N>.md report matches', out)
+        self.assertIn("Last round's report: none (no verify-r<N>.md report matches", out)
 
-    def test_nothing_is_carried_when_the_round_was_not_started_with_round(self):
+    def test_a_round_not_started_with_round_is_said(self):
         old = self.verified_round_one()
         os.remove(os.path.join(self.dir, 'verify-inputs-r1.json'))
         code, out = self.changed(old)
-        self.assertIn('none (verify-r1.md has no verify-inputs-r1.json', out)
+        self.assertIn("Last round's report: none (verify-r1.md has no verify-inputs-r1.json", out)
 
     def test_a_source_file_edited_in_place_reopens_its_claims(self):
         old = self.verified_round_one()
@@ -2589,11 +2597,10 @@ class DeltaRecheck(Tmp):
         code, out = self.changed(old)
         self.assertIn('source f: its files differ from when round 1 started', out)
         self.assertIn('Claims changed, added or removed: b, c', out)
-        self.assertIn('Carried from the last round, mechanical check only: a\n', out)
 
 
 class Recheck(Tmp):
-    """A re-check prompt is built from changed, and carried means confirmed."""
+    """A re-check prompt is built from what changed, and exempts nothing."""
 
     ASK2 = {**ASK, 'from': "Sam's email, 2026-09-22"}
     SRC = {'m': {'type': 'doc', 'ref': 'the planning email'}}
@@ -2618,18 +2625,21 @@ class Recheck(Tmp):
 
     ROW = '| line 2 | "Every export is logged." | most are | audit log | "Most exports are logged." |\n'
 
-    def test_carried_means_confirmed_and_unchanged(self):
-        self.report(self.ROW, confirmed='- speed: read against the planning email')
-        new = self.write('new.md', self.OLD.replace('Every export is logged.', 'Most exports are logged.'))
+    def test_the_prompt_starts_from_the_changes_and_exempts_nothing(self):
+        self.report(self.ROW)
+        claims = [self.CLAIMS[0], self.CLAIMS[1], {'id': 'share', 'value': 64.2, 'unit': '%', 'source': 'm',
+                                                   'anchors': ['64.2% of exports']}]
+        self.write('claims.json', {'ask': self.ASK2, 'sources': self.SRC, 'claims': claims})
+        new = self.write('new.md', self.OLD.replace('Every export is logged.', 'Most exports are logged: 64.2% of exports.'))
         code, out = run(['changed', self.old_doc, new, '--old-ledger', self.old_led, '--new-ledger', self.led,
                          '--prompt', os.path.join(self.dir, 'recheck.md')])
-        self.assertIn('Carried from the last round, mechanical check only: speed\n', out)
-        self.assertIn('Unchanged but not confirmed in verify-r1.md, so re-checked: owner', out)
-        self.assertIn('Not traced to any finding (change only what findings name; cut each or say why): none', out)
+        self.assertEqual(code, 0, out)
+        self.assertIn('Not traced to any finding (change only what findings name; cut each or say why): claim share', out)
         with open(os.path.join(self.dir, 'recheck.md'), encoding='utf-8') as fh:
             prompt = fh.read()
         self.assertIn('# Verification round: re-check', prompt)
-        self.assertIn('"id": "owner"', prompt)
+        self.assertIn('## Nothing is exempt', prompt)
+        self.assertIn('"value": "64.2"', prompt)
         self.assertNotIn('"id": "speed"', prompt)
         self.assertNotIn('## Steps', prompt)
         self.assertIn('| Where | Deliverable says | Actually | Evidence | Replace with |', prompt)
@@ -2637,15 +2647,15 @@ class Recheck(Tmp):
         self.assertIn("**Text in the sender's voice**", prompt)
         self.assertEqual(prompt.count('```') % 2, 0)
         self.assertIn('- Relations removed or edited: none', prompt)
-        self.assertIn('- Evidence files changed: none', prompt)
         self.assertIn('round ' + self.led + ' --check', prompt)
-        self.assertIn('check_claims.py', prompt)
 
-    def test_confirmed_takes_one_id_per_line_and_never_one_left_unchecked(self):
-        body = ['## Confirmed', '- speed: measured on owner rows', '- `owner`', '', '## Not checked, and why',
-                '- owner: no access to the access log']
-        self.assertEqual(cc._confirmed_ids(body, {'speed', 'owner'}), {'speed'})
-        self.assertEqual(cc._confirmed_ids(['## Confirmed', '- all claims except owner'], {'owner', 'all'}), set())
+    def test_duplicate_choice_names_fail_check(self):
+        choice = {'name': 'window', 'chosen': 'calendar 2025', 'decided_by': 'requester', 'where': 'the email'}
+        self.write('claims.json', {'ask': {**self.ASK2, 'choices': [choice, {**choice, 'chosen': 'YTD'}]},
+                                   'sources': self.SRC, 'claims': self.CLAIMS})
+        code, out = run(['check', self.led, self.old_doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('choices[1] (window): another choice has this name', out)
 
     def test_prompt_needs_the_ledgers(self):
         code, out = run(['changed', self.old_doc, self.old_doc, '--prompt', os.path.join(self.dir, 'p.md')])
