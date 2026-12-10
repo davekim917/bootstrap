@@ -1342,6 +1342,18 @@ class FrameFirst(LedgerCase):
         code, out = run(['changed', doc, doc, '--old-ledger', old, '--new-ledger', old])
         self.assertIn('Ask changed: no', out)
 
+    def test_changed_names_each_ask_field_that_moved_with_its_values(self):
+        doc = self.write('d.md', 'Same.')
+        old = self.write('old.json', {'ask': ASK, 'sources': {}, 'claims': []})
+        choice = {'name': 'send window', 'chosen': 'from Nov 8', 'by': 'author', 'alternatives': ['from Nov 11']}
+        new = self.write('new.json', {'ask': {**ASK, 'choices': [*ASK['choices'], choice]}, 'sources': {}, 'claims': []})
+        code, out = run(['changed', doc, doc, '--old-ledger', old, '--new-ledger', new])
+        self.assertEqual(code, 0, out)
+        self.assertIn('Ask changed: yes, so re-check the question first', out)
+        self.assertIn('  ask.choices before: ' + json.dumps(ASK['choices'], sort_keys=True), out)
+        self.assertIn('"name": "send window"', out.split('ask.choices after:', 1)[1].splitlines()[0])
+        self.assertNotIn('ask.measure', out)
+
 
 class ReceiptFrame(ReceiptCase):
     """The report opens with its Frame, right after the header, naming the question, the
@@ -2473,6 +2485,68 @@ class RoundBudget(ReceiptCase):
             p.stdout.close()
         self.assertEqual(codes, [0] * 6 + [1] * 3)
         self.assertEqual(self.log(), ['1', '2', '3', '4', '5', '6'])
+
+
+
+class ChangedAdvisory(ReceiptCase):
+    """changed lists edits no prior finding quotes; it is advice, and every + line is still listed to re-check."""
+
+    def prior(self, rows):
+        table = '| Where | Deliverable says | Actually | Evidence |\n|---|---|---|---|\n' + ''.join(
+            f'| line 1 | "{r}" | other | src |\n' for r in rows)
+        return self.write('verify-r1.md', self.header(verdict='CHANGES') + SECTIONS.split('## Wrong', 1)[0]
+                          + '## Wrong\n' + table + '\n## Stale or overstated\nnone\n\n## Unsupported\nnone\n\n## Confirmed\n')
+
+    def test_an_edit_no_finding_quoted_is_listed_and_a_fix_is_not(self):
+        old = self.write('old.md', 'Revenue rose 12% in March. Stores opened in May.\n')
+        self.doc = old
+        self.prior(['Revenue rose 12% in March'])
+        new = self.write('new.md', 'Revenue rose 9% in March. Stores opened in June across the west.\n')
+        code, out = run(['changed', old, new, '--old-ledger', self.led, '--new-ledger', self.led])
+        self.assertEqual(code, 0, out)
+        before, advisory = out.split('No prior finding matched', 1)
+        self.assertIn('+ Stores opened in June across the west.', advisory)
+        self.assertNotIn('Revenue rose 9%', advisory)
+        self.assertIn('  + Revenue rose 9% in March.', before)
+        self.assertIn('  + Stores opened in June across the west.', before)
+
+    def test_without_a_prior_report_it_says_so(self):
+        old = self.write('old.md', 'A. B.\n')
+        new = self.write('new.md', 'A. C.\n')
+        code, out = run(['changed', old, new, '--old-ledger', self.led, '--new-ledger', self.led])
+        self.assertIn('No prior finding matched (advisory; review every + line all the same): not checked', out)
+
+
+class RoundFolder(ReceiptCase):
+    """round refuses a folder per round, which would give every round a fresh budget."""
+
+    def ledger_in(self, *parts):
+        folder = os.path.join(self.dir, *parts)
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, 'claims.json')
+        with open(path, 'w', encoding='utf-8') as fh:
+            json.dump({'sources': {}, 'claims': []}, fh)
+        return path
+
+    def test_a_folder_named_for_a_round_is_refused(self):
+        for name in ('r5', 'R22'):
+            code, out = run(['round', self.ledger_in('deliverable', name)])
+            self.assertEqual(code, 2, out)
+            self.assertIn('a folder per round', out)
+            self.assertFalse(os.path.exists(os.path.join(self.dir, 'deliverable', name, 'verify-rounds.log')))
+
+    def test_a_folder_beside_a_round_folder_is_refused(self):
+        os.makedirs(os.path.join(self.dir, 'work', 'r1'))
+        code, out = run(['round', self.ledger_in('work', 'final')])
+        self.assertEqual(code, 2, out)
+        self.assertIn('sits beside, a folder per round (r1)', out)
+
+    def test_an_ordinary_folder_starts_a_round(self):
+        os.makedirs(os.path.join(self.dir, 'work', 'notes'))
+        os.makedirs(os.path.join(self.dir, 'work', 'run2'))
+        code, out = run(['round', self.ledger_in('work', 'final')])
+        self.assertEqual(code, 0, out)
+        self.assertIn('ROUND 1 of 6', out)
 
 
 if __name__ == '__main__':

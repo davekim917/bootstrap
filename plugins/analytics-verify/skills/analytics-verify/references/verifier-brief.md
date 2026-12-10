@@ -79,7 +79,10 @@ Work in this order. A number can only be right for a question you've pinned down
 6. **List the claims from the deliverable alone:** every one that
    [needs a ledger entry](#what-needs-a-ledger-entry). Only then open the ledger's
    claims (you've already read its `ask`). Any claim you listed that has no ledger entry
-   is Unsupported.
+   is Unsupported. Make this list whole now, in this round: every claim, and what each
+   one needs bound (its source, table, date or population), so the author can bind them
+   all in one pass. There is no deadline: a claim found missing in a later round is still
+   Unsupported.
 7. **Run the mechanical checks:** `check`, plus `reproduce` when there's a table. The
    script is `scripts/check_claims.py` in the `analytics-verify` skill. A FAIL is a
    finding. A PASS only shows the claims are bound to sources, not that they're true.
@@ -154,14 +157,20 @@ Reference: <reconciled, bridged, none exists (where you looked), or the unbridge
 Answers it: <yes, partly or no, and why>
 
 ## Wrong
-| Where | Deliverable says | Actually | Evidence |
+| Where | Deliverable says | Actually | Evidence | Fix |
 
 ## Stale or overstated
+| Where | Deliverable says | Actually | Evidence | Fix |
+
 ## Unsupported (no ledger claim, or the source doesn't establish it)
 ## Confirmed
 ## Not checked, and why
 ```
 
+- **Fix**, on each Wrong and Stale row: the exact replacement text, in quotes, when the
+  evidence settles it. Otherwise say what to recompute, re-source or cut ("rerun on the
+  YTD window", "cut"). Writing a fix doesn't clear the finding: the next round checks the
+  replacement, and every claim that rests on it, as it would any other change.
 - The Frame states the question you checked against, from steps 1-3. A wrong measure,
   basis, scope or choice goes under Wrong too; the Frame line says where it stands.
 - `verdict: CLEAR` only when Wrong, Stale or overstated, and Unsupported are all empty
@@ -179,13 +188,18 @@ Answers it: <yes, partly or no, and why>
 You get the output of `check_claims.py changed`.
 
 1. If it says the ask changed, or the last round's Frame wasn't all clear, start again
-   at step 1 and check the whole Frame, not only the lines that changed.
-2. Confirm each earlier finding's fix landed.
+   at step 1 and check the whole Frame, not only the lines that changed. `changed` shows
+   each ask field that moved, before and after: that shows what moved, not how far to
+   look.
+2. Confirm each earlier finding's fix landed. A fix an earlier round wrote gets no pass:
+   check it, and what rests on it, as you would any change.
 3. Check every `+` line, every changed evidence file (re-running Step 11b when `"code"`
    or `"diagnostics"` digests moved), every changed claim and every claim derived from
    one, using steps 4-5 and 8-12. A removed or edited relation needs a reason: removing a
    failing check is not a fix. Every added exemption must be a name, address, phone or
-   identifier, not a quantity (`check` refuses the shapes it can read).
+   identifier, not a quantity (`check` refuses the shapes it can read). `changed`'s "No
+   prior finding matched" list is advice about edits no earlier finding quoted; check
+   every `+` line all the same, those included.
 4. Run `check` on the whole final file and read it once end to end. A fix can make a
    sentence it didn't touch false.
 5. Write a new report with the new hashes.

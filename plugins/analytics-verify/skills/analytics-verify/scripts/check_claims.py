@@ -2114,10 +2114,12 @@ def cmd_changed(args):
         ledger_ctx = (la, lb, old_doc_hash, old_ledger_hash, old_base, new_base, parsed_ev)
     sm = difflib.SequenceMatcher(None, old, new, autojunk=False)
     changed = 0
+    hunks = []
     print('Changed text (re-check every + line):')
     for op, i1, i2, j1, j2 in sm.get_opcodes():
         if op == 'equal':
             continue
+        hunks.append((old[i1:i2], new[j1:j2]))
         for u in old[i1:i2]:
             print(f'  - {u}')
         for u in new[j1:j2]:
@@ -2220,6 +2222,10 @@ def cmd_changed(args):
         ia, ib = listed(la, 'identifiers'), listed(lb, 'identifiers')
         ask_moved = json.dumps(la.get('ask'), sort_keys=True, default=str) != json.dumps(lb.get('ask'), sort_keys=True, default=str)
         print('Ask changed: ' + ('yes, so re-check the question first' if ask_moved else 'no'))
+        if ask_moved:
+            for field, before, after in _ask_fields_moved(la.get('ask'), lb.get('ask')):
+                print(f'  {field} before: {before}')
+                print(f'  {field} after:  {after}')
         print('Evidence files changed: ' + ('; '.join(evidence_moved) or 'none'))
         print('Claims changed, added or removed: ' + (', '.join(sorted(k for k in moved if k)) or 'none'))
         print('Claims derived from them: ' + (', '.join(sorted(deps)) or 'none'))
@@ -2230,8 +2236,84 @@ def cmd_changed(args):
         print('Exemptions removed: ' + ('; '.join(str(ea[k]) for k in ea if k not in eb) or 'none'))
         print('Identifiers added: ' + ('; '.join(str(ib[k]) for k in ib if k not in ia) or 'none'))
         print('Identifiers removed: ' + ('; '.join(str(ia[k]) for k in ia if k not in ib) or 'none'))
+        prior = args.old_report or _prior_report_path(old_doc_hash, old_ledger_hash, old_base)
+        unmatched = _edits_no_finding_matched(prior, hunks) if prior else None
+        print('No prior finding matched (advisory; review every + line all the same): '
+              + ('not checked, no prior report for the old files' if unmatched is None
+                 else 'none' if not unmatched else ''))
+        for u in unmatched or []:
+            print(f'  + {u}')
     print('Then run `check` on the whole final deliverable: a change can falsify a sentence it did not touch.')
     return 0
+
+
+def _ask_fields_moved(before, after):
+    """(field, before, after) for each ask field whose value differs, as JSON."""
+    def show(v):
+        return json.dumps(v, sort_keys=True, ensure_ascii=False, default=str)
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return [('ask', show(before), show(after))]
+    return [(f'ask.{key}', show(before.get(key, None)), show(after.get(key, None)))
+            for key in sorted(before.keys() | after.keys())
+            if show(before.get(key)) != show(after.get(key))]
+
+
+def _prior_report_path(old_doc_hash, old_ledger_hash, old_base):
+    if not os.path.isdir(old_base):
+        return None
+    matched = sorted((int(m.group(1)), name) for name in os.listdir(old_base) if (m := _ROUND.fullmatch(name))
+                     and _inspect_prior_report(os.path.join(old_base, name), old_doc_hash, old_ledger_hash)[2])
+    return os.path.join(old_base, matched[-1][1]) if matched else None
+
+
+def _finding_quotes(lines):
+    """Text an open finding quotes from the deliverable: a table's "Deliverable says" cell,
+    or quoted text in any other line under Wrong, Stale or Unsupported."""
+    quotes, current, column = [], None, None
+    for line in lines:
+        heading = re.match(r'^\s*#{1,3}\s+(.*)$', line)
+        if heading:
+            current = next((k for k in _OPEN_SECTIONS if heading.group(1).strip().lower().startswith(k)), None)
+            column = None
+            continue
+        if current is None:
+            continue
+        s = line.strip()
+        if s.startswith('|'):
+            cells = [c.strip() for c in s.strip('|').split('|')]
+            low = [c.lower() for c in cells]
+            if 'deliverable says' in low:
+                column = low.index('deliverable says')
+                continue
+            if column is not None and column < len(cells) and not re.fullmatch(r'[\s:|-]+', s):
+                quotes.append(cells[column])
+                continue
+        quotes += re.findall(r'["\N{LEFT DOUBLE QUOTATION MARK}]([^"\N{RIGHT DOUBLE QUOTATION MARK}]+)["\N{RIGHT DOUBLE QUOTATION MARK}]', s)
+    return [q for q in quotes if _words(q)]
+
+
+def _words(text):
+    return re.findall(r'[a-z0-9]+', normalize(text).lower())
+
+
+def _edits_no_finding_matched(report, hunks):
+    """+ units that share four words in a row (or a whole short quote) with no open finding of
+    the prior report, and neither does the removed unit they most resemble. Paraphrased fixes
+    land here too."""
+    lines, i, _ = _read_report(report)
+    quotes = [_words(q) for q in _finding_quotes(lines[i:])]
+    runs = {tuple(q[n:n + 4]) for q in quotes if len(q) >= 4 for n in range(len(q) - 3)}
+    short = [' '.join(q) for q in quotes if len(q) < 4]
+
+    def matched(unit):
+        w = _words(unit)
+        return (any(tuple(w[n:n + 4]) in runs for n in range(len(w) - 3))
+                or any(f' {s} ' in f' {" ".join(w)} ' for s in short))
+    def source_matched(unit, old_units):
+        return any(matched(o) for o in old_units
+                   if difflib.SequenceMatcher(None, o, unit, autojunk=False).ratio() >= 0.5)
+    return [u for old_units, new_units in hunks for u in new_units
+            if not (matched(u) or source_matched(u, old_units))]
 
 
 # ---------------------------------------------------------------- hash / receipt
@@ -2450,6 +2532,7 @@ def _find_prior_report(old_doc_hash, old_ledger_hash, old_base):
 ROUND_BUDGET = 6
 GRANTS_FILE = 'more-rounds.json'
 ROUND_LOG = 'verify-rounds.log'
+_ROUND_FOLDER = re.compile(r'[rR]\d+')
 MAX_ROUND = 99
 _LOG_LINE = re.compile(r'round (\d+) started (\S+) report (verify-r\d+\.md)')
 
@@ -2519,6 +2602,13 @@ def cmd_round(args):
     if not os.path.isfile(args.ledger):
         raise InputError(f'{args.ledger} does not exist')
     folder = os.path.dirname(os.path.abspath(args.ledger))
+    parent = os.path.dirname(folder)
+    per_round = [name for name in [os.path.basename(folder), *os.listdir(parent)]
+                 if _ROUND_FOLDER.fullmatch(name) and os.path.isdir(os.path.join(parent, name))]
+    if per_round:
+        raise InputError(f'{folder} is, or sits beside, a folder per round ({per_round[0]}). Keep every round of a '
+                         'deliverable in one folder, beside its ledger, so the budget counts all of them: move the '
+                         'ledger, deliverable and reports into one folder and run round there.')
     log = os.path.join(folder, ROUND_LOG)
     with open(os.path.join(folder, ROUND_LOG + '.lock'), 'a', encoding='utf-8') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
