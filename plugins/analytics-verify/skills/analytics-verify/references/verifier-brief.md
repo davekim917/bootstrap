@@ -133,7 +133,8 @@ Work in this order. A number can only be right for a question you've pinned down
 
 ## Report
 
-Write `verify-r<N>.md` next to the deliverable. Don't edit the deliverable or the ledger.
+Write `verify-r<N>.md` next to the deliverable, under the name the author gives you (`round`
+printed it), and never over an existing report. Don't edit the deliverable or the ledger.
 The header lines go at the very top of the file, not in a code block, and appear
 nowhere else in it. `## Frame` comes right after them, before any other heading.
 

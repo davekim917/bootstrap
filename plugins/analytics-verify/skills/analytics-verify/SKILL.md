@@ -120,7 +120,12 @@ If you're unsure which loop a data claim needs, use the full loop.
      Leave it only when it states no fact (an instruction, a recommendation, a name). A
      rewritten absence still needs its claim. Treat strong words the check doesn't list
      ("only", "the main driver") the same way.
-5. **Get an independent verifier.** Use the first of these you have:
+5. **Get an independent verifier.** Before every verifier run, first, re-check and retry
+   alike, run `python3 <skill-dir>/scripts/check_claims.py round claims.json`. It spends
+   one round of the budget, names the report the verifier writes (never an existing one),
+   and gives you a one-line status: post it to the person now, so a long verification is
+   never silent. The line names the round, never a figure from the analysis. Use the
+   first of these verifiers you have:
    1. a fresh session of a different model family from the author's, that can reach
       the same data. From a Claude agent, that's `codex exec -m sol -c
       model_reasoning_effort=<effort>` with stdin closed (`</dev/null`) or it waits
@@ -156,8 +161,8 @@ If you're unsure which loop a data claim needs, use the full loop.
    `verifier:` line of its own report, not from your request.
 
    A same-family round can't clear a Frame that a cross-family round left open (the
-   receipt refuses it). If the other family isn't reachable again, stop and deliver with
-   the open Frame finding listed.
+   receipt refuses it). If the other family isn't reachable again, stop: the open Frame
+   finding means cut or hold (step 6), never a send with it open.
 6. **Fix in one pass.** Change only what the findings name. A new sentence or number
    goes into the ledger first. Re-run step 4, then send the verifier what changed:
    ```
@@ -169,14 +174,14 @@ If you're unsure which loop a data claim needs, use the full loop.
    `"code"` and `"diagnostics"` SHA-256 digests against it so in-place edits cannot skip
    domain review.
    It re-checks those lines, evidence files, and claims, then the whole final file; run it
-   once per changed file. Three rounds is the usual budget, not a cap. Run another while
+   once per changed file. Three rounds is the budget `round` holds you to. Run another while
    any open
    finding is yours to fix (Wrong, Stale or overstated, Unsupported, or an open Frame
    line), unless a stop below applies. A number that moved only because live data
    refreshed is drift to report, not a finding.
 
-   Stop in either of these cases, and deliver with the open findings listed for the
-   requester to decide:
+   Stop in either of these cases. What is still open then goes to the requester to decide,
+   and the deliverable is cut or held as below; it never goes out with an open finding:
    - None is yours to fix: each needs the requester's answer (a measure or period only
      they can settle), is cosmetic wording that changes no number, unit, measure or
      claim, or is a disagreement the verifier still holds after seeing your answer.
@@ -196,6 +201,13 @@ If you're unsure which loop a data claim needs, use the full loop.
    remains is still true and not misleading. If that round isn't CLEAR, hold the whole
    deliverable. Tell the requester what you cut and why; the wrong figure itself
    appears only as the verifier's finding, never as a result.
+
+   When `round` refuses a round past the budget, hold: nothing with figures goes out.
+   That includes the cut's verifier round, which needs a grant like any other. Tell the
+   person it isn't ready, what is blocking it, and that another round needs their grant:
+   a line in `more-rounds.json` beside the ledger naming the round and quoting their own
+   words, `{"grants": [{"rounds": [4], "words": "<their words>", "from": "<where and when>"}]}`.
+   An agent's own judgment, or another agent's relay, is not a grant.
 7. **Deliver with a receipt and a one-line stamp.** Run
    `check_claims.py receipt verify-r<N>.md claims.json <deliverable> [<notes>]` first,
    naming every verified file. PASS means

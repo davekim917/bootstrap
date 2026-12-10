@@ -13,6 +13,8 @@ import os
 import random
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -2345,6 +2347,87 @@ class SourceArtifactsAndRowCaps(LedgerCase):
             self.assertEqual(code, 0, out)
         finally:
             os.chdir(prev_cwd)
+
+
+
+class RoundBudget(ReceiptCase):
+    """round spends a three-round budget and holds past it; the receipt never reads its log."""
+
+    def grant(self, rounds, words='Keep going, run one more check', where='the thread reply, 2026-12-09 14:02'):
+        return self.write('more-rounds.json', {'grants': [{'rounds': rounds, 'words': words, 'from': where}]})
+
+    def round(self):
+        return run(['round', self.led])
+
+    def log(self):
+        with open(os.path.join(self.dir, 'verify-rounds.log'), encoding='utf-8') as fh:
+            return [line.split()[1] for line in fh]
+
+    def test_three_rounds_then_hold(self):
+        for n in (1, 2, 3):
+            code, out = self.round()
+            self.assertEqual(code, 0, out)
+            self.assertIn(f'ROUND {n} of 3: give the verifier the report name verify-r{n}.md', out)
+            self.assertIn(f'"Checking the numbers: round {n} of 3."', out)
+        self.assertIn('This is the last round in the budget. If it is not CLEAR, hold', out)
+        code, out = self.round()
+        self.assertEqual(code, 1, out)
+        self.assertIn('STOP: round 4 would be past the 3-round budget', out)
+        self.assertIn('Hold: nothing with figures goes out.', out)
+        self.assertIn('naming round 4 and quoting their own words', out)
+        self.assertNotIn('marked', out)
+        self.assertEqual(self.log(), ['1', '2', '3'])
+
+    def test_a_new_round_never_names_an_existing_report(self):
+        for name in ('verify-r1.md', 'verify-r2.md'):
+            self.write(name, self.header(verdict='CHANGES') + SECTIONS)
+        code, out = self.round()
+        self.assertIn('ROUND 1 of 3: give the verifier the report name verify-r3.md', out)
+        self.assertIn('report name verify-r4.md', self.round()[1])
+
+    def test_a_grant_allows_only_the_rounds_it_names(self):
+        for _ in range(3):
+            self.round()
+        self.grant([4])
+        code, out = self.round()
+        self.assertEqual(code, 0, out)
+        self.assertIn('ROUND 4 of 4', out)
+        self.assertIn('round 4 granted past the 3-round budget: "Keep going, run one more check"', out)
+        code, out = self.round()
+        self.assertEqual(code, 1, out)
+        self.assertIn('round 5 would be past the 3-round budget', out)
+
+    def test_a_grant_without_the_persons_words_is_refused(self):
+        for rounds, words, where in (([4], '', 'the thread'), ([4], '<their words>', 'the thread'),
+                                     ([4], 'yes more', ''), ([3], 'yes more', 'the thread'), ([], 'yes more', 'x y'),
+                                     (4, 'yes more', 'the thread'), ([4000000000], 'yes more', 'the thread')):
+            self.grant(rounds, words, where)
+            code, out = self.round()
+            self.assertEqual(code, 2, (rounds, words, where, out))
+
+    def test_an_edited_log_stops_round(self):
+        self.round()
+        with open(os.path.join(self.dir, 'verify-rounds.log'), 'a', encoding='utf-8') as fh:
+            fh.write('round 7 started now report verify-r7.md\n')
+        self.assertEqual(self.round()[0], 2)
+
+    def test_the_receipt_never_reads_the_log(self):
+        for _ in range(3):
+            self.round()
+        with open(os.path.join(self.dir, 'verify-rounds.log'), 'a', encoding='utf-8') as fh:
+            fh.write('not a log line\n')
+        code, out = self.receipt(self.header() + SECTIONS, name='verify-r9.md')
+        self.assertEqual(code, 0, out)
+
+    def test_simultaneous_starts_spend_the_budget_once(self):
+        cmd = [sys.executable, '-I', '-B', cc.__file__, 'round', self.led]
+        procs = [subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=self.dir,
+                                  env={'PATH': os.environ.get('PATH', '')}) for _ in range(6)]
+        codes = sorted(p.wait(timeout=60) for p in procs)
+        for p in procs:
+            p.stdout.close()
+        self.assertEqual(codes, [0, 0, 0, 1, 1, 1])
+        self.assertEqual(self.log(), ['1', '2', '3'])
 
 
 if __name__ == '__main__':
