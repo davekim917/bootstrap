@@ -93,7 +93,8 @@ Work in this order. A number can only be right for a question you've pinned down
    Read its NOTE lines: claims resting on a `doc` source, identifiers it skipped and
    labels it accepted are yours to check by hand. Read each `WARN strength` line
    yourself, whatever the author says of it: one that states a fact (an absence, a
-   universal or a cause) with no claim is Unsupported; one that states no fact (an
+   universal or a cause) with no claim is a ledger note if you confirmed it, Unsupported
+   if the source doesn't establish it; one that states no fact (an
    instruction, a recommendation, a name, a question) is not a finding.
 8. **Re-derive the headline numbers yourself.** Write your own query from the question
    you pinned down and the table documentation, not from the author's SQL. Match the
@@ -150,7 +151,8 @@ artifact-sha256: <check_claims.py hash <deliverable>; one line per file>
 ledger-sha256: <check_claims.py hash claims.json>
 evidence-sha256: <sha256 and ledger-declared path (relative to the ledger's folder, as printed by check's NOTE evidence lines); one line per declared code/diagnostics file, required when any source declares code or diagnostics>
 verifier: <your actual model, reasoning effort and how you ran, e.g. "<id from the run header's model: line>, high, fresh codex exec session">
-family: other | same
+family: <as `round --check` printed>
+round: <N, as `round --check` printed>
 verdict: CLEAR | CHANGES
 
 ## Frame
@@ -181,10 +183,10 @@ Answers it: <yes, partly or no, and why>
   text, in quotes and in the deliverable's own voice, that makes the sentence true, or
   `cut`. "Deliverable says" quotes the deliverable exactly, enough to appear once. When
   the fix needs something you can't write (a new query, the requester's answer), say so
-  unquoted ("needs the YTD rerun"). A round whose only changes are your quoted
-  replacements closes by script, with no verifier run.
-- **Confirmed** names each claim id you confirmed. Only those can be carried into the
-  next round without re-checking.
+  unquoted ("needs the YTD rerun"). The author applies your replacements as written.
+- **Confirmed** lists each claim id you confirmed on its own line: `- <id>: how`. Only
+  those, and none named under an open heading or under Not checked, can be carried into
+  the next round without re-checking.
 - **Notes** hold wording preferences and anything that changes nothing the reader can
   rely on. They never block, and neither do Ledger notes.
 - The Frame states the question you checked against, from steps 1-3. A wrong measure,
@@ -197,10 +199,10 @@ Answers it: <yes, partly or no, and why>
   `Answers it: yes (scope narrowed: <what is left out>)`. Stale items get reworded or
   qualified first.
 - In `verifier:`, name the model and reasoning effort you're actually running on. Write
-  "unknown" for either you can't tell. `family:` is the value `round --check` printed,
-  which the runner recorded; if it printed none, `other` when you are a different model
-  family from the author, `same` otherwise (and when you can't tell). A same-family round
-  can't clear a Frame an earlier cross-family round left open.
+  "unknown" for either you can't tell. `family:` and `round:` are the values
+  `round --check` printed: the runner recorded them when the round started, and
+  `receipt` fails a report that differs or has no record. A same-family round can't clear
+  a Frame an earlier cross-family round left open.
 - **Text in the sender's voice** (a message drafted for someone to send as themselves):
   raise only meaning findings, meaning a claim made wrong or unsupported, or a unit or hedge
   changed so the reader would rely on something the evidence doesn't give. Write each

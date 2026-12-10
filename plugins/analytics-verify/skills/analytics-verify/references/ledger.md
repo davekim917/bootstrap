@@ -258,7 +258,6 @@ labels    claims.json DELIVERABLE...         # each shown number beside what its
 receipt   verify-r2.md claims.json DELIVERABLE...
 round     claims.json --family other|same    # before each verifier round; refuses one past the cap
           [--check] [--reset WORDS --from WHERE]
-close     verify-r2.md old.json claims.json old.md new.md   # close a round on its own replacements
 reformat  verify-r2.md claims.json VERIFIED FINAL   # receipt, then FINAL differs only in formatting
 ```
 
@@ -314,28 +313,23 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   about to run is another model family. It writes it to `verify-inputs-r<N>.json`, and
   `receipt` fails a report whose `family:` differs. `--reset "<words>" --from "<where>"`
   starts the count again after a requester's follow-up changed the request, measure,
-  premise or reference (it refuses when none changed); earlier grants lapse.
-  `.analytics-verify-rounds.json`, in the folder above, counts each request's rounds
-  across sibling folders, so a new folder for the same request keeps counting.
+  premise or reference (it refuses when none changed). The new count holds only while the
+  ledger asks that changed question, and grants written before the reset lapse. A started
+  round keeps the family it started with.
 - `changed` with ledgers scopes the re-check. It restarts the Frame only when the
   request, measure, premise or reference changed, and lists choices added or edited to
   check alone. A claim is carried only when a `verify-r<N>.md` covers the old
-  deliverable and ledger, lists the claim under Confirmed (and under no open heading),
+  deliverable and ledger, lists the claim on its own line under Confirmed (`- <id>: how`;
+  never under an open heading or Not checked),
   that round's `verify-inputs-r<N>.json` recorded the old ledger, and none of the
   claim's source files, source fields or dependencies changed since. Unchanged claims
   the report didn't confirm are re-checked. It lists changed text and claims no finding
   of that report names. `--prompt P` writes the verifier's re-check prompt.
-- `close` closes a round with no verifier run. Every Wrong, Stale and Unsupported row of
-  the report has a quoted "Replace with" (or `cut`); the Frame is clear; the new file is
-  the old one with exactly those replacements (compared after normalizing); the ledger
-  differs only in claims whose anchors sit inside a replacement or a Ledger notes row;
-  declared evidence is unchanged; and `check` passes. It writes `verify-r<N>-close.md`,
-  CLEAR, which `receipt` accepts and which counts as no extra round.
 - `reformat` is for formatting after the receipt. It runs every `receipt` check on the
   verified file, then every `check` rule on the reformatted one against the same ledger,
   with the same anchors, and compares each claim's displayed form (precision, qualifier,
-  sign, currency symbol or code, row-key labels). Any changed word inside an anchor, or
-  any number, fails. Slack link labels (`<url|99K>`) read as their label, here and in
+  sign, currency symbol or code, row-key labels) and the whole text, word for word, with
+  formatting stripped. Any changed word or number fails. Slack link labels (`<url|99K>`) read as their label, here and in
   `check`. A file edited while it runs fails. PASS prints the SHA-256 of the bytes it
   checked.
 - `labels` prints each number the deliverable shows, with the heading (or table header)

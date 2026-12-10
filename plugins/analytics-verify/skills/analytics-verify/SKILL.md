@@ -89,8 +89,9 @@ Pick the tier with this test, before the first round, and record it in the ledge
 3. **Keep a ledger as you work:** `claims.json` next to the deliverable, in the format
    in [references/ledger.md](references/ledger.md). Every claim in
    [What needs a ledger entry](references/verifier-brief.md#what-needs-a-ledger-entry)
-   gets one: the verifier lists exactly those and reports any without an entry as
-   Unsupported.
+   gets one: the verifier lists exactly those, and reports any without an entry as a
+   ledger note to add when it can confirm it, or as Unsupported when the source doesn't
+   establish it.
    - Numbers are read from result files, never typed. `scaffold` turns a result CSV
      into claims that point at their cells. Name each result column for what it counts
      (`AS new_customers`, not `value` or `col1`): the verifier reads every number against
@@ -187,15 +188,9 @@ Pick the tier with this test, before the first round, and record it in the ledge
    nothing no finding asked for. When the Frame says `Answers it: partly`, either answer
    the missing part or narrow the deliverable's stated scope to what it answers, saying
    what it leaves out. A ledger note (a fact the verifier confirmed that has no ledger
-   entry) is fixed by adding its claim; it doesn't block. Re-run step 4. Then:
+   entry) is fixed by adding its claim; it doesn't block. Before editing, copy the
+   verified files to `old.md` and `old.json`. Re-run step 4, then build the re-check:
 
-   - **Every change is a replacement or ledger note the report wrote: close it.** Run
-     `check_claims.py close verify-r<N>.md old.json claims.json old.md new.md`. It
-     checks that `new.md` is `old.md` with exactly those replacements, that the ledger
-     changed only for claims inside them, and that `check` passes. It then writes
-     `verify-r<N>-close.md`, CLEAR, for the receipt. No verifier runs, and a close isn't
-     a round.
-   - **Anything else: a re-check round.** Build its prompt:
      ```
      python3 <skill-dir>/scripts/check_claims.py changed old.md new.md --old-ledger old.json --new-ledger claims.json --prompt recheck.md
      ```
@@ -220,7 +215,7 @@ Pick the tier with this test, before the first round, and record it in the ledge
    **The cap is hard: 3 rounds on the full tier, 2 on the light.** `round`, `changed`
    and `receipt` refuse a round past it. Before the last round, cut anything you can't
    fix (see below), so the last round checks the version you would send. If the last
-   round isn't CLEAR and can't close, stop. Show the person who asked your best draft,
+   round isn't CLEAR, stop. Show the person who asked your best draft,
    headed "Not verified". Mark each open finding where it sits, and say what each round
    caught. Run another round only if that person asks for one. Their own words go in
    `more-rounds.json` beside the ledger, naming each round they allow:
@@ -228,9 +223,8 @@ Pick the tier with this test, before the first round, and record it in the ledge
    An agent's own judgment, or another agent's relay, is not a grant. Past the cap, stop
    as soon as a round leaves no fewer open findings than the one before. A requester's
    follow-up that changes the question starts the count again: update the ask, then run
-   `round claims.json --reset "<their words>" --from "<where and when>"`. A new folder
-   for the same request doesn't: `round` counts that request's rounds in every folder
-   beside this one.
+   `round claims.json --reset "<their words>" --from "<where and when>"`. The new count
+   holds only for that changed question; going back to the old one counts every round.
 
    Stop early, with the open findings listed for the requester to decide, when none is
    yours to fix: each needs the requester's answer (a measure or period only they can
@@ -244,9 +238,8 @@ Pick the tier with this test, before the first round, and record it in the ledge
    A claim with any open finding other than cosmetic wording (Wrong, Stale or
    overstated, Unsupported, or an open Frame line) never goes out as a result. Cut it
    and everything that rests on it, or hold the whole deliverable if the rest doesn't
-   stand without it. A cut the verifier wrote as its replacement closes with `close`;
-   a cut of your own takes a re-check round inside the cap, which checks only that what
-   remains is still true and not misleading. If it isn't CLEAR, hold the whole
+   stand without it. A cut changes the file, so it takes a re-check round inside the
+   cap, which checks only that what remains is still true and not misleading. If it isn't CLEAR, hold the whole
    deliverable. Tell the requester what you cut and why. The wrong figure itself appears
    only as the verifier's finding, or marked open in the unverified draft you show the
    requester at the cap. It never appears as a result, and nothing unverified is posted
@@ -265,8 +258,7 @@ Pick the tier with this test, before the first round, and record it in the ledge
 
    Name the verifier's actual model and reasoning effort, from its output header or the
    peer's own report, never from memory. If the verifier turned out to be the author's
-   own family (quota fallback, no CLI), say "same-family check". A round closed by
-   `close` is named as one: "CLEAR after 2 rounds and a close". A round past the cap
+   own family (quota fallback, no CLI), say "same-family check". A round past the cap
    is named in the stamp with the person's words that allowed it (`receipt` prints
    them). A count restarted with `--reset` is named with the requester's words.
 
@@ -291,15 +283,13 @@ A chat message or post you draft for someone to send as themselves:
 
 1. Round 1 checks a plain-language draft with its final structure (what leads, what's a
    list). Don't run a voice skill such as `slack-humanizer` before it.
-2. Apply the voice before the last round you schedule, so that round checks the voiced
-   text at no extra run. On the full tier, that means with your first fix pass. On the
-   light tier, whose first round is usually its last, apply it before round 1. If a
-   round you didn't expect to be the last comes back CLEAR on unvoiced text, voicing it
-   takes one re-check round scoped to the reworded lines.
+2. Apply the voice with your first fix pass, so every later round, the last included,
+   checks the voiced text at no extra run. If round 1 is already CLEAR, voicing it takes
+   one re-check round, scoped by `changed` to the reworded claims and lines.
 3. On voiced text the verifier raises only meaning findings: a claim made wrong or
    unsupported, or a unit or hedge changed so that the reader would rely on something
-   the evidence doesn't give. Each comes with its exact replacement in the same voice,
-   so it closes with `close`. Wording preferences go under Notes and never block.
+   the evidence doesn't give. Each comes with its exact replacement in the same voice.
+   Wording preferences go under Notes and never block.
 4. After the receipt, change formatting only: lists, line breaks, bold, links. Check it
    with `check_claims.py reformat verify-r<N>.md claims.json verified.md final.md`, which
    fails on any changed word or number. Its PASS names the final file's SHA-256 and
@@ -369,11 +359,10 @@ that don't hold, dropped rows, queries that don't reproduce, missing or modified
 `"code"` or `"diagnostics"` files on declared sources, quantities hidden in exemptions,
 query cutoffs without a timezone, undated or old evidence and exact API/BI row-cap
 counts or unscannable CSVs (as warnings), and files edited after verification. It lists strong wording without a claim
-but can't judge it. `reformat` fails any changed word or number after the receipt; it can't
-judge a change in meaning, which is why wording changes go through a round. `close`
-trusts the replacements a verifier wrote. The round cap counts the `verify-r<N>.md`
-reports and the round log in the ledger's folder, and the request's rounds in sibling
-folders, so deleting reports, or rewording the request in a new folder, defeats it. The receipt covers the file, not
+but can't judge it. `reformat` fails any changed word or number after the receipt; wording
+changes go through a round. The round cap counts the `verify-r<N>.md` reports and the
+round log in the ledger's folder, so deleting reports or starting a new folder defeats
+it. The receipt covers the file, not
 lines added around it when you send. It can't catch wrong evidence (a
 miscounted menu), a true number in a false sentence, wrong unit words, or stale facts
 about people and places. Nor can it tell whether you measured the right thing: it
