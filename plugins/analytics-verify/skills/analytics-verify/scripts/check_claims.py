@@ -2942,6 +2942,9 @@ def cmd_round(args):
         gaps, frame = _frame(lines[i:])
         still = sum(_open_findings(lines[i:]).values()) + len(gaps or _frame_open(frame))
         prior = f'; round {n - 1} was {verdict}' + (f' with {still} item(s) open' if still else '')
+    fam = _runner_family(folder, n)
+    if fam:
+        print(f'family: {fam} (recorded by the runner; the report writes this value)')
     shown = f'{n}' if counted == n else f'{n} (round {counted} for this request)'
     print(f'ROUND {shown} of {cap}: the verifier writes verify-r{n}.md'
           + (' (started earlier, no report yet)' if resumed else '') + '.')
@@ -3025,9 +3028,13 @@ def _finding_rows(body):
     rows = []
     for prefix in _OPEN_SECTIONS:
         for row in _table(_report_section(body, prefix)):
-            says, rep = _unquote(row.get('deliverable says')), _unquote(row.get('replace with'))
-            if says and rep:
-                rows.append((says, '' if rep.lower() == 'cut' else rep))
+            says, raw = _unquote(row.get('deliverable says')), (row.get('replace with') or '').strip()
+            if not says:
+                continue
+            if raw.lower() == 'cut':
+                rows.append((says, ''))
+            elif raw[:1] in ('"', "'", '`', '\N{LEFT DOUBLE QUOTATION MARK}') and _unquote(raw):
+                rows.append((says, _unquote(raw)))
     return rows, sum(_open_findings(body).values())
 
 

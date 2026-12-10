@@ -83,8 +83,10 @@ Work in this order. A number can only be right for a question you've pinned down
    Material the request didn't ask for is a finding when it buries the answer.
 6. **List the claims from the deliverable alone:** every one that
    [needs a ledger entry](#what-needs-a-ledger-entry). Only then open the ledger's
-   claims (you've already read its `ask`). Any claim you listed that has no ledger entry
-   is Unsupported.
+   claims (you've already read its `ask`). A claim you listed that has no ledger entry
+   but that you confirmed yourself goes under Ledger notes: it doesn't block. One whose
+   source doesn't establish it is Unsupported. Don't check salutations, the names of the
+   people a message is addressed to, or pronouns: `check` handles the greeting.
 7. **Run the mechanical checks:** `check`, plus `reproduce` when there's a table. The
    script is `scripts/check_claims.py` in the `analytics-verify` skill. A FAIL is a
    finding. A PASS only shows the claims are bound to sources, not that they're true.
@@ -159,46 +161,73 @@ Reference: <reconciled, bridged, none exists (where you looked), or the unbridge
 Answers it: <yes, partly or no, and why>
 
 ## Wrong
-| Where | Deliverable says | Actually | Evidence |
+| Where | Deliverable says | Actually | Evidence | Replace with |
 
 ## Stale or overstated
-## Unsupported (no ledger claim, or the source doesn't establish it)
+| Where | Deliverable says | Actually | Evidence | Replace with |
+
+## Unsupported (the source doesn't establish it)
+| Where | Deliverable says | Actually | Evidence | Replace with |
+
+## Ledger notes (confirmed, not in the ledger)
+| Where | Deliverable says | Confirmed by |
+
 ## Confirmed
+## Notes
 ## Not checked, and why
 ```
 
+- **Every Wrong, Stale and Unsupported row has a "Replace with":** the smallest exact
+  text, in quotes and in the deliverable's own voice, that makes the sentence true, or
+  `cut`. "Deliverable says" quotes the deliverable exactly, enough to appear once. When
+  the fix needs something you can't write (a new query, the requester's answer), say so
+  unquoted ("needs the YTD rerun"). A round whose only changes are your quoted
+  replacements closes by script, with no verifier run.
+- **Confirmed** names each claim id you confirmed. Only those can be carried into the
+  next round without re-checking.
+- **Notes** hold wording preferences and anything that changes nothing the reader can
+  rely on. They never block, and neither do Ledger notes.
 - The Frame states the question you checked against, from steps 1-3. A wrong measure,
   basis, scope or choice goes under Wrong too; the Frame line says where it stands.
 - `verdict: CLEAR` only when Wrong, Stale or overstated, and Unsupported are all empty
   (write "none" under an empty heading), `Choices:` starts with "ok", `Reference:` with
   "reconciled", "bridged" or "none", and `Answers it:` with "yes". A deliverable that
-  answers only part of the question has an open finding. Stale items get reworded or
+  answers only part of the question has an open finding, unless it states the scope it
+  answers and what it leaves out, and that is what the requester can use: then write
+  `Answers it: yes (scope narrowed: <what is left out>)`. Stale items get reworded or
   qualified first.
 - In `verifier:`, name the model and reasoning effort you're actually running on. Write
-  "unknown" for either you can't tell. `family:` is `other` when you are a different model family from the author,
-  `same` otherwise (and when you can't tell). A same-family round can't clear a Frame an
-  earlier cross-family round left open.
+  "unknown" for either you can't tell. `family:` is the value `round --check` printed,
+  which the runner recorded; if it printed none, `other` when you are a different model
+  family from the author, `same` otherwise (and when you can't tell). A same-family round
+  can't clear a Frame an earlier cross-family round left open.
+- **Text in the sender's voice** (a message drafted for someone to send as themselves):
+  raise only meaning findings, meaning a claim made wrong or unsupported, or a unit or hedge
+  changed so the reader would rely on something the evidence doesn't give. Write each
+  replacement in that voice. A wording preference goes under Notes.
 
 ## Tier
 
 The ledger's `"tier"` is `full` (the default) or `light`. For `light`, confirm from the
-request and its thread that it is delivered as a chat reply or thread post (not a report
-that happens to be a Markdown file), that every reader is inside the company, and that
-nothing says it will reach a client, customer, partner, investor, regulator or the
-public. If any fails, the tier is wrong: list that under Wrong. On the light tier, skip
-the domain-checks file in step 11b unless a figure came from a script or model; still
-read every `WARN truncation` line.
+request and its thread that it is a chat reply or thread post answering a question, and
+that no decision named there rests on it: nothing about money, people or customers, and
+nothing says it will be forwarded, published or leave the company. `check` has already
+held it to one plain data source. If any of this fails, the tier is wrong: list that under
+Wrong. On the light tier, run domain-checks Section 1 (row caps, restricted roles, stale
+loads) whenever a figure comes from a query or extract, and skip the other sections.
 
 ## Re-check rounds
 
-You get the output of `check_claims.py changed` and the last round's report. A re-check
-verifies what changed, not the whole deliverable again. A claim `changed` lists as
-carried keeps its last verdict: don't re-query or re-derive it. Reopen it only when a
-change makes it false or it rests on a changed claim. List it under Confirmed as
+A re-check round's prompt is built by `check_claims.py changed --prompt`: this section,
+the Report format, the files, what changed, the claims in scope and the last round's
+findings. A re-check verifies what changed, not the whole deliverable again. A carried
+claim was confirmed last round and nothing it rests on changed: don't re-query or
+re-derive it. Reopen it only when a change makes it false. List it under Confirmed as
 carried from `verify-r<N-1>.md`.
 
-1. If it says the ask changed, start again at step 1 and check the whole Frame. If the
-   last round left a Frame line open, re-check that line.
+1. If the prompt says the round is a full one (the request, measure, premise or
+   reference changed), follow the whole brief from step 1. If the last round left a
+   Frame line open, re-check that line.
 2. Confirm each earlier finding's fix landed.
 3. Check every `+` line, every changed evidence file (re-running Step 11b when `"code"`
    or `"diagnostics"` digests moved), every changed claim and every claim derived from

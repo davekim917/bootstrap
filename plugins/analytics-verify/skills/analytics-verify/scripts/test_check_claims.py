@@ -2654,5 +2654,132 @@ class DeltaRecheck(Tmp):
         self.assertIn('Carried from the last round, mechanical check only: a\n', out)
 
 
+class CloseAndRecheck(Tmp):
+    """A round whose only changes are its report's exact replacements closes by script; a re-check
+    prompt is built from changed; carried means confirmed; a requester's changed question resets the
+    count; a new folder doesn't; the runner, not the report, sets the verifier's family."""
+
+    ASK2 = {**ASK, 'from': "Sam's email, 2026-09-22"}
+    SRC = {'m': {'type': 'doc', 'ref': 'the planning email'}}
+    CLAIMS = [{'id': 'speed', 'value': 'fast', 'source': 'm', 'anchors': ['Exports are fast']},
+              {'id': 'owner', 'value': 'data team', 'source': 'm', 'anchors': ['the data team owns them']}]
+    OLD = 'Exports are fast, and the data team owns them. Every export is logged.\n'
+
+    def setUp(self):
+        super().setUp()
+        self.old_doc = self.write('old.md', self.OLD)
+        self.old_led = self.write('old.json', {'ask': self.ASK2, 'sources': self.SRC, 'claims': self.CLAIMS})
+        self.led = self.write('claims.json', {'ask': self.ASK2, 'sources': self.SRC, 'claims': self.CLAIMS})
+        self.assertEqual(run(['round', self.led, '--family', 'other'])[0], 0)
+
+    def report(self, rows, confirmed='- speed, owner: read against the planning email', name='verify-r1.md',
+               family='other', frame=None):
+        table = '| Where | Deliverable says | Actually | Evidence | Replace with |\n|---|---|---|---|---|\n' + rows
+        body = (frame or SECTIONS.split('## Wrong', 1)[0]) + '## Wrong\n' + table + '\n## Stale or overstated\nnone\n\n' \
+            '## Unsupported\nnone\n\n## Confirmed\n' + confirmed + '\n'
+        return self.write(name, f'artifact-sha256: {cc.sha256(self.old_doc)}\nledger-sha256: {cc.sha256(self.old_led)}\n'
+                                f'verdict: CHANGES\nverifier: gpt-6.1-sol\nfamily: {family}\n\n' + body)
+
+    def close(self, new_text):
+        new = self.write('new.md', new_text)
+        return run(['close', os.path.join(self.dir, 'verify-r1.md'), self.old_led, self.led, self.old_doc, new]), new
+
+    ROW = '| line 2 | "Every export is logged." | most are | audit log | "Most exports are logged." |\n'
+
+    def test_applying_exactly_the_replacements_closes_without_a_verifier(self):
+        self.report(self.ROW)
+        (code, out), new = self.close(self.OLD.replace('Every export is logged.', 'Most exports are logged.'))
+        self.assertEqual(code, 0, out)
+        closed = os.path.join(self.dir, 'verify-r1-close.md')
+        code, out = run(['receipt', closed, self.led, new])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(run(['round', self.led, '--check'])[1].count('ROUND 2 of 3'), 1)
+
+    def test_anything_beyond_the_replacements_needs_a_round(self):
+        self.report(self.ROW)
+        (code, out), _ = self.close(self.OLD.replace('Every export is logged.', 'Most exports are logged daily.'))
+        self.assertEqual(code, 1, out)
+        self.assertIn("with the report's replacements applied, and only those", out)
+        self.report(self.ROW.replace(' "Most exports are logged." |', ' |'))
+        (code, out), _ = self.close(self.OLD)
+        self.assertIn('1 open finding(s), 0 with an exact replacement', out)
+        self.report(self.ROW, frame=SECTIONS.split('## Wrong', 1)[0].replace('Answers it: yes.', 'Answers it: partly.'))
+        (code, out), _ = self.close(self.OLD.replace('Every export is logged.', 'Most exports are logged.'))
+        self.assertIn('the Frame is open', out)
+
+    def test_carried_means_confirmed_and_unchanged(self):
+        self.report(self.ROW, confirmed='- speed: read against the planning email')
+        new = self.write('new.md', self.OLD.replace('Every export is logged.', 'Most exports are logged.'))
+        code, out = run(['changed', self.old_doc, new, '--old-ledger', self.old_led, '--new-ledger', self.led,
+                         '--prompt', os.path.join(self.dir, 'recheck.md')])
+        self.assertIn('Carried from the last round, mechanical check only: speed\n', out)
+        self.assertIn('Unchanged but not confirmed in verify-r1.md, so re-checked: owner', out)
+        self.assertIn('Not traced to any finding (change only what findings name; cut each or say why): none', out)
+        with open(os.path.join(self.dir, 'recheck.md'), encoding='utf-8') as fh:
+            prompt = fh.read()
+        self.assertIn('# Verification round: re-check', prompt)
+        self.assertIn('"id": "owner"', prompt)
+        self.assertNotIn('"id": "speed"', prompt)
+        self.assertNotIn('## Steps', prompt)
+
+    def test_an_untraced_change_is_flagged(self):
+        self.report(self.ROW)
+        new = self.write('new.md', self.OLD.replace('Exports are fast', 'Exports are fast and cheap'))
+        code, out = run(['changed', self.old_doc, new, '--old-ledger', self.old_led, '--new-ledger', self.led])
+        self.assertIn('Not traced to any finding (change only what findings name; cut each or say why): + Exports are fast and cheap', out)
+
+    def test_only_a_core_ask_edit_restarts_the_frame_and_a_choice_is_checked_alone(self):
+        self.report(self.ROW)
+        choice = {'name': 'window', 'chosen': 'calendar 2025', 'decided_by': 'requester', 'where': 'the email'}
+        self.write('claims.json', {'ask': {**self.ASK2, 'choices': [choice]}, 'sources': self.SRC, 'claims': self.CLAIMS})
+        code, out = run(['changed', self.old_doc, self.old_doc, '--old-ledger', self.old_led, '--new-ledger', self.led,
+                         '--prompt', os.path.join(self.dir, 'p.md')])
+        self.assertIn('Ask changed: no', out)
+        self.assertIn('Choices added or edited, each checked alone: window', out)
+        self.write('claims.json', {'ask': {**self.ASK2, 'measure': 'orders'}, 'sources': self.SRC, 'claims': self.CLAIMS})
+        code, out = run(['changed', self.old_doc, self.old_doc, '--old-ledger', self.old_led, '--new-ledger', self.led,
+                         '--prompt', os.path.join(self.dir, 'p.md')])
+        self.assertIn('Ask changed: yes (measure)', out)
+        with open(os.path.join(self.dir, 'p.md'), encoding='utf-8') as fh:
+            self.assertIn('This round is a full one because the ask changed (measure)', fh.read())
+
+    def test_a_changed_question_resets_the_count_on_the_requesters_words(self):
+        for n in (1, 2, 3):
+            self.report(self.ROW, name=f'verify-r{n}.md')
+            if n < 3:
+                run(['round', self.led, '--family', 'other'])
+        self.assertEqual(run(['round', self.led, '--family', 'other'])[0], 1)
+        code, out = run(['round', self.led, '--reset', 'can you also split it by region', '--from', 'the thread'])
+        self.assertEqual(code, 1, out)
+        self.write('claims.json', {'ask': {**self.ASK2, 'request': 'new customers by year and region'},
+                                   'sources': self.SRC, 'claims': self.CLAIMS})
+        code, out = run(['round', self.led, '--reset', 'can you also split it by region', '--from', 'the thread'])
+        self.assertEqual(code, 0, out)
+        code, out = run(['round', self.led, '--family', 'other'])
+        self.assertEqual(code, 0, out)
+        self.assertIn('ROUND 4 (round 1 for this request) of 3', out)
+
+    def test_a_new_folder_for_the_same_request_keeps_counting(self):
+        for n in (1, 2, 3):
+            self.report(self.ROW, name=f'verify-r{n}.md')
+            if n < 3:
+                run(['round', self.led, '--family', 'other'])
+        other = os.path.join(self.root, 'again')
+        os.mkdir(other)
+        led2 = os.path.join(other, 'claims.json')
+        shutil.copy(self.led, led2)
+        code, out = run(['round', led2, '--family', 'other'])
+        self.assertEqual(code, 1, out)
+        self.assertIn('round 4 would be past the 3-round cap', out)
+
+    def test_the_runner_sets_the_family(self):
+        doc = self.write('d.md', 'final text')
+        self.write('verify-r1.md', f'artifact-sha256: {cc.sha256(doc)}\nledger-sha256: {cc.sha256(self.led)}\n'
+                                   'verdict: CLEAR\nverifier: x\nfamily: same\n\n' + SECTIONS)
+        code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.md'), self.led, doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('the report says family: same, but the runner recorded other', out)
+
+
 if __name__ == '__main__':
     unittest.main()
