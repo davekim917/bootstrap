@@ -45,27 +45,13 @@ PR, CI or deploy status, counts of files or tests), or to relaying a number some
 gave you unchanged. A query result or analytical finding is in scope however you frame
 it, including as "what the query returned" in a status update.
 
-Pick the tier with this test, before the first round, and record it in the ledger as
-`"tier"`:
-
-- **Light** (`"tier": "light"`) only when all three hold:
-  1. **Decision risk:** it answers a question, and no decision named in the request or
-     thread rests on it: nothing about money (spend, price, budget, forecast), people
-     (hiring, performance, access) or customers, and nothing says it will be forwarded,
-     published or leave the company.
-  2. **Source complexity:** every figure is read from one data source (one query or one
-     file), with no script or model producing it and no web fact.
-  3. It is a chat reply or thread post.
-
-  The light tier caps at 2 verifier rounds. Domain-checks Section 1 (row caps,
-  restricted roles, stale loads) still applies whenever a figure comes from a query or
-  an extract; the other sections don't. `check` fails a light ledger that breaks 2.
-  The verifier checks 1 and 3.
-- **Full** (the default, `"tier": "full"` or none): everything else, and any case where
-  you aren't sure a light test holds. Cap: 3 verifier rounds.
+- **Full loop (default):** any such claim someone may forward, publish or act on,
+  including a chat answer.
 - **Exploratory:** only when the requester is exploring and nothing will be forwarded
   or decided yet. Run the ledger check if you show numbers, and end with: "Exploratory,
   not verified. Ask for a check before using these numbers."
+
+If you're unsure which loop a data claim needs, use the full loop.
 
 ## Author loop
 
@@ -135,13 +121,13 @@ Pick the tier with this test, before the first round, and record it in the ledge
      Leave it only when it states no fact (an instruction, a recommendation, a name). A
      rewritten absence still needs its claim. Treat strong words the check doesn't list
      ("only", "the main driver") the same way.
-5. **Get an independent verifier, within the tier's cap.** Before every verifier round,
-   first and re-check alike, run
-   `python3 <skill-dir>/scripts/check_claims.py round claims.json`. It names the round (`verify-r<N>.md`) and gives you a one-line status. Post that line to
-   the person now, so a long verification is never silent. The line names the round and
-   how many items are open, never a figure from the analysis. A round past the tier's
-   cap is refused. Round 1 is always a full, independent review. Use the first of these
-   verifiers you have:
+5. **Get an independent verifier, at most three rounds.** Before every verifier run,
+   first, re-check and retry alike, run
+   `python3 <skill-dir>/scripts/check_claims.py round claims.json`. Every run is a round.
+   It names the round (`verify-r<N>.md`) and gives you a one-line status. Post that line
+   to the person now, so a long verification is never silent. The line names the round
+   and how many items are open, never a figure from the analysis. A fourth round is
+   refused. Use the first of these verifiers you have:
    1. a fresh session of a different model family from the author's, that can reach
       the same data. From a Claude agent, that's `codex exec -m sol -c
       model_reasoning_effort=<effort>` with stdin closed (`</dev/null`) or it waits
@@ -186,31 +172,25 @@ Pick the tier with this test, before the first round, and record it in the ledge
    the missing part or narrow the deliverable's stated scope to what it answers, saying
    what it leaves out. A ledger note (a fact the verifier confirmed that has no ledger
    entry) is fixed by adding its claim; it doesn't block. Before editing, copy the
-   verified files to `old.md` and `old.json`. Re-run step 4, then build the re-check:
-
-     ```
-     python3 <skill-dir>/scripts/check_claims.py changed old.md new.md --old-ledger old.json --new-ledger claims.json --prompt recheck.md
-     ```
-     Give the verifier `recheck.md` and nothing of your own: no brief pasted again, no
-     claim list you wrote. It holds the re-check instructions, the changed lines, the
-     claims that changed and the last report's findings. It focuses the round on claims
-     changed, added or derived from a change, on claims whose source files changed, and on
-     choices added or edited (each checked alone). Nothing is exempt: the verifier still
-     reads the whole deliverable, and anything wrong anywhere is a finding. The Frame
-     starts again only when the request, measure, premise or
-     reference changed; then the prompt says the round is a full one. `changed` also
-     lists every change no finding names: cut it, or say why the reader needs it.
+   verified files to `old.md` and `old.json`. Re-run step 4, then send the verifier what
+   changed:
+   ```
+   python3 <skill-dir>/scripts/check_claims.py changed old.md new.md --old-ledger old.json --new-ledger claims.json
+   ```
 
    Pass `--old-report verify-r<N>.md` if the prior report isn't named `verify-r<N>.md`
    beside `old.json`, or when multiple reports match `old.md` and `old.json`; `changed`
    validates the prior report against both `old.md` and `old.json` and compares declared
    `"code"` and `"diagnostics"` SHA-256 digests against it so in-place edits cannot skip
-   domain review. Run another round while any open finding is yours to fix (Wrong, Stale
-   or overstated, Unsupported, or an open Frame line), up to the cap. A number that moved
+   domain review.
+   It re-checks those lines, evidence files, and claims, then the whole final file; run it
+   once per changed file. Run another round while any open finding is yours to fix
+   (Wrong, Stale or overstated, Unsupported, or an open Frame line), up to the cap. A number that moved
    only because live data refreshed is drift to report, not a finding.
 
-   **The cap is hard: 3 rounds on the full tier, 2 on the light.** `round`, `changed`
-   and `receipt` refuse a round past it. Before the last round, cut anything you can't
+   **Three rounds is a hard cap.** `round`, `changed` and `receipt` refuse a fourth,
+   counting every verifier run `round` started and every verifier report in the folder,
+   whatever it is called, whichever is more. Before the last round, cut anything you can't
    fix (see below), so the last round checks the version you would send. If the last
    round isn't CLEAR, stop. Show the person who asked your best draft,
    headed "Not verified". Mark each open finding where it sits, and say what each round
@@ -236,8 +216,8 @@ Pick the tier with this test, before the first round, and record it in the ledge
    overstated, Unsupported, or an open Frame line) never goes out as a result. Cut it
    and everything that rests on it, or hold the whole deliverable if the rest doesn't
    stand without it. A cut changes the file, so it takes a re-check round inside the
-   cap, which checks only that what remains is still true and not misleading. If it isn't CLEAR, hold the whole
-   deliverable. Tell the requester what you cut and why. The wrong figure itself appears
+   cap, which checks only that what remains is still true and not misleading. If it
+   isn't CLEAR, hold the whole deliverable. Tell the requester what you cut and why. The wrong figure itself appears
    only as the verifier's finding, or marked open in the unverified draft you show the
    requester at the cap. It never appears as a result, and nothing unverified is posted
    onward or sent under anyone's name.
@@ -282,7 +262,7 @@ A chat message or post you draft for someone to send as themselves:
    list). Don't run a voice skill such as `slack-humanizer` before it.
 2. Apply the voice with your first fix pass, so every later round, the last included,
    checks the voiced text at no extra run. If round 1 is already CLEAR, voicing it takes
-   one re-check round, scoped by `changed` to the reworded lines and their claims.
+   one re-check round on the reworded text.
 3. On voiced text the verifier raises only meaning findings: a claim made wrong or
    unsupported, or a unit or hedge changed so that the reader would rely on something
    the evidence doesn't give. Each comes with its exact replacement in the same voice.
@@ -354,9 +334,8 @@ that don't hold, dropped rows, queries that don't reproduce, missing or modified
 `"code"` or `"diagnostics"` files on declared sources, quantities hidden in exemptions,
 query cutoffs without a timezone, undated or old evidence and exact API/BI row-cap
 counts or unscannable CSVs (as warnings), and files edited after verification. It lists strong wording without a claim
-but can't judge it. The round cap counts the `verify-r<N>.md` reports and the
-round log in the ledger's folder, so deleting reports or starting a new folder defeats
-it. The receipt covers the file, not
+but can't judge it. The round cap counts the verifier reports and the round log in
+the ledger's folder, so deleting reports or starting a new folder defeats it. The receipt covers the file, not
 lines added around it when you send. It can't catch wrong evidence (a
 miscounted menu), a true number in a false sentence, wrong unit words, or stale facts
 about people and places. Nor can it tell whether you measured the right thing: it

@@ -84,15 +84,6 @@ doesn't, and an alternative that
 flips the headline's sign (+ to - or to zero) but is only `omit`ted: the answer depends on that choice, so the deliverable shows both readings.
 `changed` reports an edited ask, and the verifier starts over from the question.
 
-## Tier
-
-`"tier"` is `"full"` (the default when absent) or `"light"`, by the test in the skill's
-Which loop. `check` fails a light ledger with more than one `query` or `file` source, a
-source declaring `code` or `diagnostics`, or a `web` source. The verifier checks the
-decision risk and that it is a chat reply. `check` also warns when a greeting names
-someone the ask doesn't. `round` records the tier round 1 started under, and a tier edited
-later can lower the cap but never raise it.
-
 ## Sources
 
 | type | required | notes |
@@ -252,7 +243,7 @@ What needs a claim: [What needs a ledger entry](verifier-brief.md#what-needs-a-l
 check     LEDGER DELIVERABLE...          # all files share one ledger
 scaffold  RESULT.csv --source q1 --key Year [--columns A,B] [--prefix new_]
 reproduce DELIVERED.csv RERUN.csv --key Year [--rel-tol 0.001] [--abs-tol 0]
-changed   OLD NEW [--old-ledger A --new-ledger B [--old-report R] [--prompt P]]  # the re-check's scope and prompt
+changed   OLD NEW [--old-ledger A --new-ledger B [--old-report R]]  # link destinations and evidence digests count
 hash      FILE...
 labels    claims.json DELIVERABLE...         # each shown number beside what its source calls it
 receipt   verify-r2.md claims.json DELIVERABLE...
@@ -283,36 +274,27 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   beside it left its Frame open: one folder holds one deliverable's ledger and its
   verification rounds. It shows the Frame was filled in, not that it's
   right.
-- `round` counts the rounds in the ledger's folder: the `verify-r<N>.md` reports
-  (the highest `N`, or how many there are, whichever is larger) and the
-  `verify-rounds.log` it appends to. It prints the next round's number, the report name
-  and a status line to post, and records the round. Running it again before that round's
-  report exists names the same round, unless the ledger or a source file changed since it
-  started: then it is a new round. Each start also writes `verify-inputs-r<N>.json`:
-  the ledger's SHA-256 and every source file's (`sql`, `result`, `path`, `code`,
-  `diagnostics`). `--check` records nothing (the verifier's use).
-  Past the tier's cap (3 rounds for `"tier": "full"`, 2 for `"light"`) it refuses
-  (exit 1) unless `more-rounds.json` beside the ledger grants that round:
+- `round` runs before every verifier run, retries included: every run is a round. One
+  count serves `round`, `changed` and `receipt`: the runs `round` has logged in
+  `verify-rounds.log`, or the verifier reports in the folder (any `.md` whose header gives
+  a `verdict:`, whatever it is called, `verify-final.md` and pre-upgrade reports included),
+  whichever is more. It prints the round's number, the report name and a status line to
+  post. `--check` records nothing: it names the round the author started (the
+  verifier's use). Past three rounds it refuses (exit 1) unless `more-rounds.json` beside
+  the ledger grants that round:
   ```json
   {"grants": [{"rounds": [4], "words": "ok, run one more check", "from": "the thread reply, 2026-12-09 14:02"}]}
   ```
-  Each grant lists the round numbers it allows (from the cap plus one to 99, none granted
-  twice, none skipped), the
-  person's own `words` and `from`, where and when they said them. A file that doesn't
-  hold this shape stops every command that reads it (exit 2). `changed` with ledgers
-  refuses to prepare an ungranted round past the cap. `receipt` fails a report when its
-  folder holds one, counting a report under any other name as one more round. It also
-  fails a report when a later `verify-r<k>.md` on the same ledger and deliverable isn't
-  CLEAR: the latest round decides. It prints every grant, for the stamp.
-- `changed` with ledgers scopes the re-check. It restarts the Frame only when the
-  request, measure, premise or reference changed, and lists choices added or edited to
-  check alone. It finds the `verify-r<N>.md` that covers the old deliverable and ledger
-  and reopens every claim on a source whose files changed since that round's
-  `verify-inputs-r<N>.json`. It lists changed text and claims no finding of that report
-  names. `--prompt P` writes the verifier's re-check prompt: what changed comes first, and
-  it says that nothing is exempt.
+  Each grant lists the round numbers it allows (4 to 99, none granted twice, none
+  skipped), the person's own `words` and `from`, where and when they said them. A file
+  that doesn't hold this shape stops every command that reads it (exit 2). `changed`
+  with ledgers refuses to prepare a round past the cap, and `receipt` fails a report
+  whose folder already holds more rounds than the cap allows. `receipt` also fails a
+  report when a later `verify-r<k>.md` on the same ledger and deliverable isn't CLEAR:
+  the latest round decides. It prints every grant, for the stamp.
 - Slack link labels (`<url|99K>`) read as their label in `check`, so a number inside one
-  is checked.
+  is checked. `check` fails two `ask.choices` with one name, and warns when a greeting
+  names someone the ask's `request` and `from` don't.
 - `labels` prints each number the deliverable shows, with the heading (or table header)
   above it, beside what its source calls it: the column and row, the quote, the doc or
   the formula. Every appearance is listed, in the deliverable's order. It judges

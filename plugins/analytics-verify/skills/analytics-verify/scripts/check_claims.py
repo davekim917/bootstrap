@@ -1736,28 +1736,6 @@ def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None):
     return total
 
 
-def _check_tier(ledger, f: Findings):
-    """The light tier's mechanical half: one plain data source, no script or model output, no web facts.
-    The decision risk is the verifier's to confirm."""
-    try:
-        tier = _tier(ledger)
-    except InputError as exc:
-        f.fail('tier', str(exc))
-        return
-    if tier != 'light':
-        return
-    sources = [s for s in (ledger.get('sources') or {}).values() if isinstance(s, dict)]
-    data = [s for s in sources if s.get('type') in ('query', 'file')]
-    if len(data) > 1:
-        f.fail('tier', f'the light tier reads one data source and this ledger has {len(data)}; set "tier": "full"')
-    if any(s.get('code') or s.get('diagnostics') for s in data):
-        f.fail('tier', 'a figure from a script or model takes the full tier')
-    if any(s.get('type') == 'web' for s in sources):
-        f.fail('tier', 'a web fact takes the full tier')
-    f.note('tier', 'light: at most 2 verifier rounds, domain-checks Section 1 still applies to a query or extract; '
-                   'the verifier confirms no decision on money, people or customers rests on it')
-
-
 def _check_salutation(ledger, paths, f: Findings):
     """A greeting's name is checked against the ask, so no verifier spends a finding on it."""
     ask = ledger.get('ask') if isinstance(ledger, dict) else None
@@ -1784,7 +1762,6 @@ def cmd_check(args):
     print('Declared identifiers (numbers inside are not read; review them like exemptions): '
           + (', '.join(shown) or 'none'))
     total = check_deliverables(args.deliverables, claims, ledger.get('exempt'), f, ledger.get('identifiers'))
-    _check_tier(ledger, f)
     _check_salutation(ledger, args.deliverables, f)
     rels = len(ledger.get('relations') or [])
     return f.emit(f'{total} number(s) in {len(args.deliverables)} file(s), {len(claims)} claim(s), {rels} relation(s).')
@@ -2140,128 +2117,11 @@ def _units(path):
     return out
 
 
-def _prior_round(args, old_doc_hash, old_ledger_hash, old_base):
-    """(None, round, its recorded source files, the report, its body) when a numbered report verified
-    the old deliverable and ledger and its round recorded them; otherwise (why not, 0, {}, None, [])."""
-    if args.old_report:
-        names = [os.path.basename(args.old_report)]
-        folder = os.path.dirname(os.path.abspath(args.old_report))
-    else:
-        names = [f'verify-r{n}.md' for n in sorted(_round_numbers(old_base), reverse=True)] if os.path.isdir(old_base) else []
-        folder = old_base
-    for name in names:
-        m = _ROUND.fullmatch(name)
-        if not m:
-            continue
-        try:
-            _, err, ok = _inspect_prior_report(os.path.join(folder, name), old_doc_hash, old_ledger_hash)
-        except (OSError, UnicodeError):
-            continue
-        if not ok or err:
-            continue
-        path = _inputs_file(folder, int(m.group(1)))
-        if not os.path.isfile(path):
-            return f'{name} has no {os.path.basename(path)} (its round was not started with `round`)', 0, {}, None, []
-        rec = load_json(path)
-        if not isinstance(rec, dict) or rec.get('ledger-sha256') != old_ledger_hash or not isinstance(rec.get('sources'), dict):
-            return f'{os.path.basename(path)} does not record the old ledger', 0, {}, None, []
-        lines, i, _ = _read_report(os.path.join(folder, name))
-        return None, int(m.group(1)), rec['sources'], os.path.join(folder, name), lines[i:]
-    return 'no verify-r<N>.md report matches the old deliverable and ledger', 0, {}, None, []
-
-
-def _finding_snippets(body):
-    out = []
-    for prefix in (*_OPEN_SECTIONS, 'ledger notes'):
-        part = _report_section(body, prefix)
-        for row in _table(part):
-            out += [_unquote(row.get(c)) for c in ('where', 'deliverable says', 'replace with')]
-        for line in part:
-            if not line.strip().startswith('|'):
-                out += re.findall(r'"([^"]{4,})"|`([^`]{4,})`', line) and [a or b for a, b in re.findall(r'"([^"]{4,})"|`([^`]{4,})`', line)]
-    return [normalize(s).lower() for s in out if s and len(s) >= 4]
-
-
-def _untraced(body, hunks, touched, cb):
-    """Changed text and claims that no finding of the last report names."""
-    snippets = _finding_snippets(body)
-    named = set()
-    for prefix in (*_OPEN_SECTIONS, 'ledger notes'):
-        named |= set(re.findall(r'[A-Za-z0-9_]+', '\n'.join(_report_section(body, prefix))))
-    bad = []
-    for was, now in hunks:
-        text = ' '.join(was + now).lower()
-        if not any(s in text or text in s for s in snippets):
-            bad.append(' / '.join(f'+ {u}' for u in now) or ' / '.join(f'- {u}' for u in was))
-    claims = []
-    for cid in sorted(k for k in touched if k):
-        anchors = [normalize(str(a)).lower() for a in (cb.get(cid) or {}).get('anchors') or []]
-        if cid not in named and not any(a in s or s in a for a in anchors for s in snippets):
-            claims.append(cid)
-    return bad, claims
-
-
-def _brief_section(title):
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'references', 'verifier-brief.md')
-    with open(path, encoding='utf-8') as fh:
-        lines = fh.read().splitlines()
-    out, inside, fenced = [], False, False
-    for line in lines:
-        if line.lstrip().startswith('```'):
-            fenced = not fenced
-        elif line.startswith('## ') and not fenced:
-            if inside:
-                break
-            inside = line[3:].strip().lower() == title
-        if inside:
-            out.append(line)
-    if not out:
-        raise InputError(f'{path} has no "## {title}" section')
-    return '\n'.join(out)
-
-
-def _write_prompt(args, lb, prior_path, prior_body, scope, hunks, core_moved, summary):
-    """The re-check prompt, built from what changed: the verifier gets this, not the whole brief."""
-    ask = lb.get('ask') if isinstance(lb.get('ask'), dict) else {}
-    brief = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'references',
-                                          'verifier-brief.md'))
-    script = os.path.abspath(__file__)
-    files = [f'- Deliverable: {os.path.abspath(args.new)}', f'- Ledger: {os.path.abspath(args.new_ledger)}',
-             f'- Request: {ask.get("request")} (from {ask.get("from")})', f'- Check script: {script}',
-             f'- Whole brief: {brief}']
-    first = (f'Before anything else, run `python3 {script} round {os.path.abspath(args.new_ledger)} --check`. '
-             'It names your report, verify-r<N>.md. If it prints STOP, do no checking and write no report.')
-    if prior_path:
-        files.append(f'- Last round\'s report: {prior_path}')
-    if core_moved:
-        text = ['# Verification round: full', '', first, '', f'This round is a full one because the ask changed '
-                f'({", ".join(core_moved)}). Follow the whole brief at {brief}, from step 1.', '', '## Files', *files, '']
-    else:
-        changes = []
-        for was, now in hunks:
-            changes += [f'- {u}' for u in was] + [f'+ {u}' for u in now]
-        in_scope = [c for c in lb.get('claims') or [] if isinstance(c, dict) and c.get('id') in scope]
-        text = ['# Verification round: re-check', '', first, '', _brief_section('re-check rounds'), '', _brief_section('report'), '',
-                '## Files', *files, '', '## What changed', *(changes or ['(no text changed)']), '',
-                '## Nothing is exempt',
-                'Every claim in the deliverable stays in scope this round. Start with what changed and the claims '
-                'below, then read the whole deliverable: anything wrong anywhere is a finding.', '',
-                '## Claims that changed, were added, or derive from a change',
-                '```json', json.dumps(in_scope, indent=1, ensure_ascii=False, default=str), '```', '',
-                '## What changed in the ledger and its evidence', *[f'- {s}' for s in summary], '',
-                "## The last round's findings",
-                *([line for line in prior_body if line.strip()] or ['(no earlier report covers the old files)']), '']
-    with open(args.prompt, 'w', encoding='utf-8') as fh:
-        fh.write('\n'.join(text))
-
-
 def cmd_changed(args):
     if bool(args.old_ledger) != bool(args.new_ledger):
         raise InputError('pass both --old-ledger and --new-ledger, or neither')
     if args.old_report and not args.old_ledger:
         raise InputError('--old-report requires --old-ledger and --new-ledger')
-    if args.prompt and not args.old_ledger:
-        raise InputError('--prompt requires --old-ledger and --new-ledger: the prompt is scoped by the ledgers')
     old, new = _units(args.old), _units(args.new)
     ledger_ctx = None
     if args.old_ledger:
@@ -2276,19 +2136,16 @@ def cmd_changed(args):
             if err is not None:
                 raise InputError(f'--old-report {args.old_report}: {err}')
         ledger_ctx = (la, lb, old_doc_hash, old_ledger_hash, old_base, new_base, parsed_ev)
-        n, _ = _next_round(new_base)
-        base = _base_cap(new_base, lb)
-        if _past_cap(n, _grants(new_base, base), base):
-            print(f'STOP: {_cap_refusal(n, base)}.')
+        grants = _grants(new_base, ROUND_CAP)
+        if _past_cap(_rounds_used(new_base) + 1, grants, ROUND_CAP):
+            print(f'STOP: {_cap_refusal(_rounds_used(new_base) + 1, ROUND_CAP)}.')
             return 1
     sm = difflib.SequenceMatcher(None, old, new, autojunk=False)
     changed = 0
-    hunks = []
     print('Changed text (re-check every + line):')
     for op, i1, i2, j1, j2 in sm.get_opcodes():
         if op == 'equal':
             continue
-        hunks.append((old[i1:i2], new[j1:j2]))
         for u in old[i1:i2]:
             print(f'  - {u}')
         for u in new[j1:j2]:
@@ -2368,29 +2225,7 @@ def cmd_changed(args):
             if (sid, field, os.path.normpath(rel)) not in new_by_rel and (sid, field, old_full) not in new_by_full:
                 src_moved.add(sid)
                 evidence_moved.append(f'{rel} ({field} on {sid}: removed)')
-        prior_block, k, recorded, prior_path, prior_body = _prior_round(args, old_doc_hash, old_ledger_hash, old_base)
-        if prior_block is None:
-            now_inputs = _source_inputs(lb, new_base)
-            for sid, files in now_inputs.items():
-                was = recorded.get(sid)
-                if was != files:
-                    src_moved.add(sid)
-                    evidence_moved.append(f'source {sid}: its files differ from when round {k} started')
         moved |= {k for k, c in cb.items() if c.get('source') in src_moved}
-        ask_a = la.get('ask') if isinstance(la.get('ask'), dict) else {}
-        ask_b = lb.get('ask') if isinstance(lb.get('ask'), dict) else {}
-        core_moved = [f for f in ASK_CORE if json.dumps(ask_a.get(f), sort_keys=True, default=str)
-                      != json.dumps(ask_b.get(f), sort_keys=True, default=str)]
-        choices_a = {c.get('name'): c for c in ask_a.get('choices') or [] if isinstance(c, dict)}
-        choices_b = {c.get('name'): c for c in ask_b.get('choices') or [] if isinstance(c, dict)}
-        choices_touched = sorted(str(n) for n, c in choices_b.items()
-                                 if json.dumps(c, sort_keys=True, default=str)
-                                 != json.dumps(choices_a.get(n), sort_keys=True, default=str))
-        choices_removed = sorted(str(n) for n in choices_a if n not in choices_b)
-        for name in choices_touched:
-            c = choices_b[name]
-            moved |= {c.get('headline')} | {a.get('result') for a in c.get('alternatives') or [] if isinstance(a, dict)}
-        moved.discard(None)
         deps, frontier = set(), set(moved)
         while frontier:
             nxt = {k for k, c in cb.items() if 'expr' in c and expr_names(str(c['expr'])) & frontier} - moved - deps
@@ -2411,35 +2246,18 @@ def cmd_changed(args):
         ra, rb = listed(la, 'relations'), listed(lb, 'relations')
         ea, eb = listed(la, 'exempt'), listed(lb, 'exempt')
         ia, ib = listed(la, 'identifiers'), listed(lb, 'identifiers')
-        summary = [
-            'Ask changed: ' + (f'yes ({", ".join(core_moved)}), so the re-check starts the Frame again at step 1'
-                               if core_moved else 'no'),
-            'Choices added or edited, each checked alone: ' + (', '.join(choices_touched) or 'none'),
-            'Choices removed: ' + (', '.join(choices_removed) or 'none'),
-            'Evidence files changed: ' + ('; '.join(evidence_moved) or 'none'),
-            'Claims changed, added or removed: ' + (', '.join(sorted(k for k in moved if k)) or 'none'),
-            'Claims derived from them: ' + (', '.join(sorted(deps)) or 'none'),
-            "Last round's report: " + (os.path.basename(prior_path) if prior_path else f'none ({prior_block})'),
-        ]
-        if not prior_block:
-            untraced_hunks, untraced_claims = _untraced(prior_body, hunks, moved & set(cb), cb)
-            summary.append('Not traced to any finding (change only what findings name; cut each or say why): '
-                           + ('; '.join(untraced_hunks + [f'claim {c}' for c in untraced_claims]) or 'none'))
-        summary += [
-            'Relations touching them: ' + ('; '.join(hit_rels) or 'none'),
-            'Relations added or edited: ' + ('; '.join(rel_text(rb[k]) for k in rb if k not in ra) or 'none'),
-            'Relations removed or edited: ' + ('; '.join(rel_text(ra[k]) for k in ra if k not in rb) or 'none'),
-            'Exemptions added: ' + ('; '.join(str(eb[k]) for k in eb if k not in ea) or 'none'),
-            'Exemptions removed: ' + ('; '.join(str(ea[k]) for k in ea if k not in eb) or 'none'),
-            'Identifiers added: ' + ('; '.join(str(ib[k]) for k in ib if k not in ia) or 'none'),
-            'Identifiers removed: ' + ('; '.join(str(ia[k]) for k in ia if k not in ib) or 'none'),
-        ]
-        for line in summary:
-            print(line)
-        if args.prompt:
-            scope = sorted(k for k in moved | deps if k in cb)
-            _write_prompt(args, lb, prior_path, prior_body, scope, hunks, core_moved, summary)
-            print(f'Re-check prompt: {args.prompt}')
+        ask_moved = json.dumps(la.get('ask'), sort_keys=True, default=str) != json.dumps(lb.get('ask'), sort_keys=True, default=str)
+        print('Ask changed: ' + ('yes, so re-check the question first' if ask_moved else 'no'))
+        print('Evidence files changed: ' + ('; '.join(evidence_moved) or 'none'))
+        print('Claims changed, added or removed: ' + (', '.join(sorted(k for k in moved if k)) or 'none'))
+        print('Claims derived from them: ' + (', '.join(sorted(deps)) or 'none'))
+        print('Relations touching them: ' + ('; '.join(hit_rels) or 'none'))
+        print('Relations added or edited: ' + ('; '.join(rel_text(rb[k]) for k in rb if k not in ra) or 'none'))
+        print('Relations removed or edited: ' + ('; '.join(rel_text(ra[k]) for k in ra if k not in rb) or 'none'))
+        print('Exemptions added: ' + ('; '.join(str(eb[k]) for k in eb if k not in ea) or 'none'))
+        print('Exemptions removed: ' + ('; '.join(str(ea[k]) for k in ea if k not in eb) or 'none'))
+        print('Identifiers added: ' + ('; '.join(str(ib[k]) for k in ib if k not in ia) or 'none'))
+        print('Identifiers removed: ' + ('; '.join(str(ia[k]) for k in ia if k not in ib) or 'none'))
     print('Then run `check` on the whole final deliverable: a change can falsify a sentence it did not touch.')
     return 0
 
@@ -2658,59 +2476,10 @@ def _find_prior_report(old_doc_hash, old_ledger_hash, old_base):
 # ---------------------------------------------------------------- round cap
 
 ROUND_CAP = 3
-TIER_CAPS = {'full': ROUND_CAP, 'light': 2}
 GRANTS_FILE = 'more-rounds.json'
 ROUND_LOG = 'verify-rounds.log'
 MAX_ROUND = 99
-_LOG_LINE = re.compile(r'round (\d+) started (\S+)(?: tier (full|light))?')
-
-
-def _tier(ledger):
-    tier = ledger.get('tier', 'full') if isinstance(ledger, dict) else 'full'
-    if tier not in TIER_CAPS:
-        raise InputError(f'"tier" is "full" or "light" (got {ascii(tier)})')
-    return tier
-
-
-_INPUT_FIELDS = ('sql', 'result', 'path', 'code', 'diagnostics')
-
-
-def _source_inputs(ledger, base):
-    """{source id: {path relative to the ledger: sha256 or None if unreadable}} for every file a source names."""
-    out = {}
-    for sid, src in (ledger.get('sources') or {}).items():
-        if not isinstance(src, dict):
-            continue
-        files = {}
-        for field in _INPUT_FIELDS:
-            val = src.get(field)
-            for rel in ([val] if isinstance(val, str) else val if isinstance(val, list) else []):
-                if not isinstance(rel, str):
-                    continue
-                full = os.path.join(base, rel)
-                try:
-                    files[os.path.normpath(rel)] = sha256(full) if os.path.isfile(full) else None
-                except OSError:
-                    files[os.path.normpath(rel)] = None
-        out[sid] = files
-    return out
-
-
-def _inputs_file(folder, n):
-    return os.path.join(folder, f'verify-inputs-r{n}.json')
-
-
-def _recorded_inputs(folder, n):
-    path = _inputs_file(folder, n)
-    if not os.path.isfile(path):
-        return None
-    rec = load_json(path)
-    if not isinstance(rec, dict):
-        raise InputError(f'{path}: written by `round`; leave it as written')
-    return rec
-
-
-ASK_CORE = ('request', 'measure', 'premise', 'reference')
+_LOG_LINE = re.compile(r'round (\d+) started (\S+)')
 
 
 def _round_numbers(folder, exclude=None):
@@ -2726,22 +2495,29 @@ def _round_numbers(folder, exclude=None):
     return out
 
 
-def _logged_round(folder):
-    return _read_log(folder)[0]
+def _is_report(path):
+    """A verifier report under any name: a Markdown file whose header block gives a verdict."""
+    if not path.lower().endswith('.md') or not os.path.isfile(path):
+        return False
+    try:
+        _, _, fields = _read_report(path)
+    except (OSError, UnicodeError):
+        return False
+    return 'verdict' in fields
 
 
-def _base_cap(folder, ledger):
-    """The tier's cap, never above the tier round 1 started under: a tier edited mid-loop can't add rounds."""
-    cap = TIER_CAPS[_tier(ledger)]
-    first = _read_log(folder)[1]
-    return min(cap, TIER_CAPS[first]) if first else cap
+def _reports(folder):
+    if not os.path.isdir(folder):
+        return []
+    return [name for name in sorted(os.listdir(folder)) if _is_report(os.path.join(folder, name))]
 
 
-def _read_log(folder):
+def _starts(folder):
+    """How many verifier runs `round` has started in folder."""
     path = os.path.join(folder, ROUND_LOG)
     if not os.path.exists(path):
-        return 0, None
-    last, first_tier = 0, None
+        return 0
+    count = 0
     with open(path, encoding='utf-8') as fh:
         for n, line in enumerate(fh, 1):
             if not line.strip():
@@ -2750,12 +2526,14 @@ def _read_log(folder):
             if not m:
                 raise InputError(f'{path} line {n} is not "round <N> started <time>"; '
                                  'this file belongs to the round command, so leave it as written')
-            if int(m.group(1)) > MAX_ROUND:
-                raise InputError(f'{path} line {n} names round {m.group(1)}, past any round a person could grant')
-            if first_tier is None and m.group(3):
-                first_tier = m.group(3)
-            last = max(last, int(m.group(1)))
-    return last, first_tier
+            count += 1
+    return count
+
+
+def _rounds_used(folder):
+    """The one round count round, changed and receipt share: every verifier run round started,
+    or every verifier report in the folder whatever its name, whichever is more."""
+    return max(_starts(folder), len(_reports(folder)))
 
 
 def _grants(folder, base):
@@ -2804,15 +2582,6 @@ def _grant_lines(grants, base):
     return [f'round {r} granted past the {base}-round cap: "{w}" ({where})' for r, (w, where) in sorted(grants.items())]
 
 
-def _next_round(folder):
-    files = _round_numbers(folder)
-    logged = _logged_round(folder)
-    done = max([len(files), *files]) if files else 0
-    if logged > done and logged not in files:
-        return logged, True
-    return max(done, logged) + 1, False
-
-
 def _cap_refusal(n, base):
     return (f'round {n} would be past the {base}-round cap, and {GRANTS_FILE} grants no round {n}. '
             'Stop verifying: show the person who asked your best draft, marked not verified, with each open '
@@ -2824,86 +2593,38 @@ def cmd_round(args):
     folder = os.path.dirname(os.path.abspath(args.ledger))
     if not os.path.isfile(args.ledger):
         raise InputError(f'{args.ledger} does not exist')
-    ledger = load_json(args.ledger)
-    base = _base_cap(folder, ledger)
-    grants = _grants(folder, base)
-    n, resumed = _next_round(folder)
-    started = _recorded_inputs(folder, n) if resumed else None
-    if resumed and (not started or started.get('ledger-sha256') != sha256(args.ledger)
-                    or started.get('sources') != _source_inputs(ledger, folder)):
-        print(f'NOTE round     round {n} started on other inputs and has no report: this is a new round')
-        n, resumed = n + 1, False
-    if _past_cap(n, grants, base):
-        print(f'STOP: {_cap_refusal(n, base)}.')
+    grants = _grants(folder, ROUND_CAP)
+    cap = _cap(grants, ROUND_CAP)
+    starts, reports = _starts(folder), len(_reports(folder))
+    n = starts if args.check and starts > reports else max(starts, reports) + 1
+    if _past_cap(n, grants, ROUND_CAP):
+        print(f'STOP: {_cap_refusal(n, ROUND_CAP)}.')
         return 1
-    cap = _cap(grants, base)
-    if not args.check and not resumed:
-        with open(_inputs_file(folder, n), 'w', encoding='utf-8') as fh:
-            json.dump({'ledger-sha256': sha256(args.ledger), 'sources': _source_inputs(ledger, folder)}, fh, indent=1)
+    if n > MAX_ROUND:
+        raise InputError(f'round {n} is past any round a person could grant')
+    if not args.check:
         with open(os.path.join(folder, ROUND_LOG), 'a', encoding='utf-8') as fh:
-            fh.write(f'round {n} started {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")} '
-                     f'tier {_tier(ledger)}\n')
-    for line in _grant_lines(grants, base):
+            fh.write(f'round {n} started {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}\n')
+    for line in _grant_lines(grants, ROUND_CAP):
         print(f'NOTE grant     {line}')
     prior = ''
     prev = os.path.join(folder, f'verify-r{n - 1}.md')
-    if n > 1 and os.path.isfile(prev):
+    if n > 1 and _is_report(prev):
         lines, i, fields = _read_report(prev)
         verdict = (fields.get('verdict') or ['no verdict'])[0].upper()
         gaps, frame = _frame(lines[i:])
         still = sum(_open_findings(lines[i:]).values()) + len(gaps or _frame_open(frame))
         prior = f'; round {n - 1} was {verdict}' + (f' with {still} item(s) open' if still else '')
-    print(f'ROUND {n} of {cap}: the verifier writes verify-r{n}.md'
-          + (' (started earlier, no report yet)' if resumed else '') + '.')
-    if args.check or resumed:
+    print(f'ROUND {n} of {cap}: the verifier writes verify-r{n}.md.')
+    if args.check:
         print('The status line for this round was posted when it started.')
     else:
-        print(f'Post this to the person now, as one line: "Checking the numbers: round {n} of {cap}{prior}."')
+        print(f'Post this to the person now, as one line: "Checking the numbers: round {n} of {cap}{prior}." '
+              'Every verifier run is a round, including a retry.')
     if n == cap:
         print('This is the last round. If it is not CLEAR, stop: show the person your best draft, marked not '
               'verified, with each open finding marked; no further round unless they ask for one.')
     return 0
-
-
-def _report_section(lines, prefix):
-    """Body lines of the first level-2 section whose title starts with prefix."""
-    out, inside = [], False
-    for line in lines:
-        h = re.match(r'^\s*##\s+(.*)$', line)
-        if h:
-            if inside:
-                break
-            inside = h.group(1).strip().lower().startswith(prefix)
-            continue
-        if inside:
-            out.append(line)
-    return out
-
-
-def _table(body):
-    """Rows of the first pipe table in body, as dicts keyed by lower-case header."""
-    header, rows = None, []
-    for line in (raw.strip() for raw in body):
-        if not line.startswith('|'):
-            if header is not None:
-                break
-            continue
-        cells = [c.strip() for c in line.strip('|').split('|')]
-        if header is None:
-            header = [c.lower() for c in cells]
-        elif not re.fullmatch(r'[\s:|-]+', line):
-            rows.append(dict(zip(header, cells)))
-    return rows
-
-
-_QUOTE_PAIRS = ('""', "''", '``', '\N{LEFT DOUBLE QUOTATION MARK}\N{RIGHT DOUBLE QUOTATION MARK}')
-
-
-def _unquote(s):
-    s = (s or '').strip()
-    while len(s) >= 2 and s[0] + s[-1] in _QUOTE_PAIRS:
-        s = s[1:-1].strip()
-    return s
 
 
 def _later_verdict_on_same_files(report, fields):
@@ -2922,14 +2643,6 @@ def _later_verdict_on_same_files(report, fields):
                 and (other.get('verdict') or [''])[0].upper() != 'CLEAR'):
             return f'verify-r{k}.md'
     return None
-
-
-def _rounds_for_report(report, folder):
-    """How many rounds the folder holds, counting this report as a round of its own."""
-    files = _round_numbers(folder, exclude=report)
-    m = _ROUND.fullmatch(os.path.basename(report))
-    own = int(m.group(1)) if m and int(m.group(1)) >= 1 else len(files) + 1
-    return max([own, len(files) + 1, _logged_round(folder), *files])
 
 
 def cmd_receipt(args):
@@ -3014,15 +2727,12 @@ def _receipt_checks(report, ledger_path, deliverables, f: Findings):
     ledger_dir = os.path.dirname(os.path.abspath(ledger_path))
     if later := _later_verdict_on_same_files(report, fields):
         f.fail('receipt', f'{later}, a later round on these same files, is not CLEAR; the latest round decides')
-    base = _base_cap(ledger_dir, ledger)
-    grants = _grants(ledger_dir, base)
-    for line in _grant_lines(grants, base):
+    grants = _grants(ledger_dir, ROUND_CAP)
+    for line in _grant_lines(grants, ROUND_CAP):
         print(f'Rounds: {line}')
     for folder in dict.fromkeys((report_dir, ledger_dir)):
-        used = _rounds_for_report(report, folder) if folder == report_dir else max(
-            [_logged_round(folder), *_round_numbers(folder)] + [len(_round_numbers(folder))])
-        for n in _past_cap(used, grants, base):
-            f.fail('rounds', f'{folder} holds round {n}: {_cap_refusal(n, base)}')
+        for n in _past_cap(_rounds_used(folder), grants, ROUND_CAP):
+            f.fail('rounds', f'{folder} holds round {n}: {_cap_refusal(n, ROUND_CAP)}')
     return who
 
 
@@ -3061,7 +2771,6 @@ def main(argv=None):
     p.add_argument('--old-ledger')
     p.add_argument('--new-ledger')
     p.add_argument('--old-report', help='prior verify-r<N>.md holding baseline evidence-sha256 digests')
-    p.add_argument('--prompt', help='write the re-check prompt for the verifier to this file')
     p.set_defaults(fn=cmd_changed)
 
     p = sub.add_parser('hash', help='sha256 of files, for a verification receipt')

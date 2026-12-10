@@ -204,26 +204,12 @@ Answers it: <yes, partly or no, and why>
   changed so the reader would rely on something the evidence doesn't give. Write each
   replacement in that voice. A wording preference goes under Notes.
 
-## Tier
-
-The ledger's `"tier"` is `full` (the default) or `light`. For `light`, confirm from the
-request and its thread that it is a chat reply or thread post answering a question, and
-that no decision named there rests on it: nothing about money, people or customers, and
-nothing says it will be forwarded, published or leave the company. `check` has already
-held it to one plain data source. If any of this fails, the tier is wrong: list that under
-Wrong. On the light tier, run domain-checks Section 1 (row caps, restricted roles, stale
-loads) whenever a figure comes from a query or extract, and skip the other sections.
-
 ## Re-check rounds
 
-A re-check round's prompt is built by `check_claims.py changed --prompt`: this section,
-the Report format, the files, what changed, the claims in scope and the last round's
-findings. It starts you on what changed; nothing is exempt. Every claim in the
-deliverable stays in scope, and anything wrong anywhere is a finding.
+You get the output of `check_claims.py changed`.
 
-1. If the prompt says the round is a full one (the request, measure, premise or
-   reference changed), follow the whole brief from step 1. If the last round left a
-   Frame line open, re-check that line.
+1. If it says the ask changed, or the last round's Frame wasn't all clear, start again
+   at step 1 and check the whole Frame, not only the lines that changed.
 2. Confirm each earlier finding's fix landed.
 3. Check every `+` line, every changed evidence file (re-running Step 11b when `"code"`
    or `"diagnostics"` digests moved), every changed claim and every claim derived from
