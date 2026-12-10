@@ -131,20 +131,6 @@
       "category": "Coding"
     },
     {
-      "name": "slack-humanizer",
-      "version": "1.1.1",
-      "description": "Slack messages drafted in the user's voice and posted as rich text, so bullets and numbered lists render as real Slack lists.",
-      "source": {
-        "source": "local",
-        "path": "./plugins/slack-humanizer"
-      },
-      "policy": {
-        "installation": "AVAILABLE",
-        "authentication": "ON_INSTALL"
-      },
-      "category": "Productivity"
-    },
-    {
       "name": "audacious",
       "version": "1.1.0",
       "description": "Audacious — bold framing skills (starting with delulu) that raise the bar on a task before settling for an incremental tweak, combining order-of-magnitude escalation with practitioner depth from raw primary sources, locked to hard invariants and an external proof bar.",

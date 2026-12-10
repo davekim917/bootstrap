@@ -23,7 +23,6 @@ receives security, rollback, and verification depth.
 | Claude Code / Codex / agy | `test-audit` | 1.4.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-audit` (named `ci-speed` before 1.4.0), loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
 | Claude Code / Codex / OpenCode / agy | `comment-rule` | 2.1.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet. Also `comment-audit`, loaded on demand: a batched sweep that deletes, files, moves or enforces each comment in one scope per pull request |
 | Claude Code / Codex / agy / NanoClaw | `concise` | 1.1.0 | Session-only concise, grammatical chat mode |
-| Claude Code / Codex / agy / NanoClaw | `slack-humanizer` | 1.1.1 | Slack messages drafted in the user's voice and posted as rich text, so lists render as real Slack lists |
 
 ### Delegation is the agent's choice; how it delegates is not
 
@@ -308,7 +307,6 @@ artifact, environment and command, and invalidate it after relevant changes.
 /plugin install test-audit@davekim917-bootstrap
 /plugin install comment-rule@davekim917-bootstrap
 /plugin install concise@davekim917-bootstrap
-/plugin install slack-humanizer@davekim917-bootstrap
 ```
 
 ### Codex
@@ -324,7 +322,6 @@ codex plugin add analytics-verify@davekim917-bootstrap
 codex plugin add test-audit@davekim917-bootstrap
 codex plugin add comment-rule@davekim917-bootstrap
 codex plugin add concise@davekim917-bootstrap
-codex plugin add slack-humanizer@davekim917-bootstrap
 ```
 
 For a local checkout at `~/plugins/bootstrap`:
@@ -531,18 +528,6 @@ pnpm exec tsx scripts/enable-agent-plugin.ts bootstrap
 Respawn the target agent after an update. Do not copy this skill into `container/skills/` or create
 a NanoClaw always-on ruleset.
 
-### Slack humanizer
-
-`slack-humanizer` loads whenever an agent writes Slack text that goes out under the user's name. It
-ships a default voice (short, direct, properly capitalized, no AI tells) and `rich_text.py`, which
-turns an approved draft into a `chat.postMessage` payload with one `rich_text` block, so bullets and
-numbered lists render as real Slack lists instead of typed `•` characters.
-
-The plugin carries no person's or company's details. Those live in a private voice profile,
-`slack-voice.md`, kept in the workgroup directory, the project root or user memory; the skill reads
-it when present and describes how to build one from the user's own messages. NanoClaw agents get
-the skill through the same enabler as `concise`.
-
 ## Upgrading from pre-4.0 / pre-1.0
 
 Older Bootstrap releases leaked permanent Codex agent definitions into active runtime homes: six
@@ -606,8 +591,7 @@ bootstrap/
 │   ├── orchestrate/
 │   ├── wwbd/
 │   ├── comment-rule/
-│   ├── concise/
-│   └── slack-humanizer/
+│   └── concise/
 ├── evals/
 ├── scripts/
 └── deprecated/
@@ -623,7 +607,6 @@ node --test scripts/sync-agy-plugins.test.mjs
 node scripts/check-plugin-boundaries.mjs
 node scripts/check-parity.mjs
 node --test plugins/comment-rule/test/comment-rule.test.mjs
-python3 -m unittest discover -s plugins/slack-humanizer/skills/slack-humanizer -p 'test_*.py'
 
 cd plugins/workflow/hooks && bun test && bun run check
 cd plugins/workflow-agents/hooks && bun test && bun run check
