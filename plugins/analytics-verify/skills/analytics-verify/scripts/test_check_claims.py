@@ -1574,6 +1574,8 @@ class SameFamilyClear(ReceiptCase):
         self.assertEqual(code, 0, out)
 
     def test_the_latest_cross_family_round_decides_whatever_this_report_is_called(self):
+        self.write('more-rounds.json', {'grants': [{'rounds': [4, 5, 6], 'words': 'run every round this case needs',
+                                                    'from': 'the test fixture'}]})
         self.prior(1, 'other', answers='partly: the window is the author\'s.', verdict='CHANGES')
         for name in ('verify-final.md', 'verify-r0.md'):
             code, out = self.receipt(self.round(2, 'same')[0], name=name)
@@ -2173,6 +2175,8 @@ class SourceArtifactsAndRowCaps(LedgerCase):
             self.assertIn('Claims derived from them: doubled', out)
 
     def test_changed_validates_baseline_report_deliverable_ledger_and_ambiguity(self):
+        self.write('more-rounds.json', {'grants': [{'rounds': [4, 5, 6], 'words': 'run every round this case needs',
+                                                    'from': 'the test fixture'}]})
         os.makedirs(os.path.join(self.dir, 'scripts'), exist_ok=True)
         train_p = self.write('scripts/train.py', 'lr = 0.01\n')
         src = {'s': {'type': 'file', 'path': 't.csv', 'as_of': '2026-09-23T17:00:00-07:00', 'code': 'scripts/train.py'}}
@@ -2270,6 +2274,8 @@ class SourceArtifactsAndRowCaps(LedgerCase):
         self.assertIn('Claims changed, added or removed: mae', out)
 
     def test_evidence_binding_keeps_declared_lexical_paths_and_rejects_symlink_swaps(self):
+        self.write('more-rounds.json', {'grants': [{'rounds': [4, 5, 6], 'words': 'run every round this case needs',
+                                                    'from': 'the test fixture'}]})
         real1 = self.write('real1.py', 'model = "v1"\n')
         real2 = self.write('real2.py', 'model = "v2"\n')
         link_a = os.path.join(self.dir, 'a.py')
@@ -2345,6 +2351,155 @@ class SourceArtifactsAndRowCaps(LedgerCase):
             self.assertEqual(code, 0, out)
         finally:
             os.chdir(prev_cwd)
+
+
+
+class RoundCap(ReceiptCase):
+    """Three verifier rounds, then the person decides. Every verifier run is a round, and the count
+    is one shared number: the runs round started or the verifier reports in the folder, whatever
+    they are called, whichever is more."""
+
+    def report(self, n, verdict='CHANGES', name=None):
+        return self.write(name or f'verify-r{n}.md', self.header(verdict=verdict) + SECTIONS)
+
+    def grant(self, rounds, words='Keep going, run one more check', where='the thread reply, 2026-12-09 14:02'):
+        return self.write('more-rounds.json', {'grants': [{'rounds': rounds, 'words': words, 'from': where}]})
+
+    def round(self, *extra):
+        return run(['round', self.led, *extra])
+
+    def test_rounds_one_to_three_run_and_a_fourth_is_refused(self):
+        for n in (1, 2, 3):
+            code, out = self.round()
+            self.assertEqual(code, 0, out)
+            self.assertIn(f'ROUND {n} of 3: the verifier writes verify-r{n}.md', out)
+            self.assertIn(f'"Checking the numbers: round {n} of 3', out)
+            self.report(n)
+        self.assertIn('round 2 was CHANGES', out)
+        self.assertIn('This is the last round', out)
+        code, out = self.round()
+        self.assertEqual(code, 1, out)
+        self.assertIn('STOP: round 4 would be past the 3-round cap', out)
+
+    def test_every_run_is_a_round_even_a_retry(self):
+        for n in (1, 2, 3):
+            self.assertIn(f'ROUND {n} of 3', self.round()[1])
+        code, out = self.round()
+        self.assertEqual(code, 1, out)
+        self.assertIn('round 4 would be past the 3-round cap', out)
+
+    def test_the_verifier_checks_the_round_the_author_started(self):
+        self.round()
+        code, out = self.round('--check')
+        self.assertEqual(code, 0, out)
+        self.assertIn('ROUND 1 of 3', out)
+        self.assertNotIn('Post this to the person', out)
+        self.report(1)
+        self.assertIn('ROUND 2 of 3', self.round('--check')[1])
+
+    def test_reports_under_any_name_count(self):
+        self.report(1)
+        self.report(2)
+        self.report(3, name='verify-final.md')
+        code, out = self.round()
+        self.assertEqual(code, 1, out)
+        self.assertIn('round 4 would be past the 3-round cap', out)
+        code, out = run(['receipt', self.report(3, 'CLEAR'), self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('holds round 4', out)
+        self.write('notes.md', 'A deliverable, not a report.\n')
+        os.remove(os.path.join(self.dir, 'verify-final.md'))
+        code, out = run(['receipt', os.path.join(self.dir, 'verify-r3.md'), self.led, self.doc])
+        self.assertEqual(code, 0, out)
+
+    def test_a_grant_allows_only_the_rounds_it_names(self):
+        for n in (1, 2, 3):
+            self.report(n)
+        self.grant([4])
+        code, out = self.round()
+        self.assertEqual(code, 0, out)
+        self.assertIn('ROUND 4 of 4', out)
+        self.assertIn('round 4 granted past the 3-round cap: "Keep going, run one more check"', out)
+        self.report(4)
+        code, out = self.round()
+        self.assertEqual(code, 1, out)
+        self.assertIn('round 5 would be past the 3-round cap', out)
+
+    def test_a_grant_without_the_persons_words_is_refused(self):
+        self.report(1)
+        for rounds, words, where in (([4], '', 'the thread'), ([4], '<their words>', 'the thread'),
+                                     ([4], 'yes more', ''), ([3], 'yes more', 'the thread'), ([], 'yes more', 'x y'),
+                                     (4, 'yes more', 'the thread'), ([4000000000], 'yes more', 'the thread'),
+                                     ([5], 'yes more', 'the thread')):
+            self.grant(rounds, words, where)
+            code, out = self.round()
+            self.assertEqual(code, 2, (rounds, words, where, out))
+
+    def test_receipt_refuses_a_round_past_the_cap(self):
+        for n in (1, 2, 3):
+            self.report(n)
+        code, out = run(['receipt', self.report(4, 'CLEAR'), self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('holds round 4: round 4 would be past the 3-round cap', out)
+        self.grant([4])
+        code, out = run(['receipt', os.path.join(self.dir, 'verify-r4.md'), self.led, self.doc])
+        self.assertEqual(code, 0, out)
+        self.assertIn('Rounds: round 4 granted past the 3-round cap', out)
+
+    def test_an_earlier_clear_cannot_stand_after_a_later_round_on_the_same_files(self):
+        clear = self.report(1, 'CLEAR')
+        self.report(2, 'CHANGES')
+        code, out = run(['receipt', clear, self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r2.md, a later round on these same files, is not CLEAR', out)
+
+    def test_an_older_clear_under_another_name_cannot_stand_after_a_later_round(self):
+        clear = self.write('verify.md', self.header() + SECTIONS)
+        later = self.report(2, 'CHANGES')
+        os.utime(clear, (1, 1))
+        code, out = run(['receipt', clear, self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r2.md, a later round on these same files, is not CLEAR', out)
+        os.utime(later, (0, 0))
+        self.assertEqual(run(['receipt', clear, self.led, self.doc])[0], 0)
+
+    def test_changed_refuses_to_prepare_a_round_past_the_cap(self):
+        for n in (1, 2, 3):
+            self.report(n)
+        old = self.write('old.json', {'sources': {}, 'claims': []})
+        code, out = run(['changed', self.doc, self.doc, '--old-ledger', old, '--new-ledger', self.led])
+        self.assertEqual(code, 1, out)
+        self.assertIn('STOP: round 4 would be past the 3-round cap', out)
+
+
+class CheckRules(LedgerCase):
+    """check's mechanical rules for what a verifier shouldn't spend a finding on."""
+
+    ASK2 = {**ASK, 'from': "the Requester's email, 2026-09-22"}
+
+    def test_a_salutation_name_is_checked_against_the_ask(self):
+        led = self.write('claims.json', {'ask': self.ASK2, 'sources': {}, 'claims': []})
+        code, out = run(['check', led, self.write('hi.md', 'Hey Analyst - noted.\n')])
+        self.assertIn('WARN salutation', out)
+        self.assertIn('greets Analyst, who is not named in the ask', out)
+        code, out = run(['check', led, self.write('hi.md', 'Hey Requester - noted.\n')])
+        self.assertNotIn('WARN salutation', out)
+        code, out = run(['check', led, self.write('hi.md', 'Hi, Analyst. Noted.\n')])
+        self.assertIn('greets Analyst, who is not named in the ask', out)
+
+    def test_duplicate_choice_names_fail(self):
+        choice = {'name': 'window', 'chosen': 'calendar 2025', 'decided_by': 'requester', 'where': 'the email'}
+        led = self.write('claims.json', {'ask': {**ASK, 'choices': [choice, {**choice, 'chosen': 'YTD'}]},
+                                         'sources': {}, 'claims': []})
+        code, out = run(['check', led, self.write('d.md', 'Noted.\n')])
+        self.assertEqual(code, 1, out)
+        self.assertIn('choices[1] (window): another choice has this name', out)
+
+    def test_a_number_inside_a_slack_link_label_is_checked(self):
+        led = self.write('claims.json', {'sources': {}, 'claims': []})
+        code, out = run(['check', led, self.write('d.md', 'See <https://example.test/r|99K new orders>.\n')])
+        self.assertEqual(code, 1, out)
+        self.assertIn('"99K" is not bound to any claim', out)
 
 
 if __name__ == '__main__':

@@ -247,6 +247,7 @@ changed   OLD NEW [--old-ledger A --new-ledger B [--old-report R]]  # link desti
 hash      FILE...
 labels    claims.json DELIVERABLE...         # each shown number beside what its source calls it
 receipt   verify-r2.md claims.json DELIVERABLE...
+round     claims.json [--check]              # before each verifier round; refuses one past the cap
 ```
 
 Exit status: 0 pass, 1 findings, 2 input the script can't check.
@@ -273,6 +274,27 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   beside it left its Frame open: one folder holds one deliverable's ledger and its
   verification rounds. It shows the Frame was filled in, not that it's
   right.
+- `round` runs before every verifier run, retries included: every run is a round. One
+  count serves `round`, `changed` and `receipt`: the runs `round` has logged in
+  `verify-rounds.log`, or the verifier reports in the folder (any `.md` whose header gives
+  a `verdict:`, whatever it is called, `verify-final.md` and pre-upgrade reports included),
+  whichever is more. It prints the round's number, the report name and a status line to
+  post. `--check` records nothing: it names the round the author started (the
+  verifier's use). Past three rounds it refuses (exit 1) unless `more-rounds.json` beside
+  the ledger grants that round:
+  ```json
+  {"grants": [{"rounds": [4], "words": "ok, run one more check", "from": "the thread reply, 2026-12-09 14:02"}]}
+  ```
+  Each grant lists the round numbers it allows (4 to 99, none granted twice, none
+  skipped), the person's own `words` and `from`, where and when they said them. A file
+  that doesn't hold this shape stops every command that reads it (exit 2). `changed`
+  with ledgers refuses to prepare a round past the cap, and `receipt` fails a report
+  whose folder already holds more rounds than the cap allows. `receipt` also fails a
+  report when a later `verify-r<k>.md` on the same ledger and deliverable isn't CLEAR:
+  the latest round decides. It prints every grant, for the stamp.
+- Slack link labels (`<url|99K>`) read as their label in `check`, so a number inside one
+  is checked. `check` fails two `ask.choices` with one name, and warns when a greeting
+  names someone the ask's `request` and `from` don't.
 - `labels` prints each number the deliverable shows, with the heading (or table header)
   above it, beside what its source calls it: the column and row, the quote, the doc or
   the formula. Every appearance is listed, in the deliverable's order. It judges

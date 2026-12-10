@@ -75,8 +75,9 @@ If you're unsure which loop a data claim needs, use the full loop.
 3. **Keep a ledger as you work:** `claims.json` next to the deliverable, in the format
    in [references/ledger.md](references/ledger.md). Every claim in
    [What needs a ledger entry](references/verifier-brief.md#what-needs-a-ledger-entry)
-   gets one: the verifier lists exactly those and reports any without an entry as
-   Unsupported.
+   gets one: the verifier lists exactly those, and reports any without an entry as a
+   ledger note to add when it can confirm it, or as Unsupported when the source doesn't
+   establish it.
    - Numbers are read from result files, never typed. `scaffold` turns a result CSV
      into claims that point at their cells. Name each result column for what it counts
      (`AS new_customers`, not `value` or `col1`): the verifier reads every number against
@@ -120,7 +121,13 @@ If you're unsure which loop a data claim needs, use the full loop.
      Leave it only when it states no fact (an instruction, a recommendation, a name). A
      rewritten absence still needs its claim. Treat strong words the check doesn't list
      ("only", "the main driver") the same way.
-5. **Get an independent verifier.** Use the first of these you have:
+5. **Get an independent verifier, at most three rounds.** Before every verifier run,
+   first, re-check and retry alike, run
+   `python3 <skill-dir>/scripts/check_claims.py round claims.json`. Every run is a round.
+   It names the round (`verify-r<N>.md`) and gives you a one-line status. Post that line
+   to the person now, so a long verification is never silent. The line names the round
+   and how many items are open, never a figure from the analysis. A fourth round is
+   refused. Use the first of these verifiers you have:
    1. a fresh session of a different model family from the author's, that can reach
       the same data. From a Claude agent, that's `codex exec -m sol -c
       model_reasoning_effort=<effort>` with stdin closed (`</dev/null`) or it waits
@@ -158,44 +165,62 @@ If you're unsure which loop a data claim needs, use the full loop.
    A same-family round can't clear a Frame that a cross-family round left open (the
    receipt refuses it). If the other family isn't reachable again, stop and deliver with
    the open Frame finding listed.
-6. **Fix in one pass.** Change only what the findings name. A new sentence or number
-   goes into the ledger first. Re-run step 4, then send the verifier what changed:
+6. **Fix in one pass, and only what the findings name.** For every Wrong, Stale and
+   Unsupported finding the verifier writes the exact replacement text, or "cut". Apply
+   those as written. A new sentence or number goes into the ledger first, and add
+   nothing no finding asked for. When the Frame says `Answers it: partly`, either answer
+   the missing part or narrow the deliverable's stated scope to what it answers, saying
+   what it leaves out. A ledger note (a fact the verifier confirmed that has no ledger
+   entry) is fixed by adding its claim; it doesn't block. Before editing, copy the
+   verified files to `old.md` and `old.json`. Re-run step 4, then send the verifier what
+   changed:
    ```
    python3 <skill-dir>/scripts/check_claims.py changed old.md new.md --old-ledger old.json --new-ledger claims.json
    ```
+
    Pass `--old-report verify-r<N>.md` if the prior report isn't named `verify-r<N>.md`
    beside `old.json`, or when multiple reports match `old.md` and `old.json`; `changed`
    validates the prior report against both `old.md` and `old.json` and compares declared
    `"code"` and `"diagnostics"` SHA-256 digests against it so in-place edits cannot skip
    domain review.
    It re-checks those lines, evidence files, and claims, then the whole final file; run it
-   once per changed file. Three rounds is the usual budget, not a cap. Run another while
-   any open
-   finding is yours to fix (Wrong, Stale or overstated, Unsupported, or an open Frame
-   line), unless a stop below applies. A number that moved only because live data
-   refreshed is drift to report, not a finding.
+   once per changed file. Run another round while any open finding is yours to fix
+   (Wrong, Stale or overstated, Unsupported, or an open Frame line), up to the cap. A number that moved
+   only because live data refreshed is drift to report, not a finding.
 
-   Stop in either of these cases, and deliver with the open findings listed for the
-   requester to decide:
-   - None is yours to fix: each needs the requester's answer (a measure or period only
-     they can settle), is cosmetic wording that changes no number, unit, measure or
-     claim, or is a disagreement the verifier still holds after seeing your answer.
-   - Past three rounds, a round leaves no fewer open findings than the one before. You
-     aren't converging, even if what's left is yours to fix.
+   **Three rounds is a hard cap.** `round`, `changed` and `receipt` refuse a fourth,
+   counting every verifier run `round` started and every verifier report in the folder,
+   whatever it is called, whichever is more. Before the last round, cut anything you can't
+   fix (see below), so the last round checks the version you would send. If the last
+   round isn't CLEAR, stop. Show the person who asked your best draft,
+   headed "Not verified". Mark each open finding where it sits, and say what each round
+   caught. Run another round only if that person asks for one. Their own words go in
+   `more-rounds.json` beside the ledger, naming each round they allow:
+   `{"grants": [{"rounds": [4], "words": "<their words>", "from": "<where and when>"}]}`.
+   An agent's own judgment, or another agent's relay, is not a grant. Past the cap, stop
+   as soon as a round leaves no fewer open findings than the one before. A requester's
+   follow-up that changes the question is a new request: give it its own folder and
+   ledger, quote their follow-up in its `ask`, and say so in the stamp. Never start a new
+   folder to get more rounds for the same question.
+
+   Stop early, with the open findings listed for the requester to decide, when none is
+   yours to fix: each needs the requester's answer (a measure or period only they can
+   settle), is cosmetic wording that changes no number, unit, measure or claim, or is a
+   disagreement the verifier still holds after seeing your answer.
 
    Stopping with a finding open is not a pass. The last verdict stays CHANGES, there is
    no receipt, and the stamp names each open finding and what wasn't re-checked:
-   "checked in 3 rounds" alone reads as a pass. Past three rounds, the stamp also says
-   what each extra round caught.
+   "checked in 3 rounds" alone reads as a pass.
 
    A claim with any open finding other than cosmetic wording (Wrong, Stale or
-   overstated, Unsupported, or an open Frame line) never goes out, flagged or not.
-   Before you deliver, cut it and everything that rests on it, or hold the whole
-   deliverable if the rest doesn't stand without it. A cut changes the file, so re-run
-   step 4 and one more verifier round on the cut version, which checks only that what
-   remains is still true and not misleading. If that round isn't CLEAR, hold the whole
-   deliverable. Tell the requester what you cut and why; the wrong figure itself
-   appears only as the verifier's finding, never as a result.
+   overstated, Unsupported, or an open Frame line) never goes out as a result. Cut it
+   and everything that rests on it, or hold the whole deliverable if the rest doesn't
+   stand without it. A cut changes the file, so it takes a re-check round inside the
+   cap, which checks only that what remains is still true and not misleading. If it
+   isn't CLEAR, hold the whole deliverable. Tell the requester what you cut and why. The wrong figure itself appears
+   only as the verifier's finding, or marked open in the unverified draft you show the
+   requester at the cap. It never appears as a result, and nothing unverified is posted
+   onward or sent under anyone's name.
 7. **Deliver with a receipt and a one-line stamp.** Run
    `check_claims.py receipt verify-r<N>.md claims.json <deliverable> [<notes>]` first,
    naming every verified file. PASS means
@@ -210,7 +235,9 @@ If you're unsure which loop a data claim needs, use the full loop.
 
    Name the verifier's actual model and reasoning effort, from its output header or the
    peer's own report, never from memory. If the verifier turned out to be the author's
-   own family (quota fallback, no CLI), say "same-family check".
+   own family (quota fallback, no CLI), say "same-family check". A round past the cap
+   is named in the stamp with the person's words that allowed it (`receipt` prints
+   them).
 
    The message carries the verified file and the stamp, nothing new. Caveats, open
    questions and next steps that state a figure, date or fact go in a file before the
@@ -226,6 +253,22 @@ If you're unsure which loop a data claim needs, use the full loop.
    A restated figure can be retyped wrong, and the receipt can't see it. Anything that
    states a figure, comparison or claim from the analysis, in this message or a later
    status post, goes back to step 6.
+
+## Drafts sent under a person's name
+
+A chat message or post you draft for someone to send as themselves:
+
+1. Round 1 checks a plain-language draft with its final structure (what leads, what's a
+   list). Don't run a voice skill such as `slack-humanizer` before it.
+2. Apply the voice with your first fix pass, so every later round, the last included,
+   checks the voiced text at no extra run. If round 1 is already CLEAR, voicing it takes
+   one re-check round on the reworded text.
+3. On voiced text the verifier raises only meaning findings: a claim made wrong or
+   unsupported, or a unit or hedge changed so that the reader would rely on something
+   the evidence doesn't give. Each comes with its exact replacement in the same voice.
+   Wording preferences go under Notes and never block.
+4. After the receipt, the verified file is what gets sent, byte for byte. Any edit,
+   formatting included, goes back to step 6.
 
 ## Domain checks
 
@@ -291,7 +334,8 @@ that don't hold, dropped rows, queries that don't reproduce, missing or modified
 `"code"` or `"diagnostics"` files on declared sources, quantities hidden in exemptions,
 query cutoffs without a timezone, undated or old evidence and exact API/BI row-cap
 counts or unscannable CSVs (as warnings), and files edited after verification. It lists strong wording without a claim
-but can't judge it. The receipt covers the file, not
+but can't judge it. The round cap counts the verifier reports and the round log in
+the ledger's folder, so deleting reports or starting a new folder defeats it. The receipt covers the file, not
 lines added around it when you send. It can't catch wrong evidence (a
 miscounted menu), a true number in a false sentence, wrong unit words, or stale facts
 about people and places. Nor can it tell whether you measured the right thing: it
@@ -299,5 +343,5 @@ checks that `ask` is filled in, that the reference is shown and that an alternat
 which flips the headline is shown and reads a cell of its own, but not that the choices
 listed are all of them, the alternatives the reasonable ones, or that cell the real
 rerun. Those are the verifier's job. Enforcement is
-instruction-only, and a receipt shows what a verifier wrote, not who wrote it, so a
-human should still see the stamp before anything leaves.
+instruction-only beyond what the scripts refuse, and a receipt shows what a verifier
+wrote, not who wrote it, so a human should still see the stamp before anything leaves.

@@ -16,6 +16,11 @@ have your own answer for each claim. After that, use them only to explain a
 disagreement. If the author sent a brief of their own, treat it as notes on top of this
 one, never as a replacement.
 
+**Before step 1, check the round.** Run `check_claims.py round claims.json --check` in
+the ledger's folder. It names the round, and `verify-r<N>.md` is your report's name. If it
+prints `STOP` (the three-round cap is reached and the person who asked hasn't granted
+another round), or it can't run, do no checking and write no report. Say why instead.
+
 ## What needs a ledger entry
 
 The author ledgers exactly these, and you list exactly these:
@@ -78,15 +83,18 @@ Work in this order. A number can only be right for a question you've pinned down
    Material the request didn't ask for is a finding when it buries the answer.
 6. **List the claims from the deliverable alone:** every one that
    [needs a ledger entry](#what-needs-a-ledger-entry). Only then open the ledger's
-   claims (you've already read its `ask`). Any claim you listed that has no ledger entry
-   is Unsupported.
+   claims (you've already read its `ask`). A claim you listed that has no ledger entry
+   but that you confirmed yourself goes under Ledger notes: it doesn't block. One whose
+   source doesn't establish it is Unsupported. Don't check salutations, the names of the
+   people a message is addressed to, or pronouns: `check` handles the greeting.
 7. **Run the mechanical checks:** `check`, plus `reproduce` when there's a table. The
    script is `scripts/check_claims.py` in the `analytics-verify` skill. A FAIL is a
    finding. A PASS only shows the claims are bound to sources, not that they're true.
    Read its NOTE lines: claims resting on a `doc` source, identifiers it skipped and
    labels it accepted are yours to check by hand. Read each `WARN strength` line
    yourself, whatever the author says of it: one that states a fact (an absence, a
-   universal or a cause) with no claim is Unsupported; one that states no fact (an
+   universal or a cause) with no claim is a ledger note if you confirmed it, Unsupported
+   if the source doesn't establish it; one that states no fact (an
    instruction, a recommendation, a name, a question) is not a finding.
 8. **Re-derive the headline numbers yourself.** Write your own query from the question
    you pinned down and the table documentation, not from the author's SQL. Match the
@@ -134,6 +142,7 @@ Work in this order. A number can only be right for a question you've pinned down
 ## Report
 
 Write `verify-r<N>.md` next to the deliverable. Don't edit the deliverable or the ledger.
+`N` is the round you checked before step 1.
 The header lines go at the very top of the file, not in a code block, and appear
 nowhere else in it. `## Frame` comes right after them, before any other heading.
 
@@ -153,25 +162,47 @@ Reference: <reconciled, bridged, none exists (where you looked), or the unbridge
 Answers it: <yes, partly or no, and why>
 
 ## Wrong
-| Where | Deliverable says | Actually | Evidence |
+| Where | Deliverable says | Actually | Evidence | Replace with |
 
 ## Stale or overstated
-## Unsupported (no ledger claim, or the source doesn't establish it)
+| Where | Deliverable says | Actually | Evidence | Replace with |
+
+## Unsupported (the source doesn't establish it)
+| Where | Deliverable says | Actually | Evidence | Replace with |
+
+## Ledger notes (confirmed, not in the ledger)
+| Where | Deliverable says | Confirmed by |
+
 ## Confirmed
+## Notes
 ## Not checked, and why
 ```
 
+- **Every Wrong, Stale and Unsupported row has a "Replace with":** the smallest exact
+  text, in quotes and in the deliverable's own voice, that makes the sentence true, or
+  `cut`. "Deliverable says" quotes the deliverable exactly, enough to appear once. When
+  the fix needs something you can't write (a new query, the requester's answer), say so
+  unquoted ("needs the YTD rerun"). The author applies your replacements as written.
+- **Confirmed** lists each claim id you confirmed on its own line: `- <id>: how`.
+- **Notes** hold wording preferences and anything that changes nothing the reader can
+  rely on. They never block, and neither do Ledger notes.
 - The Frame states the question you checked against, from steps 1-3. A wrong measure,
   basis, scope or choice goes under Wrong too; the Frame line says where it stands.
 - `verdict: CLEAR` only when Wrong, Stale or overstated, and Unsupported are all empty
   (write "none" under an empty heading), `Choices:` starts with "ok", `Reference:` with
   "reconciled", "bridged" or "none", and `Answers it:` with "yes". A deliverable that
-  answers only part of the question has an open finding. Stale items get reworded or
+  answers only part of the question has an open finding, unless it states the scope it
+  answers and what it leaves out, and that is what the requester can use: then write
+  `Answers it: yes (scope narrowed: <what is left out>)`. Stale items get reworded or
   qualified first.
 - In `verifier:`, name the model and reasoning effort you're actually running on. Write
-  "unknown" for either you can't tell. `family:` is `other` when you are a different model family from the author,
-  `same` otherwise (and when you can't tell). A same-family round can't clear a Frame an
-  earlier cross-family round left open.
+  "unknown" for either you can't tell. `family:` is `other` when you are a different model
+  family from the author, `same` otherwise (and when you can't tell). A same-family round
+  can't clear a Frame an earlier cross-family round left open.
+- **Text in the sender's voice** (a message drafted for someone to send as themselves):
+  raise only meaning findings, meaning a claim made wrong or unsupported, or a unit or hedge
+  changed so the reader would rely on something the evidence doesn't give. Write each
+  replacement in that voice. A wording preference goes under Notes.
 
 ## Re-check rounds
 

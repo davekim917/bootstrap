@@ -12,6 +12,7 @@ source, a misread menu, or a false sentence built from correct numbers all pass.
   hash      FILE...
   labels    LEDGER DELIVERABLE...   each shown number beside what its source calls it
   receipt   REPORT LEDGER DELIVERABLE...
+  round     LEDGER [--check]        start the next verifier round; refuses one past the cap
 
 Exit status: 0 pass, 1 findings, 2 unusable input. Ledger format: ../references/ledger.md
 """
@@ -124,6 +125,7 @@ _TRANSLATE = str.maketrans({
 })
 _MD_LINK = re.compile(r'\[([^\]]*)\]\([^)]*\)')
 _URL = re.compile(r'(?:https?://|www\.)\S+|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}/\S*', re.I)
+_SLACK_LINK = re.compile(r'<(?:https?://|mailto:)[^<>|\s]+\|([^<>]+)>')
 _CHAT_TOKEN = re.compile(r'<(?:[@#!][^>]*|t:\d+(?::[A-Za-z])?)>')
 _LIST_MARKER = re.compile(r'^[ \t]*(?:\d{1,3}[.)]|[-*\u2022+])[ \t]+', re.M)
 BOUNDARY = '\u2016'  # marks a bullet or paragraph start in normalized text; ends a sentence
@@ -134,6 +136,7 @@ def normalize(text: str) -> str:
     """One normal form for deliverables and anchors alike, so an anchor copied from
     either the source or the rendered text still matches."""
     t = unicodedata.normalize('NFKC', text).translate(_TRANSLATE)
+    t = _SLACK_LINK.sub(r'\1', t)
     t = _CHAT_TOKEN.sub(' ', t)
     t = _MD_LINK.sub(r'\1', t)
     t = _URL.sub(' ', t)
@@ -1260,9 +1263,13 @@ def _check_ask_shape(ask, f: Findings):
         f.fail('ask', '"ask" needs "choices": every decision that could change the headline (period, '
                       'population, exclusions, basis, date field), [] if the request fixes all of them')
         return reruns
+    seen_names = set()
     for i, ch in enumerate(choices):
         name = ch.get('name') if isinstance(ch, dict) else None
         label = f'choices[{i}]' + (f' ({name})' if _text(name) else '')
+        if _text(name) and name in seen_names:
+            f.fail('choice', f'{label}: another choice has this name; give each choice its own name')
+        seen_names.add(name)
         if not isinstance(ch, dict) or not _text(name) or not _text(ch.get('chosen')):
             f.fail('choice', f'{label}: needs "name" and "chosen"')
             continue
@@ -1729,6 +1736,23 @@ def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None):
     return total
 
 
+def _check_salutation(ledger, paths, f: Findings):
+    """A greeting's name is checked against the ask, so no verifier spends a finding on it."""
+    ask = ledger.get('ask') if isinstance(ledger, dict) else None
+    if not isinstance(ask, dict):
+        return
+    known = (str(ask.get('from') or '') + ' ' + str(ask.get('request') or '')).lower()
+    for p in paths:
+        m = re.match(r'\s*(?i:hey|hi|hello|dear)[\s,]+([A-Z][\w\'-]+)', read_text(p))
+        if not m:
+            continue
+        name = m.group(1)
+        if re.search(rf'(?<!\w){re.escape(name.lower())}(?!\w)', known):
+            f.note('salutation', f'{p}: greets {name}, who is named in the ask')
+        else:
+            f.warn('salutation', f'{p}: greets {name}, who is not named in the ask\'s request or from; check the name')
+
+
 def cmd_check(args):
     ledger = load_json(args.ledger)
     today = dt.date.fromisoformat(args.today) if args.today else dt.date.today()
@@ -1738,6 +1762,7 @@ def cmd_check(args):
     print('Declared identifiers (numbers inside are not read; review them like exemptions): '
           + (', '.join(shown) or 'none'))
     total = check_deliverables(args.deliverables, claims, ledger.get('exempt'), f, ledger.get('identifiers'))
+    _check_salutation(ledger, args.deliverables, f)
     rels = len(ledger.get('relations') or [])
     return f.emit(f'{total} number(s) in {len(args.deliverables)} file(s), {len(claims)} claim(s), {rels} relation(s).')
 
@@ -2111,6 +2136,10 @@ def cmd_changed(args):
             if err is not None:
                 raise InputError(f'--old-report {args.old_report}: {err}')
         ledger_ctx = (la, lb, old_doc_hash, old_ledger_hash, old_base, new_base, parsed_ev)
+        grants = _grants(new_base, ROUND_CAP)
+        if _past_cap(_rounds_used(new_base) + 1, grants, ROUND_CAP):
+            print(f'STOP: {_cap_refusal(_rounds_used(new_base) + 1, ROUND_CAP)}.')
+            return 1
     sm = difflib.SequenceMatcher(None, old, new, autojunk=False)
     changed = 0
     print('Changed text (re-check every + line):')
@@ -2444,9 +2473,192 @@ def _find_prior_report(old_doc_hash, old_ledger_hash, old_base):
     return matched[-1][1], None
 
 
+# ---------------------------------------------------------------- round cap
+
+ROUND_CAP = 3
+GRANTS_FILE = 'more-rounds.json'
+ROUND_LOG = 'verify-rounds.log'
+MAX_ROUND = 99
+_LOG_LINE = re.compile(r'round (\d+) started (\S+)')
+
+
+def _round_numbers(folder, exclude=None):
+    out = []
+    for name in os.listdir(folder):
+        m = _ROUND.fullmatch(name)
+        if not m or int(m.group(1)) < 1:
+            continue
+        path = os.path.join(folder, name)
+        if exclude and os.path.exists(exclude) and os.path.samefile(path, exclude):
+            continue
+        out.append(int(m.group(1)))
+    return out
+
+
+def _is_report(path):
+    """A verifier report under any name: a Markdown file whose header block gives a verdict."""
+    if not path.lower().endswith('.md') or not os.path.isfile(path):
+        return False
+    try:
+        _, _, fields = _read_report(path)
+    except (OSError, UnicodeError):
+        return False
+    return 'verdict' in fields
+
+
+def _reports(folder):
+    if not os.path.isdir(folder):
+        return []
+    return [name for name in sorted(os.listdir(folder)) if _is_report(os.path.join(folder, name))]
+
+
+def _starts(folder):
+    """How many verifier runs `round` has started in folder."""
+    path = os.path.join(folder, ROUND_LOG)
+    if not os.path.exists(path):
+        return 0
+    count = 0
+    with open(path, encoding='utf-8') as fh:
+        for n, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
+            m = _LOG_LINE.fullmatch(line.strip())
+            if not m:
+                raise InputError(f'{path} line {n} is not "round <N> started <time>"; '
+                                 'this file belongs to the round command, so leave it as written')
+            count += 1
+    return count
+
+
+def _rounds_used(folder):
+    """The one round count round, changed and receipt share: every verifier run round started,
+    or every verifier report in the folder whatever its name, whichever is more."""
+    return max(_starts(folder), len(_reports(folder)))
+
+
+def _grants(folder, base):
+    path = os.path.join(folder, GRANTS_FILE)
+    if not os.path.exists(path):
+        return {}
+    doc = load_json(path)
+    items = doc.get('grants') if isinstance(doc, dict) else None
+    if not isinstance(items, list) or not items:
+        raise InputError(f'{path}: needs {{"grants": [{{"rounds": [4], "words": "<the person\'s own words>", '
+                         '"from": "<where and when they said it>"}]}')
+    out = {}
+    for g in items:
+        rounds = g.get('rounds') if isinstance(g, dict) else None
+        words = g.get('words') if isinstance(g, dict) else None
+        where = g.get('from') if isinstance(g, dict) else None
+        if (not isinstance(rounds, list) or not rounds
+                or not all(type(r) is int and base < r <= MAX_ROUND for r in rounds)):
+            raise InputError(f'{path}: each grant names the rounds it allows, as a list of round numbers from '
+                             f'{base + 1} to {MAX_ROUND} (got {ascii(rounds)})')
+        for text, field in ((words, 'words'), (where, 'from')):
+            if not isinstance(text, str) or not re.search(r'[^\W\d_]{2}', text) or text.strip().startswith('<'):
+                raise InputError(f'{path}: "{field}" must be filled in: the person\'s own words asking for more '
+                                 'rounds, and where and when they said them')
+        for r in rounds:
+            if r in out:
+                raise InputError(f'{path}: round {r} is granted twice')
+            out[r] = (words.strip(), where.strip())
+    if gap := next((r for r in range(base + 1, max(out)) if r not in out), None):
+        raise InputError(f'{path}: grants skip round {gap}; a round past the cap needs every round before it granted')
+    return out
+
+
+def _cap(grants, base):
+    cap = base
+    while cap + 1 in grants:
+        cap += 1
+    return cap
+
+
+def _past_cap(rounds_used, grants, base):
+    return [] if rounds_used <= _cap(grants, base) else [_cap(grants, base) + 1]
+
+
+def _grant_lines(grants, base):
+    return [f'round {r} granted past the {base}-round cap: "{w}" ({where})' for r, (w, where) in sorted(grants.items())]
+
+
+def _cap_refusal(n, base):
+    return (f'round {n} would be past the {base}-round cap, and {GRANTS_FILE} grants no round {n}. '
+            'Stop verifying: show the person who asked your best draft, marked not verified, with each open '
+            'finding marked where it sits. Run another round only if they ask for one, with their own words in '
+            f'{GRANTS_FILE} beside the ledger')
+
+
+def cmd_round(args):
+    folder = os.path.dirname(os.path.abspath(args.ledger))
+    if not os.path.isfile(args.ledger):
+        raise InputError(f'{args.ledger} does not exist')
+    grants = _grants(folder, ROUND_CAP)
+    cap = _cap(grants, ROUND_CAP)
+    starts, reports = _starts(folder), len(_reports(folder))
+    n = starts if args.check and starts > reports else max(starts, reports) + 1
+    if _past_cap(n, grants, ROUND_CAP):
+        print(f'STOP: {_cap_refusal(n, ROUND_CAP)}.')
+        return 1
+    if n > MAX_ROUND:
+        raise InputError(f'round {n} is past any round a person could grant')
+    if not args.check:
+        with open(os.path.join(folder, ROUND_LOG), 'a', encoding='utf-8') as fh:
+            fh.write(f'round {n} started {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}\n')
+    for line in _grant_lines(grants, ROUND_CAP):
+        print(f'NOTE grant     {line}')
+    prior = ''
+    prev = os.path.join(folder, f'verify-r{n - 1}.md')
+    if n > 1 and _is_report(prev):
+        lines, i, fields = _read_report(prev)
+        verdict = (fields.get('verdict') or ['no verdict'])[0].upper()
+        gaps, frame = _frame(lines[i:])
+        still = sum(_open_findings(lines[i:]).values()) + len(gaps or _frame_open(frame))
+        prior = f'; round {n - 1} was {verdict}' + (f' with {still} item(s) open' if still else '')
+    print(f'ROUND {n} of {cap}: the verifier writes verify-r{n}.md.')
+    if args.check:
+        print('The status line for this round was posted when it started.')
+    else:
+        print(f'Post this to the person now, as one line: "Checking the numbers: round {n} of {cap}{prior}." '
+              'Every verifier run is a round, including a retry.')
+    if n == cap:
+        print('This is the last round. If it is not CLEAR, stop: show the person your best draft, marked not '
+              'verified, with each open finding marked; no further round unless they ask for one.')
+    return 0
+
+
+def _later_verdict_on_same_files(report, fields):
+    """A later verify-r<k>.md beside report, covering the same ledger and a deliverable this
+    report covers, whose verdict is not CLEAR. A report under another name is placed by
+    when it was written."""
+    folder = os.path.dirname(os.path.abspath(report))
+    m = _ROUND.fullmatch(os.path.basename(report))
+    ledgers, arts = set(_report_ledger_hashes(fields)), _report_artifact_hashes(fields)
+    for k in sorted(_round_numbers(folder, exclude=report), reverse=True):
+        path = os.path.join(folder, f'verify-r{k}.md')
+        if (k <= int(m.group(1))) if m else os.path.getmtime(path) <= os.path.getmtime(report):
+            continue
+        _, _, other = _read_report(path)
+        if (set(_report_ledger_hashes(other)) & ledgers and _report_artifact_hashes(other) & arts
+                and (other.get('verdict') or [''])[0].upper() != 'CLEAR'):
+            return f'verify-r{k}.md'
+    return None
+
+
 def cmd_receipt(args):
-    lines, i, fields = _read_report(args.report)
     f = Findings()
+    who = _receipt_checks(args.report, args.ledger, args.deliverables, f)
+    for line in f.fails:
+        print(line)
+    if f.fails:
+        print('RESULT: FAIL: this receipt does not cover these exact files with a clean verdict.')
+        return 1
+    print(f'RESULT: PASS: verified as-is by {who}. A receipt shows what a verifier wrote, not who wrote it.')
+    return 0
+
+
+def _receipt_checks(report, ledger_path, deliverables, f: Findings):
+    lines, i, fields = _read_report(report)
     for line in lines[i:]:
         if _META.match(line):
             f.fail('receipt', f'"{line.strip()[:60]}" is outside the header block at the top of the report')
@@ -2454,16 +2666,16 @@ def cmd_receipt(args):
         if len(fields.get(key, [])) != 1:
             f.fail('receipt', f'the header needs exactly one "{key}:" line (found {len(fields.get(key, []))})')
     arts = {v.split()[0].lower() for v in fields.get('artifact-sha256', []) if v}
-    for p in args.deliverables:
+    for p in deliverables:
         if sha256(p) not in arts:
             f.fail('receipt', f'{p} is not the file that was verified (edited after the check, or never checked)')
     print('Declared identifiers (numbers inside are not read; review them like exemptions): '
-          + (', '.join(declared_identifiers(load_json(args.ledger))) or 'none'))
+          + (', '.join(declared_identifiers(load_json(ledger_path))) or 'none'))
     ledger_hash = (fields.get('ledger-sha256') or [''])[0].split()
-    if not ledger_hash or ledger_hash[0].lower() != sha256(args.ledger):
-        f.fail('receipt', f'{args.ledger} is not the ledger that was verified')
-    ledger = load_json(args.ledger)
-    ledger_base = os.path.normpath(os.path.dirname(os.path.abspath(args.ledger)))
+    if not ledger_hash or ledger_hash[0].lower() != sha256(ledger_path):
+        f.fail('receipt', f'{ledger_path} is not the ledger that was verified')
+    ledger = load_json(ledger_path)
+    ledger_base = os.path.normpath(os.path.dirname(os.path.abspath(ledger_path)))
     evidence, ev_errors = _ledger_evidence(ledger, ledger_base)
     for err in ev_errors:
         f.fail('receipt', err)
@@ -2494,7 +2706,7 @@ def cmd_receipt(args):
     family = (fields.get('family') or [''])[0].lower()
     if family not in ('other', 'same'):
         f.fail('receipt', '"family:" is other or same: whether the verifier is a different model family from the author')
-    elif family == 'same' and verdict == 'CLEAR' and (earlier := _open_cross_family_frame(args.report)):
+    elif family == 'same' and verdict == 'CLEAR' and (earlier := _open_cross_family_frame(report)):
         f.fail('receipt', f'{earlier}, a cross-family round, left the Frame open; a same-family round can\'t '
                           'clear it. Send the Frame back to a different model family')
     gaps, frame = _frame(lines[i:])
@@ -2511,13 +2723,17 @@ def cmd_receipt(args):
             f.fail('receipt', f'the report has no "{section.capitalize()}" section')
         elif open_counts[section] and verdict == 'CLEAR':
             f.fail('receipt', f'CLEAR with {open_counts[section]} open item(s) under "{section.capitalize()}"')
-    for line in f.fails:
-        print(line)
-    if f.fails:
-        print('RESULT: FAIL: this receipt does not cover these exact files with a clean verdict.')
-        return 1
-    print(f'RESULT: PASS: verified as-is by {who}. A receipt shows what a verifier wrote, not who wrote it.')
-    return 0
+    report_dir = os.path.dirname(os.path.abspath(report))
+    ledger_dir = os.path.dirname(os.path.abspath(ledger_path))
+    if later := _later_verdict_on_same_files(report, fields):
+        f.fail('receipt', f'{later}, a later round on these same files, is not CLEAR; the latest round decides')
+    grants = _grants(ledger_dir, ROUND_CAP)
+    for line in _grant_lines(grants, ROUND_CAP):
+        print(f'Rounds: {line}')
+    for folder in dict.fromkeys((report_dir, ledger_dir)):
+        for n in _past_cap(_rounds_used(folder), grants, ROUND_CAP):
+            f.fail('rounds', f'{folder} holds round {n}: {_cap_refusal(n, ROUND_CAP)}')
+    return who
 
 
 # ---------------------------------------------------------------- main
@@ -2565,6 +2781,11 @@ def main(argv=None):
     p.add_argument('ledger')
     p.add_argument('deliverables', nargs='+')
     p.set_defaults(fn=cmd_labels)
+
+    p = sub.add_parser('round', help='start the next verifier round, or refuse one past the cap')
+    p.add_argument('ledger')
+    p.add_argument('--check', action='store_true', help='report the round without recording it (for the verifier)')
+    p.set_defaults(fn=cmd_round)
 
     p = sub.add_parser('receipt', help='confirm a verification report covers these exact files')
     p.add_argument('report')
