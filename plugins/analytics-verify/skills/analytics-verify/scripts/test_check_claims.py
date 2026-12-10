@@ -2351,7 +2351,7 @@ class SourceArtifactsAndRowCaps(LedgerCase):
 
 
 class RoundBudget(ReceiptCase):
-    """round spends a three-round budget and holds past it; the receipt never reads its log."""
+    """round spends a six-round budget and holds past it; the receipt never reads its log."""
 
     def grant(self, rounds, words='Keep going, run one more check', where='the thread reply, 2026-12-09 14:02'):
         return self.write('more-rounds.json', {'grants': [{'rounds': rounds, 'words': words, 'from': where}]})
@@ -2363,27 +2363,27 @@ class RoundBudget(ReceiptCase):
         with open(os.path.join(self.dir, 'verify-rounds.log'), encoding='utf-8') as fh:
             return [line.split()[1] for line in fh]
 
-    def test_three_rounds_then_hold(self):
-        for n in (1, 2, 3):
+    def test_six_rounds_then_hold(self):
+        for n in range(1, 7):
             code, out = self.round()
             self.assertEqual(code, 0, out)
-            self.assertIn(f'ROUND {n} of 3: give the verifier the report name verify-r{n}.md', out)
-            self.assertIn(f'"Checking the numbers: round {n} of 3."', out)
+            self.assertIn(f'ROUND {n} of 6: give the verifier the report name verify-r{n}.md', out)
+            self.assertIn(f'"Checking the numbers: round {n} of 6."', out)
         self.assertIn('This is the last round in the budget. If it is not CLEAR, hold', out)
         code, out = self.round()
         self.assertEqual(code, 1, out)
-        self.assertIn('STOP: round 4 would be past the 3-round budget', out)
+        self.assertIn('STOP: round 7 would be past the 6-round budget', out)
         self.assertIn('Hold: nothing with figures goes out.', out)
-        self.assertIn('naming round 4 and quoting their own words. A grant names rounds 4 to 99.', out)
+        self.assertIn('naming round 7 and quoting their own words. A grant names rounds 7 to 99.', out)
         self.assertNotIn('marked', out)
-        self.assertEqual(self.log(), ['1', '2', '3'])
+        self.assertEqual(self.log(), ['1', '2', '3', '4', '5', '6'])
 
     def test_a_new_round_never_names_an_existing_report(self):
         for name in ('verify-r1.md', 'verify-r2.md'):
             self.write(name, self.header(verdict='CHANGES') + SECTIONS)
         code, out = self.round()
         self.assertEqual(code, 0, out)
-        self.assertIn('ROUND 1 of 3: give the verifier the report name verify-r3.md', out)
+        self.assertIn('ROUND 1 of 6: give the verifier the report name verify-r3.md', out)
         code, out = self.round()
         self.assertEqual(code, 0, out)
         self.assertIn('report name verify-r4.md', out)
@@ -2405,28 +2405,29 @@ class RoundBudget(ReceiptCase):
     def test_past_the_last_grantable_round_holds_without_asking_for_a_grant(self):
         with open(os.path.join(self.dir, 'verify-rounds.log'), 'w', encoding='utf-8') as fh:
             fh.writelines(f'round {n} started 2026-12-09T00:00:00+00:00 report verify-r{n}.md\n' for n in range(1, 100))
-        self.grant(list(range(4, 100)))
+        self.grant(list(range(7, 100)))
         code, out = self.round()
         self.assertEqual(code, 1, out)
         self.assertIn('round 100 is past round 99, the last a grant can allow', out)
         self.assertNotIn('naming round 100', out)
 
     def test_a_grant_allows_only_the_rounds_it_names(self):
-        for _ in range(3):
+        for _ in range(6):
             self.round()
-        self.grant([4])
+        self.grant([7])
         code, out = self.round()
         self.assertEqual(code, 0, out)
-        self.assertIn('ROUND 4 of 4', out)
-        self.assertIn('round 4 granted past the 3-round budget: "Keep going, run one more check"', out)
+        self.assertIn('ROUND 7 of 7', out)
+        self.assertIn('round 7 granted past the 6-round budget: "Keep going, run one more check"', out)
         code, out = self.round()
         self.assertEqual(code, 1, out)
-        self.assertIn('round 5 would be past the 3-round budget', out)
+        self.assertIn('round 8 would be past the 6-round budget', out)
 
     def test_a_grant_without_the_persons_words_is_refused(self):
-        for rounds, words, where in (([4], '', 'the thread'), ([4], '<their words>', 'the thread'),
-                                     ([4], 'yes more', ''), ([3], 'yes more', 'the thread'), ([], 'yes more', 'x y'),
-                                     (4, 'yes more', 'the thread'), ([4000000000], 'yes more', 'the thread')):
+        for rounds, words, where in (([7], '', 'the thread'), ([7], '<their words>', 'the thread'),
+                                     ([7], 'yes more', ''), ([6], 'yes more', 'the thread'), ([], 'yes more', 'x y'),
+                                     ([100], 'yes more', 'the thread'), (7, 'yes more', 'the thread'),
+                                     ([4000000000], 'yes more', 'the thread')):
             self.grant(rounds, words, where)
             code, out = self.round()
             self.assertEqual(code, 2, (rounds, words, where, out))
@@ -2448,12 +2449,12 @@ class RoundBudget(ReceiptCase):
     def test_simultaneous_starts_spend_the_budget_once(self):
         cmd = [sys.executable, '-I', '-B', cc.__file__, 'round', self.led]
         procs = [subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=self.dir,
-                                  env={'PATH': os.environ.get('PATH', '')}) for _ in range(6)]
+                                  env={'PATH': os.environ.get('PATH', '')}) for _ in range(9)]
         codes = sorted(p.wait(timeout=60) for p in procs)
         for p in procs:
             p.stdout.close()
-        self.assertEqual(codes, [0, 0, 0, 1, 1, 1])
-        self.assertEqual(self.log(), ['1', '2', '3'])
+        self.assertEqual(codes, [0] * 6 + [1] * 3)
+        self.assertEqual(self.log(), ['1', '2', '3', '4', '5', '6'])
 
 
 if __name__ == '__main__':

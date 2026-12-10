@@ -2447,7 +2447,7 @@ def _find_prior_report(old_doc_hash, old_ledger_hash, old_base):
 
 # ---------------------------------------------------------------- round budget
 
-ROUND_BUDGET = 3
+ROUND_BUDGET = 6
 GRANTS_FILE = 'more-rounds.json'
 ROUND_LOG = 'verify-rounds.log'
 MAX_ROUND = 99

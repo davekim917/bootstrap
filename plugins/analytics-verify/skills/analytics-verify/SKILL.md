@@ -174,7 +174,7 @@ If you're unsure which loop a data claim needs, use the full loop.
    `"code"` and `"diagnostics"` SHA-256 digests against it so in-place edits cannot skip
    domain review.
    It re-checks those lines, evidence files, and claims, then the whole final file; run it
-   once per changed file. Three rounds is the budget `round` holds you to. Run another while
+   once per changed file. Six rounds is the budget `round` holds you to. Run another while
    any open
    finding is yours to fix (Wrong, Stale or overstated, Unsupported, or an open Frame
    line), unless a stop below applies. A number that moved only because live data
@@ -211,8 +211,8 @@ If you're unsure which loop a data claim needs, use the full loop.
    That includes the cut's verifier round, which needs a grant like any other. Tell the
    person it isn't ready, what is blocking it, and that another round needs their grant:
    a line in `more-rounds.json` beside the ledger naming the round and quoting their own
-   words, `{"grants": [{"rounds": [4], "words": "<their words>", "from": "<where and when>"}]}`.
-   A grant names rounds 4 to 99; past round 99, hold. An agent's own judgment, or another
+   words, `{"grants": [{"rounds": [7], "words": "<their words>", "from": "<where and when>"}]}`.
+   A grant names rounds 7 to 99; past round 99, hold. An agent's own judgment, or another
    agent's relay, is not a grant.
 7. **Deliver with a receipt and a one-line stamp.** Run
    `check_claims.py receipt verify-r<N>.md claims.json <deliverable> [<notes>]` first,
