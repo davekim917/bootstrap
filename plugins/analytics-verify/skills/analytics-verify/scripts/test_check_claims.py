@@ -2412,7 +2412,7 @@ class RoundCap(ReceiptCase):
         self.report(1)
         for rounds, words, where in (([4], '', 'the thread'), ([4], '<their words>', 'the thread'),
                                      ([4], 'yes more', ''), ([3], 'yes more', 'the thread'), ([], 'yes more', 'x y'),
-                                     (4, 'yes more', 'the thread')):
+                                     (4, 'yes more', 'the thread'), ([4000000000], 'yes more', 'the thread')):
             self.grant(rounds, words, where)
             code, out = self.round()
             self.assertEqual(code, 2, (rounds, words, where, out))
@@ -2427,6 +2427,13 @@ class RoundCap(ReceiptCase):
         code, out = run(['receipt', os.path.join(self.dir, 'verify-r4.md'), self.led, self.doc])
         self.assertEqual(code, 0, out)
         self.assertIn('Rounds: round 4 granted past the 3-round cap', out)
+
+    def test_an_earlier_clear_cannot_stand_after_a_later_round_on_the_same_files(self):
+        clear = self.report(1, 'CLEAR')
+        self.report(2, 'CHANGES')
+        code, out = run(['receipt', clear, self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r2.md, a later round on these same files, is not CLEAR', out)
 
     def test_receipt_counts_a_report_under_another_name_as_a_round(self):
         for n in (1, 2, 3):
@@ -2474,7 +2481,7 @@ class VoiceLast(ReceiptCase):
             'dropped': (self.DRAFT.replace('In 2024 new Online customers were 94K; in', 'In'), 'the final drops "2024", "94K"'),
             'added': (self.DRAFT + 'That is 5% growth.\n', 'the final adds "5%", which no verifier saw'),
             'swapped': (self.DRAFT.replace('99K', 'X').replace('94K', '99K').replace('X', '94K'),
-                        '"99K" moved from number 4 to number 2 of the draft\'s order'),
+                        'the final shows the draft\'s numbers in a different order: "99K", "94K", "50"'),
             'date form': ('As of 9/23: ' + self.DRAFT, 'the final adds "9", "23"'),
         }
         for name, (final, expected) in cases.items():
@@ -2483,19 +2490,50 @@ class VoiceLast(ReceiptCase):
             self.assertIn(expected, out, name)
             self.assertIn('this is not a verifier round', out, name)
 
-    def test_limit_two_adjacent_numbers_can_trade_places(self):
-        code, out = self.voice('Online new customers were 94K then 99K, over 50 in the Riverton region (2024, 2025).\n')
-        self.assertEqual(code, 1, out)
-        draft = 'Totals were 94K and 99K.\n'
-        self.write('draft.md', draft)
+    def use_draft(self, text):
+        self.write('draft.md', text)
         self.write('verify-r1.md', self.header(doc_hash=cc.sha256(self.doc)) + SECTIONS)
-        code, out = self.voice('Totals were 99K and 94K.\n')
+
+    def test_two_values_trading_places_fails_even_side_by_side(self):
+        self.use_draft('Online gained 94K. Retail gained 99K.\n')
+        code, out = self.voice('Online gained 99K. Retail gained 94K.\n')
+        self.assertEqual(code, 1, out)
+        self.assertIn('the final shows the draft\'s numbers in a different order: "99K", "94K"', out)
+
+    def test_a_changed_unit_or_currency_fails(self):
+        for draft, final in (('Churn fell 5%.\n', 'Churn fell 5 pp.\n'), ('Spend was $40K.\n', 'Spend was €40K.\n'),
+                             ('Orders were 36K.\n', 'Orders were 36 thousand.\n')):
+            self.use_draft(draft)
+            code, out = self.voice(final)
+            self.assertEqual(code, 1, (final, out))
+
+    def test_a_slack_link_label_keeps_its_number(self):
+        final = self.DRAFT.replace('99K', '<https://example.test/report|99K>')
+        code, out = self.voice(final)
         self.assertEqual(code, 0, out)
 
-    def test_a_dropped_text_claim_fails(self):
-        code, out = self.voice(self.DRAFT.replace('the Riverton region', 'the north'))
+    def test_a_final_edited_during_the_check_fails(self):
+        original = cc._voice_survival
+
+        def edit_midway(draft, final, *rest):
+            result = original(draft, final, *rest)
+            with open(final, 'a', encoding='utf-8') as fh:
+                fh.write('Plus 500 more.\n')
+            return result
+        cc._voice_survival = edit_midway
+        try:
+            code, out = self.voice(self.DRAFT)
+        finally:
+            cc._voice_survival = original
         self.assertEqual(code, 1, out)
-        self.assertIn('region: the draft says "Riverton region"; the final no longer does', out)
+        self.assertIn('final.md changed while it was being checked', out)
+
+    def test_a_dropped_text_claim_fails(self):
+        for final in (self.DRAFT.replace('the Riverton region', 'the north'),
+                      self.DRAFT.replace('Riverton region', 'Riverton regional office')):
+            code, out = self.voice(final)
+            self.assertEqual(code, 1, out)
+            self.assertIn('region: the draft says "Riverton region"; the final no longer does', out)
 
     def test_added_strength_words_warn_without_failing(self):
         code, out = self.voice(self.DRAFT.replace('Studio added', 'Every studio added'))

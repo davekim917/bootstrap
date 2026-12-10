@@ -255,8 +255,8 @@ last.
    date, qualifier ("over", "nearly") and named claim.
 3. Run `check_claims.py voice verify-r<N>.md claims.json draft.md final.md`. It runs
    the receipt on the draft, then checks that the final shows the same numbers, the same
-   way and in the same order, that no text claim is gone, and that no strength word was
-   added. Its PASS names the final file's SHA-256 and stands in for the receipt. Run it
+   way and in the same order (a year may trade places with the number beside it), that
+   no text claim is gone, and that no strength word was added. Its PASS names the final file's SHA-256 and stands in for the receipt. Run it
    again after any edit to the final.
 4. Never send the voiced text back to the verifier. A `voice` FAIL is fixed in the
    final text: restore the draft's number or order. It is not a verifier round. If the
@@ -330,12 +330,13 @@ that don't hold, dropped rows, queries that don't reproduce, missing or modified
 `"code"` or `"diagnostics"` files on declared sources, quantities hidden in exemptions,
 query cutoffs without a timezone, undated or old evidence and exact API/BI row-cap
 counts or unscannable CSVs (as warnings), and files edited after verification. It lists strong wording without a claim
-but can't judge it. `voice` catches a number changed, dropped, added or moved more than
-one place after verification, a text claim dropped, and added strength words (as a
-warning). It can't catch two adjacent numbers trading places, a changed unit word or a
-dropped hedge ("about", "so far"). Read those yourself before you send. The round cap
-counts the `verify-r<N>.md` reports and the round log in the ledger's folder, so
-deleting reports or moving to a new folder defeats it. The receipt covers the file, not
+but can't judge it. `voice` catches a number changed, dropped, added or moved after
+verification (a year may trade places with the number beside it), a text claim dropped,
+and added strength words (as a warning). It can't catch a changed unit word ("accounts"
+to "people"), a reworded text claim or a dropped hedge ("about", "so far"). Read those
+yourself before you send. The round cap counts the `verify-r<N>.md` reports and the
+round log in the ledger's folder, so deleting or moving reports, or starting a new
+folder, defeats it. The receipt covers the file, not
 lines added around it when you send. It can't catch wrong evidence (a
 miscounted menu), a true number in a false sentence, wrong unit words, or stale facts
 about people and places. Nor can it tell whether you measured the right thing: it

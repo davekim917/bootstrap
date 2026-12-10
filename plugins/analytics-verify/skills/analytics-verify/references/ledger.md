@@ -288,19 +288,23 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   Each grant lists the round numbers it allows (each above 3, none granted twice), the
   person's own `words` and `from`, where and when they said them. A file that doesn't
   hold this shape stops every command that reads it (exit 2). `changed` with ledgers
-  refuses to prepare an ungranted round past the cap, and `receipt` fails a report when
-  its folder holds one, counting a report under any other name as one more round. It
-  prints every grant, for the stamp.
+  refuses to prepare an ungranted round past the cap. `receipt` fails a report when its
+  folder holds one, counting a report under any other name as one more round. It also
+  fails a report when a later `verify-r<k>.md` on the same ledger and deliverable isn't
+  CLEAR: the latest round decides. It prints every grant, for the stamp.
 - `voice` is for a message drafted for someone to send under their name. It runs every
   `receipt` check on the verified plain-language draft, then compares the voiced final
   with it. Every number must be the same number shown the same way, with the same
   value, precision, sign, `%` and qualifier. It may move at most one place in the
-  draft's order, so a label can trade places with its number. A number changed, dropped,
-  added or moved further fails. So does an unreadable number, and a text claim value
-  that the draft shows and the final doesn't. Strength words ("no", "all", "because")
-  that the final adds are listed as `WARN voice`. PASS prints the final's SHA-256. It
-  can't see two adjacent numbers trading places, a changed unit word, or a dropped
-  hedge.
+  draft's order. Only a year may trade places with the number beside it ("in 2025 it was
+  99K" to "99K in 2025"). A number changed, dropped, added or moved fails, and so does a
+  changed suffix (`%` to `pp`, `K` to "thousand") or currency sign. So do an unreadable
+  number, and a text claim value the draft shows as a whole word that the final doesn't.
+  Slack link labels (`<url|99K>`) read as their label. Strength words ("no", "all",
+  "because") that the final adds are listed as `WARN voice`. A file edited while the
+  check runs fails. PASS prints the final's SHA-256. It can't see two years trading
+  places next to each other, a changed unit word ("accounts" to "people"), a reworded
+  text claim, or a dropped hedge.
 - `labels` prints each number the deliverable shows, with the heading (or table header)
   above it, beside what its source calls it: the column and row, the quote, the doc or
   the formula. Every appearance is listed, in the deliverable's order. It judges
