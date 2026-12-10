@@ -2479,7 +2479,7 @@ def _grants(folder):
     doc = load_json(path)
     items = doc.get('grants') if isinstance(doc, dict) else None
     if not isinstance(items, list) or not items:
-        raise InputError(f'{path}: needs {{"grants": [{{"rounds": [4], "words": "<the person\'s own words>", '
+        raise InputError(f'{path}: needs {{"grants": [{{"rounds": [{ROUND_BUDGET + 1}], "words": "<the person\'s own words>", '
                          '"from": "<where and when they said it>"}]}')
     out = {}
     for g in items:
@@ -2545,8 +2545,11 @@ def cmd_round(args):
     print(f'ROUND {n} of {budget}: give the verifier the report name {report}; it never overwrites an existing report.')
     print(f'Post this to the person now, as one line: "Checking the numbers: round {n} of {budget}."')
     if n == budget:
-        print('This is the last round in the budget. If it is not CLEAR, hold: nothing with figures goes out until '
-              'the person grants another round in their own words.')
+        more = (f'Round {MAX_ROUND} is the last a grant can reach, so no further round can run, on a cut or otherwise.'
+                if n >= MAX_ROUND else
+                'Another round, including the one a cut needs, takes the person\'s grant in their own words.')
+        print('This is the last round in the budget. CLEAR gets a receipt. If every open finding is cosmetic wording, '
+              'it goes out with the stamp naming each one. Anything else holds: nothing with figures goes out. ' + more)
     return 0
 
 

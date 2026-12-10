@@ -2369,7 +2369,9 @@ class RoundBudget(ReceiptCase):
             self.assertEqual(code, 0, out)
             self.assertIn(f'ROUND {n} of 6: give the verifier the report name verify-r{n}.md', out)
             self.assertIn(f'"Checking the numbers: round {n} of 6."', out)
-        self.assertIn('This is the last round in the budget. If it is not CLEAR, hold', out)
+        self.assertIn('This is the last round in the budget. CLEAR gets a receipt. If every open finding is cosmetic '
+                      'wording, it goes out with the stamp naming each one. Anything else holds: nothing with figures '
+                      "goes out. Another round, including the one a cut needs, takes the person's grant", out)
         code, out = self.round()
         self.assertEqual(code, 1, out)
         self.assertIn('STOP: round 7 would be past the 6-round budget', out)
@@ -2422,6 +2424,22 @@ class RoundBudget(ReceiptCase):
         code, out = self.round()
         self.assertEqual(code, 1, out)
         self.assertIn('round 8 would be past the 6-round budget', out)
+
+    def test_round_99_promises_no_further_grant(self):
+        with open(os.path.join(self.dir, 'verify-rounds.log'), 'w', encoding='utf-8') as fh:
+            fh.writelines(f'round {n} started 2026-12-09T00:00:00+00:00 report verify-r{n}.md\n' for n in range(1, 99))
+        self.grant(list(range(7, 100)))
+        code, out = self.round()
+        self.assertEqual(code, 0, out)
+        self.assertIn('ROUND 99 of 99', out)
+        self.assertIn('Round 99 is the last a grant can reach, so no further round can run', out)
+        self.assertNotIn("takes the person's grant", out)
+
+    def test_a_malformed_grants_file_shows_a_grantable_round(self):
+        self.write('more-rounds.json', {'grants': []})
+        code, out = self.round()
+        self.assertEqual(code, 2, out)
+        self.assertIn('"rounds": [7]', out)
 
     def test_a_grant_without_the_persons_words_is_refused(self):
         for rounds, words, where in (([7], '', 'the thread'), ([7], '<their words>', 'the thread'),
