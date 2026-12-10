@@ -1736,7 +1736,8 @@ def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None, tex
             for i, cid in owner[p].items():
                 t = tokens[p][i]
                 currency = texts[p][t.start - 1] if t.start and _is_currency(texts[p][t.start - 1]) else ''
-                displayed.setdefault(cid, []).append(f'{t.op}:{t.sign}{currency}{re.sub(r"\s+", "", t.text).lower()}')
+                form = re.sub(r'\s+', '', t.text).lower()
+                displayed.setdefault(cid, []).append(f'{t.op}:{t.sign}{currency}{form}')
     return total
 
 
@@ -2141,7 +2142,7 @@ def cmd_changed(args):
                 raise InputError(f'--old-report {args.old_report}: {err}')
         ledger_ctx = (la, lb, old_doc_hash, old_ledger_hash, old_base, new_base, parsed_ev)
         n, _ = _next_round(new_base)
-        base = TIER_CAPS[_tier(lb)]
+        base = _base_cap(new_base, lb)
         if _past_cap(n, _grants(new_base, base), base):
             print(f'STOP: {_cap_refusal(n, base)}.')
             return 1
@@ -2488,7 +2489,7 @@ LIGHT_MAX_NUMBERS = 8
 GRANTS_FILE = 'more-rounds.json'
 ROUND_LOG = 'verify-rounds.log'
 MAX_ROUND = 99
-_LOG_LINE = re.compile(r'round (\d+) started (\S+)')
+_LOG_LINE = re.compile(r'round (\d+) started (\S+)(?: tier (full|light))?')
 
 
 def _tier(ledger):
@@ -2512,10 +2513,21 @@ def _round_numbers(folder, exclude=None):
 
 
 def _logged_round(folder):
+    return _read_log(folder)[0]
+
+
+def _base_cap(folder, ledger):
+    """The tier's cap, never above the tier round 1 started under: a tier edited mid-loop can't add rounds."""
+    cap = TIER_CAPS[_tier(ledger)]
+    first = _read_log(folder)[1]
+    return min(cap, TIER_CAPS[first]) if first else cap
+
+
+def _read_log(folder):
     path = os.path.join(folder, ROUND_LOG)
     if not os.path.exists(path):
-        return 0
-    last = 0
+        return 0, None
+    last, first_tier = 0, None
     with open(path, encoding='utf-8') as fh:
         for n, line in enumerate(fh, 1):
             if not line.strip():
@@ -2526,8 +2538,10 @@ def _logged_round(folder):
                                  'this file belongs to the round command, so leave it as written')
             if int(m.group(1)) > MAX_ROUND:
                 raise InputError(f'{path} line {n} names round {m.group(1)}, past any round a person could grant')
+            if first_tier is None and m.group(3):
+                first_tier = m.group(3)
             last = max(last, int(m.group(1)))
-    return last
+    return last, first_tier
 
 
 def _grants(folder, base):
@@ -2596,7 +2610,8 @@ def cmd_round(args):
     folder = os.path.dirname(os.path.abspath(args.ledger))
     if not os.path.isfile(args.ledger):
         raise InputError(f'{args.ledger} does not exist')
-    base = TIER_CAPS[_tier(load_json(args.ledger))]
+    ledger = load_json(args.ledger)
+    base = _base_cap(folder, ledger)
     grants = _grants(folder, base)
     n, resumed = _next_round(folder)
     if _past_cap(n, grants, base):
@@ -2605,7 +2620,8 @@ def cmd_round(args):
     cap = _cap(grants, base)
     if not args.check and not resumed:
         with open(os.path.join(folder, ROUND_LOG), 'a', encoding='utf-8') as fh:
-            fh.write(f'round {n} started {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}\n')
+            fh.write(f'round {n} started {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")} '
+                     f'tier {_tier(ledger)}\n')
     for line in _grant_lines(grants, base):
         print(f'NOTE grant     {line}')
     prior = ''
@@ -2618,7 +2634,10 @@ def cmd_round(args):
         prior = f'; round {n - 1} was {verdict}' + (f' with {still} item(s) open' if still else '')
     print(f'ROUND {n} of {cap}: the verifier writes verify-r{n}.md'
           + (' (started earlier, no report yet)' if resumed else '') + '.')
-    print(f'Post this to the person now, as one line: "Checking the numbers: round {n} of {cap}{prior}."')
+    if args.check or resumed:
+        print('The status line for this round was posted when it started.')
+    else:
+        print(f'Post this to the person now, as one line: "Checking the numbers: round {n} of {cap}{prior}."')
     if n == cap:
         print('This is the last round. If it is not CLEAR, stop: show the person your best draft, marked not '
               'verified, with each open finding marked; no further round unless they ask for one.')
@@ -2733,7 +2752,7 @@ def _receipt_checks(report, ledger_path, deliverables, f: Findings):
     ledger_dir = os.path.dirname(os.path.abspath(ledger_path))
     if later := _later_verdict_on_same_files(report, fields):
         f.fail('receipt', f'{later}, a later round on these same files, is not CLEAR; the latest round decides')
-    base = TIER_CAPS[_tier(ledger)]
+    base = _base_cap(ledger_dir, ledger)
     grants = _grants(ledger_dir, base)
     for line in _grant_lines(grants, base):
         print(f'Rounds: {line}')

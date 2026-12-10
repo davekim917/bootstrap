@@ -2378,6 +2378,7 @@ class RoundCap(ReceiptCase):
         code, out = self.round('--check')
         self.assertEqual(code, 0, out)
         self.assertIn('ROUND 1 of 3: the verifier writes verify-r1.md (started earlier, no report yet)', out)
+        self.assertNotIn('Post this to the person', out)
         self.report(1)
         code, out = self.round('--check')
         self.assertIn('ROUND 2 of 3', out)
@@ -2587,6 +2588,17 @@ class Tiers(ReceiptCase):
         code, out = run(['round', self.led])
         self.assertEqual(code, 0, out)
         self.assertIn('ROUND 3 of 3', out)
+
+    def test_a_tier_raised_after_round_one_keeps_the_first_cap(self):
+        self.light()
+        run(['round', self.led])
+        self.write('verify-r1.md', self.header(verdict='CHANGES') + SECTIONS)
+        run(['round', self.led])
+        self.write('verify-r2.md', self.header(verdict='CHANGES') + SECTIONS)
+        self.led = self.write('claims.json', {'tier': 'full', 'sources': {}, 'claims': []})
+        code, out = run(['round', self.led])
+        self.assertEqual(code, 1, out)
+        self.assertIn('round 3 would be past the 2-round cap', out)
 
     def test_light_tier_receipt_refuses_round_three(self):
         self.light()

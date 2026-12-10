@@ -182,10 +182,12 @@ Answers it: <yes, partly or no, and why>
 ## Tier
 
 The ledger's `"tier"` is `full` (the default) or `light`. For `light`, confirm from the
-request and its thread that every reader is inside the company and nothing says it will
-reach a client, customer, partner, investor, regulator or the public. If it might, the
-tier is wrong: list that under Wrong. On the light tier, skip step 11b unless a figure
-came from a script or model.
+request and its thread that it is delivered as a chat reply or thread post (not a report
+that happens to be a Markdown file), that every reader is inside the company, and that
+nothing says it will reach a client, customer, partner, investor, regulator or the
+public. If any fails, the tier is wrong: list that under Wrong. On the light tier, skip
+the domain-checks file in step 11b unless a figure came from a script or model; still
+read every `WARN truncation` line.
 
 ## Re-check rounds
 

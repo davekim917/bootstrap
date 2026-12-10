@@ -88,7 +88,9 @@ flips the headline's sign (+ to - or to zero) but is only `omit`ted: the answer 
 
 `"tier"` is `"full"` (the default when absent) or `"light"`, by the test in the skill's
 Which loop. `check` fails a light ledger whose deliverable is more than one file, isn't
-`.md` or `.txt`, or shows more than 8 numbers. The verifier checks who reads it.
+`.md` or `.txt`, or shows more than 8 numbers. The verifier checks how it is delivered
+and who reads it. `round` records the tier round 1 started under, and a tier edited
+later can lower the cap but never raise it.
 
 ## Sources
 
