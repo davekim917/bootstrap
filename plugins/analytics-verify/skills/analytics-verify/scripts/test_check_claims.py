@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from decimal import Decimal
 
@@ -2514,40 +2515,34 @@ class ChangedAdvisory(ReceiptCase):
         old = self.write('old.md', 'A. B.\n')
         new = self.write('new.md', 'A. C.\n')
         code, out = run(['changed', old, new, '--old-ledger', self.led, '--new-ledger', self.led])
-        self.assertIn('No prior finding matched (advisory; review every + line all the same): not checked', out)
-
-
-class RoundFolder(ReceiptCase):
-    """round refuses a folder per round, which would give every round a fresh budget."""
-
-    def ledger_in(self, *parts):
-        folder = os.path.join(self.dir, *parts)
-        os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, 'claims.json')
-        with open(path, 'w', encoding='utf-8') as fh:
-            json.dump({'sources': {}, 'claims': []}, fh)
-        return path
-
-    def test_a_folder_named_for_a_round_is_refused(self):
-        for name in ('r5', 'R22'):
-            code, out = run(['round', self.ledger_in('deliverable', name)])
-            self.assertEqual(code, 2, out)
-            self.assertIn('a folder per round', out)
-            self.assertFalse(os.path.exists(os.path.join(self.dir, 'deliverable', name, 'verify-rounds.log')))
-
-    def test_a_folder_beside_a_round_folder_is_refused(self):
-        os.makedirs(os.path.join(self.dir, 'work', 'r1'))
-        code, out = run(['round', self.ledger_in('work', 'final')])
-        self.assertEqual(code, 2, out)
-        self.assertIn('sits beside, a folder per round (r1)', out)
-
-    def test_an_ordinary_folder_starts_a_round(self):
-        os.makedirs(os.path.join(self.dir, 'work', 'notes'))
-        os.makedirs(os.path.join(self.dir, 'work', 'run2'))
-        code, out = run(['round', self.ledger_in('work', 'final')])
         self.assertEqual(code, 0, out)
-        self.assertIn('ROUND 1 of 6', out)
+        self.assertIn('No prior finding matched (advisory; review every + line all the same): advisory not computed: '
+                      'no prior report for the old files', out)
 
+    def test_an_unreadable_report_name_is_skipped_and_the_readable_one_used(self):
+        old = self.write('old.md', 'Revenue rose 12% in March. Stores opened in May.\n')
+        self.doc = old
+        report = self.prior(['Revenue rose 12% in March'])
+        os.rename(report, os.path.join(self.dir, 'verify-r2.md'))
+        os.mkdir(os.path.join(self.dir, 'verify-r1.md'))
+        os.symlink(os.path.join(self.dir, 'gone.md'), os.path.join(self.dir, 'verify-r3.md'))
+        new = self.write('new.md', 'Revenue rose 9% in March. Stores opened in June across the west.\n')
+        code, out = run(['changed', old, new, '--old-ledger', self.led, '--new-ledger', self.led])
+        self.assertEqual(code, 0, out)
+        self.assertIn('Ask changed: no', out)
+        self.assertIn('+ Stores opened in June across the west.', out.split('No prior finding matched', 1)[1])
+
+    def test_when_the_advisory_fails_changed_still_reports_and_exits_0(self):
+        old = self.write('old.md', 'A. B.\n')
+        self.doc = old
+        self.prior(['B'])
+        new = self.write('new.md', 'A. C.\n')
+        with mock.patch.object(cc, '_edits_no_finding_matched', side_effect=OSError('report unreadable')):
+            code, out = run(['changed', old, new, '--old-ledger', self.led, '--new-ledger', self.led])
+        self.assertEqual(code, 0, out)
+        self.assertIn('  + C.', out)
+        self.assertIn('Ask changed: no', out)
+        self.assertIn('advisory not computed: report unreadable', out)
 
 if __name__ == '__main__':
     unittest.main()

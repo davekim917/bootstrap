@@ -125,9 +125,8 @@ If you're unsure which loop a data claim needs, use the full loop.
    one round of the budget, names the report the verifier writes (never an existing one),
    and gives you a one-line status: post it to the person now, so a long verification is
    never silent. The line names the round, never a figure from the analysis. Keep one
-   folder per deliverable for every round: its ledger, reports and `changed` output.
-   `round` refuses a folder per round (`r5/`, or a folder beside one), which would start
-   the budget over. Use the first of these verifiers you have:
+   folder per deliverable for every round: its ledger, reports and `changed` output;
+   never per-round subfolders. Use the first of these verifiers you have:
    1. a fresh session of a different model family from the author's, that can reach
       the same data. From a Claude agent, that's `codex exec -m sol -c
       model_reasoning_effort=<effort>` with stdin closed (`</dev/null`) or it waits

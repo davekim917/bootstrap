@@ -277,9 +277,9 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
 - `changed` with both ledgers also lists, as advice, each `+` line that shares no four
   words in a row with a quote in the prior report's open findings (nor does the removed
   line it most resembles): "No prior finding matched". Paraphrased fixes land there too,
-  and the verifier checks every `+` line regardless.
-- `round` refuses (exit 2) a ledger folder named for a round (`r5`) or beside one: a
-  folder per round would start the budget over.
+  and the verifier checks every `+` line regardless. When it can't be computed (no prior
+  report for the old files, or one that can't be read), it says "advisory not computed" and
+  why, and `changed` still exits 0 with everything else.
 - `round` spends one round of a six-round budget, logged in `verify-rounds.log` beside the
   ledger, and names the report the verifier writes: `verify-r<N>.md`, numbered above every
   report in the folder and every one the log names, so it never overwrites a report or

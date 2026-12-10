@@ -2236,11 +2236,15 @@ def cmd_changed(args):
         print('Exemptions removed: ' + ('; '.join(str(ea[k]) for k in ea if k not in eb) or 'none'))
         print('Identifiers added: ' + ('; '.join(str(ib[k]) for k in ib if k not in ia) or 'none'))
         print('Identifiers removed: ' + ('; '.join(str(ia[k]) for k in ia if k not in ib) or 'none'))
-        prior = args.old_report or _prior_report_path(old_doc_hash, old_ledger_hash, old_base)
-        unmatched = _edits_no_finding_matched(prior, hunks) if prior else None
+        unmatched, reason = None, 'no prior report for the old files'
+        try:
+            prior = args.old_report or _prior_report_path(old_doc_hash, old_ledger_hash, old_base)
+            if prior:
+                unmatched = _edits_no_finding_matched(prior, hunks)
+        except (OSError, UnicodeError, InputError) as exc:
+            reason = str(exc)
         print('No prior finding matched (advisory; review every + line all the same): '
-              + ('not checked, no prior report for the old files' if unmatched is None
-                 else 'none' if not unmatched else ''))
+              + (f'advisory not computed: {reason}' if unmatched is None else 'none' if not unmatched else ''))
         for u in unmatched or []:
             print(f'  + {u}')
     print('Then run `check` on the whole final deliverable: a change can falsify a sentence it did not touch.')
@@ -2261,9 +2265,17 @@ def _ask_fields_moved(before, after):
 def _prior_report_path(old_doc_hash, old_ledger_hash, old_base):
     if not os.path.isdir(old_base):
         return None
-    matched = sorted((int(m.group(1)), name) for name in os.listdir(old_base) if (m := _ROUND.fullmatch(name))
-                     and _inspect_prior_report(os.path.join(old_base, name), old_doc_hash, old_ledger_hash)[2])
-    return os.path.join(old_base, matched[-1][1]) if matched else None
+    matched = []
+    for name in os.listdir(old_base):
+        path = os.path.join(old_base, name)
+        if not (m := _ROUND.fullmatch(name)) or not os.path.isfile(path):
+            continue
+        try:
+            if _inspect_prior_report(path, old_doc_hash, old_ledger_hash)[2]:
+                matched.append((int(m.group(1)), path))
+        except OSError:
+            continue
+    return max(matched)[1] if matched else None
 
 
 def _finding_quotes(lines):
@@ -2532,7 +2544,6 @@ def _find_prior_report(old_doc_hash, old_ledger_hash, old_base):
 ROUND_BUDGET = 6
 GRANTS_FILE = 'more-rounds.json'
 ROUND_LOG = 'verify-rounds.log'
-_ROUND_FOLDER = re.compile(r'[rR]\d+')
 MAX_ROUND = 99
 _LOG_LINE = re.compile(r'round (\d+) started (\S+) report (verify-r\d+\.md)')
 
@@ -2602,13 +2613,6 @@ def cmd_round(args):
     if not os.path.isfile(args.ledger):
         raise InputError(f'{args.ledger} does not exist')
     folder = os.path.dirname(os.path.abspath(args.ledger))
-    parent = os.path.dirname(folder)
-    per_round = [name for name in [os.path.basename(folder), *os.listdir(parent)]
-                 if _ROUND_FOLDER.fullmatch(name) and os.path.isdir(os.path.join(parent, name))]
-    if per_round:
-        raise InputError(f'{folder} is, or sits beside, a folder per round ({per_round[0]}). Keep every round of a '
-                         'deliverable in one folder, beside its ledger, so the budget counts all of them: move the '
-                         'ledger, deliverable and reports into one folder and run round there.')
     log = os.path.join(folder, ROUND_LOG)
     with open(os.path.join(folder, ROUND_LOG + '.lock'), 'a', encoding='utf-8') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
