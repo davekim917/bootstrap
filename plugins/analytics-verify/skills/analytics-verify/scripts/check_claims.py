@@ -2224,8 +2224,8 @@ def cmd_changed(args):
         print('Ask changed: ' + ('yes, so re-check the question first' if ask_moved else 'no'))
         if ask_moved:
             for field, before, after in _ask_fields_moved(la.get('ask'), lb.get('ask')):
-                print(f'  {field} before: {before}')
-                print(f'  {field} after:  {after}')
+                print(_printable(f'  {field} before: {before}'))
+                print(_printable(f'  {field} after:  {after}'))
         print('Evidence files changed: ' + ('; '.join(evidence_moved) or 'none'))
         print('Claims changed, added or removed: ' + (', '.join(sorted(k for k in moved if k)) or 'none'))
         print('Claims derived from them: ' + (', '.join(sorted(deps)) or 'none'))
@@ -2243,12 +2243,18 @@ def cmd_changed(args):
                 unmatched = _edits_no_finding_matched(prior, hunks)
         except (OSError, UnicodeError, InputError) as exc:
             reason = str(exc)
-        print('No prior finding matched (advisory; review every + line all the same): '
-              + (f'advisory not computed: {reason}' if unmatched is None else 'none' if not unmatched else ''))
+        print(_printable('No prior finding matched (advisory; review every + line all the same): '
+              + (f'advisory not computed: {reason}' if unmatched is None else 'none' if not unmatched else '')))
         for u in unmatched or []:
-            print(f'  + {u}')
+            print(_printable(f'  + {u}'))
     print('Then run `check` on the whole final deliverable: a change can falsify a sentence it did not touch.')
     return 0
+
+
+def _printable(text):
+    """text as the output stream can encode it, with anything else backslash-escaped."""
+    enc = getattr(sys.stdout, 'encoding', None) or 'utf-8'
+    return text.encode(enc, 'backslashreplace').decode(enc)
 
 
 def _ask_fields_moved(before, after):
@@ -2265,7 +2271,7 @@ def _ask_fields_moved(before, after):
 def _prior_report_path(old_doc_hash, old_ledger_hash, old_base):
     if not os.path.isdir(old_base):
         return None
-    matched = []
+    matched, unreadable = [], []
     for name in os.listdir(old_base):
         path = os.path.join(old_base, name)
         if not (m := _ROUND.fullmatch(name)) or not os.path.isfile(path):
@@ -2273,8 +2279,10 @@ def _prior_report_path(old_doc_hash, old_ledger_hash, old_base):
         try:
             if _inspect_prior_report(path, old_doc_hash, old_ledger_hash)[2]:
                 matched.append((int(m.group(1)), path))
-        except OSError:
-            continue
+        except OSError as exc:
+            unreadable.append(f'{name}: {exc.strerror or exc}')
+    if not matched and unreadable:
+        raise OSError('cannot read ' + '; '.join(sorted(unreadable)))
     return max(matched)[1] if matched else None
 
 

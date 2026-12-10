@@ -2532,6 +2532,48 @@ class ChangedAdvisory(ReceiptCase):
         self.assertIn('Ask changed: no', out)
         self.assertIn('+ Stores opened in June across the west.', out.split('No prior finding matched', 1)[1])
 
+    @unittest.skipIf(os.geteuid() == 0, 'root reads a file whatever its mode')
+    def test_an_unreadable_only_report_names_the_read_error(self):
+        old = self.write('old.md', 'A. B.\n')
+        self.doc = old
+        report = self.prior(['B'])
+        os.chmod(report, 0)
+        try:
+            code, out = run(['changed', old, self.write('new.md', 'A. C.\n'), '--old-ledger', self.led,
+                             '--new-ledger', self.led])
+        finally:
+            os.chmod(report, 0o600)
+        self.assertEqual(code, 0, out)
+        self.assertIn('advisory not computed: cannot read verify-r1.md: Permission denied', out)
+
+    def test_an_ascii_stream_gets_an_escaped_ask_diff_not_an_error(self):
+        old = self.write('old.md', 'Sales rose. B.\n')
+        old_led = self.write('old.json', {'ask': {'request': 'Cafe sales'}, 'sources': {}, 'claims': []})
+        new_led = self.write('new.json', {'ask': {'request': 'Caf\N{LATIN SMALL LETTER E WITH ACUTE} sales'},
+                                          'sources': {}, 'claims': []})
+        env = {'PATH': os.environ.get('PATH', ''), 'PYTHONIOENCODING': 'ascii'}
+        proc = subprocess.run([sys.executable, '-s', '-B', cc.__file__, 'changed', old, old, '--old-ledger', old_led,
+                               '--new-ledger', new_led], capture_output=True, env=env, cwd=self.dir)
+        out = proc.stdout.decode('ascii')
+        self.assertEqual(proc.returncode, 0, out + proc.stderr.decode('utf-8', 'replace'))
+        self.assertIn('  ask.request after:  "Caf\\xe9 sales"', out)
+        self.assertIn('Then run `check` on the whole final deliverable', out)
+
+    def test_an_ascii_stream_gets_an_escaped_advisory_reason_not_an_error(self):
+        old = self.write('old.md', 'A. B.\n')
+        self.doc = old
+        self.prior(['B'])
+        stream = io.TextIOWrapper(io.BytesIO(), encoding='ascii')
+        with contextlib.redirect_stdout(stream), mock.patch.object(
+                cc, '_edits_no_finding_matched', side_effect=OSError('caf\N{LATIN SMALL LETTER E WITH ACUTE}/verify-r1.md unreadable')):
+            code = cc.main(['changed', old, self.write('new.md', 'A. C.\n'), '--old-ledger', self.led,
+                            '--new-ledger', self.led])
+        stream.flush()
+        out = stream.buffer.getvalue().decode('ascii')
+        self.assertEqual(code, 0, out)
+        self.assertIn('advisory not computed: caf\\xe9/verify-r1.md unreadable', out)
+        self.assertIn('Then run `check` on the whole final deliverable', out)
+
     def test_when_the_advisory_fails_changed_still_reports_and_exits_0(self):
         old = self.write('old.md', 'A. B.\n')
         self.doc = old
