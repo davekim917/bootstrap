@@ -45,13 +45,27 @@ PR, CI or deploy status, counts of files or tests), or to relaying a number some
 gave you unchanged. A query result or analytical finding is in scope however you frame
 it, including as "what the query returned" in a status update.
 
-- **Full loop (default):** any such claim someone may forward, publish or act on,
-  including a chat answer.
+Pick the tier with this test, before the first round, and record it in the ledger as
+`"tier"`:
+
+- **Light** (`"tier": "light"`) only when all three hold:
+  1. it is a chat reply or thread post: one Markdown or text file, not a report, deck,
+     dashboard, PDF, CSV, email, doc, or a memory or wiki page;
+  2. it shows at most 8 numbers, counted as `check` counts them (years and dates
+     included);
+  3. every reader is inside the company: the requester or their colleagues. Nothing in
+     the request or thread says it will reach a client, customer, partner, investor,
+     regulator or the public.
+
+  The light tier runs the same loop on those figures, with a cap of 2 verifier rounds:
+  one full round, and one re-check of the fixes if it isn't CLEAR. Its verifier skips
+  the domain checks (brief step 11b) unless a figure came from a script or model.
+  `check` fails a light ledger that breaks 1 or 2. The verifier checks 3.
+- **Full** (the default, `"tier": "full"` or none): everything else, and any case where
+  you aren't sure a light test holds. Cap: 3 verifier rounds.
 - **Exploratory:** only when the requester is exploring and nothing will be forwarded
   or decided yet. Run the ledger check if you show numbers, and end with: "Exploratory,
   not verified. Ask for a check before using these numbers."
-
-If you're unsure which loop a data claim needs, use the full loop.
 
 ## Author loop
 
@@ -120,13 +134,13 @@ If you're unsure which loop a data claim needs, use the full loop.
      Leave it only when it states no fact (an instruction, a recommendation, a name). A
      rewritten absence still needs its claim. Treat strong words the check doesn't list
      ("only", "the main driver") the same way.
-5. **Get an independent verifier, at most three rounds.** Before every verifier round,
+5. **Get an independent verifier, within the tier's cap.** Before every verifier round,
    first and re-check alike, run
    `python3 <skill-dir>/scripts/check_claims.py round claims.json`. It names the round
    (`verify-r<N>.md`) and gives you a one-line status. Post that line to the person
    now, so a long verification is never silent. The line names the round and how many
-   items are open, never a figure from the analysis. A fourth round is refused. Use the
-   first of these verifiers you have:
+   items are open, never a figure from the analysis. A round past the tier's cap is
+   refused. Use the first of these verifiers you have:
    1. a fresh session of a different model family from the author's, that can reach
       the same data. From a Claude agent, that's `codex exec -m sol -c
       model_reasoning_effort=<effort>` with stdin closed (`</dev/null`) or it waits
@@ -174,19 +188,25 @@ If you're unsure which loop a data claim needs, use the full loop.
    validates the prior report against both `old.md` and `old.json` and compares declared
    `"code"` and `"diagnostics"` SHA-256 digests against it so in-place edits cannot skip
    domain review.
-   It re-checks those lines, evidence files, and claims, then the whole final file; run it
-   once per changed file. Run another round while any open finding is yours to fix
-   (Wrong, Stale or overstated, Unsupported, or an open Frame line), up to the cap. A
-   number that moved only because live data refreshed is drift to report, not a finding.
+   Run it once per changed file. Its output scopes the re-check: the changed lines and
+   evidence files, the claims changed and those derived from them, and the claims
+   carried from the last round. A re-check round verifies only that scope, plus each
+   earlier finding's fix and a mechanical `check` of the whole file. It doesn't re-query
+   or re-derive a carried claim. Send the verifier that output and its last report
+   beside the deliverable, the ledger and the brief. Run another round while any open
+   finding is yours to fix (Wrong, Stale or overstated, Unsupported, or an open Frame
+   line), up to the cap. A number that moved only because live data refreshed is drift
+   to report, not a finding.
 
-   **Three rounds is a hard cap.** `round`, `changed` and `receipt` refuse a fourth
-   round. Before round 3, cut anything you can't fix (see below), so round 3 checks the
-   version you would send. If round 3 isn't CLEAR, stop. Show the person who asked your
+   **The cap is hard: 3 rounds on the full tier, 2 on the light.** `round`, `changed`
+   and `receipt` refuse a round past it. Before the last round, cut anything you can't
+   fix (see below), so the last round checks the version you would send. If the last
+   round isn't CLEAR, stop. Show the person who asked your
    best draft, headed "Not verified". Mark each open finding where it sits, and say what
-   each round caught. Run a fourth round only if that person asks for one. Their own
+   each round caught. Run another round only if that person asks for one. Their own
    words go in `more-rounds.json` beside the ledger, naming each round they allow:
    `{"grants": [{"rounds": [4], "words": "<their words>", "from": "<where and when>"}]}`.
-   An agent's own judgment, or another agent's relay, is not a grant. Past round 3, stop
+   An agent's own judgment, or another agent's relay, is not a grant. Past the cap, stop
    as soon as a round leaves no fewer open findings than the one before.
 
    Stop early, with the open findings listed for the requester to decide, when none is

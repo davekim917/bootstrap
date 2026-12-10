@@ -179,12 +179,24 @@ Answers it: <yes, partly or no, and why>
   `same` otherwise (and when you can't tell). A same-family round can't clear a Frame an
   earlier cross-family round left open.
 
+## Tier
+
+The ledger's `"tier"` is `full` (the default) or `light`. For `light`, confirm from the
+request and its thread that every reader is inside the company and nothing says it will
+reach a client, customer, partner, investor, regulator or the public. If it might, the
+tier is wrong: list that under Wrong. On the light tier, skip step 11b unless a figure
+came from a script or model.
+
 ## Re-check rounds
 
-You get the output of `check_claims.py changed`.
+You get the output of `check_claims.py changed` and the last round's report. A re-check
+verifies what changed, not the whole deliverable again. A claim `changed` lists as
+carried keeps its last verdict: don't re-query or re-derive it. Reopen it only when a
+change makes it false or it rests on a changed claim. List it under Confirmed as
+carried from `verify-r<N-1>.md`.
 
-1. If it says the ask changed, or the last round's Frame wasn't all clear, start again
-   at step 1 and check the whole Frame, not only the lines that changed.
+1. If it says the ask changed, start again at step 1 and check the whole Frame. If the
+   last round left a Frame line open, re-check that line.
 2. Confirm each earlier finding's fix landed.
 3. Check every `+` line, every changed evidence file (re-running Step 11b when `"code"`
    or `"diagnostics"` digests moved), every changed claim and every claim derived from

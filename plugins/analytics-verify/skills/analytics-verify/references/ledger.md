@@ -84,6 +84,12 @@ doesn't, and an alternative that
 flips the headline's sign (+ to - or to zero) but is only `omit`ted: the answer depends on that choice, so the deliverable shows both readings.
 `changed` reports an edited ask, and the verifier starts over from the question.
 
+## Tier
+
+`"tier"` is `"full"` (the default when absent) or `"light"`, by the test in the skill's
+Which loop. `check` fails a light ledger whose deliverable is more than one file, isn't
+`.md` or `.txt`, or shows more than 8 numbers. The verifier checks who reads it.
+
 ## Sources
 
 | type | required | notes |
@@ -243,7 +249,7 @@ What needs a claim: [What needs a ledger entry](verifier-brief.md#what-needs-a-l
 check     LEDGER DELIVERABLE...          # all files share one ledger
 scaffold  RESULT.csv --source q1 --key Year [--columns A,B] [--prefix new_]
 reproduce DELIVERED.csv RERUN.csv --key Year [--rel-tol 0.001] [--abs-tol 0]
-changed   OLD NEW [--old-ledger A --new-ledger B [--old-report R]]  # link destinations and evidence digests count
+changed   OLD NEW [--old-ledger A --new-ledger B [--old-report R]]  # the re-check's scope; link destinations and evidence digests count
 hash      FILE...
 labels    claims.json DELIVERABLE...         # each shown number beside what its source calls it
 receipt   verify-r2.md claims.json DELIVERABLE...
@@ -280,12 +286,13 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   `verify-rounds.log` it appends to. It prints the next round's number, the report name
   and a status line to post, and records the round. Running it again before that round's
   report exists names the same round. `--check` records nothing (the verifier's use).
-  Past round 3 it refuses (exit 1) unless `more-rounds.json` beside the ledger grants
-  that round:
+  Past the tier's cap (3 rounds for `"tier": "full"`, 2 for `"light"`) it refuses
+  (exit 1) unless `more-rounds.json` beside the ledger grants that round:
   ```json
   {"grants": [{"rounds": [4], "words": "ok, run one more check", "from": "the thread reply, 2026-12-09 14:02"}]}
   ```
-  Each grant lists the round numbers it allows (4 to 99, none granted twice, none skipped), the
+  Each grant lists the round numbers it allows (from the cap plus one to 99, none granted
+  twice, none skipped), the
   person's own `words` and `from`, where and when they said them. A file that doesn't
   hold this shape stops every command that reads it (exit 2). `changed` with ledgers
   refuses to prepare an ungranted round past the cap. `receipt` fails a report when its

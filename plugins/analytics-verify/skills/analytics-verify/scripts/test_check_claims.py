@@ -2515,12 +2515,21 @@ class VoiceLast(ReceiptCase):
                         'online_2025: "2025 they were 99K" is not in the deliverable'),
             'text claim': (base.replace('the Riverton region', 'the north'), self.MOVED,
                            'region: "the Riverton region" is not in the deliverable'),
+            'coarser but true': (base.replace('99K', '99.0K'), {**self.MOVED, 'online_2025': ['99.0K in 2025']},
+                                 'online_2025: the draft shows it as eq:99k; the final as eq:99.0k'),
         }
         for name, (final, moved, expected) in cases.items():
             code, out = self.voice(final, moved)
             self.assertEqual(code, 1, (name, out))
             self.assertIn(expected, out, name)
             self.assertIn('this is not a verifier round', out, name)
+
+    def test_a_source_edited_after_the_receipt_fails(self):
+        self.write('results.csv', 'Year,Online\n2024,94012\n2025,91000\n')
+        final = 'Hey Sam - we got 94K new Online customers in 2024 and 99K in 2025. Studio grew in the Riverton region too\n'
+        code, out = self.voice(final, self.MOVED)
+        self.assertEqual(code, 1, out)
+        self.assertIn('online_2025', out)
 
     def test_anchors_must_name_shown_claims(self):
         code, out = self.voice(self.DRAFT, {'nope': ['In 2024']})
@@ -2556,6 +2565,69 @@ class VoiceLast(ReceiptCase):
             cc.check_deliverables = original
         self.assertEqual(code, 1, out)
         self.assertIn('final.md changed while it was being checked', out)
+
+
+class Tiers(ReceiptCase):
+    """A light-tier ledger (one chat reply, few numbers) gets two verifier rounds, not three;
+    check enforces the tier's shape and the round cap follows the ledger's tier."""
+
+    def light(self, **extra):
+        self.led = self.write('claims.json', {'tier': 'light', 'sources': {}, 'claims': [], **extra})
+
+    def test_light_tier_stops_after_two_rounds_unless_granted(self):
+        self.light()
+        for n in (1, 2):
+            code, out = run(['round', self.led])
+            self.assertIn(f'ROUND {n} of 2', out)
+            self.write(f'verify-r{n}.md', self.header(verdict='CHANGES') + SECTIONS)
+        code, out = run(['round', self.led])
+        self.assertEqual(code, 1, out)
+        self.assertIn('round 3 would be past the 2-round cap', out)
+        self.write('more-rounds.json', {'grants': [{'rounds': [3], 'words': 'one more please', 'from': 'the thread'}]})
+        code, out = run(['round', self.led])
+        self.assertEqual(code, 0, out)
+        self.assertIn('ROUND 3 of 3', out)
+
+    def test_light_tier_receipt_refuses_round_three(self):
+        self.light()
+        self.write('verify-r1.md', self.header(verdict='CHANGES') + SECTIONS)
+        self.write('verify-r2.md', self.header(verdict='CHANGES') + SECTIONS)
+        code, out = run(['receipt', self.write('verify-r3.md', self.header() + SECTIONS), self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('round 3 would be past the 2-round cap', out)
+
+    def test_check_holds_the_light_tier_to_one_short_text_file(self):
+        self.light()
+        self.assertEqual(run(['check', self.led, self.doc])[0], 0)
+        many = self.write('many.md', 'Counts: ' + ', '.join(str(n) for n in range(11, 20)) + '.\n')
+        code, out = run(['check', self.led, many])
+        self.assertIn('the light tier shows at most 8 numbers and this shows 9', out)
+        page = self.write('page.html', '<p>final text</p>')
+        code, out = run(['check', self.led, page])
+        self.assertEqual(code, 1, out)
+        self.assertIn('the light tier is one chat reply in one .md or .txt file', out)
+        code, out = run(['check', self.led, self.doc, self.write('notes.md', 'more text')])
+        self.assertIn('the light tier is one chat reply', out)
+
+    def test_an_unknown_tier_is_refused(self):
+        self.led = self.write('claims.json', {'tier': 'quick', 'sources': {}, 'claims': []})
+        code, out = run(['check', self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('"tier" is "full" or "light"', out)
+        self.assertEqual(run(['round', self.led])[0], 2)
+
+
+class DeltaRecheck(LedgerCase):
+    def test_changed_lists_the_claims_carried_unchanged(self):
+        claims = [{'id': 'a', 'value': 'x', 'source': 'm', 'anchors': ['alpha x']},
+                  {'id': 'b', 'value': 'y', 'source': 'm', 'anchors': ['beta y']}]
+        src = {'m': {'type': 'doc', 'ref': 'the planning email'}}
+        old = self.write('old.json', {'sources': src, 'claims': claims})
+        new = self.write('claims.json', {'sources': src, 'claims': [claims[0], {**claims[1], 'value': 'z', 'anchors': ['beta z']}]})
+        a, b = self.write('old.md', 'alpha x, beta y'), self.write('new.md', 'alpha x, beta z')
+        code, out = run(['changed', a, b, '--old-ledger', old, '--new-ledger', new])
+        self.assertIn('Claims changed, added or removed: b', out)
+        self.assertIn('Carried from the last round, mechanical check only: a', out)
 
 
 if __name__ == '__main__':
