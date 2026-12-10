@@ -137,10 +137,7 @@ Pick the tier with this test, before the first round, and record it in the ledge
      ("only", "the main driver") the same way.
 5. **Get an independent verifier, within the tier's cap.** Before every verifier round,
    first and re-check alike, run
-   `python3 <skill-dir>/scripts/check_claims.py round claims.json --family other` (or
-   `same`: whether the verifier you are about to run is a different model family from
-   yours). The runner records the family; the verifier's report can't change it. It
-   names the round (`verify-r<N>.md`) and gives you a one-line status. Post that line to
+   `python3 <skill-dir>/scripts/check_claims.py round claims.json`. It names the round (`verify-r<N>.md`) and gives you a one-line status. Post that line to
    the person now, so a long verification is never silent. The line names the round and
    how many items are open, never a figure from the analysis. A round past the tier's
    cap is refused. Round 1 is always a full, independent review. Use the first of these
@@ -222,9 +219,9 @@ Pick the tier with this test, before the first round, and record it in the ledge
    `{"grants": [{"rounds": [4], "words": "<their words>", "from": "<where and when>"}]}`.
    An agent's own judgment, or another agent's relay, is not a grant. Past the cap, stop
    as soon as a round leaves no fewer open findings than the one before. A requester's
-   follow-up that changes the question starts the count again: update the ask, then run
-   `round claims.json --reset "<their words>" --from "<where and when>"`. The new count
-   holds only for that changed question; going back to the old one counts every round.
+   follow-up that changes the question is a new request: give it its own folder and
+   ledger, quote their follow-up in its `ask`, and say so in the stamp. Never start a new
+   folder to get more rounds for the same question.
 
    Stop early, with the open findings listed for the requester to decide, when none is
    yours to fix: each needs the requester's answer (a measure or period only they can
@@ -249,7 +246,7 @@ Pick the tier with this test, before the first round, and record it in the ledge
    naming every verified file. PASS means
    the verifier's report covers these exact bytes — deliverable(s), ledger, and every
    declared `"code"` and `"diagnostics"` file — with a clean verdict; any later edit
-   sends you back to step 6, except formatting checked with `reformat` (below). Put the stamp in your message to the requester, not inside
+   sends you back to step 6. Put the stamp in your message to the requester, not inside
    the verified file (that would change its bytes). The stamp says what ran, who
    checked, and what wasn't checked:
    > Verified: ledger PASS (41 numbers, 3 relations), CSV reproduces exactly; checked
@@ -260,7 +257,7 @@ Pick the tier with this test, before the first round, and record it in the ledge
    peer's own report, never from memory. If the verifier turned out to be the author's
    own family (quota fallback, no CLI), say "same-family check". A round past the cap
    is named in the stamp with the person's words that allowed it (`receipt` prints
-   them). A count restarted with `--reset` is named with the requester's words.
+   them).
 
    The message carries the verified file and the stamp, nothing new. Caveats, open
    questions and next steps that state a figure, date or fact go in a file before the
@@ -285,15 +282,13 @@ A chat message or post you draft for someone to send as themselves:
    list). Don't run a voice skill such as `slack-humanizer` before it.
 2. Apply the voice with your first fix pass, so every later round, the last included,
    checks the voiced text at no extra run. If round 1 is already CLEAR, voicing it takes
-   one re-check round, scoped by `changed` to the reworded claims and lines.
+   one re-check round, scoped by `changed` to the reworded lines and their claims.
 3. On voiced text the verifier raises only meaning findings: a claim made wrong or
    unsupported, or a unit or hedge changed so that the reader would rely on something
    the evidence doesn't give. Each comes with its exact replacement in the same voice.
    Wording preferences go under Notes and never block.
-4. After the receipt, change formatting only: lists, line breaks, bold, links. Check it
-   with `check_claims.py reformat verify-r<N>.md claims.json verified.md final.md`, which
-   fails on any changed word or number. Its PASS names the final file's SHA-256 and
-   stands in for the receipt.
+4. After the receipt, the verified file is what gets sent, byte for byte. Any edit,
+   formatting included, goes back to step 6.
 
 ## Domain checks
 
@@ -359,8 +354,7 @@ that don't hold, dropped rows, queries that don't reproduce, missing or modified
 `"code"` or `"diagnostics"` files on declared sources, quantities hidden in exemptions,
 query cutoffs without a timezone, undated or old evidence and exact API/BI row-cap
 counts or unscannable CSVs (as warnings), and files edited after verification. It lists strong wording without a claim
-but can't judge it. `reformat` fails any changed word or number after the receipt; wording
-changes go through a round. The round cap counts the `verify-r<N>.md` reports and the
+but can't judge it. The round cap counts the `verify-r<N>.md` reports and the
 round log in the ledger's folder, so deleting reports or starting a new folder defeats
 it. The receipt covers the file, not
 lines added around it when you send. It can't catch wrong evidence (a

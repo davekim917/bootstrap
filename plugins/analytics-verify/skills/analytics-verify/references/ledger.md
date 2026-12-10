@@ -256,9 +256,7 @@ changed   OLD NEW [--old-ledger A --new-ledger B [--old-report R] [--prompt P]] 
 hash      FILE...
 labels    claims.json DELIVERABLE...         # each shown number beside what its source calls it
 receipt   verify-r2.md claims.json DELIVERABLE...
-round     claims.json --family other|same    # before each verifier round; refuses one past the cap
-          [--check] [--reset WORDS --from WHERE]
-reformat  verify-r2.md claims.json VERIFIED FINAL   # receipt, then FINAL differs only in formatting
+round     claims.json [--check]              # before each verifier round; refuses one past the cap
 ```
 
 Exit status: 0 pass, 1 findings, 2 input the script can't check.
@@ -309,13 +307,6 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   folder holds one, counting a report under any other name as one more round. It also
   fails a report when a later `verify-r<k>.md` on the same ledger and deliverable isn't
   CLEAR: the latest round decides. It prints every grant, for the stamp.
-- `round` also takes `--family other|same` on every recorded round: whether the verifier
-  about to run is another model family. It writes it to `verify-inputs-r<N>.json`, and
-  `receipt` fails a report whose `family:` differs. `--reset "<words>" --from "<where>"`
-  starts the count again after a requester's follow-up changed the request, measure,
-  premise or reference (it refuses when none changed). The new count holds only while the
-  ledger asks that changed question, and grants written before the reset lapse. A started
-  round keeps the family it started with.
 - `changed` with ledgers scopes the re-check. It restarts the Frame only when the
   request, measure, premise or reference changed, and lists choices added or edited to
   check alone. A claim is carried only when a `verify-r<N>.md` covers the old
@@ -325,13 +316,8 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   claim's source files, source fields or dependencies changed since. Unchanged claims
   the report didn't confirm are re-checked. It lists changed text and claims no finding
   of that report names. `--prompt P` writes the verifier's re-check prompt.
-- `reformat` is for formatting after the receipt. It runs every `receipt` check on the
-  verified file, then every `check` rule on the reformatted one against the same ledger,
-  with the same anchors, and compares each claim's displayed form (precision, qualifier,
-  sign, currency symbol or code, row-key labels) and the whole text, word for word, with
-  formatting stripped. Any changed word or number fails. Slack link labels (`<url|99K>`) read as their label, here and in
-  `check`. A file edited while it runs fails. PASS prints the SHA-256 of the bytes it
-  checked.
+- Slack link labels (`<url|99K>`) read as their label in `check`, so a number inside one
+  is checked.
 - `labels` prints each number the deliverable shows, with the heading (or table header)
   above it, beside what its source calls it: the column and row, the quote, the doc or
   the formula. Every appearance is listed, in the deliverable's order. It judges

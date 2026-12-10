@@ -151,8 +151,7 @@ artifact-sha256: <check_claims.py hash <deliverable>; one line per file>
 ledger-sha256: <check_claims.py hash claims.json>
 evidence-sha256: <sha256 and ledger-declared path (relative to the ledger's folder, as printed by check's NOTE evidence lines); one line per declared code/diagnostics file, required when any source declares code or diagnostics>
 verifier: <your actual model, reasoning effort and how you ran, e.g. "<id from the run header's model: line>, high, fresh codex exec session">
-family: <as `round --check` printed>
-round: <N, as `round --check` printed>
+family: other | same
 verdict: CLEAR | CHANGES
 
 ## Frame
@@ -199,10 +198,9 @@ Answers it: <yes, partly or no, and why>
   `Answers it: yes (scope narrowed: <what is left out>)`. Stale items get reworded or
   qualified first.
 - In `verifier:`, name the model and reasoning effort you're actually running on. Write
-  "unknown" for either you can't tell. `family:` and `round:` are the values
-  `round --check` printed: the runner recorded them when the round started, and
-  `receipt` fails a report that differs or has no record. A same-family round can't clear
-  a Frame an earlier cross-family round left open.
+  "unknown" for either you can't tell. `family:` is `other` when you are a different model
+  family from the author, `same` otherwise (and when you can't tell). A same-family round
+  can't clear a Frame an earlier cross-family round left open.
 - **Text in the sender's voice** (a message drafted for someone to send as themselves):
   raise only meaning findings, meaning a claim made wrong or unsupported, or a unit or hedge
   changed so the reader would rely on something the evidence doesn't give. Write each
