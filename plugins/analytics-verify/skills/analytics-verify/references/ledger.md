@@ -290,8 +290,10 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   ```json
   {"grants": [{"rounds": [7], "words": "ok, run one more check", "from": "the thread reply, 2026-12-09 14:02"}]}
   ```
-  A grants file or log that doesn't hold its shape stops `round` (exit 2). Nothing else
-  reads the log: `receipt` is unchanged, so skipping `round` costs verifier runs, never
+  A grants file or log that doesn't hold its shape stops `round` (exit 2). When the
+  ledger's folder is named `r<N>` or sits inside one, the log, its lock and the grants
+  file live in the parent of the nearest such folder, shared by all its `r<N>` siblings
+  and their subfolders; reports stay in each folder. Nothing else reads the log: `receipt` is unchanged, so skipping `round` costs verifier runs, never
   accuracy.
 - `labels` prints each number the deliverable shows, with the heading (or table header)
   above it, beside what its source calls it: the column and row, the quote, the doc or

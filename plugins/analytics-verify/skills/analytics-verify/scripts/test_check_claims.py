@@ -2585,6 +2585,54 @@ class ChangedAdvisory(ReceiptCase):
         self.assertIn('  + C.', out)
         self.assertIn('Ask changed: no', out)
         self.assertIn('advisory not computed: report unreadable', out)
+class RoundFolderBudget(ReceiptCase):
+    """Per-round subfolders share one budget, kept in the parent of the nearest r<N> folder."""
+
+    def ledger_in(self, *parts):
+        folder = os.path.join(self.dir, *parts)
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, 'claims.json')
+        with open(path, 'w', encoding='utf-8') as fh:
+            json.dump({'sources': {}, 'claims': []}, fh)
+        return path
+
+    def test_sibling_round_folders_hold_at_the_seventh(self):
+        for n in range(1, 7):
+            code, out = run(['round', self.ledger_in('work', f'r{n}')])
+            self.assertEqual(code, 0, out)
+            self.assertIn(f'ROUND {n} of 6', out)
+            self.assertIn(f'shared by the r<N> folders in {os.path.join(self.dir, "work")}', out)
+        code, out = run(['round', self.ledger_in('work', 'r7')])
+        self.assertEqual(code, 1, out)
+        self.assertIn('STOP: round 7 would be past the 6-round budget', out)
+        self.assertIn(f'a line in more-rounds.json in {os.path.join(self.dir, "work")} naming round 7', out)
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, 'work', 'verify-rounds.log')))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'work', 'r1', 'verify-rounds.log')))
+
+    def test_a_grant_beside_the_round_folders_lifts_the_hold(self):
+        for n in range(1, 7):
+            run(['round', self.ledger_in('work', f'R{n}')])
+        self.write(os.path.join('work', 'more-rounds.json'),
+                   {'grants': [{'rounds': [7], 'words': 'Keep going, one more', 'from': 'the thread, 2026-12-10'}]})
+        code, out = run(['round', self.ledger_in('work', 'R7')])
+        self.assertEqual(code, 0, out)
+        self.assertIn('ROUND 7 of 7', out)
+
+    def test_a_nested_folder_counts_under_the_round_folders_parent(self):
+        run(['round', self.ledger_in('work', 'r1')])
+        code, out = run(['round', self.ledger_in('work', 'r2', 'bundle')])
+        self.assertEqual(code, 0, out)
+        self.assertIn('ROUND 2 of 6', out)
+        self.assertIn('report name verify-r2.md', out)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'work', 'r2', 'bundle', 'verify-rounds.log')))
+
+    def test_an_ordinary_folder_keeps_its_own_budget(self):
+        code, out = run(['round', self.ledger_in('work', 'final')])
+        self.assertEqual(code, 0, out)
+        self.assertIn('ROUND 1 of 6', out)
+        self.assertNotIn('shared by', out)
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, 'work', 'final', 'verify-rounds.log')))
+
 
 if __name__ == '__main__':
     unittest.main()

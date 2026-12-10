@@ -2552,6 +2552,7 @@ def _find_prior_report(old_doc_hash, old_ledger_hash, old_base):
 ROUND_BUDGET = 6
 GRANTS_FILE = 'more-rounds.json'
 ROUND_LOG = 'verify-rounds.log'
+_ROUND_FOLDER = re.compile(r'[rR]\d+')
 MAX_ROUND = 99
 _LOG_LINE = re.compile(r'round (\d+) started (\S+) report (verify-r\d+\.md)')
 
@@ -2603,13 +2604,26 @@ def _grants(folder):
     return out
 
 
-def _hold(n):
+def _budget_folder(folder):
+    """Where a folder's round budget lives: the parent of its nearest ancestor-or-self named
+    r<N>, shared by that folder's r<N> siblings; otherwise the folder itself."""
+    path = folder
+    while True:
+        if _ROUND_FOLDER.fullmatch(os.path.basename(path)):
+            return os.path.dirname(path)
+        parent = os.path.dirname(path)
+        if parent == path:
+            return folder
+        path = parent
+
+
+def _hold(n, place='beside the ledger'):
     if n > MAX_ROUND:
         return (f'STOP: round {n} is past round {MAX_ROUND}, the last a grant can allow. Hold: nothing with figures '
                 'goes out. Tell the person it isn\'t ready and what is blocking it; no grant allows more rounds.')
     return (f'STOP: round {n} would be past the {ROUND_BUDGET}-round budget, and {GRANTS_FILE} grants no round {n}. '
             'Hold: nothing with figures goes out. Tell the person it isn\'t ready, what is blocking it, and that '
-            f'another round needs their grant: a line in {GRANTS_FILE} beside the ledger naming round {n} and '
+            f'another round needs their grant: a line in {GRANTS_FILE} {place} naming round {n} and '
             f'quoting their own words. A grant names rounds {ROUND_BUDGET + 1} to {MAX_ROUND}.')
 
 
@@ -2621,15 +2635,19 @@ def cmd_round(args):
     if not os.path.isfile(args.ledger):
         raise InputError(f'{args.ledger} does not exist')
     folder = os.path.dirname(os.path.abspath(args.ledger))
-    log = os.path.join(folder, ROUND_LOG)
-    with open(os.path.join(folder, ROUND_LOG + '.lock'), 'a', encoding='utf-8') as lock:
+    budget_folder = _budget_folder(folder)
+    shared = budget_folder != folder
+    log = os.path.join(budget_folder, ROUND_LOG)
+    with open(os.path.join(budget_folder, ROUND_LOG + '.lock'), 'a', encoding='utf-8') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             started = _started_rounds(log)
-            grants = _grants(folder)
+            grants = _grants(budget_folder)
             n = len(started) + 1
             if n > MAX_ROUND or (n > ROUND_BUDGET and n not in grants):
-                print(_hold(n))
+                if shared:
+                    print(f'NOTE budget    shared by the r<N> folders in {budget_folder}')
+                print(_hold(n, f'in {budget_folder}' if shared else 'beside the ledger'))
                 return 1
             taken = [int(m.group(1)) for name in [*os.listdir(folder), *started] if (m := _ROUND.fullmatch(name))]
             report = f'verify-r{max(taken, default=0) + 1}.md'
@@ -2641,6 +2659,8 @@ def cmd_round(args):
     budget = ROUND_BUDGET
     while budget + 1 in grants:
         budget += 1
+    if shared:
+        print(f'NOTE budget    shared by the r<N> folders in {budget_folder}: {ROUND_LOG} and {GRANTS_FILE} live there')
     if n in grants:
         words, where = grants[n]
         print(f'NOTE grant     round {n} granted past the {ROUND_BUDGET}-round budget: "{words}" ({where})')
