@@ -124,8 +124,9 @@ If you're unsure which loop a data claim needs, use the full loop.
    alike, run `python3 <skill-dir>/scripts/check_claims.py round claims.json`. It spends
    one round of the budget, names the report the verifier writes (never an existing one),
    and gives you a one-line status: post it to the person now, so a long verification is
-   never silent. The line names the round, never a figure from the analysis. Use the
-   first of these verifiers you have:
+   never silent. The line names the round, never a figure from the analysis. Keep one
+   folder per deliverable for every round: its ledger, reports and `changed` output;
+   never per-round subfolders. Use the first of these verifiers you have:
    1. a fresh session of a different model family from the author's, that can reach
       the same data. From a Claude agent, that's `codex exec -m sol -c
       model_reasoning_effort=<effort>` with stdin closed (`</dev/null`) or it waits
@@ -163,8 +164,9 @@ If you're unsure which loop a data claim needs, use the full loop.
    A same-family round can't clear a Frame that a cross-family round left open (the
    receipt refuses it). If the other family isn't reachable again, stop: the open Frame
    finding means cut or hold (step 6), never a send with it open.
-6. **Fix in one pass.** Change only what the findings name. A new sentence or number
-   goes into the ledger first. Re-run step 4, then send the verifier what changed:
+6. **Fix in one pass.** Change only what the findings name. When a finding's Fix gives
+   exact replacement text, use it, or say in your note to the verifier why not; either
+   way the next round checks it. A new sentence or number goes into the ledger first. Re-run step 4, then send the verifier what changed:
    ```
    python3 <skill-dir>/scripts/check_claims.py changed old.md new.md --old-ledger old.json --new-ledger claims.json
    ```

@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from decimal import Decimal
 
@@ -1342,6 +1343,18 @@ class FrameFirst(LedgerCase):
         code, out = run(['changed', doc, doc, '--old-ledger', old, '--new-ledger', old])
         self.assertIn('Ask changed: no', out)
 
+    def test_changed_names_each_ask_field_that_moved_with_its_values(self):
+        doc = self.write('d.md', 'Same.')
+        old = self.write('old.json', {'ask': ASK, 'sources': {}, 'claims': []})
+        choice = {'name': 'send window', 'chosen': 'from Nov 8', 'by': 'author', 'alternatives': ['from Nov 11']}
+        new = self.write('new.json', {'ask': {**ASK, 'choices': [*ASK['choices'], choice]}, 'sources': {}, 'claims': []})
+        code, out = run(['changed', doc, doc, '--old-ledger', old, '--new-ledger', new])
+        self.assertEqual(code, 0, out)
+        self.assertIn('Ask changed: yes, so re-check the question first', out)
+        self.assertIn('  ask.choices before: ' + json.dumps(ASK['choices'], sort_keys=True), out)
+        self.assertIn('"name": "send window"', out.split('ask.choices after:', 1)[1].splitlines()[0])
+        self.assertNotIn('ask.measure', out)
+
 
 class ReceiptFrame(ReceiptCase):
     """The report opens with its Frame, right after the header, naming the question, the
@@ -2474,6 +2487,104 @@ class RoundBudget(ReceiptCase):
         self.assertEqual(codes, [0] * 6 + [1] * 3)
         self.assertEqual(self.log(), ['1', '2', '3', '4', '5', '6'])
 
+
+
+class ChangedAdvisory(ReceiptCase):
+    """changed lists edits no prior finding quotes; it is advice, and every + line is still listed to re-check."""
+
+    def prior(self, rows):
+        table = '| Where | Deliverable says | Actually | Evidence |\n|---|---|---|---|\n' + ''.join(
+            f'| line 1 | "{r}" | other | src |\n' for r in rows)
+        return self.write('verify-r1.md', self.header(verdict='CHANGES') + SECTIONS.split('## Wrong', 1)[0]
+                          + '## Wrong\n' + table + '\n## Stale or overstated\nnone\n\n## Unsupported\nnone\n\n## Confirmed\n')
+
+    def test_an_edit_no_finding_quoted_is_listed_and_a_fix_is_not(self):
+        old = self.write('old.md', 'Revenue rose 12% in March. Stores opened in May.\n')
+        self.doc = old
+        self.prior(['Revenue rose 12% in March'])
+        new = self.write('new.md', 'Revenue rose 9% in March. Stores opened in June across the west.\n')
+        code, out = run(['changed', old, new, '--old-ledger', self.led, '--new-ledger', self.led])
+        self.assertEqual(code, 0, out)
+        before, advisory = out.split('No prior finding matched', 1)
+        self.assertIn('+ Stores opened in June across the west.', advisory)
+        self.assertNotIn('Revenue rose 9%', advisory)
+        self.assertIn('  + Revenue rose 9% in March.', before)
+        self.assertIn('  + Stores opened in June across the west.', before)
+
+    def test_without_a_prior_report_it_says_so(self):
+        old = self.write('old.md', 'A. B.\n')
+        new = self.write('new.md', 'A. C.\n')
+        code, out = run(['changed', old, new, '--old-ledger', self.led, '--new-ledger', self.led])
+        self.assertEqual(code, 0, out)
+        self.assertIn('No prior finding matched (advisory; review every + line all the same): advisory not computed: '
+                      'no prior report for the old files', out)
+
+    def test_an_unreadable_report_name_is_skipped_and_the_readable_one_used(self):
+        old = self.write('old.md', 'Revenue rose 12% in March. Stores opened in May.\n')
+        self.doc = old
+        report = self.prior(['Revenue rose 12% in March'])
+        os.rename(report, os.path.join(self.dir, 'verify-r2.md'))
+        os.mkdir(os.path.join(self.dir, 'verify-r1.md'))
+        os.symlink(os.path.join(self.dir, 'gone.md'), os.path.join(self.dir, 'verify-r3.md'))
+        new = self.write('new.md', 'Revenue rose 9% in March. Stores opened in June across the west.\n')
+        code, out = run(['changed', old, new, '--old-ledger', self.led, '--new-ledger', self.led])
+        self.assertEqual(code, 0, out)
+        self.assertIn('Ask changed: no', out)
+        self.assertIn('+ Stores opened in June across the west.', out.split('No prior finding matched', 1)[1])
+
+    @unittest.skipIf(os.geteuid() == 0, 'root reads a file whatever its mode')
+    def test_an_unreadable_only_report_names_the_read_error(self):
+        old = self.write('old.md', 'A. B.\n')
+        self.doc = old
+        report = self.prior(['B'])
+        os.chmod(report, 0)
+        try:
+            code, out = run(['changed', old, self.write('new.md', 'A. C.\n'), '--old-ledger', self.led,
+                             '--new-ledger', self.led])
+        finally:
+            os.chmod(report, 0o600)
+        self.assertEqual(code, 0, out)
+        self.assertIn('advisory not computed: cannot read verify-r1.md: Permission denied', out)
+
+    def test_an_ascii_stream_gets_an_escaped_ask_diff_not_an_error(self):
+        old = self.write('old.md', 'Sales rose. B.\n')
+        old_led = self.write('old.json', {'ask': {'request': 'Cafe sales'}, 'sources': {}, 'claims': []})
+        new_led = self.write('new.json', {'ask': {'request': 'Caf\N{LATIN SMALL LETTER E WITH ACUTE} sales'},
+                                          'sources': {}, 'claims': []})
+        env = {'PATH': os.environ.get('PATH', ''), 'PYTHONIOENCODING': 'ascii'}
+        proc = subprocess.run([sys.executable, '-s', '-B', cc.__file__, 'changed', old, old, '--old-ledger', old_led,
+                               '--new-ledger', new_led], capture_output=True, env=env, cwd=self.dir)
+        out = proc.stdout.decode('ascii')
+        self.assertEqual(proc.returncode, 0, out + proc.stderr.decode('utf-8', 'replace'))
+        self.assertIn('  ask.request after:  "Caf\\xe9 sales"', out)
+        self.assertIn('Then run `check` on the whole final deliverable', out)
+
+    def test_an_ascii_stream_gets_an_escaped_advisory_reason_not_an_error(self):
+        old = self.write('old.md', 'A. B.\n')
+        self.doc = old
+        self.prior(['B'])
+        stream = io.TextIOWrapper(io.BytesIO(), encoding='ascii')
+        with contextlib.redirect_stdout(stream), mock.patch.object(
+                cc, '_edits_no_finding_matched', side_effect=OSError('caf\N{LATIN SMALL LETTER E WITH ACUTE}/verify-r1.md unreadable')):
+            code = cc.main(['changed', old, self.write('new.md', 'A. C.\n'), '--old-ledger', self.led,
+                            '--new-ledger', self.led])
+        stream.flush()
+        out = stream.buffer.getvalue().decode('ascii')
+        self.assertEqual(code, 0, out)
+        self.assertIn('advisory not computed: caf\\xe9/verify-r1.md unreadable', out)
+        self.assertIn('Then run `check` on the whole final deliverable', out)
+
+    def test_when_the_advisory_fails_changed_still_reports_and_exits_0(self):
+        old = self.write('old.md', 'A. B.\n')
+        self.doc = old
+        self.prior(['B'])
+        new = self.write('new.md', 'A. C.\n')
+        with mock.patch.object(cc, '_edits_no_finding_matched', side_effect=OSError('report unreadable')):
+            code, out = run(['changed', old, new, '--old-ledger', self.led, '--new-ledger', self.led])
+        self.assertEqual(code, 0, out)
+        self.assertIn('  + C.', out)
+        self.assertIn('Ask changed: no', out)
+        self.assertIn('advisory not computed: report unreadable', out)
 
 if __name__ == '__main__':
     unittest.main()

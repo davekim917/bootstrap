@@ -82,7 +82,7 @@ claim that isn't a shown number, an alternative result that isn't read from a re
 file (directly, or through an `expr` whose every root is) or reads no cell the headline
 doesn't, and an alternative that
 flips the headline's sign (+ to - or to zero) but is only `omit`ted: the answer depends on that choice, so the deliverable shows both readings.
-`changed` reports an edited ask, and the verifier starts over from the question.
+`changed` reports an edited ask, with each field that moved before and after, and the verifier starts over from the question.
 
 ## Sources
 
@@ -274,6 +274,12 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   beside it left its Frame open: one folder holds one deliverable's ledger and its
   verification rounds. It shows the Frame was filled in, not that it's
   right.
+- `changed` with both ledgers also lists, as advice, each `+` line that shares no four
+  words in a row with a quote in the prior report's open findings (nor does the removed
+  line it most resembles): "No prior finding matched". Paraphrased fixes land there too,
+  and the verifier checks every `+` line regardless. When it can't be computed (no prior
+  report for the old files, or one that can't be read), it says "advisory not computed" and
+  why, and `changed` still exits 0 with everything else.
 - `round` spends one round of a six-round budget, logged in `verify-rounds.log` beside the
   ledger, and names the report the verifier writes: `verify-r<N>.md`, numbered above every
   report in the folder and every one the log names, so it never overwrites a report or
