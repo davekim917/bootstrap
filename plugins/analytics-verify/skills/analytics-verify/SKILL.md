@@ -180,8 +180,9 @@ If you're unsure which loop a data claim needs, use the full loop.
    line), unless a stop below applies. A number that moved only because live data
    refreshed is drift to report, not a finding.
 
-   Stop in either of these cases. What is still open then goes to the requester to decide,
-   and the deliverable is cut or held as below; it never goes out with an open finding:
+   Stop in either of these cases. What is still open then goes to the requester to decide.
+   Cosmetic-only findings go out with the stamp below; any other open finding means the
+   deliverable is cut or held as below, never sent with it open:
    - None is yours to fix: each needs the requester's answer (a measure or period only
      they can settle), is cosmetic wording that changes no number, unit, measure or
      claim, or is a disagreement the verifier still holds after seeing your answer.
@@ -192,6 +193,10 @@ If you're unsure which loop a data claim needs, use the full loop.
    no receipt, and the stamp names each open finding and what wasn't re-checked:
    "checked in 3 rounds" alone reads as a pass. Past three rounds, the stamp also says
    what each extra round caught.
+
+   Only cosmetic wording goes out this way: when every open finding is cosmetic wording
+   that changes no number, unit, measure or claim, send it with that stamp naming each
+   one. Any other open finding means cut or hold, below.
 
    A claim with any open finding other than cosmetic wording (Wrong, Stale or
    overstated, Unsupported, or an open Frame line) never goes out, flagged or not.
@@ -207,7 +212,8 @@ If you're unsure which loop a data claim needs, use the full loop.
    person it isn't ready, what is blocking it, and that another round needs their grant:
    a line in `more-rounds.json` beside the ledger naming the round and quoting their own
    words, `{"grants": [{"rounds": [4], "words": "<their words>", "from": "<where and when>"}]}`.
-   An agent's own judgment, or another agent's relay, is not a grant.
+   A grant names rounds 4 to 99; past round 99, hold. An agent's own judgment, or another
+   agent's relay, is not a grant.
 7. **Deliver with a receipt and a one-line stamp.** Run
    `check_claims.py receipt verify-r<N>.md claims.json <deliverable> [<notes>]` first,
    naming every verified file. PASS means

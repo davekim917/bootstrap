@@ -2374,7 +2374,7 @@ class RoundBudget(ReceiptCase):
         self.assertEqual(code, 1, out)
         self.assertIn('STOP: round 4 would be past the 3-round budget', out)
         self.assertIn('Hold: nothing with figures goes out.', out)
-        self.assertIn('naming round 4 and quoting their own words', out)
+        self.assertIn('naming round 4 and quoting their own words. A grant names rounds 4 to 99.', out)
         self.assertNotIn('marked', out)
         self.assertEqual(self.log(), ['1', '2', '3'])
 
@@ -2382,8 +2382,34 @@ class RoundBudget(ReceiptCase):
         for name in ('verify-r1.md', 'verify-r2.md'):
             self.write(name, self.header(verdict='CHANGES') + SECTIONS)
         code, out = self.round()
+        self.assertEqual(code, 0, out)
         self.assertIn('ROUND 1 of 3: give the verifier the report name verify-r3.md', out)
-        self.assertIn('report name verify-r4.md', self.round()[1])
+        code, out = self.round()
+        self.assertEqual(code, 0, out)
+        self.assertIn('report name verify-r4.md', out)
+
+    def test_a_new_report_numbers_above_every_older_one_so_the_receipt_sees_an_open_frame(self):
+        self.write('verify-r2.md', self.header(verdict='CHANGES') + SECTIONS)
+        open_frame = SECTIONS.replace('Answers it: yes.\n', 'Answers it: no, one segment is missing.\n')
+        names = []
+        for report in (self.header(verdict='CHANGES') + open_frame, self.header(family='same') + SECTIONS):
+            code, out = self.round()
+            self.assertEqual(code, 0, out)
+            names.append(re.search(r'report name (verify-r\d+\.md)', out).group(1))
+            self.write(names[-1], report)
+        self.assertEqual(names, ['verify-r3.md', 'verify-r4.md'])
+        code, out = run(['receipt', os.path.join(self.dir, names[-1]), self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r3.md, a cross-family round, left the Frame open', out)
+
+    def test_past_the_last_grantable_round_holds_without_asking_for_a_grant(self):
+        with open(os.path.join(self.dir, 'verify-rounds.log'), 'w', encoding='utf-8') as fh:
+            fh.writelines(f'round {n} started 2026-12-09T00:00:00+00:00 report verify-r{n}.md\n' for n in range(1, 100))
+        self.grant(list(range(4, 100)))
+        code, out = self.round()
+        self.assertEqual(code, 1, out)
+        self.assertIn('round 100 is past round 99, the last a grant can allow', out)
+        self.assertNotIn('naming round 100', out)
 
     def test_a_grant_allows_only_the_rounds_it_names(self):
         for _ in range(3):

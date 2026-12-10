@@ -275,11 +275,12 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   verification rounds. It shows the Frame was filled in, not that it's
   right.
 - `round` spends one round of a three-round budget, logged in `verify-rounds.log` beside the
-  ledger, and names the report the verifier writes: `verify-r<N>.md` for the next free
-  `N`, never an existing report. Counting, the budget check and the append run under a
+  ledger, and names the report the verifier writes: `verify-r<N>.md`, numbered above every
+  report in the folder and every one the log names, so it never overwrites a report or
+  sorts below an older one. Counting, the budget check and the append run under a
   file lock, so simultaneous calls can't spend one round twice. Past the budget it refuses
   (exit 1) and prints hold instructions, unless `more-rounds.json` beside the ledger
-  grants that round in the person's words:
+  grants that round (4 to 99) in the person's words:
   ```json
   {"grants": [{"rounds": [4], "words": "ok, run one more check", "from": "the thread reply, 2026-12-09 14:02"}]}
   ```

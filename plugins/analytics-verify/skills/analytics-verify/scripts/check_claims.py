@@ -2502,10 +2502,13 @@ def _grants(folder):
 
 
 def _hold(n):
+    if n > MAX_ROUND:
+        return (f'STOP: round {n} is past round {MAX_ROUND}, the last a grant can allow. Hold: nothing with figures '
+                'goes out. Tell the person it isn\'t ready and what is blocking it; no grant allows more rounds.')
     return (f'STOP: round {n} would be past the {ROUND_BUDGET}-round budget, and {GRANTS_FILE} grants no round {n}. '
             'Hold: nothing with figures goes out. Tell the person it isn\'t ready, what is blocking it, and that '
             f'another round needs their grant: a line in {GRANTS_FILE} beside the ledger naming round {n} and '
-            'quoting their own words.')
+            f'quoting their own words. A grant names rounds {ROUND_BUDGET + 1} to {MAX_ROUND}.')
 
 
 def cmd_round(args):
@@ -2526,10 +2529,8 @@ def cmd_round(args):
             if n > MAX_ROUND or (n > ROUND_BUDGET and n not in grants):
                 print(_hold(n))
                 return 1
-            k = n
-            while os.path.exists(os.path.join(folder, f'verify-r{k}.md')) or f'verify-r{k}.md' in started:
-                k += 1
-            report = f'verify-r{k}.md'
+            taken = [int(m.group(1)) for name in [*os.listdir(folder), *started] if (m := _ROUND.fullmatch(name))]
+            report = f'verify-r{max(taken, default=0) + 1}.md'
             with open(log, 'a', encoding='utf-8') as fh:
                 fh.write(f'round {n} started {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")} '
                          f'report {report}\n')
