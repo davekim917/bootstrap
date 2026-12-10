@@ -13,7 +13,7 @@ source, a misread menu, or a false sentence built from correct numbers all pass.
   labels    LEDGER DELIVERABLE...   each shown number beside what its source calls it
   receipt   REPORT LEDGER DELIVERABLE...
   round     LEDGER [--check]        start the next verifier round; refuses one past the cap
-  voice     REPORT LEDGER DRAFT FINAL   receipt for DRAFT, then FINAL keeps its numbers
+  voice     REPORT LEDGER DRAFT FINAL [--anchors A]   receipt for DRAFT, then FINAL shows its claims
 
 Exit status: 0 pass, 1 findings, 2 unusable input. Ledger format: ../references/ledger.md
 """
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
 import bisect
 import csv
 import datetime as dt
@@ -126,6 +127,7 @@ _TRANSLATE = str.maketrans({
 })
 _MD_LINK = re.compile(r'\[([^\]]*)\]\([^)]*\)')
 _URL = re.compile(r'(?:https?://|www\.)\S+|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}/\S*', re.I)
+_SLACK_LINK = re.compile(r'<(?:https?://|mailto:)[^<>|\s]+\|([^<>]+)>')
 _CHAT_TOKEN = re.compile(r'<(?:[@#!][^>]*|t:\d+(?::[A-Za-z])?)>')
 _LIST_MARKER = re.compile(r'^[ \t]*(?:\d{1,3}[.)]|[-*\u2022+])[ \t]+', re.M)
 BOUNDARY = '\u2016'  # marks a bullet or paragraph start in normalized text; ends a sentence
@@ -136,6 +138,7 @@ def normalize(text: str) -> str:
     """One normal form for deliverables and anchors alike, so an anchor copied from
     either the source or the rendered text still matches."""
     t = unicodedata.normalize('NFKC', text).translate(_TRANSLATE)
+    t = _SLACK_LINK.sub(r'\1', t)
     t = _CHAT_TOKEN.sub(' ', t)
     t = _MD_LINK.sub(r'\1', t)
     t = _URL.sub(' ', t)
@@ -1585,8 +1588,8 @@ def _mask(text, pattern):
     return pattern.sub(lambda m: 'x' * len(m.group(0)), text) if pattern else text
 
 
-def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None):
-    texts = {p: normalize(read_text(p)) for p in paths}
+def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None, texts=None):
+    texts = texts or {p: normalize(read_text(p)) for p in paths}
     declared = _identifier_pattern(identifiers, f)
     tokenized = {p: tokenize(_mask(t, declared)) for p, t in texts.items()}
     tokens = {p: tokenized[p][0] for p in paths}
@@ -2517,6 +2520,8 @@ def _grants(folder):
             if r in out:
                 raise InputError(f'{path}: round {r} is granted twice')
             out[r] = (words.strip(), where.strip())
+    if gap := next((r for r in range(ROUND_CAP + 1, max(out)) if r not in out), None):
+        raise InputError(f'{path}: grants skip round {gap}; a round past the cap needs every round before it granted')
     return out
 
 
@@ -2585,18 +2590,16 @@ def cmd_round(args):
 
 def _later_verdict_on_same_files(report, fields):
     """A later verify-r<k>.md beside report, covering the same ledger and a deliverable this
-    report covers, whose verdict is not CLEAR. A report under another name counts as the
-    latest round, as _rounds_for_report counts it."""
+    report covers, whose verdict is not CLEAR. A report under another name is placed by
+    when it was written."""
     folder = os.path.dirname(os.path.abspath(report))
     m = _ROUND.fullmatch(os.path.basename(report))
-    if not m:
-        return None
-    own = int(m.group(1))
     ledgers, arts = set(_report_ledger_hashes(fields)), _report_artifact_hashes(fields)
     for k in sorted(_round_numbers(folder, exclude=report), reverse=True):
-        if k <= own:
-            break
-        _, _, other = _read_report(os.path.join(folder, f'verify-r{k}.md'))
+        path = os.path.join(folder, f'verify-r{k}.md')
+        if (k <= int(m.group(1))) if m else os.path.getmtime(path) <= os.path.getmtime(report):
+            continue
+        _, _, other = _read_report(path)
         if (set(_report_ledger_hashes(other)) & ledgers and _report_artifact_hashes(other) & arts
                 and (other.get('verdict') or [''])[0].upper() != 'CLEAR'):
             return f'verify-r{k}.md'
@@ -2706,101 +2709,76 @@ def _receipt_checks(report, ledger_path, deliverables, f: Findings):
 
 # ---------------------------------------------------------------- voice
 
-def _number_key(t: Token, text):
-    unit = re.sub(r'[\d.,\s]', '', t.text).lower()
-    currency = text[t.start - 1] if t.start and _is_currency(text[t.start - 1]) else ''
-    return (t.sign, currency, t.value, t.step, t.pct, t.op, unit)
+def _snapshot(path):
+    """(sha256, text) of one read of path, so the digest names the bytes that were checked."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == '.pdf':
+        before = sha256(path)
+        text = read_text(path)
+        if sha256(path) != before:
+            raise InputError(f'{path} changed while it was being read; run voice again')
+        return before, text
+    read_text(path)
+    with open(path, 'rb') as fh:
+        data = fh.read()
+    raw = data.decode('utf-8')
+    if ext in ('.html', '.htm'):
+        parser = _HTMLText(False)
+        parser.feed(raw)
+        parser.close()
+        raw = ''.join(parser.parts)
+    return hashlib.sha256(data).hexdigest(), raw
 
 
-def _year_like(t: Token):
-    return (t.op == 'eq' and not t.pct and not t.sign and t.step == 1 and t.value is not None
-            and re.fullmatch(r'\d{4}', t.text) is not None and 1900 <= t.value <= 2100)
-
-
-_SLACK_LINK = re.compile(r'<[^<>|\s]+\|([^<>]+)>')
-
-
-def _voice_survival(draft, final, ledger, claims, f: Findings):
-    """Every number of the verified draft is in the voiced final, in the same order and
-    shown the same way, and nothing else is."""
-    texts = {p: normalize(_SLACK_LINK.sub(r'\1', read_text(p))) for p in (draft, final)}
-    declared = _identifier_pattern(ledger.get('identifiers'), f)
-    toks = {p: tokenize(_mask(t, declared))[0] for p, t in texts.items()}
-    for t in toks[final]:
-        if t.problem:
-            f.fail('unclear', f'{final}: "{t.text}" can\'t be read exactly ({t.problem}); restore the draft\'s wording')
-    a, b = toks[draft], toks[final]
-    ka, kb = [_number_key(t, texts[draft]) for t in a], [_number_key(t, texts[final]) for t in b]
-    if sorted(map(repr, ka)) == sorted(map(repr, kb)):
-        if [k for k, t in zip(ka, a) if not _year_like(t)] != [k for k, t in zip(kb, b) if not _year_like(t)]:
-            f.fail('voice', 'the final shows the draft\'s numbers in a different order: '
-                            + ', '.join(f'"{t.text}"' for t in b if not _year_like(t))
-                            + '; keep the draft\'s order (only a year may trade places with the number beside it)')
-        seen: dict = {}
-        where = {}
-        for i, k in enumerate(ka):
-            where.setdefault(k, []).append(i)
-        for j, k in enumerate(kb):
-            i = where[k][seen.get(k, 0)]
-            seen[k] = seen.get(k, 0) + 1
-            if _year_like(b[j]) and abs(i - j) > 1:
-                f.fail('voice', f'"{b[j].text}" moved from number {i + 1} to number {j + 1} of the draft\'s order; '
-                                'a year may trade places with the number beside it, no more')
-        ka = kb
-    sm = difflib.SequenceMatcher(None, ka, kb, autojunk=False)
-    for op, i1, i2, j1, j2 in sm.get_opcodes():
-        if op == 'equal':
-            continue
-        was = ', '.join(f'"{t.text}"' for t in a[i1:i2])
-        now = ', '.join(f'"{t.text}"' for t in b[j1:j2])
-        if op == 'replace':
-            f.fail('voice', f'the draft shows {was} where the final shows {now}')
-        elif op == 'delete':
-            f.fail('voice', f'the final drops {was}')
+def _final_anchors(path, claims, f: Findings):
+    """{claim id: anchors in the final} from --anchors, for claims whose wording the voice pass changed."""
+    if not path:
+        return {}
+    doc = load_json(path)
+    if not isinstance(doc, dict):
+        raise InputError(f'{path}: needs {{"<claim id>": ["<the text in the final that shows it>"]}}')
+    out = {}
+    for cid, anchors in doc.items():
+        if isinstance(anchors, str):
+            anchors = [anchors]
+        if not isinstance(anchors, list) or not anchors or not all(isinstance(a, str) and a.strip() for a in anchors):
+            raise InputError(f'{path}: "{cid}" needs a non-empty list of text copied from the final')
+        claim = claims.get(cid)
+        if claim is None:
+            f.fail('voice', f'{cid}: no such claim in the ledger')
+        elif claim.raw.get('anchors') is None:
+            f.fail('voice', f'{cid}: the verified draft omits this claim, so the final can\'t show it')
         else:
-            f.fail('voice', f'the final adds {now}, which no verifier saw')
-    lower = {p: t.lower() for p, t in texts.items()}
-    for c in claims.values():
-        text = c.raw.get('value')
-        if c.value is not None or c.when is not None or not isinstance(text, str) or len(text.strip()) < 2:
-            continue
-        needle = re.compile(r'(?<!\w)' + re.escape(normalize(text).lower()) + r'(?!\w)')
-        if needle.search(lower[draft]) and not needle.search(lower[final]):
-            f.fail('voice', f'{c.id}: the draft says "{text}"; the final no longer does')
-    count = {p: {} for p in (draft, final)}
-    for p in (draft, final):
-        for m in _STRENGTH.finditer(texts[p]):
-            w = m.group(0).lower()
-            count[p][w] = count[p].get(w, 0) + 1
-    added = [w for w, n in count[final].items() if n > count[draft].get(w, 0)]
-    if added:
-        f.warn('voice', f'the final adds {", ".join(sorted(added))}: read each such sentence and confirm it states '
-                        'nothing the draft did not (an absence, a universal, a cause)')
-    return len(b)
+            out[cid] = anchors
+    return out
 
 
 def cmd_voice(args):
     f = Findings()
-    before = {p: sha256(p) for p in (args.draft, args.final, args.ledger)}
+    before = {p: sha256(p) for p in (args.draft, args.ledger)}
+    final_hash, final_text = _snapshot(args.final)
     who = _receipt_checks(args.report, args.ledger, [args.draft], f)
     ledger = load_json(args.ledger)
-    claims = {}
-    for raw in ledger.get('claims') or []:
-        if isinstance(raw, dict) and isinstance(raw.get('id'), str):
-            claims[raw['id']] = Claim(raw)
-    total = _voice_survival(args.draft, args.final, ledger, claims, f)
-    for p, digest in before.items():
+    claims = check_ledger(ledger, os.path.dirname(os.path.abspath(args.ledger)), dt.date.today(), 365, Findings())
+    moved = _final_anchors(args.anchors, claims, f)
+    voiced = {}
+    for cid, claim in claims.items():
+        voiced[cid] = copy.copy(claim)
+        if cid in moved:
+            voiced[cid].raw = {**claim.raw, 'anchors': moved[cid]}
+    total = check_deliverables([args.final], voiced, ledger.get('exempt'), f, ledger.get('identifiers'),
+                               texts={args.final: normalize(final_text)})
+    for p, digest in [*before.items(), (args.final, final_hash)]:
         if sha256(p) != digest:
             f.fail('voice', f'{p} changed while it was being checked; run voice again')
     for line in f.fails + f.warns + f.notes:
         print(line)
     if f.fails:
-        print('RESULT: FAIL: the voiced final does not carry the verified draft\'s numbers and claims unchanged. '
-              'Fix the final text only (restore each number as the draft shows it, in the draft\'s order); '
-              'this is not a verifier round.')
+        print('RESULT: FAIL: the voiced final does not show the verified ledger\'s claims as they are. Fix the '
+              'final text, or give a changed anchor in --anchors; this is not a verifier round.')
         return 1
-    print(f'RESULT: PASS: {args.final} (sha256 {before[args.final]}) shows the {total} number(s) of the draft '
-          f'verified by {who}, unchanged and in the draft\'s order. Run it again after any edit to {args.final}.')
+    print(f'RESULT: PASS: {args.final} (sha256 {final_hash}) shows every claim of the draft verified by {who}, '
+          f'{total} number(s), each bound to its ledger claim. Run it again after any edit to {args.final}.')
     return 0
 
 
@@ -2855,11 +2833,12 @@ def main(argv=None):
     p.add_argument('--check', action='store_true', help='report the round without recording it (for the verifier)')
     p.set_defaults(fn=cmd_round)
 
-    p = sub.add_parser('voice', help='confirm a voiced final keeps every number of the verified draft')
+    p = sub.add_parser('voice', help='confirm a voiced final shows every claim of the verified draft')
     p.add_argument('report')
     p.add_argument('ledger')
     p.add_argument('draft')
     p.add_argument('final')
+    p.add_argument('--anchors', help='JSON {claim id: [text in the final]} for claims the voice pass reworded')
     p.set_defaults(fn=cmd_voice)
 
     p = sub.add_parser('receipt', help='confirm a verification report covers these exact files')

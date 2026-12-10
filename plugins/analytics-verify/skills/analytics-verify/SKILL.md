@@ -250,17 +250,20 @@ last.
    list), and run the whole loop on it through the receipt. The verifier checks this
    plain draft. Don't apply the person's voice yet, and don't run a voice skill such as
    `slack-humanizer` on it.
-2. Then apply the voice to a copy (`final.md`). It changes wording only. Every number
-   stays exactly as the draft shows it, in the same order and form, and so does every
-   date, qualifier ("over", "nearly") and named claim.
-3. Run `check_claims.py voice verify-r<N>.md claims.json draft.md final.md`. It runs
-   the receipt on the draft, then checks that the final shows the same numbers, the same
-   way and in the same order (a year may trade places with the number beside it), that
-   no text claim is gone, and that no strength word was added. Its PASS names the final file's SHA-256 and stands in for the receipt. Run it
-   again after any edit to the final.
+2. Then apply the voice to a copy (`final.md`). It changes wording only. Every number,
+   date and qualifier ("over", "nearly") stays as the draft shows it, beside the words
+   that say what it counts, and every claim the draft makes stays made.
+3. For each claim whose anchor text the voice pass reworded, write the final's wording
+   in `final-anchors.json` beside the ledger: `{"online_2025": ["99K in 2025"]}`. Then run
+   `check_claims.py voice verify-r<N>.md claims.json draft.md final.md --anchors final-anchors.json`.
+   It runs the receipt on the draft, then runs `check` on the final against the same
+   ledger, with those anchors. Each claim the draft shows must show its own value in
+   the final, and every number there must be bound to a claim. Its PASS names the final
+   file's SHA-256 and stands in for the receipt. Run it again after any edit to the
+   final.
 4. Never send the voiced text back to the verifier. A `voice` FAIL is fixed in the
-   final text: restore the draft's number or order. It is not a verifier round. If the
-   wording change was intended (a different rounding, a new number), it isn't a voice
+   final text, or in an anchor that copied it wrong. It is not a verifier round. If the
+   change was intended (a different rounding, a new number or claim), it isn't a voice
    change: make it in the draft and run it through step 6, inside the cap.
 
 A draft stopped at the cap has no receipt, so it gets no voice pass. Show the person the
@@ -330,13 +333,13 @@ that don't hold, dropped rows, queries that don't reproduce, missing or modified
 `"code"` or `"diagnostics"` files on declared sources, quantities hidden in exemptions,
 query cutoffs without a timezone, undated or old evidence and exact API/BI row-cap
 counts or unscannable CSVs (as warnings), and files edited after verification. It lists strong wording without a claim
-but can't judge it. `voice` catches a number changed, dropped, added or moved after
-verification (a year may trade places with the number beside it), a text claim dropped,
-and added strength words (as a warning). It can't catch a changed unit word ("accounts"
-to "people"), a reworded text claim or a dropped hedge ("about", "so far"). Read those
-yourself before you send. The round cap counts the `verify-r<N>.md` reports and the
-round log in the ledger's folder, so deleting or moving reports, or starting a new
-folder, defeats it. The receipt covers the file, not
+but can't judge it. `voice` holds the final to the ledger as `check` holds the draft: a
+number changed, dropped or added, or shown beside another claim's anchor, fails. It
+trusts the anchors you give it, so read that each reworded anchor still says what the
+draft's did: a changed unit word ("accounts" to "people"), a reworded text claim or a
+dropped hedge ("about", "so far") passes it. The round cap counts the `verify-r<N>.md`
+reports and the round log in the ledger's folder, so deleting or moving reports, or
+starting a new folder, defeats it. The receipt covers the file, not
 lines added around it when you send. It can't catch wrong evidence (a
 miscounted menu), a true number in a false sentence, wrong unit words, or stale facts
 about people and places. Nor can it tell whether you measured the right thing: it

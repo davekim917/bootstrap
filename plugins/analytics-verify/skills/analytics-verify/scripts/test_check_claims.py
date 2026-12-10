@@ -2412,7 +2412,8 @@ class RoundCap(ReceiptCase):
         self.report(1)
         for rounds, words, where in (([4], '', 'the thread'), ([4], '<their words>', 'the thread'),
                                      ([4], 'yes more', ''), ([3], 'yes more', 'the thread'), ([], 'yes more', 'x y'),
-                                     (4, 'yes more', 'the thread'), ([4000000000], 'yes more', 'the thread')):
+                                     (4, 'yes more', 'the thread'), ([4000000000], 'yes more', 'the thread'),
+                                     ([5], 'yes more', 'the thread')):
             self.grant(rounds, words, where)
             code, out = self.round()
             self.assertEqual(code, 2, (rounds, words, where, out))
@@ -2435,6 +2436,16 @@ class RoundCap(ReceiptCase):
         self.assertEqual(code, 1, out)
         self.assertIn('verify-r2.md, a later round on these same files, is not CLEAR', out)
 
+    def test_an_older_clear_under_another_name_cannot_stand_after_a_later_round(self):
+        clear = self.write('verify.md', self.header() + SECTIONS)
+        later = self.report(2, 'CHANGES')
+        os.utime(clear, (1, 1))
+        code, out = run(['receipt', clear, self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r2.md, a later round on these same files, is not CLEAR', out)
+        os.utime(later, (0, 0))
+        self.assertEqual(run(['receipt', clear, self.led, self.doc])[0], 0)
+
     def test_receipt_counts_a_report_under_another_name_as_a_round(self):
         for n in (1, 2, 3):
             self.report(n)
@@ -2452,93 +2463,71 @@ class RoundCap(ReceiptCase):
 
 
 class VoiceLast(ReceiptCase):
-    """The voice pass runs on the verified draft; voice checks that every number and
-    text claim survived unchanged and in order, without another verifier round."""
+    """The voice pass runs on the verified draft. voice binds the final to the ledger: each
+    shown claim's anchor (the draft's, or the one --anchors gives) shows its value in the
+    final, and every number there is bound, without another verifier round."""
 
-    DRAFT = ('In 2024 new Online customers were 94K; in 2025 they were 99K. '
-             'Studio added over 50 accounts in the Riverton region.\n')
+    DRAFT = 'In 2024 new Online customers were 94K; in 2025 they were 99K. Studio grew in the Riverton region.\n'
+    MOVED = {'online_2024': ['94K new Online customers in 2024'], 'online_2025': ['99K in 2025']}
 
     def setUp(self):
         super().setUp()
-        self.led = self.write('claims.json', {'sources': {}, 'claims': [{'id': 'region', 'value': 'Riverton region'}]})
+        self.write('results.csv', 'Year,Online\n2024,94012\n2025,98977\n')
+        cell = {'type': 'file', 'path': 'results.csv', 'as_of': '2026-12-01T00:00:00Z'}
+
+        def claim(year, anchor):
+            return {'id': f'online_{year}', 'value': {'2024': 94012, '2025': 98977}[year], 'source': 'r',
+                    'locate': {'where': {'Year': year}, 'column': 'Online'}, 'anchors': [anchor]}
+        self.led = self.write('claims.json', {'sources': {'r': cell, 'm': {'type': 'doc', 'ref': 'the planning email'}},
+                                              'claims': [claim('2024', '2024 new Online customers were 94K'),
+                                                         claim('2025', '2025 they were 99K'),
+                                                         {'id': 'region', 'value': 'Riverton', 'source': 'm',
+                                                          'anchors': ['the Riverton region']}]})
         self.doc = self.write('draft.md', self.DRAFT)
         self.rep = self.write('verify-r1.md', self.header() + SECTIONS)
+        self.assertEqual(run(['check', self.led, self.doc])[0], 0)
 
-    def voice(self, final):
-        return run(['voice', self.rep, self.led, self.doc, self.write('final.md', final)])
+    def voice(self, final, moved=None):
+        argv = ['voice', self.rep, self.led, self.doc, self.write('final.md', final)]
+        if moved is not None:
+            argv += ['--anchors', self.write('final-anchors.json', moved)]
+        return run(argv)
 
-    def test_reworded_final_with_the_same_numbers_passes(self):
-        final = ('Hey Sam - we got 94K new Online customers in 2024 and 99K in 2025. '
-                 'Studio picked up over 50 accounts in the Riverton region too\n')
-        code, out = self.voice(final)
+    def test_a_reworded_final_bound_to_the_same_claims_passes(self):
+        final = 'Hey Sam - we got 94K new Online customers in 2024 and 99K in 2025. Studio grew in the Riverton region too\n'
+        code, out = self.voice(final, self.MOVED)
         self.assertEqual(code, 0, out)
-        self.assertIn(f'(sha256 {cc.sha256(os.path.join(self.dir, "final.md"))}) shows the 5 number(s)', out)
+        self.assertIn(f'(sha256 {cc.sha256(os.path.join(self.dir, "final.md"))}) shows every claim', out)
+        code, out = self.voice(final.replace('94K new Online customers in 2024',
+                                             '<https://example.test/report|94K new Online customers in 2024>'), self.MOVED)
+        self.assertEqual(code, 0, out)
 
-    def test_a_changed_dropped_added_or_moved_number_fails(self):
+    def test_a_number_swapped_changed_added_or_dropped_fails(self):
+        base = 'Hey Sam - we got 94K new Online customers in 2024 and 99K in 2025. Studio grew in the Riverton region too\n'
         cases = {
-            'rounded': (self.DRAFT.replace('99K', '100K'), 'the draft shows "99K" where the final shows "100K"'),
-            'qualifier': (self.DRAFT.replace('over 50', '50'), 'the draft shows "50" where the final shows "50"'),
-            'dropped': (self.DRAFT.replace('In 2024 new Online customers were 94K; in', 'In'), 'the final drops "2024", "94K"'),
-            'added': (self.DRAFT + 'That is 5% growth.\n', 'the final adds "5%", which no verifier saw'),
-            'swapped': (self.DRAFT.replace('99K', 'X').replace('94K', '99K').replace('X', '94K'),
-                        'the final shows the draft\'s numbers in a different order: "99K", "94K", "50"'),
-            'date form': ('As of 9/23: ' + self.DRAFT, 'the final adds "9", "23"'),
+            'swapped': (base.replace('94K', 'X').replace('99K', '94K').replace('X', '99K'),
+                        {'online_2024': ['99K new Online customers in 2024'], 'online_2025': ['94K in 2025']},
+                        'online_2024: "99K new Online customers in 2024" shows 99K, 2024; the ledger value is 94012'),
+            'rounded': (base.replace('99K', '100K'), {**self.MOVED, 'online_2025': ['100K in 2025']},
+                        'online_2025: "100K in 2025" shows 100K, 2025; the ledger value is 98977'),
+            'added': (base + 'That is 5% growth.\n', self.MOVED, '"5%" is not bound to any claim'),
+            'dropped': (base.replace(' and 99K in 2025', ''), {'online_2024': self.MOVED['online_2024']},
+                        'online_2025: "2025 they were 99K" is not in the deliverable'),
+            'text claim': (base.replace('the Riverton region', 'the north'), self.MOVED,
+                           'region: "the Riverton region" is not in the deliverable'),
         }
-        for name, (final, expected) in cases.items():
-            code, out = self.voice(final)
+        for name, (final, moved, expected) in cases.items():
+            code, out = self.voice(final, moved)
             self.assertEqual(code, 1, (name, out))
             self.assertIn(expected, out, name)
             self.assertIn('this is not a verifier round', out, name)
 
-    def use_draft(self, text):
-        self.write('draft.md', text)
-        self.write('verify-r1.md', self.header(doc_hash=cc.sha256(self.doc)) + SECTIONS)
-
-    def test_two_values_trading_places_fails_even_side_by_side(self):
-        self.use_draft('Online gained 94K. Retail gained 99K.\n')
-        code, out = self.voice('Online gained 99K. Retail gained 94K.\n')
+    def test_anchors_must_name_shown_claims(self):
+        code, out = self.voice(self.DRAFT, {'nope': ['In 2024']})
         self.assertEqual(code, 1, out)
-        self.assertIn('the final shows the draft\'s numbers in a different order: "99K", "94K"', out)
-
-    def test_a_changed_unit_or_currency_fails(self):
-        for draft, final in (('Churn fell 5%.\n', 'Churn fell 5 pp.\n'), ('Spend was $40K.\n', 'Spend was €40K.\n'),
-                             ('Orders were 36K.\n', 'Orders were 36 thousand.\n')):
-            self.use_draft(draft)
-            code, out = self.voice(final)
-            self.assertEqual(code, 1, (final, out))
-
-    def test_a_slack_link_label_keeps_its_number(self):
-        final = self.DRAFT.replace('99K', '<https://example.test/report|99K>')
-        code, out = self.voice(final)
-        self.assertEqual(code, 0, out)
-
-    def test_a_final_edited_during_the_check_fails(self):
-        original = cc._voice_survival
-
-        def edit_midway(draft, final, *rest):
-            result = original(draft, final, *rest)
-            with open(final, 'a', encoding='utf-8') as fh:
-                fh.write('Plus 500 more.\n')
-            return result
-        cc._voice_survival = edit_midway
-        try:
-            code, out = self.voice(self.DRAFT)
-        finally:
-            cc._voice_survival = original
-        self.assertEqual(code, 1, out)
-        self.assertIn('final.md changed while it was being checked', out)
-
-    def test_a_dropped_text_claim_fails(self):
-        for final in (self.DRAFT.replace('the Riverton region', 'the north'),
-                      self.DRAFT.replace('Riverton region', 'Riverton regional office')):
-            code, out = self.voice(final)
-            self.assertEqual(code, 1, out)
-            self.assertIn('region: the draft says "Riverton region"; the final no longer does', out)
-
-    def test_added_strength_words_warn_without_failing(self):
-        code, out = self.voice(self.DRAFT.replace('Studio added', 'Every studio added'))
-        self.assertEqual(code, 0, out)
-        self.assertIn('WARN voice     the final adds every', out)
+        self.assertIn('nope: no such claim in the ledger', out)
+        code, out = self.voice(self.DRAFT, {'online_2024': []})
+        self.assertEqual(code, 2, out)
 
     def test_the_draft_must_hold_a_clean_receipt(self):
         self.write('verify-r1.md', self.header(verdict='CHANGES') + SECTIONS)
@@ -2551,6 +2540,22 @@ class VoiceLast(ReceiptCase):
         code, out = self.voice(self.DRAFT)
         self.assertEqual(code, 1, out)
         self.assertIn('is not the file that was verified', out)
+
+    def test_a_final_edited_during_the_check_fails(self):
+        original = cc.check_deliverables
+
+        def edit_midway(paths, *rest, **kw):
+            result = original(paths, *rest, **kw)
+            with open(paths[0], 'a', encoding='utf-8') as fh:
+                fh.write('Plus 500 more.\n')
+            return result
+        cc.check_deliverables = edit_midway
+        try:
+            code, out = self.voice(self.DRAFT)
+        finally:
+            cc.check_deliverables = original
+        self.assertEqual(code, 1, out)
+        self.assertIn('final.md changed while it was being checked', out)
 
 
 if __name__ == '__main__':

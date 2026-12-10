@@ -248,7 +248,7 @@ hash      FILE...
 labels    claims.json DELIVERABLE...         # each shown number beside what its source calls it
 receipt   verify-r2.md claims.json DELIVERABLE...
 round     claims.json [--check]              # before each verifier round; refuses one past the cap
-voice     verify-r2.md claims.json DRAFT FINAL   # receipt for DRAFT, then FINAL keeps its numbers
+voice     verify-r2.md claims.json DRAFT FINAL [--anchors A]   # receipt for DRAFT, then check FINAL
 ```
 
 Exit status: 0 pass, 1 findings, 2 input the script can't check.
@@ -285,7 +285,7 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   ```json
   {"grants": [{"rounds": [4], "words": "ok, run one more check", "from": "the thread reply, 2026-12-09 14:02"}]}
   ```
-  Each grant lists the round numbers it allows (each above 3, none granted twice), the
+  Each grant lists the round numbers it allows (4 to 99, none granted twice, none skipped), the
   person's own `words` and `from`, where and when they said them. A file that doesn't
   hold this shape stops every command that reads it (exit 2). `changed` with ledgers
   refuses to prepare an ungranted round past the cap. `receipt` fails a report when its
@@ -293,18 +293,15 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   fails a report when a later `verify-r<k>.md` on the same ledger and deliverable isn't
   CLEAR: the latest round decides. It prints every grant, for the stamp.
 - `voice` is for a message drafted for someone to send under their name. It runs every
-  `receipt` check on the verified plain-language draft, then compares the voiced final
-  with it. Every number must be the same number shown the same way, with the same
-  value, precision, sign, `%` and qualifier. It may move at most one place in the
-  draft's order. Only a year may trade places with the number beside it ("in 2025 it was
-  99K" to "99K in 2025"). A number changed, dropped, added or moved fails, and so does a
-  changed suffix (`%` to `pp`, `K` to "thousand") or currency sign. So do an unreadable
-  number, and a text claim value the draft shows as a whole word that the final doesn't.
-  Slack link labels (`<url|99K>`) read as their label. Strength words ("no", "all",
-  "because") that the final adds are listed as `WARN voice`. A file edited while the
-  check runs fails. PASS prints the final's SHA-256. It can't see two years trading
-  places next to each other, a changed unit word ("accounts" to "people"), a reworded
-  text claim, or a dropped hedge.
+  `receipt` check on the verified plain-language draft, then every `check` rule on the
+  voiced final against the same ledger. Each claim keeps its anchors, except those
+  `--anchors` replaces: a JSON object from claim id to the text in the final that now
+  shows it. A claim the draft omits can't be given one. So a number changed, dropped,
+  added or moved to another claim's words fails. Slack link labels (`<url|99K>`) read
+  as their label, here and in `check`. A file edited while the check runs fails. PASS
+  prints the SHA-256 of the final bytes it checked. It trusts the anchors given: a
+  changed unit word, a reworded text claim or a dropped hedge inside one is the
+  author's to read.
 - `labels` prints each number the deliverable shows, with the heading (or table header)
   above it, beside what its source calls it: the column and row, the quote, the doc or
   the formula. Every appearance is listed, in the deliverable's order. It judges
