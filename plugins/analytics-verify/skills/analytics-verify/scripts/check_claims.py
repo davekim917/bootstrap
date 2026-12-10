@@ -12,6 +12,8 @@ source, a misread menu, or a false sentence built from correct numbers all pass.
   hash      FILE...
   labels    LEDGER DELIVERABLE...   each shown number beside what its source calls it
   receipt   REPORT LEDGER DELIVERABLE...
+  round     LEDGER [--check]        start the next verifier round; refuses one past the cap
+  voice     REPORT LEDGER DRAFT FINAL   receipt for DRAFT, then FINAL keeps its numbers
 
 Exit status: 0 pass, 1 findings, 2 unusable input. Ledger format: ../references/ledger.md
 """
@@ -2111,6 +2113,10 @@ def cmd_changed(args):
             if err is not None:
                 raise InputError(f'--old-report {args.old_report}: {err}')
         ledger_ctx = (la, lb, old_doc_hash, old_ledger_hash, old_base, new_base, parsed_ev)
+        n, _ = _next_round(new_base)
+        if _past_cap(n, _grants(new_base)):
+            print(f'STOP: {_cap_refusal(n, _grants(new_base))}.')
+            return 1
     sm = difflib.SequenceMatcher(None, old, new, autojunk=False)
     changed = 0
     print('Changed text (re-check every + line):')
@@ -2444,9 +2450,151 @@ def _find_prior_report(old_doc_hash, old_ledger_hash, old_base):
     return matched[-1][1], None
 
 
+# ---------------------------------------------------------------- round cap
+
+ROUND_CAP = 3
+GRANTS_FILE = 'more-rounds.json'
+ROUND_LOG = 'verify-rounds.log'
+_LOG_LINE = re.compile(r'round (\d+) started (\S+)')
+
+
+def _round_numbers(folder, exclude=None):
+    out = []
+    for name in os.listdir(folder):
+        m = _ROUND.fullmatch(name)
+        if not m or int(m.group(1)) < 1:
+            continue
+        path = os.path.join(folder, name)
+        if exclude and os.path.exists(exclude) and os.path.samefile(path, exclude):
+            continue
+        out.append(int(m.group(1)))
+    return out
+
+
+def _logged_round(folder):
+    path = os.path.join(folder, ROUND_LOG)
+    if not os.path.exists(path):
+        return 0
+    last = 0
+    with open(path, encoding='utf-8') as fh:
+        for n, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
+            m = _LOG_LINE.fullmatch(line.strip())
+            if not m:
+                raise InputError(f'{path} line {n} is not "round <N> started <time>"; '
+                                 'this file belongs to the round command, so leave it as written')
+            last = max(last, int(m.group(1)))
+    return last
+
+
+def _grants(folder):
+    path = os.path.join(folder, GRANTS_FILE)
+    if not os.path.exists(path):
+        return {}
+    doc = load_json(path)
+    items = doc.get('grants') if isinstance(doc, dict) else None
+    if not isinstance(items, list) or not items:
+        raise InputError(f'{path}: needs {{"grants": [{{"rounds": [4], "words": "<the person\'s own words>", '
+                         '"from": "<where and when they said it>"}]}')
+    out = {}
+    for g in items:
+        rounds = g.get('rounds') if isinstance(g, dict) else None
+        words = g.get('words') if isinstance(g, dict) else None
+        where = g.get('from') if isinstance(g, dict) else None
+        if (not isinstance(rounds, list) or not rounds
+                or not all(type(r) is int and r > ROUND_CAP for r in rounds)):
+            raise InputError(f'{path}: each grant names the rounds it allows, as a list of round numbers above '
+                             f'{ROUND_CAP} (got {ascii(rounds)})')
+        for text, field in ((words, 'words'), (where, 'from')):
+            if not isinstance(text, str) or not re.search(r'[^\W\d_]{2}', text) or text.strip().startswith('<'):
+                raise InputError(f'{path}: "{field}" must be filled in: the person\'s own words asking for more '
+                                 'rounds, and where and when they said them')
+        for r in rounds:
+            if r in out:
+                raise InputError(f'{path}: round {r} is granted twice')
+            out[r] = (words.strip(), where.strip())
+    return out
+
+
+def _past_cap(rounds_used, grants):
+    return [n for n in range(ROUND_CAP + 1, rounds_used + 1) if n not in grants]
+
+
+def _grant_lines(grants):
+    return [f'round {r} granted past the {ROUND_CAP}-round cap: "{w}" ({where})' for r, (w, where) in sorted(grants.items())]
+
+
+def _next_round(folder):
+    files = _round_numbers(folder)
+    logged = _logged_round(folder)
+    done = max([len(files), *files]) if files else 0
+    if logged > done and logged not in files:
+        return logged, True
+    return max(done, logged) + 1, False
+
+
+def _cap_refusal(n, grants):
+    return (f'round {n} would be past the {ROUND_CAP}-round cap, and {GRANTS_FILE} grants no round {n}. '
+            'Stop verifying: show the person who asked your best draft, marked not verified, with each open '
+            'finding marked where it sits. Run another round only if they ask for one, with their own words in '
+            f'{GRANTS_FILE} beside the ledger')
+
+
+def cmd_round(args):
+    folder = os.path.dirname(os.path.abspath(args.ledger))
+    if not os.path.isfile(args.ledger):
+        raise InputError(f'{args.ledger} does not exist')
+    grants = _grants(folder)
+    n, resumed = _next_round(folder)
+    if _past_cap(n, grants):
+        print(f'STOP: {_cap_refusal(n, grants)}.')
+        return 1
+    cap = max([ROUND_CAP, *[r for r in grants if not _past_cap(r, grants)]])
+    if not args.check and not resumed:
+        with open(os.path.join(folder, ROUND_LOG), 'a', encoding='utf-8') as fh:
+            fh.write(f'round {n} started {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}\n')
+    for line in _grant_lines(grants):
+        print(f'NOTE grant     {line}')
+    prior = ''
+    prev = os.path.join(folder, f'verify-r{n - 1}.md')
+    if n > 1 and os.path.isfile(prev):
+        lines, i, fields = _read_report(prev)
+        verdict = (fields.get('verdict') or ['no verdict'])[0].upper()
+        gaps, frame = _frame(lines[i:])
+        still = sum(_open_findings(lines[i:]).values()) + len(gaps or _frame_open(frame))
+        prior = f'; round {n - 1} was {verdict}' + (f' with {still} item(s) open' if still else '')
+    print(f'ROUND {n} of {cap}: the verifier writes verify-r{n}.md'
+          + (' (started earlier, no report yet)' if resumed else '') + '.')
+    print(f'Post this to the person now, as one line: "Checking the numbers: round {n} of {cap}{prior}."')
+    if n == cap:
+        print('This is the last round. If it is not CLEAR, stop: show the person your best draft, marked not '
+              'verified, with each open finding marked; no further round unless they ask for one.')
+    return 0
+
+
+def _rounds_for_report(report, folder):
+    """How many rounds the folder holds, counting this report as a round of its own."""
+    files = _round_numbers(folder, exclude=report)
+    m = _ROUND.fullmatch(os.path.basename(report))
+    own = int(m.group(1)) if m and int(m.group(1)) >= 1 else len(files) + 1
+    return max([own, len(files) + 1, _logged_round(folder), *files])
+
+
 def cmd_receipt(args):
-    lines, i, fields = _read_report(args.report)
     f = Findings()
+    who = _receipt_checks(args.report, args.ledger, args.deliverables, f)
+    for line in f.fails:
+        print(line)
+    if f.fails:
+        print('RESULT: FAIL: this receipt does not cover these exact files with a clean verdict.')
+        return 1
+    print(f'RESULT: PASS: verified as-is by {who}. A receipt shows what a verifier wrote, not who wrote it.')
+    return 0
+
+
+def _receipt_checks(report, ledger_path, deliverables, f: Findings):
+    lines, i, fields = _read_report(report)
     for line in lines[i:]:
         if _META.match(line):
             f.fail('receipt', f'"{line.strip()[:60]}" is outside the header block at the top of the report')
@@ -2454,16 +2602,16 @@ def cmd_receipt(args):
         if len(fields.get(key, [])) != 1:
             f.fail('receipt', f'the header needs exactly one "{key}:" line (found {len(fields.get(key, []))})')
     arts = {v.split()[0].lower() for v in fields.get('artifact-sha256', []) if v}
-    for p in args.deliverables:
+    for p in deliverables:
         if sha256(p) not in arts:
             f.fail('receipt', f'{p} is not the file that was verified (edited after the check, or never checked)')
     print('Declared identifiers (numbers inside are not read; review them like exemptions): '
-          + (', '.join(declared_identifiers(load_json(args.ledger))) or 'none'))
+          + (', '.join(declared_identifiers(load_json(ledger_path))) or 'none'))
     ledger_hash = (fields.get('ledger-sha256') or [''])[0].split()
-    if not ledger_hash or ledger_hash[0].lower() != sha256(args.ledger):
-        f.fail('receipt', f'{args.ledger} is not the ledger that was verified')
-    ledger = load_json(args.ledger)
-    ledger_base = os.path.normpath(os.path.dirname(os.path.abspath(args.ledger)))
+    if not ledger_hash or ledger_hash[0].lower() != sha256(ledger_path):
+        f.fail('receipt', f'{ledger_path} is not the ledger that was verified')
+    ledger = load_json(ledger_path)
+    ledger_base = os.path.normpath(os.path.dirname(os.path.abspath(ledger_path)))
     evidence, ev_errors = _ledger_evidence(ledger, ledger_base)
     for err in ev_errors:
         f.fail('receipt', err)
@@ -2494,7 +2642,7 @@ def cmd_receipt(args):
     family = (fields.get('family') or [''])[0].lower()
     if family not in ('other', 'same'):
         f.fail('receipt', '"family:" is other or same: whether the verifier is a different model family from the author')
-    elif family == 'same' and verdict == 'CLEAR' and (earlier := _open_cross_family_frame(args.report)):
+    elif family == 'same' and verdict == 'CLEAR' and (earlier := _open_cross_family_frame(report)):
         f.fail('receipt', f'{earlier}, a cross-family round, left the Frame open; a same-family round can\'t '
                           'clear it. Send the Frame back to a different model family')
     gaps, frame = _frame(lines[i:])
@@ -2511,12 +2659,98 @@ def cmd_receipt(args):
             f.fail('receipt', f'the report has no "{section.capitalize()}" section')
         elif open_counts[section] and verdict == 'CLEAR':
             f.fail('receipt', f'CLEAR with {open_counts[section]} open item(s) under "{section.capitalize()}"')
-    for line in f.fails:
+    report_dir = os.path.dirname(os.path.abspath(report))
+    ledger_dir = os.path.dirname(os.path.abspath(ledger_path))
+    grants = _grants(ledger_dir)
+    for line in _grant_lines(grants):
+        print(f'Rounds: {line}')
+    for folder in dict.fromkeys((report_dir, ledger_dir)):
+        used = _rounds_for_report(report, folder) if folder == report_dir else max(
+            [_logged_round(folder), *_round_numbers(folder)] + [len(_round_numbers(folder))])
+        for n in _past_cap(used, grants):
+            f.fail('rounds', f'{folder} holds round {n}: {_cap_refusal(n, grants)}')
+    return who
+
+
+# ---------------------------------------------------------------- voice
+
+def _number_key(t: Token):
+    return (t.sign, t.value, t.step, t.pct, t.op)
+
+
+def _voice_survival(draft, final, ledger, claims, f: Findings):
+    """Every number of the verified draft is in the voiced final, in the same order and
+    shown the same way, and nothing else is."""
+    texts = {p: normalize(read_text(p)) for p in (draft, final)}
+    declared = _identifier_pattern(ledger.get('identifiers'), f)
+    toks = {p: tokenize(_mask(t, declared))[0] for p, t in texts.items()}
+    for t in toks[final]:
+        if t.problem:
+            f.fail('unclear', f'{final}: "{t.text}" can\'t be read exactly ({t.problem}); restore the draft\'s wording')
+    a, b = toks[draft], toks[final]
+    ka, kb = [_number_key(t) for t in a], [_number_key(t) for t in b]
+    if sorted(map(repr, ka)) == sorted(map(repr, kb)):
+        seen: dict = {}
+        where = {}
+        for i, k in enumerate(ka):
+            where.setdefault(k, []).append(i)
+        for j, k in enumerate(kb):
+            i = where[k][seen.get(k, 0)]
+            seen[k] = seen.get(k, 0) + 1
+            if abs(i - j) > 1:
+                f.fail('voice', f'"{b[j].text}" moved from number {i + 1} to number {j + 1} of the draft\'s order; '
+                                'keep the draft\'s order (a label may trade places with its number, no more)')
+        ka = kb
+    sm = difflib.SequenceMatcher(None, ka, kb, autojunk=False)
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op == 'equal':
+            continue
+        was = ', '.join(f'"{t.text}"' for t in a[i1:i2])
+        now = ', '.join(f'"{t.text}"' for t in b[j1:j2])
+        if op == 'replace':
+            f.fail('voice', f'the draft shows {was} where the final shows {now}')
+        elif op == 'delete':
+            f.fail('voice', f'the final drops {was}')
+        else:
+            f.fail('voice', f'the final adds {now}, which no verifier saw')
+    lower = {p: t.lower() for p, t in texts.items()}
+    for c in claims.values():
+        text = c.raw.get('value')
+        if c.value is not None or c.when is not None or not isinstance(text, str) or len(text.strip()) < 2:
+            continue
+        needle = normalize(text).lower()
+        if needle in lower[draft] and needle not in lower[final]:
+            f.fail('voice', f'{c.id}: the draft says "{text}"; the final no longer does')
+    count = {p: {} for p in (draft, final)}
+    for p in (draft, final):
+        for m in _STRENGTH.finditer(texts[p]):
+            w = m.group(0).lower()
+            count[p][w] = count[p].get(w, 0) + 1
+    added = [w for w, n in count[final].items() if n > count[draft].get(w, 0)]
+    if added:
+        f.warn('voice', f'the final adds {", ".join(sorted(added))}: read each such sentence and confirm it states '
+                        'nothing the draft did not (an absence, a universal, a cause)')
+    return len(b)
+
+
+def cmd_voice(args):
+    f = Findings()
+    who = _receipt_checks(args.report, args.ledger, [args.draft], f)
+    ledger = load_json(args.ledger)
+    claims = {}
+    for raw in ledger.get('claims') or []:
+        if isinstance(raw, dict) and isinstance(raw.get('id'), str):
+            claims[raw['id']] = Claim(raw)
+    total = _voice_survival(args.draft, args.final, ledger, claims, f)
+    for line in f.fails + f.warns + f.notes:
         print(line)
     if f.fails:
-        print('RESULT: FAIL: this receipt does not cover these exact files with a clean verdict.')
+        print('RESULT: FAIL: the voiced final does not carry the verified draft\'s numbers and claims unchanged. '
+              'Fix the final text only (restore each number as the draft shows it, in the draft\'s order); '
+              'this is not a verifier round.')
         return 1
-    print(f'RESULT: PASS: verified as-is by {who}. A receipt shows what a verifier wrote, not who wrote it.')
+    print(f'RESULT: PASS: {args.final} (sha256 {sha256(args.final)}) shows the {total} number(s) of the draft '
+          f'verified by {who}, unchanged and in the draft\'s order. Run it again after any edit to {args.final}.')
     return 0
 
 
@@ -2565,6 +2799,18 @@ def main(argv=None):
     p.add_argument('ledger')
     p.add_argument('deliverables', nargs='+')
     p.set_defaults(fn=cmd_labels)
+
+    p = sub.add_parser('round', help='start the next verifier round, or refuse one past the cap')
+    p.add_argument('ledger')
+    p.add_argument('--check', action='store_true', help='report the round without recording it (for the verifier)')
+    p.set_defaults(fn=cmd_round)
+
+    p = sub.add_parser('voice', help='confirm a voiced final keeps every number of the verified draft')
+    p.add_argument('report')
+    p.add_argument('ledger')
+    p.add_argument('draft')
+    p.add_argument('final')
+    p.set_defaults(fn=cmd_voice)
 
     p = sub.add_parser('receipt', help='confirm a verification report covers these exact files')
     p.add_argument('report')

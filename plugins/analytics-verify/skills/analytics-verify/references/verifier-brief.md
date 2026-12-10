@@ -134,6 +134,9 @@ Work in this order. A number can only be right for a question you've pinned down
 ## Report
 
 Write `verify-r<N>.md` next to the deliverable. Don't edit the deliverable or the ledger.
+Take `N` from `check_claims.py round claims.json --check`. If it prints `STOP`, the
+three-round cap is reached and the person who asked hasn't granted another round: write
+no report, and say so.
 The header lines go at the very top of the file, not in a code block, and appear
 nowhere else in it. `## Frame` comes right after them, before any other heading.
 

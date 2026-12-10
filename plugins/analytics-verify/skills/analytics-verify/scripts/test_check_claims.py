@@ -2347,5 +2347,173 @@ class SourceArtifactsAndRowCaps(LedgerCase):
             os.chdir(prev_cwd)
 
 
+class RoundCap(ReceiptCase):
+    """Three verifier rounds, then the person decides: the scripts refuse a fourth
+    without the person's own words in more-rounds.json."""
+
+    def report(self, n, verdict='CHANGES'):
+        return self.write(f'verify-r{n}.md', self.header(verdict=verdict) + SECTIONS)
+
+    def grant(self, rounds, words='Keep going, run one more check', where='the thread reply, 2026-12-09 14:02'):
+        return self.write('more-rounds.json', {'grants': [{'rounds': rounds, 'words': words, 'from': where}]})
+
+    def round(self, *extra):
+        return run(['round', self.led, *extra])
+
+    def test_rounds_one_to_three_run_and_a_fourth_is_refused(self):
+        for n in (1, 2, 3):
+            code, out = self.round()
+            self.assertEqual(code, 0, out)
+            self.assertIn(f'ROUND {n} of 3: the verifier writes verify-r{n}.md', out)
+            self.assertIn(f'"Checking the numbers: round {n} of 3', out)
+            self.report(n)
+        self.assertIn('round 2 was CHANGES', out)
+        self.assertIn('This is the last round', out)
+        code, out = self.round()
+        self.assertEqual(code, 1, out)
+        self.assertIn('STOP: round 4 would be past the 3-round cap', out)
+
+    def test_a_round_started_without_its_report_is_the_same_round(self):
+        self.assertEqual(self.round()[0], 0)
+        code, out = self.round('--check')
+        self.assertEqual(code, 0, out)
+        self.assertIn('ROUND 1 of 3: the verifier writes verify-r1.md (started earlier, no report yet)', out)
+        self.report(1)
+        code, out = self.round('--check')
+        self.assertIn('ROUND 2 of 3', out)
+        code, out = self.round()
+        self.assertIn('ROUND 2 of 3', out)
+        with open(os.path.join(self.dir, 'verify-rounds.log'), encoding='utf-8') as fh:
+            self.assertEqual([line.split()[1] for line in fh], ['1', '2'])
+
+    def test_reports_count_without_the_log(self):
+        for n in (1, 2, 3):
+            self.report(n)
+        self.assertEqual(self.round()[0], 1)
+        os.remove(os.path.join(self.dir, 'verify-r2.md'))
+        code, out = self.round()
+        self.assertEqual(code, 1, out)
+        self.assertIn('round 4', out)
+
+    def test_a_grant_allows_only_the_rounds_it_names(self):
+        for n in (1, 2, 3):
+            self.report(n)
+        self.grant([4])
+        code, out = self.round()
+        self.assertEqual(code, 0, out)
+        self.assertIn('ROUND 4 of 4', out)
+        self.assertIn('round 4 granted past the 3-round cap: "Keep going, run one more check"', out)
+        self.report(4)
+        code, out = self.round()
+        self.assertEqual(code, 1, out)
+        self.assertIn('round 5 would be past the 3-round cap', out)
+
+    def test_a_grant_without_the_persons_words_is_refused(self):
+        self.report(1)
+        for rounds, words, where in (([4], '', 'the thread'), ([4], '<their words>', 'the thread'),
+                                     ([4], 'yes more', ''), ([3], 'yes more', 'the thread'), ([], 'yes more', 'x y'),
+                                     (4, 'yes more', 'the thread')):
+            self.grant(rounds, words, where)
+            code, out = self.round()
+            self.assertEqual(code, 2, (rounds, words, where, out))
+
+    def test_receipt_refuses_a_round_past_the_cap(self):
+        for n in (1, 2, 3):
+            self.report(n)
+        code, out = run(['receipt', self.report(4, 'CLEAR'), self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('holds round 4: round 4 would be past the 3-round cap', out)
+        self.grant([4])
+        code, out = run(['receipt', os.path.join(self.dir, 'verify-r4.md'), self.led, self.doc])
+        self.assertEqual(code, 0, out)
+        self.assertIn('Rounds: round 4 granted past the 3-round cap', out)
+
+    def test_receipt_counts_a_report_under_another_name_as_a_round(self):
+        for n in (1, 2, 3):
+            self.report(n)
+        code, out = self.receipt(self.header() + SECTIONS, name='verify-final.md')
+        self.assertEqual(code, 1, out)
+        self.assertIn('holds round 4', out)
+
+    def test_changed_refuses_to_prepare_a_round_past_the_cap(self):
+        for n in (1, 2, 3):
+            self.report(n)
+        old = self.write('old.json', {'sources': {}, 'claims': []})
+        code, out = run(['changed', self.doc, self.doc, '--old-ledger', old, '--new-ledger', self.led])
+        self.assertEqual(code, 1, out)
+        self.assertIn('STOP: round 4 would be past the 3-round cap', out)
+
+
+class VoiceLast(ReceiptCase):
+    """The voice pass runs on the verified draft; voice checks that every number and
+    text claim survived unchanged and in order, without another verifier round."""
+
+    DRAFT = ('In 2024 new Online customers were 94K; in 2025 they were 99K. '
+             'Studio added over 50 accounts in the Riverton region.\n')
+
+    def setUp(self):
+        super().setUp()
+        self.led = self.write('claims.json', {'sources': {}, 'claims': [{'id': 'region', 'value': 'Riverton region'}]})
+        self.doc = self.write('draft.md', self.DRAFT)
+        self.rep = self.write('verify-r1.md', self.header() + SECTIONS)
+
+    def voice(self, final):
+        return run(['voice', self.rep, self.led, self.doc, self.write('final.md', final)])
+
+    def test_reworded_final_with_the_same_numbers_passes(self):
+        final = ('Hey Sam - we got 94K new Online customers in 2024 and 99K in 2025. '
+                 'Studio picked up over 50 accounts in the Riverton region too\n')
+        code, out = self.voice(final)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'(sha256 {cc.sha256(os.path.join(self.dir, "final.md"))}) shows the 5 number(s)', out)
+
+    def test_a_changed_dropped_added_or_moved_number_fails(self):
+        cases = {
+            'rounded': (self.DRAFT.replace('99K', '100K'), 'the draft shows "99K" where the final shows "100K"'),
+            'qualifier': (self.DRAFT.replace('over 50', '50'), 'the draft shows "50" where the final shows "50"'),
+            'dropped': (self.DRAFT.replace('In 2024 new Online customers were 94K; in', 'In'), 'the final drops "2024", "94K"'),
+            'added': (self.DRAFT + 'That is 5% growth.\n', 'the final adds "5%", which no verifier saw'),
+            'swapped': (self.DRAFT.replace('99K', 'X').replace('94K', '99K').replace('X', '94K'),
+                        '"99K" moved from number 4 to number 2 of the draft\'s order'),
+            'date form': ('As of 9/23: ' + self.DRAFT, 'the final adds "9", "23"'),
+        }
+        for name, (final, expected) in cases.items():
+            code, out = self.voice(final)
+            self.assertEqual(code, 1, (name, out))
+            self.assertIn(expected, out, name)
+            self.assertIn('this is not a verifier round', out, name)
+
+    def test_limit_two_adjacent_numbers_can_trade_places(self):
+        code, out = self.voice('Online new customers were 94K then 99K, over 50 in the Riverton region (2024, 2025).\n')
+        self.assertEqual(code, 1, out)
+        draft = 'Totals were 94K and 99K.\n'
+        self.write('draft.md', draft)
+        self.write('verify-r1.md', self.header(doc_hash=cc.sha256(self.doc)) + SECTIONS)
+        code, out = self.voice('Totals were 99K and 94K.\n')
+        self.assertEqual(code, 0, out)
+
+    def test_a_dropped_text_claim_fails(self):
+        code, out = self.voice(self.DRAFT.replace('the Riverton region', 'the north'))
+        self.assertEqual(code, 1, out)
+        self.assertIn('region: the draft says "Riverton region"; the final no longer does', out)
+
+    def test_added_strength_words_warn_without_failing(self):
+        code, out = self.voice(self.DRAFT.replace('Studio added', 'Every studio added'))
+        self.assertEqual(code, 0, out)
+        self.assertIn('WARN voice     the final adds every', out)
+
+    def test_the_draft_must_hold_a_clean_receipt(self):
+        self.write('verify-r1.md', self.header(verdict='CHANGES') + SECTIONS)
+        code, out = self.voice(self.DRAFT)
+        self.assertEqual(code, 1, out)
+        self.assertIn('verdict is CHANGES, not CLEAR', out)
+        self.write('verify-r1.md', self.header() + SECTIONS)
+        with open(self.doc, 'a', encoding='utf-8') as fh:
+            fh.write('edited after the check\n')
+        code, out = self.voice(self.DRAFT)
+        self.assertEqual(code, 1, out)
+        self.assertIn('is not the file that was verified', out)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -247,6 +247,8 @@ changed   OLD NEW [--old-ledger A --new-ledger B [--old-report R]]  # link desti
 hash      FILE...
 labels    claims.json DELIVERABLE...         # each shown number beside what its source calls it
 receipt   verify-r2.md claims.json DELIVERABLE...
+round     claims.json [--check]              # before each verifier round; refuses one past the cap
+voice     verify-r2.md claims.json DRAFT FINAL   # receipt for DRAFT, then FINAL keeps its numbers
 ```
 
 Exit status: 0 pass, 1 findings, 2 input the script can't check.
@@ -273,6 +275,32 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   beside it left its Frame open: one folder holds one deliverable's ledger and its
   verification rounds. It shows the Frame was filled in, not that it's
   right.
+- `round` counts the rounds in the ledger's folder: the `verify-r<N>.md` reports
+  (the highest `N`, or how many there are, whichever is larger) and the
+  `verify-rounds.log` it appends to. It prints the next round's number, the report name
+  and a status line to post, and records the round. Running it again before that round's
+  report exists names the same round. `--check` records nothing (the verifier's use).
+  Past round 3 it refuses (exit 1) unless `more-rounds.json` beside the ledger grants
+  that round:
+  ```json
+  {"grants": [{"rounds": [4], "words": "ok, run one more check", "from": "the thread reply, 2026-12-09 14:02"}]}
+  ```
+  Each grant lists the round numbers it allows (each above 3, none granted twice), the
+  person's own `words` and `from`, where and when they said them. A file that doesn't
+  hold this shape stops every command that reads it (exit 2). `changed` with ledgers
+  refuses to prepare an ungranted round past the cap, and `receipt` fails a report when
+  its folder holds one, counting a report under any other name as one more round. It
+  prints every grant, for the stamp.
+- `voice` is for a message drafted for someone to send under their name. It runs every
+  `receipt` check on the verified plain-language draft, then compares the voiced final
+  with it. Every number must be the same number shown the same way, with the same
+  value, precision, sign, `%` and qualifier. It may move at most one place in the
+  draft's order, so a label can trade places with its number. A number changed, dropped,
+  added or moved further fails. So does an unreadable number, and a text claim value
+  that the draft shows and the final doesn't. Strength words ("no", "all", "because")
+  that the final adds are listed as `WARN voice`. PASS prints the final's SHA-256. It
+  can't see two adjacent numbers trading places, a changed unit word, or a dropped
+  hedge.
 - `labels` prints each number the deliverable shows, with the heading (or table header)
   above it, beside what its source calls it: the column and row, the quote, the doc or
   the formula. Every appearance is listed, in the deliverable's order. It judges
