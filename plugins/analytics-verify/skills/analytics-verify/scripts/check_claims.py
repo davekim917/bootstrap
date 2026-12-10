@@ -12,6 +12,7 @@ source, a misread menu, or a false sentence built from correct numbers all pass.
   hash      FILE...
   labels    LEDGER DELIVERABLE...   each shown number beside what its source calls it
   receipt   REPORT LEDGER DELIVERABLE...
+  round     LEDGER                  start the next verifier round within the budget, or hold
 
 Exit status: 0 pass, 1 findings, 2 unusable input. Ledger format: ../references/ledger.md
 """
@@ -2444,6 +2445,114 @@ def _find_prior_report(old_doc_hash, old_ledger_hash, old_base):
     return matched[-1][1], None
 
 
+# ---------------------------------------------------------------- round budget
+
+ROUND_BUDGET = 6
+GRANTS_FILE = 'more-rounds.json'
+ROUND_LOG = 'verify-rounds.log'
+MAX_ROUND = 99
+_LOG_LINE = re.compile(r'round (\d+) started (\S+) report (verify-r\d+\.md)')
+
+
+def _started_rounds(path):
+    """The rounds `round` has started, in order, from its log."""
+    if not os.path.exists(path):
+        return []
+    out = []
+    with open(path, encoding='utf-8') as fh:
+        for n, line in enumerate(fh, 1):
+            if not line.strip():
+                continue
+            m = _LOG_LINE.fullmatch(line.strip())
+            if not m or int(m.group(1)) != len(out) + 1:
+                raise InputError(f'{path} line {n} is not "round {len(out) + 1} started <time> report <name>"; '
+                                 'this file belongs to the round command, so leave it as written')
+            out.append(m.group(3))
+    return out
+
+
+def _grants(folder):
+    """{round: (words, where)}: each round past the budget the person allowed, in their own words."""
+    path = os.path.join(folder, GRANTS_FILE)
+    if not os.path.exists(path):
+        return {}
+    doc = load_json(path)
+    items = doc.get('grants') if isinstance(doc, dict) else None
+    if not isinstance(items, list) or not items:
+        raise InputError(f'{path}: needs {{"grants": [{{"rounds": [{ROUND_BUDGET + 1}], "words": "<the person\'s own words>", '
+                         '"from": "<where and when they said it>"}]}')
+    out = {}
+    for g in items:
+        rounds = g.get('rounds') if isinstance(g, dict) else None
+        words = g.get('words') if isinstance(g, dict) else None
+        where = g.get('from') if isinstance(g, dict) else None
+        if (not isinstance(rounds, list) or not rounds
+                or not all(type(r) is int and ROUND_BUDGET < r <= MAX_ROUND for r in rounds)):
+            raise InputError(f'{path}: each grant names the rounds it allows, as a list of round numbers from '
+                             f'{ROUND_BUDGET + 1} to {MAX_ROUND} (got {ascii(rounds)})')
+        for text, field in ((words, 'words'), (where, 'from')):
+            if not isinstance(text, str) or not re.search(r'[^\W\d_]{2}', text) or text.strip().startswith('<'):
+                raise InputError(f'{path}: "{field}" must be filled in: the person\'s own words asking for more '
+                                 'rounds, and where and when they said them')
+        for r in rounds:
+            if r in out:
+                raise InputError(f'{path}: round {r} is granted twice')
+            out[r] = (words.strip(), where.strip())
+    return out
+
+
+def _hold(n):
+    if n > MAX_ROUND:
+        return (f'STOP: round {n} is past round {MAX_ROUND}, the last a grant can allow. Hold: nothing with figures '
+                'goes out. Tell the person it isn\'t ready and what is blocking it; no grant allows more rounds.')
+    return (f'STOP: round {n} would be past the {ROUND_BUDGET}-round budget, and {GRANTS_FILE} grants no round {n}. '
+            'Hold: nothing with figures goes out. Tell the person it isn\'t ready, what is blocking it, and that '
+            f'another round needs their grant: a line in {GRANTS_FILE} beside the ledger naming round {n} and '
+            f'quoting their own words. A grant names rounds {ROUND_BUDGET + 1} to {MAX_ROUND}.')
+
+
+def cmd_round(args):
+    try:
+        import fcntl
+    except ImportError:
+        raise InputError('round needs a POSIX file lock (fcntl) to count rounds safely')
+    if not os.path.isfile(args.ledger):
+        raise InputError(f'{args.ledger} does not exist')
+    folder = os.path.dirname(os.path.abspath(args.ledger))
+    log = os.path.join(folder, ROUND_LOG)
+    with open(os.path.join(folder, ROUND_LOG + '.lock'), 'a', encoding='utf-8') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            started = _started_rounds(log)
+            grants = _grants(folder)
+            n = len(started) + 1
+            if n > MAX_ROUND or (n > ROUND_BUDGET and n not in grants):
+                print(_hold(n))
+                return 1
+            taken = [int(m.group(1)) for name in [*os.listdir(folder), *started] if (m := _ROUND.fullmatch(name))]
+            report = f'verify-r{max(taken, default=0) + 1}.md'
+            with open(log, 'a', encoding='utf-8') as fh:
+                fh.write(f'round {n} started {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")} '
+                         f'report {report}\n')
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+    budget = ROUND_BUDGET
+    while budget + 1 in grants:
+        budget += 1
+    if n in grants:
+        words, where = grants[n]
+        print(f'NOTE grant     round {n} granted past the {ROUND_BUDGET}-round budget: "{words}" ({where})')
+    print(f'ROUND {n} of {budget}: give the verifier the report name {report}; it never overwrites an existing report.')
+    print(f'Post this to the person now, as one line: "Checking the numbers: round {n} of {budget}."')
+    if n == budget:
+        more = (f'Round {MAX_ROUND} is the last a grant can reach, so no further round can run, on a cut or otherwise.'
+                if n >= MAX_ROUND else
+                'Another round, including the one a cut needs, takes the person\'s grant in their own words.')
+        print('This is the last round in the budget. CLEAR gets a receipt. If every open finding is cosmetic wording, '
+              'it goes out with the stamp naming each one. Anything else holds: nothing with figures goes out. ' + more)
+    return 0
+
+
 def cmd_receipt(args):
     lines, i, fields = _read_report(args.report)
     f = Findings()
@@ -2565,6 +2674,10 @@ def main(argv=None):
     p.add_argument('ledger')
     p.add_argument('deliverables', nargs='+')
     p.set_defaults(fn=cmd_labels)
+
+    p = sub.add_parser('round', help='start the next verifier round within the budget, or hold')
+    p.add_argument('ledger')
+    p.set_defaults(fn=cmd_round)
 
     p = sub.add_parser('receipt', help='confirm a verification report covers these exact files')
     p.add_argument('report')
