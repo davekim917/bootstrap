@@ -1,6 +1,6 @@
 {
   "name": "analytics-verify",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "displayName": "Analytics verify",
   "description": "Verification loop for analytics and research deliverables: claim ledger, mechanical check script, independent verifier on a fresh context, re-check of every fix, and a receipt bound to the exact file sent.",
   "author": {

@@ -2363,45 +2363,108 @@ class SourceArtifactsAndRowCaps(LedgerCase):
 
 
 
-class RoundBudget(ReceiptCase):
-    """round spends a six-round budget and holds past it; the receipt never reads its log."""
+class Rounds(ReceiptCase):
+    """round gives a deliverable ten verifier rounds, the tenth checking a cut, and never waits on anyone."""
 
-    def grant(self, rounds, words='Keep going, run one more check', where='the thread reply, 2026-12-09 14:02'):
-        return self.write('more-rounds.json', {'grants': [{'rounds': rounds, 'words': words, 'from': where}]})
-
-    def round(self):
-        return run(['round', self.led])
+    def round(self, *extra):
+        return run(['round', self.led, *extra])
 
     def log(self):
         with open(os.path.join(self.dir, 'verify-rounds.log'), encoding='utf-8') as fh:
-            return [line.split()[1] for line in fh]
+            return [line.split()[1] for line in fh if ' started ' in line]
 
-    def test_six_rounds_then_hold(self):
-        for n in range(1, 7):
-            code, out = self.round()
-            self.assertEqual(code, 0, out)
-            self.assertIn(f'ROUND {n} of 6: give the verifier the report name verify-r{n}.md', out)
-            self.assertIn(f'"Checking the numbers: round {n} of 6."', out)
-        self.assertIn('This is the last round in the budget. CLEAR gets a receipt. If every open finding is cosmetic '
-                      'wording, it goes out with the stamp naming each one. Anything else holds: nothing with figures '
-                      "goes out. Another round, including the one a cut needs, takes the person's grant", out)
+    def verified(self, verdict='CHANGES'):
+        name = re.search(r'report name (verify-r\d+\.md)', self.last).group(1)
+        self.write(name, self.header(verdict=verdict) + SECTIONS)
+
+    def start(self, *extra):
+        code, self.last = self.round(*extra)
+        self.assertEqual(code, 0, self.last)
+        return self.last
+
+    def assert_never_waits(self, out):
+        for word in ('grant', 'hold', 'waiting', 'decide'):
+            self.assertNotIn(word, out.lower())
+
+    def test_nine_rounds_then_the_cut_then_not_sent(self):
+        for n in range(1, 10):
+            out = self.start()
+            self.assertIn(f'"Checking the numbers: round {n} of 10."', out)
+            self.verified()
+        self.assertIn('If it doesn\'t end CLEAR, round 10 is the cut.', out)
+        out = self.start()
+        self.assertIn('ROUND 10 of 10 is the cut round, and the last.', out)
+        self.assertIn('"Checking the numbers: round 10 of 10, checking the cut."', out)
+        self.assert_never_waits(out)
+        self.verified()
         code, out = self.round()
         self.assertEqual(code, 1, out)
-        self.assertIn('STOP: round 7 would be past the 6-round budget', out)
-        self.assertIn('Hold: nothing with figures goes out.', out)
-        self.assertIn('naming round 7 and quoting their own words. A grant names rounds 7 to 99.', out)
-        self.assertNotIn('marked', out)
-        self.assertEqual(self.log(), ['1', '2', '3', '4', '5', '6'])
+        self.assertIn('END: the cut round has run and did not end CLEAR; nothing with figures goes out: post the '
+                      'requester now, with an @-mention and no figure, "Not sent: blocked by"', out)
+        self.assert_never_waits(out)
+        self.assertEqual(self.log(), [str(n) for n in range(1, 11)])
+
+    def test_a_clear_round_resets_the_count(self):
+        for _ in range(5):
+            self.start()
+            self.verified()
+        self.verified('CLEAR')
+        out = self.start()
+        self.assertIn('ROUND 1 of 10: give the verifier the report name verify-r6.md', out)
+
+    def test_a_start_with_no_report_counts(self):
+        self.start()
+        out = self.start()
+        self.assertIn('NOTE no report  verify-r1.md was never written, so that attempt counts', out)
+        self.assertIn('round 2 of 10', out)
+
+    def test_a_cut_that_times_out_ends(self):
+        self.start('--cut')
+        code, out = self.round()
+        self.assertEqual(code, 1, out)
+        self.assertIn('END: the cut round has run and did not end CLEAR', out)
+
+    def test_an_unreachable_verifier_costs_no_round_and_ends_after_three_retries(self):
+        self.start()
+        code, out = self.round('--unreachable')
+        self.assertEqual(code, 0, out)
+        self.assertIn('UNREACHABLE round 1 does not count against the budget. Post the requester now, with an '
+                      '@-mention and no figure', out)
+        self.assertIn('3 more at most', out)
+        self.assert_never_waits(out)
+        for retries_left in (2, 1, 0):
+            out = self.start()
+            self.assertIn('round 1 of 10', out)
+            code, out = self.round('--unreachable')
+            if retries_left:
+                self.assertEqual(code, 0, out)
+                self.assertIn(f'{retries_left} more at most', out)
+        self.assertEqual(code, 1, out)
+        self.assertIn('END: the verifier was unreachable 4 times in a row; nothing with figures goes out', out)
+        code, out = self.round()
+        self.assertEqual(code, 1, out)
+        self.assertIn('END: the verifier was unreachable 4 times', out)
+
+    def test_unreachable_marks_only_a_start_with_no_report(self):
+        self.assertEqual(self.round('--unreachable')[0], 2)
+        self.start()
+        self.verified()
+        self.assertEqual(self.round('--unreachable')[0], 2)
+
+    def test_a_leftover_grants_file_is_ignored(self):
+        for grants in ({'grants': [{'rounds': [11], 'words': 'one more', 'from': 'the thread'}]}, {'grants': []}, 'x'):
+            with self.subTest(grants=grants):
+                self.write('more-rounds.json', grants)
+                out = self.start()
+                self.assertNotIn('granted', out)
+        self.assertEqual(self.log(), ['1', '2', '3'])
 
     def test_a_new_round_never_names_an_existing_report(self):
         for name in ('verify-r1.md', 'verify-r2.md'):
             self.write(name, self.header(verdict='CHANGES') + SECTIONS)
-        code, out = self.round()
-        self.assertEqual(code, 0, out)
-        self.assertIn('ROUND 1 of 6: give the verifier the report name verify-r3.md', out)
-        code, out = self.round()
-        self.assertEqual(code, 0, out)
-        self.assertIn('report name verify-r4.md', out)
+        out = self.start()
+        self.assertIn('ROUND 1 of 10: give the verifier the report name verify-r3.md', out)
+        self.assertIn('report name verify-r4.md', self.start())
 
     def test_a_new_report_numbers_above_every_older_one_so_the_receipt_sees_an_open_frame(self):
         self.write('verify-r2.md', self.header(verdict='CHANGES') + SECTIONS)
@@ -2417,52 +2480,6 @@ class RoundBudget(ReceiptCase):
         self.assertEqual(code, 1, out)
         self.assertIn('verify-r3.md, a cross-family round, left the Frame open', out)
 
-    def test_past_the_last_grantable_round_holds_without_asking_for_a_grant(self):
-        with open(os.path.join(self.dir, 'verify-rounds.log'), 'w', encoding='utf-8') as fh:
-            fh.writelines(f'round {n} started 2026-12-09T00:00:00+00:00 report verify-r{n}.md\n' for n in range(1, 100))
-        self.grant(list(range(7, 100)))
-        code, out = self.round()
-        self.assertEqual(code, 1, out)
-        self.assertIn('round 100 is past round 99, the last a grant can allow', out)
-        self.assertNotIn('naming round 100', out)
-
-    def test_a_grant_allows_only_the_rounds_it_names(self):
-        for _ in range(6):
-            self.round()
-        self.grant([7])
-        code, out = self.round()
-        self.assertEqual(code, 0, out)
-        self.assertIn('ROUND 7 of 7', out)
-        self.assertIn('round 7 granted past the 6-round budget: "Keep going, run one more check"', out)
-        code, out = self.round()
-        self.assertEqual(code, 1, out)
-        self.assertIn('round 8 would be past the 6-round budget', out)
-
-    def test_round_99_promises_no_further_grant(self):
-        with open(os.path.join(self.dir, 'verify-rounds.log'), 'w', encoding='utf-8') as fh:
-            fh.writelines(f'round {n} started 2026-12-09T00:00:00+00:00 report verify-r{n}.md\n' for n in range(1, 99))
-        self.grant(list(range(7, 100)))
-        code, out = self.round()
-        self.assertEqual(code, 0, out)
-        self.assertIn('ROUND 99 of 99', out)
-        self.assertIn('Round 99 is the last a grant can reach, so no further round can run', out)
-        self.assertNotIn("takes the person's grant", out)
-
-    def test_a_malformed_grants_file_shows_a_grantable_round(self):
-        self.write('more-rounds.json', {'grants': []})
-        code, out = self.round()
-        self.assertEqual(code, 2, out)
-        self.assertIn('"rounds": [7]', out)
-
-    def test_a_grant_without_the_persons_words_is_refused(self):
-        for rounds, words, where in (([7], '', 'the thread'), ([7], '<their words>', 'the thread'),
-                                     ([7], 'yes more', ''), ([6], 'yes more', 'the thread'), ([], 'yes more', 'x y'),
-                                     ([100], 'yes more', 'the thread'), (7, 'yes more', 'the thread'),
-                                     ([4000000000], 'yes more', 'the thread')):
-            self.grant(rounds, words, where)
-            code, out = self.round()
-            self.assertEqual(code, 2, (rounds, words, where, out))
-
     def test_an_edited_log_stops_round(self):
         self.round()
         with open(os.path.join(self.dir, 'verify-rounds.log'), 'a', encoding='utf-8') as fh:
@@ -2477,15 +2494,17 @@ class RoundBudget(ReceiptCase):
         code, out = self.receipt(self.header() + SECTIONS, name='verify-r9.md')
         self.assertEqual(code, 0, out)
 
-    def test_simultaneous_starts_spend_the_budget_once(self):
+    def test_simultaneous_starts_number_each_round_once(self):
         cmd = [sys.executable, '-I', '-B', cc.__file__, 'round', self.led]
         procs = [subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=self.dir,
                                   env={'PATH': os.environ.get('PATH', '')}) for _ in range(9)]
         codes = sorted(p.wait(timeout=60) for p in procs)
         for p in procs:
             p.stdout.close()
-        self.assertEqual(codes, [0] * 6 + [1] * 3)
-        self.assertEqual(self.log(), ['1', '2', '3', '4', '5', '6'])
+        self.assertEqual(codes, [0] * 9)
+        self.assertEqual(self.log(), [str(n) for n in range(1, 10)])
+        with open(os.path.join(self.dir, 'verify-rounds.log'), encoding='utf-8') as fh:
+            self.assertEqual(len({line.split()[5] for line in fh}), 9)
 
 
 

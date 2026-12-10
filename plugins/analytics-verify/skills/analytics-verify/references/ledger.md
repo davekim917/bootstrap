@@ -247,7 +247,7 @@ changed   OLD NEW [--old-ledger A --new-ledger B [--old-report R]]  # link desti
 hash      FILE...
 labels    claims.json DELIVERABLE...         # each shown number beside what its source calls it
 receipt   verify-r2.md claims.json DELIVERABLE...
-round     claims.json                        # before every verifier run; holds past the budget
+round     claims.json [--cut|--unreachable]  # before every verifier run; ten rounds, the tenth checks a cut
 ```
 
 Exit status: 0 pass, 1 findings, 2 input the script can't check.
@@ -280,19 +280,23 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   and the verifier checks every `+` line regardless. When it can't be computed (no prior
   report for the old files, or one that can't be read), it says "advisory not computed" and
   why, and `changed` still exits 0 with everything else.
-- `round` spends one round of a six-round budget, logged in `verify-rounds.log` beside the
+- `round` starts the next verifier round, logged in `verify-rounds.log` beside the
   ledger, and names the report the verifier writes: `verify-r<N>.md`, numbered above every
   report in the folder and every one the log names, so it never overwrites a report or
-  sorts below an older one. Counting, the budget check and the append run under a
-  file lock, so simultaneous calls can't spend one round twice. Past the budget it refuses
-  (exit 1) and prints hold instructions, unless `more-rounds.json` beside the ledger
-  grants that round (7 to 99) in the person's words:
-  ```json
-  {"grants": [{"rounds": [7], "words": "ok, run one more check", "from": "the thread reply, 2026-12-09 14:02"}]}
-  ```
-  A grants file or log that doesn't hold its shape stops `round` (exit 2). Nothing else
-  reads the log: `receipt` is unchanged, so skipping `round` costs verifier runs, never
-  accuracy.
+  sorts below an older one. Counting and the append run under a file lock, so
+  simultaneous calls can't start one round twice. It reads no grants file (a leftover
+  `more-rounds.json` is ignored).
+  - A deliverable gets ten rounds, counted since its last CLEAR report. Every start
+    counts, with or without a report, except one marked `--unreachable`.
+  - Round 10 is the cut round; `--cut` makes any round the cut round. Once a cut round
+    has started, the next call starts nothing and prints END (exit 1) unless the cut
+    report is CLEAR, which resets the count.
+  - `--unreachable` marks the last start as never run, before any report for it exists.
+    It prints the notice to post and allows three retries; the fourth unreachable start
+    in a row prints END (exit 1), as does every later call.
+
+  A log that doesn't hold its shape stops `round` (exit 2). Nothing else reads the log:
+  `receipt` is unchanged, so skipping `round` costs verifier runs, never accuracy.
 - `labels` prints each number the deliverable shows, with the heading (or table header)
   above it, beside what its source calls it: the column and row, the quote, the doc or
   the formula. Every appearance is listed, in the deliverable's order. It judges

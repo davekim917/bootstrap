@@ -12,7 +12,7 @@ source, a misread menu, or a false sentence built from correct numbers all pass.
   hash      FILE...
   labels    LEDGER DELIVERABLE...   each shown number beside what its source calls it
   receipt   REPORT LEDGER DELIVERABLE...
-  round     LEDGER                  start the next verifier round within the budget, or hold
+  round     LEDGER                  start the next of ten verifier rounds; the tenth checks a cut
 
 Exit status: 0 pass, 1 findings, 2 unusable input. Ledger format: ../references/ledger.md
 """
@@ -2547,17 +2547,17 @@ def _find_prior_report(old_doc_hash, old_ledger_hash, old_base):
     return matched[-1][1], None
 
 
-# ---------------------------------------------------------------- round budget
+# ---------------------------------------------------------------- rounds
 
-ROUND_BUDGET = 6
-GRANTS_FILE = 'more-rounds.json'
+BUDGET = 10
+RETRIES = 3
 ROUND_LOG = 'verify-rounds.log'
-MAX_ROUND = 99
-_LOG_LINE = re.compile(r'round (\d+) started (\S+) report (verify-r\d+\.md)')
+_LOG_LINE = re.compile(r'round (\d+) started (\S+) report (verify-r\d+\.md)( cut)?')
+_UNREACHABLE_LINE = re.compile(r'round (\d+) unreachable (\S+)')
 
 
 def _started_rounds(path):
-    """The rounds `round` has started, in order, from its log."""
+    """The rounds `round` has started, in order, from its log: {'report', 'cut', 'unreachable'}."""
     if not os.path.exists(path):
         return []
     out = []
@@ -2566,51 +2566,59 @@ def _started_rounds(path):
             if not line.strip():
                 continue
             m = _LOG_LINE.fullmatch(line.strip())
-            if not m or int(m.group(1)) != len(out) + 1:
+            u = _UNREACHABLE_LINE.fullmatch(line.strip())
+            if m and int(m.group(1)) == len(out) + 1:
+                out.append({'report': m.group(3), 'cut': bool(m.group(4)), 'unreachable': False})
+            elif u and out and int(u.group(1)) == len(out) and not out[-1]['unreachable']:
+                out[-1]['unreachable'] = True
+            else:
                 raise InputError(f'{path} line {n} is not "round {len(out) + 1} started <time> report <name>"; '
                                  'this file belongs to the round command, so leave it as written')
-            out.append(m.group(3))
     return out
 
 
-def _grants(folder):
-    """{round: (words, where)}: each round past the budget the person allowed, in their own words."""
-    path = os.path.join(folder, GRANTS_FILE)
-    if not os.path.exists(path):
-        return {}
-    doc = load_json(path)
-    items = doc.get('grants') if isinstance(doc, dict) else None
-    if not isinstance(items, list) or not items:
-        raise InputError(f'{path}: needs {{"grants": [{{"rounds": [{ROUND_BUDGET + 1}], "words": "<the person\'s own words>", '
-                         '"from": "<where and when they said it>"}]}')
-    out = {}
-    for g in items:
-        rounds = g.get('rounds') if isinstance(g, dict) else None
-        words = g.get('words') if isinstance(g, dict) else None
-        where = g.get('from') if isinstance(g, dict) else None
-        if (not isinstance(rounds, list) or not rounds
-                or not all(type(r) is int and ROUND_BUDGET < r <= MAX_ROUND for r in rounds)):
-            raise InputError(f'{path}: each grant names the rounds it allows, as a list of round numbers from '
-                             f'{ROUND_BUDGET + 1} to {MAX_ROUND} (got {ascii(rounds)})')
-        for text, field in ((words, 'words'), (where, 'from')):
-            if not isinstance(text, str) or not re.search(r'[^\W\d_]{2}', text) or text.strip().startswith('<'):
-                raise InputError(f'{path}: "{field}" must be filled in: the person\'s own words asking for more '
-                                 'rounds, and where and when they said them')
-        for r in rounds:
-            if r in out:
-                raise InputError(f'{path}: round {r} is granted twice')
-            out[r] = (words.strip(), where.strip())
-    return out
+def _clear(path):
+    try:
+        _, _, fields = _read_report(path)
+    except (OSError, UnicodeError):
+        return False
+    return (fields.get('verdict') or [''])[0].upper() == 'CLEAR'
 
 
-def _hold(n):
-    if n > MAX_ROUND:
-        return (f'STOP: round {n} is past round {MAX_ROUND}, the last a grant can allow. Hold: nothing with figures '
-                'goes out. Tell the person it isn\'t ready and what is blocking it; no grant allows more rounds.')
-    return (f'STOP: round {n} would be past the {ROUND_BUDGET}-round budget, and {GRANTS_FILE} grants no round {n}. '
-            'Hold: nothing with figures goes out. Tell the person it isn\'t ready, what is blocking it, and that '
-            f'another round needs their grant: a line in {GRANTS_FILE} beside the ledger naming round {n} and '
-            f'quoting their own words. A grant names rounds {ROUND_BUDGET + 1} to {MAX_ROUND}.')
+def _since_clear(folder, started):
+    """The starts after the last one whose report is CLEAR: the budget resets on CLEAR."""
+    last = max((k for k, r in enumerate(started) if _clear(os.path.join(folder, r['report']))), default=-1)
+    return started[last + 1:]
+
+
+def _unreachable_run(started):
+    run = 0
+    for r in reversed(started):
+        if not r['unreachable']:
+            break
+        run += 1
+    return run
+
+
+_NOT_SENT = ('nothing with figures goes out: post the requester now, with an @-mention and no figure, '
+             '"Not sent: blocked by" and what blocks it, and close the deliverable.')
+
+
+def _mark_unreachable(log, folder, started):
+    if not started or started[-1]['unreachable'] or os.path.exists(os.path.join(folder, started[-1]['report'])):
+        raise InputError('--unreachable marks the last round started, before any report for it exists')
+    n = len(started)
+    with open(log, 'a', encoding='utf-8') as fh:
+        fh.write(f'round {n} unreachable {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}\n')
+    started[-1]['unreachable'] = True
+    tries = _unreachable_run(started)
+    if tries > RETRIES:
+        print(f'END: the verifier was unreachable {tries} times in a row; {_NOT_SENT}')
+        return 1
+    print(f'UNREACHABLE round {n} does not count against the budget. Post the requester now, with an @-mention '
+          'and no figure, that the check is blocked and why. Schedule the retry yourself (wait or continue_work, '
+          f'{RETRIES - tries + 1} more at most, spread over about an hour) and carry on with other work.')
+    return 0
 
 
 def cmd_round(args):
@@ -2626,32 +2634,41 @@ def cmd_round(args):
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             started = _started_rounds(log)
-            grants = _grants(folder)
-            n = len(started) + 1
-            if n > MAX_ROUND or (n > ROUND_BUDGET and n not in grants):
-                print(_hold(n))
+            if args.unreachable:
+                return _mark_unreachable(log, folder, started)
+            if _unreachable_run(started) > RETRIES:
+                print(f'END: the verifier was unreachable {_unreachable_run(started)} times in a row; {_NOT_SENT}')
                 return 1
-            taken = [int(m.group(1)) for name in [*os.listdir(folder), *started] if (m := _ROUND.fullmatch(name))]
+            spent = [r for r in _since_clear(folder, started) if not r['unreachable']]
+            if any(r['cut'] for r in spent):
+                print(f'END: the cut round has run and did not end CLEAR; {_NOT_SENT}')
+                return 1
+            n = len(spent) + 1
+            cut = args.cut or n >= BUDGET
+            taken = [int(m.group(1)) for name in [*os.listdir(folder), *(r['report'] for r in started)]
+                     if (m := _ROUND.fullmatch(name))]
             report = f'verify-r{max(taken, default=0) + 1}.md'
             with open(log, 'a', encoding='utf-8') as fh:
-                fh.write(f'round {n} started {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")} '
-                         f'report {report}\n')
+                fh.write(f'round {len(started) + 1} started '
+                         f'{dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")} '
+                         f'report {report}{" cut" if cut else ""}\n')
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
-    budget = ROUND_BUDGET
-    while budget + 1 in grants:
-        budget += 1
-    if n in grants:
-        words, where = grants[n]
-        print(f'NOTE grant     round {n} granted past the {ROUND_BUDGET}-round budget: "{words}" ({where})')
-    print(f'ROUND {n} of {budget}: give the verifier the report name {report}; it never overwrites an existing report.')
-    print(f'Post this to the person now, as one line: "Checking the numbers: round {n} of {budget}."')
-    if n == budget:
-        more = (f'Round {MAX_ROUND} is the last a grant can reach, so no further round can run, on a cut or otherwise.'
-                if n >= MAX_ROUND else
-                'Another round, including the one a cut needs, takes the person\'s grant in their own words.')
-        print('This is the last round in the budget. CLEAR gets a receipt. If every open finding is cosmetic wording, '
-              'it goes out with the stamp naming each one. Anything else holds: nothing with figures goes out. ' + more)
+    last = started[-1] if started else None
+    if last and not last['unreachable'] and not os.path.exists(os.path.join(folder, last['report'])):
+        print(f'NOTE no report  {last["report"]} was never written, so that attempt counts (a timeout does). '
+              'When the verifier can\'t be reached, run round --unreachable before the next start instead.')
+    if cut:
+        print(f'ROUND {n} of {BUDGET} is the cut round, and the last. Cut every claim with an open finding and '
+              'everything that rests on it, re-run the checks, and give the verifier the cut file and the report '
+              f'name {report}. Send only on CLEAR with a receipt, if what is left still answers the request, '
+              'naming what was cut. Otherwise ' + _NOT_SENT)
+        status = f'round {n} of {BUDGET}, checking the cut'
+    else:
+        print(f'ROUND {n} of {BUDGET}: give the verifier the report name {report}; it never overwrites an existing '
+              'report.' + (f' If it doesn\'t end CLEAR, round {BUDGET} is the cut.' if n == BUDGET - 1 else ''))
+        status = f'round {n} of {BUDGET}'
+    print(f'Post this to the person now, as one line: "Checking the numbers: {status}."')
     return 0
 
 
@@ -2777,8 +2794,11 @@ def main(argv=None):
     p.add_argument('deliverables', nargs='+')
     p.set_defaults(fn=cmd_labels)
 
-    p = sub.add_parser('round', help='start the next verifier round within the budget, or hold')
+    p = sub.add_parser('round', help='start the next of ten verifier rounds; the tenth checks a cut')
     p.add_argument('ledger')
+    p.add_argument('--cut', action='store_true', help='this round checks a cut and is the last, at any round')
+    p.add_argument('--unreachable', action='store_true',
+                   help='mark the last round started as never run: the verifier could not be reached')
     p.set_defaults(fn=cmd_round)
 
     p = sub.add_parser('receipt', help='confirm a verification report covers these exact files')
