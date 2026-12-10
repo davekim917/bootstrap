@@ -2517,13 +2517,29 @@ class VoiceLast(ReceiptCase):
             'text claim': (base.replace('the Riverton region', 'the north'), self.MOVED,
                            'region: "the Riverton region" is not in the deliverable'),
             'coarser but true': (base.replace('99K', '99.0K'), {**self.MOVED, 'online_2025': ['99.0K in 2025']},
-                                 'online_2025: the draft shows it as eq:99k; the final as eq:99.0k'),
+                                 'online_2025: the draft shows it as eq:99k, label:2025; the final as eq:99.0k, label:2025'),
         }
         for name, (final, moved, expected) in cases.items():
             code, out = self.voice(final, moved)
             self.assertEqual(code, 1, (name, out))
             self.assertIn(expected, out, name)
             self.assertIn('this is not a verifier round', out, name)
+
+    def test_a_dropped_row_year_or_a_changed_spaced_currency_code_fails(self):
+        final = 'Hey Sam - we got 94K new Online customers and 99K in 2025. Studio grew in the Riverton region too\n'
+        code, out = self.voice(final, {**self.MOVED, 'online_2024': ['94K new Online customers']})
+        self.assertEqual(code, 1, out)
+        self.assertIn('online_2024: the draft shows it as eq:94k, label:2024; the final as eq:94k.', out)
+        with open(self.led, encoding='utf-8') as fh:
+            led = json.load(fh)
+        led['claims'][0]['anchors'] = ['2024 new Online customers were USD 94K']
+        self.write('claims.json', led)
+        self.write('draft.md', self.DRAFT.replace('were 94K', 'were USD 94K'))
+        self.write('verify-r1.md', self.header() + SECTIONS)
+        code, out = self.voice(self.DRAFT.replace('were 94K', 'were EUR 94K'),
+                               {'online_2024': ['2024 new Online customers were EUR 94K']})
+        self.assertEqual(code, 1, out)
+        self.assertIn('online_2024: the draft shows it as eq:USD94k, label:2024; the final as eq:EUR94k', out)
 
     def test_a_source_edited_after_the_receipt_fails(self):
         self.write('results.csv', 'Year,Online\n2024,94012\n2025,91000\n')
@@ -2629,17 +2645,58 @@ class Tiers(ReceiptCase):
         self.assertEqual(run(['round', self.led])[0], 2)
 
 
-class DeltaRecheck(LedgerCase):
+class DeltaRecheck(Tmp):
+    """A claim is carried into a re-check only when a numbered report verified the old deliverable
+    and ledger, its round recorded the sources' files, and none of those files changed since."""
+
+    SRC = {'m': {'type': 'doc', 'ref': 'the planning email'}, 'f': {'type': 'file', 'path': 'data.csv'}}
+    CLAIMS = [{'id': 'a', 'value': 'x', 'source': 'm', 'anchors': ['alpha x']},
+              {'id': 'b', 'value': 'y', 'source': 'm', 'anchors': ['beta y']},
+              {'id': 'c', 'value': 'w', 'source': 'f', 'anchors': ['gamma w']}]
+
+    def setUp(self):
+        super().setUp()
+        self.write('data.csv', 'k,v\n1,w\n')
+        self.old_doc = self.write('old.md', 'alpha x, beta y, gamma w')
+        self.new_doc = self.write('new.md', 'alpha x, beta z, gamma w')
+        self.ledger = self.write('claims.json', {'sources': self.SRC, 'claims': self.CLAIMS})
+
+    def verified_round_one(self):
+        self.assertEqual(run(['round', self.ledger])[0], 0)
+        old = self.write('old.json', {'sources': self.SRC, 'claims': self.CLAIMS})
+        self.write('verify-r1.md', f'artifact-sha256: {cc.sha256(self.old_doc)}\nledger-sha256: {cc.sha256(old)}\n'
+                                   'verdict: CHANGES\nverifier: x\nfamily: other\n\n' + SECTIONS)
+        self.write('claims.json', {'sources': self.SRC,
+                                   'claims': [self.CLAIMS[0], {**self.CLAIMS[1], 'value': 'z', 'anchors': ['beta z']},
+                                              self.CLAIMS[2]]})
+        return old
+
+    def changed(self, old):
+        return run(['changed', self.old_doc, self.new_doc, '--old-ledger', old, '--new-ledger', self.ledger])
+
     def test_changed_lists_the_claims_carried_unchanged(self):
-        claims = [{'id': 'a', 'value': 'x', 'source': 'm', 'anchors': ['alpha x']},
-                  {'id': 'b', 'value': 'y', 'source': 'm', 'anchors': ['beta y']}]
-        src = {'m': {'type': 'doc', 'ref': 'the planning email'}}
-        old = self.write('old.json', {'sources': src, 'claims': claims})
-        new = self.write('claims.json', {'sources': src, 'claims': [claims[0], {**claims[1], 'value': 'z', 'anchors': ['beta z']}]})
-        a, b = self.write('old.md', 'alpha x, beta y'), self.write('new.md', 'alpha x, beta z')
-        code, out = run(['changed', a, b, '--old-ledger', old, '--new-ledger', new])
+        code, out = self.changed(self.verified_round_one())
         self.assertIn('Claims changed, added or removed: b', out)
-        self.assertIn('Carried from the last round, mechanical check only: a', out)
+        self.assertIn('Carried from the last round, mechanical check only: a, c\n', out)
+
+    def test_nothing_is_carried_without_a_report_on_the_old_files(self):
+        old = self.write('old.json', {'sources': self.SRC, 'claims': self.CLAIMS})
+        code, out = self.changed(old)
+        self.assertIn('Carried from the last round, mechanical check only: none (no verify-r<N>.md report matches', out)
+
+    def test_nothing_is_carried_when_the_round_was_not_started_with_round(self):
+        old = self.verified_round_one()
+        os.remove(os.path.join(self.dir, 'verify-inputs-r1.json'))
+        code, out = self.changed(old)
+        self.assertIn('none (verify-r1.md has no verify-inputs-r1.json', out)
+
+    def test_a_source_file_edited_in_place_reopens_its_claims(self):
+        old = self.verified_round_one()
+        self.write('data.csv', 'k,v\n1,w\n2,w\n')
+        code, out = self.changed(old)
+        self.assertIn('source f: its files differ from when round 1 started', out)
+        self.assertIn('Claims changed, added or removed: b, c', out)
+        self.assertIn('Carried from the last round, mechanical check only: a\n', out)
 
 
 if __name__ == '__main__':

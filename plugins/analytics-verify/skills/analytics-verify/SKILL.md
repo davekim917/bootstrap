@@ -190,7 +190,9 @@ Pick the tier with this test, before the first round, and record it in the ledge
    domain review.
    Run it once per changed file. Its output scopes the re-check: the changed lines and
    evidence files, the claims changed and those derived from them, and the claims
-   carried from the last round. A re-check round verifies only that scope, plus each
+   carried from the last round. A claim is carried only when the last round was started
+   with `round`, its report covers the old files, and the claim's source files are
+   unchanged; otherwise every claim is re-checked. A re-check round verifies only that scope, plus each
    earlier finding's fix and a mechanical `check` of the whole file. It doesn't re-query
    or re-derive a carried claim. Send the verifier that output and its last report
    beside the deliverable, the ledger and the brief. Run another round while any open
@@ -354,7 +356,8 @@ that don't hold, dropped rows, queries that don't reproduce, missing or modified
 query cutoffs without a timezone, undated or old evidence and exact API/BI row-cap
 counts or unscannable CSVs (as warnings), and files edited after verification. It lists strong wording without a claim
 but can't judge it. `voice` holds the final to the ledger as `check` holds the draft: a
-number changed, dropped or added, or shown beside another claim's anchor, fails. It
+number changed, dropped or added, shown beside another claim's anchor, or shown in
+another form (precision, qualifier, currency, its row's year), fails. It
 trusts the anchors you give it, so read that each reworded anchor still says what the
 draft's did: a changed unit word ("accounts" to "people"), a reworded text claim or a
 dropped hedge ("about", "so far") passes it. The round cap counts the `verify-r<N>.md`

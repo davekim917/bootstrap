@@ -287,7 +287,9 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   (the highest `N`, or how many there are, whichever is larger) and the
   `verify-rounds.log` it appends to. It prints the next round's number, the report name
   and a status line to post, and records the round. Running it again before that round's
-  report exists names the same round. `--check` records nothing (the verifier's use).
+  report exists names the same round. Each start also writes `verify-inputs-r<N>.json`:
+  the ledger's SHA-256 and every source file's (`sql`, `result`, `path`, `code`,
+  `diagnostics`). `--check` records nothing (the verifier's use).
   Past the tier's cap (3 rounds for `"tier": "full"`, 2 for `"light"`) it refuses
   (exit 1) unless `more-rounds.json` beside the ledger grants that round:
   ```json
@@ -297,7 +299,11 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   twice, none skipped), the
   person's own `words` and `from`, where and when they said them. A file that doesn't
   hold this shape stops every command that reads it (exit 2). `changed` with ledgers
-  refuses to prepare an ungranted round past the cap. `receipt` fails a report when its
+  refuses to prepare an ungranted round past the cap. It lists a claim as carried (no
+  re-query or re-derivation in the re-check) only when a `verify-r<N>.md` covers the old
+  deliverable and ledger, that round's `verify-inputs-r<N>.json` recorded the old ledger,
+  and none of the claim's source files changed since. Otherwise it carries nothing and
+  says why. A source file edited in place reopens every claim on that source. `receipt` fails a report when its
   folder holds one, counting a report under any other name as one more round. It also
   fails a report when a later `verify-r<k>.md` on the same ledger and deliverable isn't
   CLEAR: the latest round decides. It prints every grant, for the stamp.
@@ -306,7 +312,9 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   voiced final against the same ledger. Each claim keeps its anchors, except those
   `--anchors` replaces: a JSON object from claim id to the text in the final that now
   shows it. A claim the draft omits can't be given one. So a number changed, dropped,
-  added or moved to another claim's words fails. Slack link labels (`<url|99K>`) read
+  added or moved to another claim's words fails. So does a claim shown in a different
+  form than the draft showed it: its precision, qualifier, sign, currency symbol or code
+  (`USD 40K` to `EUR 40K`), or a row-key label such as its year. Slack link labels (`<url|99K>`) read
   as their label, here and in `check`. A file edited while the check runs fails. PASS
   prints the SHA-256 of the final bytes it checked. It trusts the anchors given: a
   changed unit word, a reworded text claim or a dropped hedge inside one is the

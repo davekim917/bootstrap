@@ -1588,6 +1588,14 @@ def _mask(text, pattern):
     return pattern.sub(lambda m: 'x' * len(m.group(0)), text) if pattern else text
 
 
+def _currency_before(text, start):
+    """The currency symbol or three-capital code just before a number, a space allowed between."""
+    m = re.search(r'(?:(?<![A-Za-z])([A-Z]{3})|(\S))\s?$', text[max(0, start - 4):start])
+    if m and m.group(1):
+        return m.group(1)
+    return m.group(2) if m and _is_currency(m.group(2)) else ''
+
+
 def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None, texts=None, displayed=None):
     texts = texts or {p: normalize(read_text(p)) for p in paths}
     declared = _identifier_pattern(identifiers, f)
@@ -1735,9 +1743,13 @@ def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None, tex
         for p in paths:
             for i, cid in owner[p].items():
                 t = tokens[p][i]
-                currency = texts[p][t.start - 1] if t.start and _is_currency(texts[p][t.start - 1]) else ''
                 form = re.sub(r'\s+', '', t.text).lower()
-                displayed.setdefault(cid, []).append(f'{t.op}:{t.sign}{currency}{form}')
+                displayed.setdefault(cid, []).append(f'{t.op}:{t.sign}{_currency_before(texts[p], t.start)}{form}')
+            for q, i, claim in label_wanted:
+                if q == p and owner[p].get(i) in (None, claim.id) and i in labelled[p]:
+                    label = f'label:{tokens[p][i].text}'
+                    if label not in displayed.setdefault(claim.id, []):
+                        displayed[claim.id].append(label)
     return total
 
 
@@ -2122,6 +2134,35 @@ def _units(path):
     return out
 
 
+def _carry_baseline(args, old_doc_hash, old_ledger_hash, old_base):
+    """(None, round, its recorded source files) when a numbered report verified the old deliverable
+    and ledger and its round recorded them; otherwise (why nothing can be carried, 0, {})."""
+    if args.old_report:
+        names = [os.path.basename(args.old_report)]
+        folder = os.path.dirname(os.path.abspath(args.old_report))
+    else:
+        names = [f'verify-r{n}.md' for n in sorted(_round_numbers(old_base), reverse=True)] if os.path.isdir(old_base) else []
+        folder = old_base
+    for name in names:
+        m = _ROUND.fullmatch(name)
+        if not m:
+            continue
+        try:
+            _, err, ok = _inspect_prior_report(os.path.join(folder, name), old_doc_hash, old_ledger_hash)
+        except (OSError, UnicodeError):
+            continue
+        if not ok or err:
+            continue
+        path = _inputs_file(folder, int(m.group(1)))
+        if not os.path.isfile(path):
+            return f'{name} has no {os.path.basename(path)} (its round was not started with `round`)', 0, {}
+        rec = load_json(path)
+        if not isinstance(rec, dict) or rec.get('ledger-sha256') != old_ledger_hash or not isinstance(rec.get('sources'), dict):
+            return f'{os.path.basename(path)} does not record the old ledger', 0, {}
+        return None, int(m.group(1)), rec['sources']
+    return 'no verify-r<N>.md report matches the old deliverable and ledger', 0, {}
+
+
 def cmd_changed(args):
     if bool(args.old_ledger) != bool(args.new_ledger):
         raise InputError('pass both --old-ledger and --new-ledger, or neither')
@@ -2231,6 +2272,14 @@ def cmd_changed(args):
             if (sid, field, os.path.normpath(rel)) not in new_by_rel and (sid, field, old_full) not in new_by_full:
                 src_moved.add(sid)
                 evidence_moved.append(f'{rel} ({field} on {sid}: removed)')
+        carry_block, k, recorded = _carry_baseline(args, old_doc_hash, old_ledger_hash, old_base)
+        if carry_block is None:
+            now_inputs = _source_inputs(lb, new_base)
+            for sid, files in now_inputs.items():
+                was = recorded.get(sid)
+                if was != files:
+                    src_moved.add(sid)
+                    evidence_moved.append(f'source {sid}: its files differ from when round {k} started')
         moved |= {k for k, c in cb.items() if c.get('source') in src_moved}
         deps, frontier = set(), set(moved)
         while frontier:
@@ -2257,8 +2306,9 @@ def cmd_changed(args):
         print('Evidence files changed: ' + ('; '.join(evidence_moved) or 'none'))
         print('Claims changed, added or removed: ' + (', '.join(sorted(k for k in moved if k)) or 'none'))
         print('Claims derived from them: ' + (', '.join(sorted(deps)) or 'none'))
-        carried = sorted(k for k in cb if k and k not in moved and k not in deps)
-        print('Carried from the last round, mechanical check only: ' + (', '.join(carried) or 'none'))
+        carried = [] if carry_block else sorted(k for k in cb if k and k not in moved and k not in deps)
+        print('Carried from the last round, mechanical check only: '
+              + (', '.join(carried) or 'none') + (f' ({carry_block}, so every claim is re-checked)' if carry_block else ''))
         print('Relations touching them: ' + ('; '.join(hit_rels) or 'none'))
         print('Relations added or edited: ' + ('; '.join(rel_text(rb[k]) for k in rb if k not in ra) or 'none'))
         print('Relations removed or edited: ' + ('; '.join(rel_text(ra[k]) for k in ra if k not in rb) or 'none'))
@@ -2499,6 +2549,34 @@ def _tier(ledger):
     return tier
 
 
+_INPUT_FIELDS = ('sql', 'result', 'path', 'code', 'diagnostics')
+
+
+def _source_inputs(ledger, base):
+    """{source id: {path relative to the ledger: sha256 or None if unreadable}} for every file a source names."""
+    out = {}
+    for sid, src in (ledger.get('sources') or {}).items():
+        if not isinstance(src, dict):
+            continue
+        files = {}
+        for field in _INPUT_FIELDS:
+            val = src.get(field)
+            for rel in ([val] if isinstance(val, str) else val if isinstance(val, list) else []):
+                if not isinstance(rel, str):
+                    continue
+                full = os.path.join(base, rel)
+                try:
+                    files[os.path.normpath(rel)] = sha256(full) if os.path.isfile(full) else None
+                except OSError:
+                    files[os.path.normpath(rel)] = None
+        out[sid] = files
+    return out
+
+
+def _inputs_file(folder, n):
+    return os.path.join(folder, f'verify-inputs-r{n}.json')
+
+
 def _round_numbers(folder, exclude=None):
     out = []
     for name in os.listdir(folder):
@@ -2618,6 +2696,9 @@ def cmd_round(args):
         print(f'STOP: {_cap_refusal(n, base)}.')
         return 1
     cap = _cap(grants, base)
+    if not args.check:
+        with open(_inputs_file(folder, n), 'w', encoding='utf-8') as fh:
+            json.dump({'ledger-sha256': sha256(args.ledger), 'sources': _source_inputs(ledger, folder)}, fh, indent=1)
     if not args.check and not resumed:
         with open(os.path.join(folder, ROUND_LOG), 'a', encoding='utf-8') as fh:
             fh.write(f'round {n} started {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")} '
