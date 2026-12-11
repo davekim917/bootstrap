@@ -2363,6 +2363,9 @@ class SourceArtifactsAndRowCaps(LedgerCase):
 
 
 
+BUDGET_UNDER_TEST = 10
+
+
 class Rounds(ReceiptCase):
     """round gives a deliverable ten verifier rounds, the tenth checking a cut, and never waits on anyone."""
 
@@ -2420,6 +2423,21 @@ class Rounds(ReceiptCase):
         self.assertIn('NOTE no report  verify-r1.md was never written, so that attempt counts', out)
         self.assertIn('round 2 of 10', out)
 
+    def test_an_unreachable_cut_stays_the_cut_on_retry(self):
+        self.start('--cut')
+        self.assertEqual(self.round('--unreachable', self.report_name())[0], 0)
+        out = self.start()
+        self.assertIn('is the cut round, and the last', out)
+        self.verified()
+        code, out = self.round()
+        self.assertEqual(code, 1, out)
+        self.assertIn('END: the cut round has run', out)
+
+    def test_an_empty_unreachable_name_starts_nothing(self):
+        self.start()
+        self.assertEqual(self.round('--unreachable', '')[0], 2)
+        self.assertEqual(self.log(), ['1'])
+
     def test_a_cut_that_times_out_ends(self):
         self.start('--cut')
         code, out = self.round()
@@ -2463,16 +2481,25 @@ class Rounds(ReceiptCase):
     def test_only_a_complete_clear_report_resets_the_count(self):
         self.start()
         for body in ('', SECTIONS.replace('## Stale or overstated\nnone', '## Stale or overstated\n- undated menu'),
-                     SECTIONS.replace('Answers it: yes.', 'Answers it: partly.')):
+                     SECTIONS.replace('Answers it: yes.', 'Answers it: partly.'),
+                     'evidence-sha256: not-a-digest\n' + SECTIONS):
             self.verified('CLEAR', body)
+            self.assertEqual(run(['receipt', os.path.join(self.dir, self.report_name()), self.led, self.doc])[0], 1)
             self.assertIn('round 2 of 10', self.round()[1])
             with open(os.path.join(self.dir, 'verify-rounds.log'), encoding='utf-8') as fh:
                 kept = fh.readlines()[:1]
             with open(os.path.join(self.dir, 'verify-rounds.log'), 'w', encoding='utf-8') as fh:
                 fh.writelines(kept)
 
+    def test_a_same_family_clear_after_an_open_cross_family_frame_resets_nothing(self):
+        self.write('verify-r1.md', self.header(verdict='CHANGES')
+                   + SECTIONS.replace('Answers it: yes.', 'Answers it: no, one segment is missing.'))
+        self.start()
+        self.write(self.report_name(), self.header(family='same') + SECTIONS)
+        self.assertIn('round 2 of 10', self.start())
+
     def test_an_older_log_past_ten_starts_gets_one_cut_then_ends(self):
-        for starts in (9, 12):
+        for starts in (9, 10, 12):
             with self.subTest(starts=starts):
                 with open(os.path.join(self.dir, 'verify-rounds.log'), 'w', encoding='utf-8') as fh:
                     fh.writelines(f'round {n} started 2026-12-09T00:00:00+00:00 report verify-r{n}.md\n'
@@ -2491,19 +2518,22 @@ class Rounds(ReceiptCase):
                      'round 2 started 2026-12-09T00:00:00+00:00 report verify-r1.md\n')
         self.assertEqual(self.round()[0], 2)
 
-    def test_a_leftover_grants_file_is_never_read(self):
-        real_open = open
-        def guarded(path, *a, **k):
-            if os.path.basename(str(path)) == 'more-rounds.json':
-                raise AssertionError('round opened more-rounds.json')
-            return real_open(path, *a, **k)
-        for grants in ({'grants': [{'rounds': [11], 'words': 'one more', 'from': 'the thread'}]}, {'grants': []}, 'x'):
-            with self.subTest(grants=grants):
-                self.write('more-rounds.json', grants)
-                with mock.patch('builtins.open', guarded):
-                    out = self.start()
-                self.assertNotIn('granted', out)
-        self.assertEqual(self.log(), ['1', '2', '3'])
+    def test_a_leftover_grants_file_is_never_opened(self):
+        self.write('more-rounds.json', {'grants': [{'rounds': [11], 'words': 'one more', 'from': 'the thread'}]})
+        probe = ('import os, runpy, sys\n'
+                 'def hook(event, args):\n'
+                 '    if event == "open" and os.path.basename(str(args[0])) == "more-rounds.json":\n'
+                 '        os._exit(99)\n'
+                 'sys.addaudithook(hook)\n'
+                 'sys.argv = [sys.argv[1], "round", sys.argv[2]]\n'
+                 'runpy.run_path(sys.argv[0], run_name="__main__")\n')
+        codes = []
+        for _ in range(BUDGET_UNDER_TEST + 1):
+            p = subprocess.run([sys.executable, '-I', '-B', '-c', probe, cc.__file__, self.led], cwd=self.dir,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+                               env={'PATH': os.environ.get('PATH', '')})
+            codes.append(p.returncode)
+        self.assertEqual(codes, [0] * BUDGET_UNDER_TEST + [1])
 
     def test_a_new_round_never_names_an_existing_report(self):
         for name in ('verify-r1.md', 'verify-r2.md'):

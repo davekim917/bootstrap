@@ -2578,21 +2578,15 @@ def _started_rounds(path):
 
 
 def _clear(path):
-    """A finished CLEAR report: its header, Frame and finding sections as the receipt requires them.
-    The receipt alone checks that it covers the files sent."""
+    """A CLEAR report the receipt would accept, apart from matching the files it covers."""
     try:
         lines, i, fields = _read_report(path)
+        f = Findings()
+        _check_report_header(f, lines, i, fields)
+        _check_report_verdict(f, path, lines, i, fields)
     except (OSError, UnicodeError):
         return False
-    body = lines[i:]
-    gaps, frame = _frame(body)
-    counts = _open_findings(body)
-    return ((fields.get('verdict') or [''])[0].upper() == 'CLEAR'
-            and all(len(fields.get(k, [])) == 1 for k in ('ledger-sha256', 'verifier', 'family', 'verdict'))
-            and fields['family'][0].lower() in ('other', 'same') and bool(fields.get('artifact-sha256'))
-            and not any(_META.match(line) for line in body)
-            and not gaps and not _frame_open(frame)
-            and all(counts.get(k) == 0 for k in _OPEN_SECTIONS))
+    return not f.fails and bool(_report_artifact_hashes(fields)) and not _parse_evidence_header(fields)[1]
 
 
 def _since_clear(folder, started):
@@ -2650,17 +2644,18 @@ def cmd_round(args):
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             started = _started_rounds(log)
-            if args.unreachable:
+            if args.unreachable is not None:
                 return _mark_unreachable(log, folder, started, args.unreachable)
             if (tries := _unreachable_run(folder, started)) > RETRIES:
                 print(f'END: the verifier was unreachable {tries} times in a row; {_NOT_SENT}')
                 return 1
-            spent = [r for r in _since_clear(folder, started) if not _refunded(folder, r)]
-            if any(r['cut'] for r in spent) or len(spent) > BUDGET:
+            window = _since_clear(folder, started)
+            spent = [r for r in window if not _refunded(folder, r)]
+            if any(r['cut'] for r in spent) or len(spent) >= BUDGET:
                 print(f'END: the cut round has run and did not end CLEAR; {_NOT_SENT}')
                 return 1
-            n = min(len(spent) + 1, BUDGET)
-            cut = args.cut or n >= BUDGET
+            n = len(spent) + 1
+            cut = args.cut or n >= BUDGET or any(r['cut'] for r in window)
             taken = [int(m.group(1)) for name in [*os.listdir(folder), *(r['report'] for r in started)]
                      if (m := _ROUND.fullmatch(name))]
             report = f'verify-r{max(taken, default=0) + 1}.md'
@@ -2688,15 +2683,50 @@ def cmd_round(args):
     return 0
 
 
-def cmd_receipt(args):
-    lines, i, fields = _read_report(args.report)
-    f = Findings()
+def _check_report_header(f, lines, i, fields):
     for line in lines[i:]:
         if _META.match(line):
             f.fail('receipt', f'"{line.strip()[:60]}" is outside the header block at the top of the report')
     for key in ('ledger-sha256', 'verifier', 'family', 'verdict'):
         if len(fields.get(key, [])) != 1:
             f.fail('receipt', f'the header needs exactly one "{key}:" line (found {len(fields.get(key, []))})')
+
+
+def _check_report_verdict(f, report, lines, i, fields):
+    """What the receipt checks in the report itself, apart from the files it covers."""
+    verdict = (fields.get('verdict') or [''])[0].upper()
+    who = (fields.get('verifier') or [''])[0]
+    if verdict != 'CLEAR':
+        f.fail('receipt', f'verdict is {verdict or "missing"}, not CLEAR')
+    if not who:
+        f.fail('receipt', 'no verifier named')
+    family = (fields.get('family') or [''])[0].lower()
+    if family not in ('other', 'same'):
+        f.fail('receipt', '"family:" is other or same: whether the verifier is a different model family from the author')
+    elif family == 'same' and verdict == 'CLEAR' and (earlier := _open_cross_family_frame(report)):
+        f.fail('receipt', f'{earlier}, a cross-family round, left the Frame open; a same-family round can\'t '
+                          'clear it. Send the Frame back to a different model family')
+    gaps, frame = _frame(lines[i:])
+    if gaps:
+        f.fail('receipt', 'the report must open with its Frame, the question the verifier checked the deliverable '
+                          'against; missing: ' + ', '.join(gaps))
+    elif verdict == 'CLEAR':
+        for field in _frame_open(frame):
+            f.fail('receipt', f'CLEAR, but the Frame says "{field.capitalize()}: {frame[field][:40]}": a finding '
+                              'is still open')
+    open_counts = _open_findings(lines[i:])
+    for section in _OPEN_SECTIONS:
+        if section not in open_counts:
+            f.fail('receipt', f'the report has no "{section.capitalize()}" section')
+        elif open_counts[section] and verdict == 'CLEAR':
+            f.fail('receipt', f'CLEAR with {open_counts[section]} open item(s) under "{section.capitalize()}"')
+    return who
+
+
+def cmd_receipt(args):
+    lines, i, fields = _read_report(args.report)
+    f = Findings()
+    _check_report_header(f, lines, i, fields)
     arts = {v.split()[0].lower() for v in fields.get('artifact-sha256', []) if v}
     for p in args.deliverables:
         if sha256(p) not in arts:
@@ -2729,32 +2759,7 @@ def cmd_receipt(args):
         elif not digests or next(iter(digests)) != actual:
             f.fail('receipt', f'{rel} ({field} on source {sid}) is not the file that was verified '
                               '(edited after the check, or never checked)')
-    verdict = (fields.get('verdict') or [''])[0].upper()
-    who = (fields.get('verifier') or [''])[0]
-    if verdict != 'CLEAR':
-        f.fail('receipt', f'verdict is {verdict or "missing"}, not CLEAR')
-    if not who:
-        f.fail('receipt', 'no verifier named')
-    family = (fields.get('family') or [''])[0].lower()
-    if family not in ('other', 'same'):
-        f.fail('receipt', '"family:" is other or same: whether the verifier is a different model family from the author')
-    elif family == 'same' and verdict == 'CLEAR' and (earlier := _open_cross_family_frame(args.report)):
-        f.fail('receipt', f'{earlier}, a cross-family round, left the Frame open; a same-family round can\'t '
-                          'clear it. Send the Frame back to a different model family')
-    gaps, frame = _frame(lines[i:])
-    if gaps:
-        f.fail('receipt', 'the report must open with its Frame, the question the verifier checked the deliverable '
-                          'against; missing: ' + ', '.join(gaps))
-    elif verdict == 'CLEAR':
-        for field in _frame_open(frame):
-            f.fail('receipt', f'CLEAR, but the Frame says "{field.capitalize()}: {frame[field][:40]}": a finding '
-                              'is still open')
-    open_counts = _open_findings(lines[i:])
-    for section in _OPEN_SECTIONS:
-        if section not in open_counts:
-            f.fail('receipt', f'the report has no "{section.capitalize()}" section')
-        elif open_counts[section] and verdict == 'CLEAR':
-            f.fail('receipt', f'CLEAR with {open_counts[section]} open item(s) under "{section.capitalize()}"')
+    who = _check_report_verdict(f, args.report, lines, i, fields)
     for line in f.fails:
         print(line)
     if f.fails:

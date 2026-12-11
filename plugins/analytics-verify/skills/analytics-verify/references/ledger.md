@@ -288,11 +288,11 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   `more-rounds.json` is ignored).
   - A deliverable gets ten rounds, counted since its last CLEAR report. Every start
     counts, with or without a report, except one marked `--unreachable`.
-  - Round 10 is the cut round; `--cut` makes any round the cut round. Once a cut round
-    (or a tenth round in a log from an older version) has started, the next call starts
-    nothing and prints END (exit 1) unless that report is CLEAR, which resets the count.
-    A CLEAR report counts only when its header, Frame and finding sections are as the
-    receipt requires.
+  - Round 10 is the cut round; `--cut` makes any round the cut round, and a retry of an
+    unreachable cut is still the cut. Once a cut round, or ten counted rounds from an
+    older version's log, has started, the next call starts nothing and prints END
+    (exit 1) unless that report is CLEAR, which resets the count. A CLEAR report counts
+    only when the receipt would accept it, apart from matching the files it covers.
   - `--unreachable <report>` marks the last start, named by its report, as never run,
     before any report for it exists. It prints the notice to post and allows three
     retries; the fourth unreachable start in a row prints END (exit 1), as does every
