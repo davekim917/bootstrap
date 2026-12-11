@@ -2444,12 +2444,14 @@ def _read_report(path):
 _ROUND = re.compile(r'verify-r(\d+)\.md')
 
 
-def _open_cross_family_frame(report):
+def _open_cross_family_frame(report, below=None):
     """The highest-numbered cross-family round (verify-r<k>.md) beside this report, if it
-    left the Frame open. The current report's own name plays no part."""
+    left the Frame open. The current report's own name plays no part; with `below`, only
+    rounds numbered under it count."""
     folder = os.path.dirname(os.path.abspath(report))
     rounds = sorted(((int(m.group(1)), name) for name in os.listdir(folder)
-                     if (m := _ROUND.fullmatch(name)) and not os.path.samefile(os.path.join(folder, name), report)),
+                     if (m := _ROUND.fullmatch(name)) and not os.path.samefile(os.path.join(folder, name), report)
+                     and (below is None or int(m.group(1)) < below)),
                     reverse=True)
     for _, name in rounds:
         lines, i, fields = _read_report(os.path.join(folder, name))
@@ -2583,10 +2585,11 @@ def _clear(path):
         lines, i, fields = _read_report(path)
         f = Findings()
         _check_report_header(f, lines, i, fields)
-        _check_report_verdict(f, path, lines, i, fields)
+        _check_report_verdict(f, path, lines, i, fields, int(_ROUND.fullmatch(os.path.basename(path)).group(1)))
     except (OSError, UnicodeError):
         return False
-    return not f.fails and bool(_report_artifact_hashes(fields)) and not _parse_evidence_header(fields)[1]
+    return (not f.fails and bool(_report_artifact_hashes(fields)) and not _parse_evidence_header(fields)[1]
+            and all(_SHA256_RE.fullmatch(v.lower()) for v in _report_ledger_hashes(fields)))
 
 
 def _since_clear(folder, started):
@@ -2692,7 +2695,7 @@ def _check_report_header(f, lines, i, fields):
             f.fail('receipt', f'the header needs exactly one "{key}:" line (found {len(fields.get(key, []))})')
 
 
-def _check_report_verdict(f, report, lines, i, fields):
+def _check_report_verdict(f, report, lines, i, fields, below=None):
     """What the receipt checks in the report itself, apart from the files it covers."""
     verdict = (fields.get('verdict') or [''])[0].upper()
     who = (fields.get('verifier') or [''])[0]
@@ -2703,7 +2706,7 @@ def _check_report_verdict(f, report, lines, i, fields):
     family = (fields.get('family') or [''])[0].lower()
     if family not in ('other', 'same'):
         f.fail('receipt', '"family:" is other or same: whether the verifier is a different model family from the author')
-    elif family == 'same' and verdict == 'CLEAR' and (earlier := _open_cross_family_frame(report)):
+    elif family == 'same' and verdict == 'CLEAR' and (earlier := _open_cross_family_frame(report, below)):
         f.fail('receipt', f'{earlier}, a cross-family round, left the Frame open; a same-family round can\'t '
                           'clear it. Send the Frame back to a different model family')
     gaps, frame = _frame(lines[i:])

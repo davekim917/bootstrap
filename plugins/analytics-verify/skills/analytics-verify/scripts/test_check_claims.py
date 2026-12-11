@@ -2482,8 +2482,11 @@ class Rounds(ReceiptCase):
         self.start()
         for body in ('', SECTIONS.replace('## Stale or overstated\nnone', '## Stale or overstated\n- undated menu'),
                      SECTIONS.replace('Answers it: yes.', 'Answers it: partly.'),
-                     'evidence-sha256: not-a-digest\n' + SECTIONS):
-            self.verified('CLEAR', body)
+                     'evidence-sha256: not-a-digest\n' + SECTIONS, 'LEDGER'):
+            if body == 'LEDGER':
+                self.write(self.report_name(), self.header().replace(cc.sha256(self.led), 'not-a-digest') + SECTIONS)
+            else:
+                self.verified('CLEAR', body)
             self.assertEqual(run(['receipt', os.path.join(self.dir, self.report_name()), self.led, self.doc])[0], 1)
             self.assertIn('round 2 of 10', self.round()[1])
             with open(os.path.join(self.dir, 'verify-rounds.log'), encoding='utf-8') as fh:
@@ -2497,6 +2500,13 @@ class Rounds(ReceiptCase):
         self.start()
         self.write(self.report_name(), self.header(family='same') + SECTIONS)
         self.assertIn('round 2 of 10', self.start())
+
+    def test_a_later_report_never_undoes_an_earlier_clear(self):
+        self.start('--cut')
+        self.write(self.report_name(), self.header(family='same') + SECTIONS)
+        self.write('verify-r9.md', self.header(verdict='CHANGES')
+                   + SECTIONS.replace('Answers it: yes.', 'Answers it: no, one segment is missing.'))
+        self.assertIn('ROUND 1 of 10', self.start())
 
     def test_an_older_log_past_ten_starts_gets_one_cut_then_ends(self):
         for starts in (9, 10, 12):
