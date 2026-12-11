@@ -2615,8 +2615,8 @@ def _mark_unreachable(log, folder, window, total, report):
     if tries > RETRIES:
         print(f'END: the verifier was unreachable {tries} times in a row; {_NOT_SENT}')
         return 1
-    print(f'UNREACHABLE round {total} does not count against the budget. Post the requester now, with an '
-          '@-mention and no figure, that the check is blocked and why. Schedule the retry yourself (wait or '
+    print(f'UNREACHABLE round {total} does not count against the budget. Retry silently: post nothing to the '
+          'person. Schedule the retry yourself (wait or '
           f'continue_work, {RETRIES - tries + 1} more at most, spread over about an hour) and carry on with other '
           'work. If you can\'t schedule it, ' + _NOT_SENT)
     return 0
@@ -2658,12 +2658,10 @@ def cmd_round(args):
               'everything that rests on it, re-run the checks, and give the verifier the cut file and the report '
               f'name {report}. Send only with a receipt, if what is left still answers the request, naming what was '
               'cut. Otherwise ' + _NOT_SENT)
-        status = f'round {n} of {BUDGET}, checking the cut'
     else:
         print(f'ROUND {n} of {BUDGET}: give the verifier the report name {report}; it never overwrites an existing '
               'report.' + (f' If it doesn\'t end CLEAR, round {BUDGET} is the cut.' if n == BUDGET - 1 else ''))
-        status = f'round {n} of {BUDGET}'
-    print(f'Post this to the person now, as one line: "Checking the numbers: {status}."')
+    print('The round number is for your own log; post nothing about this round to the person.')
     return 0
 
 

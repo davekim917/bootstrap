@@ -2391,6 +2391,11 @@ class Rounds(ReceiptCase):
         self.assertEqual(code, 0, self.last)
         return self.last
 
+    def assert_silent_to_the_person(self, out):
+        self.assertNotIn('Post this', out)
+        self.assertNotIn('Checking the numbers', out)
+        self.assertIn('post nothing about this round to the person', out)
+
     def assert_never_waits(self, out):
         for word in ('grant', 'hold', 'waiting', 'decide'):
             self.assertNotIn(word, out.lower())
@@ -2398,12 +2403,13 @@ class Rounds(ReceiptCase):
     def test_nine_rounds_then_the_cut_then_not_sent(self):
         for n in range(1, 10):
             out = self.start()
-            self.assertIn(f'"Checking the numbers: round {n} of 10."', out)
+            self.assertIn(f'ROUND {n} of 10: give the verifier the report name', out)
+            self.assert_silent_to_the_person(out)
             self.verified()
         self.assertIn('If it doesn\'t end CLEAR, round 10 is the cut.', out)
         out = self.start()
         self.assertIn('ROUND 10 of 10 is the cut round, and the last.', out)
-        self.assertIn('"Checking the numbers: round 10 of 10, checking the cut."', out)
+        self.assert_silent_to_the_person(out)
         self.assert_never_waits(out)
         self.verified()
         code, out = self.round()
@@ -2416,14 +2422,14 @@ class Rounds(ReceiptCase):
     def test_a_receipt_never_resets_the_count(self):
         self.start()
         self.assertEqual(self.receipt_on(self.verified('CLEAR'))[0], 0)
-        self.assertIn('round 2 of 10', self.start())
+        self.assertIn('ROUND 2 of 10', self.start())
 
     def test_reports_that_appear_later_never_change_the_count(self):
         self.start()
         self.assertEqual(self.round('--unreachable', self.report_name())[0], 0)
         self.verified('CLEAR')
         out = self.start()
-        self.assertIn('round 1 of 10', out)
+        self.assertIn('ROUND 1 of 10', out)
         for _ in range(3):
             self.assertEqual(self.round('--unreachable', self.report_name())[0], 0 if _ < 2 else 1)
             if _ < 2:
@@ -2437,7 +2443,7 @@ class Rounds(ReceiptCase):
         self.start()
         out = self.start()
         self.assertIn('NOTE no report  verify-r1.md was never written, so that attempt counts', out)
-        self.assertIn('round 2 of 10', out)
+        self.assertIn('ROUND 2 of 10', out)
 
     def test_a_cut_that_times_out_ends(self):
         self.start('--cut')
@@ -2458,19 +2464,22 @@ class Rounds(ReceiptCase):
         self.start()
         code, out = self.round('--unreachable', self.report_name())
         self.assertEqual(code, 0, out)
-        self.assertIn('UNREACHABLE round 1 does not count against the budget. Post the requester now, with an '
-                      '@-mention and no figure', out)
+        self.assertIn('UNREACHABLE round 1 does not count against the budget. Retry silently: post nothing to the '
+                      'person.', out)
+        before_not_sent = out.split("If you can't schedule it")[0]
+        self.assertNotIn('@-mention', before_not_sent)
+        self.assertNotIn('Post the requester', before_not_sent)
         self.assertIn('3 more at most', out)
-        self.assertIn("If you can't schedule it, nothing with figures goes out", out)
+        self.assertIn("If you can't schedule it, nothing with figures goes out: " + 'post the requester now, with an @-mention and no figure, "Not sent: blocked by" and what blocks it, and close the deliverable.', out)
         self.assert_never_waits(out)
         for retries_left in (2, 1, 0):
-            self.assertIn('round 1 of 10', self.start())
+            self.assertIn('ROUND 1 of 10', self.start())
             code, out = self.round('--unreachable', self.report_name())
             if retries_left:
                 self.assertEqual(code, 0, out)
                 self.assertIn(f'{retries_left} more at most', out)
         self.assertEqual(code, 1, out)
-        self.assertIn('END: the verifier was unreachable 4 times in a row; nothing with figures goes out', out)
+        self.assertIn('END: the verifier was unreachable 4 times in a row; nothing with figures goes out: ' + 'post the requester now, with an @-mention and no figure, "Not sent: blocked by" and what blocks it, and close the deliverable.', out)
         code, out = self.round()
         self.assertEqual(code, 1, out)
         self.assertIn('END: the verifier was unreachable 4 times', out)

@@ -66,7 +66,8 @@ If you're unsure which loop a data claim needs, use the full loop.
      open with the bridge;
    - every choice that could change the headline (period, population, exclusions, basis,
      date field, acceptance gates or screening rules) and who decided it. When the
-     request leaves one open, use the reference's convention, or ask in the thread. A
+     request leaves one open, use the reference's convention; ask in the thread only
+     when the requester alone can decide it, with a figure-free @-mention (step 6). A
      choice you make yourself carries its alternatives: rerun the headline under each,
      and if one flips the answer, the deliverable leads with both readings.
 2. **Put the deliverable in a file** (message, Markdown, or the HTML a PDF renders
@@ -122,9 +123,9 @@ If you're unsure which loop a data claim needs, use the full loop.
      ("only", "the main driver") the same way.
 5. **Get an independent verifier.** Before every verifier run, first, re-check and retry
    alike, run `python3 <skill-dir>/scripts/check_claims.py round claims.json`. It numbers
-   the round, names the report the verifier writes (never an existing one), and gives
-   you a one-line status: post it to the person now, so a long verification is never
-   silent. The line names the round, never a figure from the analysis. Keep one
+   the round and names the report the verifier writes (never an existing one). The
+   round number is for your own log: verification is silent to the person, so post
+   nothing about a round. Keep one
    folder per deliverable for every round: its ledger, reports and `changed` output;
    never per-round subfolders. A revision the requester asks for after a send is a new
    deliverable in a new folder. Use the first of these verifiers you have:
@@ -140,9 +141,7 @@ If you're unsure which loop a data claim needs, use the full loop.
       there is none, use the next verifier below. Reviewing work another family wrote (a Codex peer's draft), it's a
       fresh-context subagent of your own model, at `<effort>`. Don't use `claude -p`:
       inside an agent container it fails with "Not logged in";
-   2. a peer agent in this conversation on a different family from the author's
-      (mention it);
-   3. a fresh-context subagent of the author's own family. Call it a same-family check
+   2. a fresh-context subagent of the author's own family. Call it a same-family check
       in the stamp.
 
    `<effort>` is the `effort` in `<skill-dir>/verifier.json`. Pass it explicitly
@@ -152,12 +151,11 @@ If you're unsure which loop a data claim needs, use the full loop.
    Give it the deliverable, the ledger, the original request with its source material
    (the thread or transcript itself, not your summary of it), and
    [references/verifier-brief.md](references/verifier-brief.md). Paste the brief into
-   a CLI or subagent prompt; a peer that has this plugin loads this skill as the
-   verifier. Notes of your own go after the brief, never in place of it. Don't give it
+   a CLI or subagent prompt. Notes of your own go after the brief, never in place of it. Don't give it
    your research files or conclusions: those are the blind spots it is there to avoid.
 
    Run a headless verifier in the foreground with a 60-minute (`3600000` ms) timeout;
-   30 minutes in is still healthy. A verifier that answers later (a peer, a background
+   30 minutes in is still healthy. A verifier that answers later (a background
    subagent) gets the same 60-minute deadline and a wake you arm before you wait (`wait`
    or `continue_work`). If you can't arm the wake, or the deadline passes with no report,
    treat that start as unreachable, below. No path stops without the figure-free
@@ -169,12 +167,12 @@ If you're unsure which loop a data claim needs, use the full loop.
    A same-family round can't clear a Frame that a cross-family round left open (the
    receipt refuses it). When the verifier can't be reached (after `codex-exec`'s
    fallback account, or a missed deadline above), run `round --unreachable <report>`,
-   naming the report that start was given: it doesn't count against the budget. Nothing
-   with figures goes out: post the requester at once a figure-free notice with an
-   @-mention saying the check is blocked and why, schedule the retry yourself (`wait` or
+   naming the report that start was given: it doesn't count against the budget. Retry
+   silently: post nothing to the requester, schedule the retry yourself (`wait` or
    `continue_work`, at most three retries over about an hour), and carry on with other
    work. If you can't schedule the retry, or the retries run out (`round` prints END),
-   post "Not sent: blocked by" the unreachable verifier and close.
+   post the figure-free "Not sent: blocked by" the unreachable verifier, with an
+   @-mention, and close.
 6. **Fix in one pass.** Change only what the findings name. When a finding's Fix gives
    exact replacement text, use it, or say in your note to the verifier why not; either
    way the next round checks it. A new sentence or number goes into the ledger first. Re-run step 4, then send the verifier what changed:
@@ -234,7 +232,7 @@ If you're unsure which loop a data claim needs, use the full loop.
    > shelf stock.
 
    Name the verifier's actual model and reasoning effort, from its output header or the
-   peer's own report, never from memory. If the verifier turned out to be the author's
+   subagent's own report, never from memory. If the verifier turned out to be the author's
    own family (quota fallback, no CLI), say "same-family check".
 
    The message carries the verified file and the stamp, nothing new. Caveats, open
@@ -250,7 +248,7 @@ If you're unsure which loop a data claim needs, use the full loop.
    and states no other figure or finding from it; the stamp is the one exception.
    A restated figure can be retyped wrong, and the receipt can't see it. Anything that
    states a figure, comparison or claim from the analysis, in this message or a later
-   status post, goes back to step 6.
+   one, goes back to step 6.
 
 ## Domain checks
 

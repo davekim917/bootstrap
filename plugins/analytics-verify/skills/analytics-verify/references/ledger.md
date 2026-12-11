@@ -295,7 +295,7 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   - The count is a cost guard, not the gate: a deliverable moved to a new folder starts
     a new count. `receipt` still decides every send.
   - `--unreachable <report>` marks the last start, named by its report, as never run,
-    before any report for it exists. It prints the notice to post and allows three
+    before any report for it exists. It says to retry silently and allows three
     retries; the fourth unreachable start in a row prints END (exit 1), as does every
     later call.
 
