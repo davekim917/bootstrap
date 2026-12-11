@@ -2464,8 +2464,11 @@ class Rounds(ReceiptCase):
         self.start()
         code, out = self.round('--unreachable', self.report_name())
         self.assertEqual(code, 0, out)
-        self.assertIn('UNREACHABLE round 1 does not count against the budget. Post the requester now, with an '
-                      '@-mention and no figure', out)
+        self.assertIn('UNREACHABLE round 1 does not count against the budget. Retry silently: post nothing to the '
+                      'person.', out)
+        before_not_sent = out.split("If you can't schedule it")[0]
+        self.assertNotIn('@-mention', before_not_sent)
+        self.assertNotIn('Post the requester', before_not_sent)
         self.assertIn('3 more at most', out)
         self.assertIn("If you can't schedule it, nothing with figures goes out", out)
         self.assert_never_waits(out)

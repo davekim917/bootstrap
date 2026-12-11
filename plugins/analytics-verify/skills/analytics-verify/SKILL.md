@@ -169,12 +169,12 @@ If you're unsure which loop a data claim needs, use the full loop.
    A same-family round can't clear a Frame that a cross-family round left open (the
    receipt refuses it). When the verifier can't be reached (after `codex-exec`'s
    fallback account, or a missed deadline above), run `round --unreachable <report>`,
-   naming the report that start was given: it doesn't count against the budget. Nothing
-   with figures goes out: post the requester at once a figure-free notice with an
-   @-mention saying the check is blocked and why, schedule the retry yourself (`wait` or
+   naming the report that start was given: it doesn't count against the budget. Retry
+   silently: post nothing to the requester, schedule the retry yourself (`wait` or
    `continue_work`, at most three retries over about an hour), and carry on with other
    work. If you can't schedule the retry, or the retries run out (`round` prints END),
-   post "Not sent: blocked by" the unreachable verifier and close.
+   post the figure-free "Not sent: blocked by" the unreachable verifier, with an
+   @-mention, and close.
 6. **Fix in one pass.** Change only what the findings name. When a finding's Fix gives
    exact replacement text, use it, or say in your note to the verifier why not; either
    way the next round checks it. A new sentence or number goes into the ledger first. Re-run step 4, then send the verifier what changed:

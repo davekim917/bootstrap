@@ -2615,8 +2615,8 @@ def _mark_unreachable(log, folder, window, total, report):
     if tries > RETRIES:
         print(f'END: the verifier was unreachable {tries} times in a row; {_NOT_SENT}')
         return 1
-    print(f'UNREACHABLE round {total} does not count against the budget. Post the requester now, with an '
-          '@-mention and no figure, that the check is blocked and why. Schedule the retry yourself (wait or '
+    print(f'UNREACHABLE round {total} does not count against the budget. Retry silently: post nothing to the '
+          'person. Schedule the retry yourself (wait or '
           f'continue_work, {RETRIES - tries + 1} more at most, spread over about an hour) and carry on with other '
           'work. If you can\'t schedule it, ' + _NOT_SENT)
     return 0
