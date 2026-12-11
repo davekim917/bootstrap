@@ -141,9 +141,7 @@ If you're unsure which loop a data claim needs, use the full loop.
       there is none, use the next verifier below. Reviewing work another family wrote (a Codex peer's draft), it's a
       fresh-context subagent of your own model, at `<effort>`. Don't use `claude -p`:
       inside an agent container it fails with "Not logged in";
-   2. a peer agent in this conversation on a different family from the author's
-      (mention it);
-   3. a fresh-context subagent of the author's own family. Call it a same-family check
+   2. a fresh-context subagent of the author's own family. Call it a same-family check
       in the stamp.
 
    `<effort>` is the `effort` in `<skill-dir>/verifier.json`. Pass it explicitly
@@ -153,12 +151,11 @@ If you're unsure which loop a data claim needs, use the full loop.
    Give it the deliverable, the ledger, the original request with its source material
    (the thread or transcript itself, not your summary of it), and
    [references/verifier-brief.md](references/verifier-brief.md). Paste the brief into
-   a CLI or subagent prompt; a peer that has this plugin loads this skill as the
-   verifier. Notes of your own go after the brief, never in place of it. Don't give it
+   a CLI or subagent prompt. Notes of your own go after the brief, never in place of it. Don't give it
    your research files or conclusions: those are the blind spots it is there to avoid.
 
    Run a headless verifier in the foreground with a 60-minute (`3600000` ms) timeout;
-   30 minutes in is still healthy. A verifier that answers later (a peer, a background
+   30 minutes in is still healthy. A verifier that answers later (a background
    subagent) gets the same 60-minute deadline and a wake you arm before you wait (`wait`
    or `continue_work`). If you can't arm the wake, or the deadline passes with no report,
    treat that start as unreachable, below. No path stops without the figure-free
@@ -235,7 +232,7 @@ If you're unsure which loop a data claim needs, use the full loop.
    > shelf stock.
 
    Name the verifier's actual model and reasoning effort, from its output header or the
-   peer's own report, never from memory. If the verifier turned out to be the author's
+   subagent's own report, never from memory. If the verifier turned out to be the author's
    own family (quota fallback, no CLI), say "same-family check".
 
    The message carries the verified file and the stamp, nothing new. Caveats, open
