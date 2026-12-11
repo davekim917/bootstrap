@@ -121,12 +121,13 @@ If you're unsure which loop a data claim needs, use the full loop.
      rewritten absence still needs its claim. Treat strong words the check doesn't list
      ("only", "the main driver") the same way.
 5. **Get an independent verifier.** Before every verifier run, first, re-check and retry
-   alike, run `python3 <skill-dir>/scripts/check_claims.py round claims.json`. It spends
-   one round of the budget, names the report the verifier writes (never an existing one),
-   and gives you a one-line status: post it to the person now, so a long verification is
-   never silent. The line names the round, never a figure from the analysis. Keep one
+   alike, run `python3 <skill-dir>/scripts/check_claims.py round claims.json`. It numbers
+   the round, names the report the verifier writes (never an existing one), and gives
+   you a one-line status: post it to the person now, so a long verification is never
+   silent. The line names the round, never a figure from the analysis. Keep one
    folder per deliverable for every round: its ledger, reports and `changed` output;
-   never per-round subfolders. Use the first of these verifiers you have:
+   never per-round subfolders. A revision the requester asks for after a send is a new
+   deliverable in a new folder. Use the first of these verifiers you have:
    1. a fresh session of a different model family from the author's, that can reach
       the same data. From a Claude agent, that's `codex exec -m sol -c
       model_reasoning_effort=<effort>` with stdin closed (`</dev/null`) or it waits
@@ -135,8 +136,8 @@ If you're unsure which loop a data claim needs, use the full loop.
       family words to the current id (its first lines carry `nanoclaw-codex-rotation-shim`).
       With any other `codex`, put the lowest-`priority` listed `-sol` slug from
       `codex debug models --bundled` (the jq command in the workflow plugin's
-      cross-model contract) in its place before the run, never a bare `sol`, and stop if
-      there is none. Reviewing work another family wrote (a Codex peer's draft), it's a
+      cross-model contract) in its place before the run, never a bare `sol`; if
+      there is none, use the next verifier below. Reviewing work another family wrote (a Codex peer's draft), it's a
       fresh-context subagent of your own model, at `<effort>`. Don't use `claude -p`:
       inside an agent container it fails with "Not logged in";
    2. a peer agent in this conversation on a different family from the author's
@@ -156,14 +157,24 @@ If you're unsure which loop a data claim needs, use the full loop.
    your research files or conclusions: those are the blind spots it is there to avoid.
 
    Run a headless verifier in the foreground with a 60-minute (`3600000` ms) timeout;
-   30 minutes in is still healthy. Save its output, because the stamp names the model
+   30 minutes in is still healthy. A verifier that answers later (a peer, a background
+   subagent) gets the same 60-minute deadline and a wake you arm before you wait (`wait`
+   or `continue_work`). If you can't arm the wake, or the deadline passes with no report,
+   treat that start as unreachable, below. No path stops without the figure-free
+   "Not sent" @-mention. Save its output, because the stamp names the model
    and effort from it. `codex exec` prints both in its first lines. A subagent's
    settings can override what you asked for, so take its model and effort from the
    `verifier:` line of its own report, not from your request.
 
    A same-family round can't clear a Frame that a cross-family round left open (the
-   receipt refuses it). If the other family isn't reachable again, stop: the open Frame
-   finding means cut or hold (step 6), never a send with it open.
+   receipt refuses it). When the verifier can't be reached (after `codex-exec`'s
+   fallback account, or a missed deadline above), run `round --unreachable <report>`,
+   naming the report that start was given: it doesn't count against the budget. Nothing
+   with figures goes out: post the requester at once a figure-free notice with an
+   @-mention saying the check is blocked and why, schedule the retry yourself (`wait` or
+   `continue_work`, at most three retries over about an hour), and carry on with other
+   work. If you can't schedule the retry, or the retries run out (`round` prints END),
+   post "Not sent: blocked by" the unreachable verifier and close.
 6. **Fix in one pass.** Change only what the findings name. When a finding's Fix gives
    exact replacement text, use it, or say in your note to the verifier why not; either
    way the next round checks it. A new sentence or number goes into the ledger first. Re-run step 4, then send the verifier what changed:
@@ -176,46 +187,40 @@ If you're unsure which loop a data claim needs, use the full loop.
    `"code"` and `"diagnostics"` SHA-256 digests against it so in-place edits cannot skip
    domain review.
    It re-checks those lines, evidence files, and claims, then the whole final file; run it
-   once per changed file. Six rounds is the budget `round` holds you to. Run another while
-   any open
-   finding is yours to fix (Wrong, Stale or overstated, Unsupported, or an open Frame
-   line), unless a stop below applies. A number that moved only because live data
-   refreshed is drift to report, not a finding.
+   once per changed file. Run another round while any finding is open, cosmetic wording
+   included: nothing with figures goes out until a round is CLEAR. A number that
+   moved only because live data refreshed is drift to report, not a finding.
 
-   Stop in either of these cases. What is still open then goes to the requester to decide.
-   Cosmetic-only findings go out with the stamp below; any other open finding means the
-   deliverable is cut or held as below, never sent with it open:
-   - None is yours to fix: each needs the requester's answer (a measure or period only
-     they can settle), is cosmetic wording that changes no number, unit, measure or
-     claim, or is a disagreement the verifier still holds after seeing your answer.
-   - Past three rounds, a round leaves no fewer open findings than the one before. You
-     aren't converging, even if what's left is yours to fix.
+   Each deliverable gets ten verifier rounds, counted from the round log alone and never
+   reset. Every start counts, a timeout included, except one the verifier never ran
+   because it couldn't be reached (step 5, `round --unreachable`). The count is a cost
+   guard, not the gate: a deliverable moved to a new folder starts a new count, and
+   `receipt` still decides every send. When the same defect comes back twice, split
+   out the verified work or redesign the analysis rather than patch it again. Nothing in
+   this loop waits on anyone, and no status line says it does.
 
-   Stopping with a finding open is not a pass. The last verdict stays CHANGES, there is
-   no receipt, and the stamp names each open finding and what wasn't re-checked:
-   "checked in 3 rounds" alone reads as a pass. Past three rounds, the stamp also says
-   what each extra round caught.
+   When round 9 doesn't end CLEAR, `round` makes round 10 the cut round. You can make
+   any round the cut round sooner with `round --cut`. To cut, remove every claim with an
+   open finding and everything that rests on it, re-run step 4, and run the cut round,
+   which checks only that what remains is still true and not misleading. Every cut, for
+   any reason, goes through this one gate:
+   - **A receipt PASS**, and what is left still answers the request: send it. Tell the
+     requester what you cut and why; the wrong figure itself appears only as the
+     verifier's finding, never as a result.
+   - **Anything else**, or nothing verified stands on its own, or what is left answers
+     the request only partly: post the requester at once, with an @-mention and no
+     figure, "Not sent: blocked by" and what blocks it, and close the deliverable.
+     `round` prints this as END if you call it again.
 
-   Only cosmetic wording goes out this way: when every open finding is cosmetic wording
-   that changes no number, unit, measure or claim, send it with that stamp naming each
-   one. Any other open finding means cut or hold, below.
+   When a claim rests on a choice only the requester can make (a business definition, a
+   measure or period only they can settle), ask them in the thread with an @-mention.
+   The question carries no figure and no finding, only the choice. Don't wait for the
+   reply: cut that claim, and send the rest only through the gate above, where the cut
+   round checks what is left against the original request. Their answer starts a new
+   check of that claim.
 
-   A claim with any open finding other than cosmetic wording (Wrong, Stale or
-   overstated, Unsupported, or an open Frame line) never goes out, flagged or not.
-   Before you deliver, cut it and everything that rests on it, or hold the whole
-   deliverable if the rest doesn't stand without it. A cut changes the file, so re-run
-   step 4 and one more verifier round on the cut version, which checks only that what
-   remains is still true and not misleading. If that round isn't CLEAR, hold the whole
-   deliverable. Tell the requester what you cut and why; the wrong figure itself
-   appears only as the verifier's finding, never as a result.
-
-   When `round` refuses a round past the budget, hold: nothing with figures goes out.
-   That includes the cut's verifier round, which needs a grant like any other. Tell the
-   person it isn't ready, what is blocking it, and that another round needs their grant:
-   a line in `more-rounds.json` beside the ledger naming the round and quoting their own
-   words, `{"grants": [{"rounds": [7], "words": "<their words>", "from": "<where and when>"}]}`.
-   A grant names rounds 7 to 99; past round 99, hold. An agent's own judgment, or another
-   agent's relay, is not a grant.
+   When `round` exits 2 (its log can't be read as it wrote it), post the figure-free
+   "Not sent: blocked by" alert naming the error, and close the deliverable.
 7. **Deliver with a receipt and a one-line stamp.** Run
    `check_claims.py receipt verify-r<N>.md claims.json <deliverable> [<notes>]` first,
    naming every verified file. PASS means
