@@ -2367,7 +2367,8 @@ BUDGET_UNDER_TEST = 10
 
 
 class Rounds(ReceiptCase):
-    """round gives a deliverable ten verifier rounds, the tenth checking a cut, and never waits on anyone."""
+    """round gives a deliverable ten verifier rounds since its last receipt, the tenth checking a cut,
+    counts from its log alone, and never waits on anyone."""
 
     def round(self, *extra):
         return run(['round', self.led, *extra])
@@ -2380,7 +2381,10 @@ class Rounds(ReceiptCase):
         return re.search(r'report name (verify-r\d+\.md)', self.last).group(1)
 
     def verified(self, verdict='CHANGES', body=SECTIONS):
-        self.write(self.report_name(), self.header(verdict=verdict) + body)
+        return self.write(self.report_name(), self.header(verdict=verdict) + body)
+
+    def receipt_on(self, report):
+        return run(['receipt', report, self.led, self.doc])
 
     def start(self, *extra):
         code, self.last = self.round(*extra)
@@ -2396,7 +2400,7 @@ class Rounds(ReceiptCase):
             out = self.start()
             self.assertIn(f'"Checking the numbers: round {n} of 10."', out)
             self.verified()
-        self.assertIn('If it doesn\'t end CLEAR, round 10 is the cut.', out)
+        self.assertIn('Without a receipt on it, round 10 is the cut.', out)
         out = self.start()
         self.assertIn('ROUND 10 of 10 is the cut round, and the last.', out)
         self.assertIn('"Checking the numbers: round 10 of 10, checking the cut."', out)
@@ -2404,18 +2408,40 @@ class Rounds(ReceiptCase):
         self.verified()
         code, out = self.round()
         self.assertEqual(code, 1, out)
-        self.assertIn('END: the cut round has run and did not end CLEAR; nothing with figures goes out: post the '
-                      'requester now, with an @-mention and no figure, "Not sent: blocked by"', out)
+        self.assertIn('END: the cut round has run and its report earned no receipt; nothing with figures goes out: '
+                      'post the requester now, with an @-mention and no figure, "Not sent: blocked by"', out)
         self.assert_never_waits(out)
         self.assertEqual(self.log(), [str(n) for n in range(1, 11)])
 
-    def test_a_clear_round_resets_the_count(self):
-        for _ in range(5):
-            self.start()
-            self.verified()
+    def test_only_a_receipt_pass_resets_the_count(self):
+        self.start()
+        report = self.verified('CLEAR')
+        self.assertIn('round 2 of 10', self.start())
+        self.assertEqual(self.receipt_on(self.verified('CLEAR', SECTIONS.replace(
+            'Answers it: yes.', 'Answers it: partly.')))[0], 1)
+        self.assertIn('round 3 of 10', self.start())
+        self.assertEqual(self.receipt_on(report)[0], 0)
+        self.assertIn('ROUND 1 of 10', self.start())
+
+    def test_a_receipt_pass_ends_an_exhausted_cut_with_a_new_budget(self):
+        self.start('--cut')
+        self.assertEqual(self.receipt_on(self.verified('CLEAR'))[0], 0)
+        self.assertIn('ROUND 1 of 10', self.start())
+
+    def test_reports_that_appear_later_never_change_the_count(self):
+        self.start()
+        self.assertEqual(self.round('--unreachable', self.report_name())[0], 0)
         self.verified('CLEAR')
         out = self.start()
-        self.assertIn('ROUND 1 of 10: give the verifier the report name verify-r6.md', out)
+        self.assertIn('round 1 of 10', out)
+        for _ in range(3):
+            self.assertEqual(self.round('--unreachable', self.report_name())[0], 0 if _ < 2 else 1)
+            if _ < 2:
+                self.start()
+        self.verified('CLEAR')
+        code, out = self.round()
+        self.assertEqual(code, 1, out)
+        self.assertIn('END: the verifier was unreachable 4 times in a row', out)
 
     def test_a_start_with_no_report_counts(self):
         self.start()
@@ -2423,26 +2449,20 @@ class Rounds(ReceiptCase):
         self.assertIn('NOTE no report  verify-r1.md was never written, so that attempt counts', out)
         self.assertIn('round 2 of 10', out)
 
-    def test_an_unreachable_cut_stays_the_cut_on_retry(self):
-        self.start('--cut')
-        self.assertEqual(self.round('--unreachable', self.report_name())[0], 0)
-        out = self.start()
-        self.assertIn('is the cut round, and the last', out)
-        self.verified()
-        code, out = self.round()
-        self.assertEqual(code, 1, out)
-        self.assertIn('END: the cut round has run', out)
-
-    def test_an_empty_unreachable_name_starts_nothing(self):
-        self.start()
-        self.assertEqual(self.round('--unreachable', '')[0], 2)
-        self.assertEqual(self.log(), ['1'])
-
     def test_a_cut_that_times_out_ends(self):
         self.start('--cut')
         code, out = self.round()
         self.assertEqual(code, 1, out)
-        self.assertIn('END: the cut round has run and did not end CLEAR', out)
+        self.assertIn('END: the cut round has run', out)
+
+    def test_an_unreachable_cut_stays_the_cut_on_retry(self):
+        self.start('--cut')
+        self.assertEqual(self.round('--unreachable', self.report_name())[0], 0)
+        self.assertIn('is the cut round, and the last', self.start())
+        self.verified()
+        code, out = self.round()
+        self.assertEqual(code, 1, out)
+        self.assertIn('END: the cut round has run', out)
 
     def test_an_unreachable_verifier_costs_no_round_and_ends_after_three_retries(self):
         self.start()
@@ -2451,10 +2471,10 @@ class Rounds(ReceiptCase):
         self.assertIn('UNREACHABLE round 1 does not count against the budget. Post the requester now, with an '
                       '@-mention and no figure', out)
         self.assertIn('3 more at most', out)
+        self.assertIn("If you can't schedule it, nothing with figures goes out", out)
         self.assert_never_waits(out)
         for retries_left in (2, 1, 0):
-            out = self.start()
-            self.assertIn('round 1 of 10', out)
+            self.assertIn('round 1 of 10', self.start())
             code, out = self.round('--unreachable', self.report_name())
             if retries_left:
                 self.assertEqual(code, 0, out)
@@ -2469,47 +2489,12 @@ class Rounds(ReceiptCase):
         self.assertEqual(self.round('--unreachable', 'verify-r1.md')[0], 2)
         self.start()
         self.assertEqual(self.round('--unreachable', 'verify-r9.md')[0], 2)
+        self.assertEqual(self.round('--unreachable', '')[0], 2)
         self.verified()
         self.assertEqual(self.round('--unreachable', 'verify-r1.md')[0], 2)
+        self.assertEqual(self.log(), ['1'])
 
-    def test_a_marked_start_whose_report_appears_counts(self):
-        self.start()
-        self.assertEqual(self.round('--unreachable', 'verify-r1.md')[0], 0)
-        self.verified()
-        self.assertIn('round 2 of 10', self.start())
-
-    def test_only_a_complete_clear_report_resets_the_count(self):
-        self.start()
-        for body in ('', SECTIONS.replace('## Stale or overstated\nnone', '## Stale or overstated\n- undated menu'),
-                     SECTIONS.replace('Answers it: yes.', 'Answers it: partly.'),
-                     'evidence-sha256: not-a-digest\n' + SECTIONS, 'LEDGER', 'BLANK LEDGER'):
-            if body in ('LEDGER', 'BLANK LEDGER'):
-                self.write(self.report_name(), self.header().replace(
-                    cc.sha256(self.led), 'not-a-digest' if body == 'LEDGER' else '') + SECTIONS)
-            else:
-                self.verified('CLEAR', body)
-            self.assertEqual(run(['receipt', os.path.join(self.dir, self.report_name()), self.led, self.doc])[0], 1)
-            self.assertIn('round 2 of 10', self.round()[1])
-            with open(os.path.join(self.dir, 'verify-rounds.log'), encoding='utf-8') as fh:
-                kept = fh.readlines()[:1]
-            with open(os.path.join(self.dir, 'verify-rounds.log'), 'w', encoding='utf-8') as fh:
-                fh.writelines(kept)
-
-    def test_a_same_family_clear_after_an_open_cross_family_frame_resets_nothing(self):
-        self.write('verify-r1.md', self.header(verdict='CHANGES')
-                   + SECTIONS.replace('Answers it: yes.', 'Answers it: no, one segment is missing.'))
-        self.start()
-        self.write(self.report_name(), self.header(family='same') + SECTIONS)
-        self.assertIn('round 2 of 10', self.start())
-
-    def test_a_later_report_never_undoes_an_earlier_clear(self):
-        self.start('--cut')
-        self.write(self.report_name(), self.header(family='same') + SECTIONS)
-        self.write('verify-r9.md', self.header(verdict='CHANGES')
-                   + SECTIONS.replace('Answers it: yes.', 'Answers it: no, one segment is missing.'))
-        self.assertIn('ROUND 1 of 10', self.start())
-
-    def test_an_older_log_past_ten_starts_gets_one_cut_then_ends(self):
+    def test_ten_counted_rounds_in_an_older_log_end_with_the_budget_spent(self):
         for starts in (9, 10, 12):
             with self.subTest(starts=starts):
                 with open(os.path.join(self.dir, 'verify-rounds.log'), 'w', encoding='utf-8') as fh:
@@ -2521,7 +2506,13 @@ class Rounds(ReceiptCase):
                     self.assertIn('ROUND 10 of 10 is the cut round', out)
                 else:
                     self.assertEqual(code, 1, out)
-                    self.assertIn('END: the cut round has run and did not end CLEAR', out)
+                    self.assertIn(f'END: the budget is spent, {starts} rounds since the last receipt', out)
+
+    def test_a_new_name_never_repeats_one_the_log_holds_before_a_receipt(self):
+        self.start()
+        self.assertEqual(self.receipt_on(self.verified('CLEAR'))[0], 0)
+        os.remove(os.path.join(self.dir, 'verify-r1.md'))
+        self.assertIn('report name verify-r2.md', self.start())
 
     def test_a_log_that_names_one_report_twice_stops_round(self):
         with open(os.path.join(self.dir, 'verify-rounds.log'), 'w', encoding='utf-8') as fh:
@@ -2549,8 +2540,7 @@ class Rounds(ReceiptCase):
     def test_a_new_round_never_names_an_existing_report(self):
         for name in ('verify-r1.md', 'verify-r2.md'):
             self.write(name, self.header(verdict='CHANGES') + SECTIONS)
-        out = self.start()
-        self.assertIn('ROUND 1 of 10: give the verifier the report name verify-r3.md', out)
+        self.assertIn('ROUND 1 of 10: give the verifier the report name verify-r3.md', self.start())
         self.assertIn('report name verify-r4.md', self.start())
 
     def test_a_new_report_numbers_above_every_older_one_so_the_receipt_sees_an_open_frame(self):
@@ -2572,6 +2562,12 @@ class Rounds(ReceiptCase):
         with open(os.path.join(self.dir, 'verify-rounds.log'), 'a', encoding='utf-8') as fh:
             fh.write('round 7 started now report verify-r7.md\n')
         self.assertEqual(self.round()[0], 2)
+
+    def test_a_failing_receipt_writes_nothing_to_the_log(self):
+        self.round()
+        self.assertEqual(self.receipt(self.header(verdict='CHANGES') + SECTIONS, name='verify-r5.md')[0], 1)
+        with open(os.path.join(self.dir, 'verify-rounds.log'), encoding='utf-8') as fh:
+            self.assertEqual(len(fh.readlines()), 1)
 
     def test_the_receipt_never_reads_the_log(self):
         for _ in range(3):

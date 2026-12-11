@@ -156,19 +156,24 @@ If you're unsure which loop a data claim needs, use the full loop.
    your research files or conclusions: those are the blind spots it is there to avoid.
 
    Run a headless verifier in the foreground with a 60-minute (`3600000` ms) timeout;
-   30 minutes in is still healthy. Save its output, because the stamp names the model
+   30 minutes in is still healthy. A verifier that answers later (a peer, a background
+   subagent) gets the same 60-minute deadline and a wake you arm before you wait (`wait`
+   or `continue_work`). If you can't arm the wake, or the deadline passes with no report,
+   treat that start as unreachable, below. No path stops without the figure-free
+   "Not sent" @-mention. Save its output, because the stamp names the model
    and effort from it. `codex exec` prints both in its first lines. A subagent's
    settings can override what you asked for, so take its model and effort from the
    `verifier:` line of its own report, not from your request.
 
    A same-family round can't clear a Frame that a cross-family round left open (the
-   receipt refuses it). When the other family can't be reached (after `codex-exec`'s
-   fallback account), run `round --unreachable <report>`, naming the report that start was
-   given: it doesn't count against the budget. Nothing with figures goes out: post the requester at once a figure-free
-   notice with an @-mention saying the check is blocked and why, schedule the retry
-   yourself (`wait` or `continue_work`, at most three retries over about an hour), and
-   carry on with other work. When the retries run out, `round` prints END: post "Not
-   sent: blocked by" the unreachable verifier and close.
+   receipt refuses it). When the verifier can't be reached (after `codex-exec`'s
+   fallback account, or a missed deadline above), run `round --unreachable <report>`,
+   naming the report that start was given: it doesn't count against the budget. Nothing
+   with figures goes out: post the requester at once a figure-free notice with an
+   @-mention saying the check is blocked and why, schedule the retry yourself (`wait` or
+   `continue_work`, at most three retries over about an hour), and carry on with other
+   work. If you can't schedule the retry, or the retries run out (`round` prints END),
+   post "Not sent: blocked by" the unreachable verifier and close.
 6. **Fix in one pass.** Change only what the findings name. When a finding's Fix gives
    exact replacement text, use it, or say in your note to the verifier why not; either
    way the next round checks it. A new sentence or number goes into the ledger first. Re-run step 4, then send the verifier what changed:
@@ -185,28 +190,34 @@ If you're unsure which loop a data claim needs, use the full loop.
    included: nothing with figures goes out until a round is CLEAR. A number that
    moved only because live data refreshed is drift to report, not a finding.
 
-   Each deliverable gets ten verifier rounds; a CLEAR round resets the count. Every start
-   counts, a timeout included, except one the verifier never ran because it couldn't be
-   reached (step 5, `round --unreachable`). When the same defect comes back twice, split
+   Each deliverable gets ten verifier rounds; a receipt PASS (step 7) resets the count,
+   because `receipt` records it in the round log, and `round` counts from that log alone.
+   Every start counts, a timeout included, except one the verifier never ran because it
+   couldn't be reached (step 5, `round --unreachable`). The count is a cost guard, not
+   the gate: a deliverable moved to a new folder starts a new count, and `receipt` still
+   decides every send. When the same defect comes back twice, split
    out the verified work or redesign the analysis rather than patch it again. Nothing in
    this loop waits on anyone, and no status line says it does.
 
-   When round 9 doesn't end CLEAR, `round` makes round 10 the cut round. You can make
+   When round 9 earns no receipt, `round` makes round 10 the cut round. You can make
    any round the cut round sooner with `round --cut`. To cut, remove every claim with an
    open finding and everything that rests on it, re-run step 4, and run the cut round,
    which checks only that what remains is still true and not misleading. Every cut, for
    any reason, goes through this one gate:
-   - **CLEAR**, and what is left still answers the request: run the receipt (step 7) and
-     send it. Tell the requester what you cut and why; the wrong figure itself appears
-     only as the verifier's finding, never as a result.
+   - **A receipt PASS**, and what is left still answers the request: send it. Tell the
+     requester what you cut and why; the wrong figure itself appears only as the
+     verifier's finding, never as a result.
    - **Anything else**, or nothing verified stands on its own, or what is left answers
      the request only partly: post the requester at once, with an @-mention and no
      figure, "Not sent: blocked by" and what blocks it, and close the deliverable.
      `round` prints this as END if you call it again.
 
    When a claim rests on a choice only the requester can make (a business definition, a
-   measure or period only they can settle), ask them in the thread with an @-mention,
-   cut that claim, and send the rest only through the gate above. Never wait silently.
+   measure or period only they can settle), ask them in the thread with an @-mention.
+   The question carries no figure and no finding, only the choice. Don't wait for the
+   reply: cut that claim, and send the rest only through the gate above, where the cut
+   round checks what is left against the original request. Their answer starts a new
+   check of that claim.
 
    When `round` exits 2 (its log can't be read as it wrote it), post the figure-free
    "Not sent: blocked by" alert naming the error, and close the deliverable.

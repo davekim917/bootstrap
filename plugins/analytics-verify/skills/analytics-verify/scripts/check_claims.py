@@ -2444,14 +2444,12 @@ def _read_report(path):
 _ROUND = re.compile(r'verify-r(\d+)\.md')
 
 
-def _open_cross_family_frame(report, below=None):
+def _open_cross_family_frame(report):
     """The highest-numbered cross-family round (verify-r<k>.md) beside this report, if it
-    left the Frame open. The current report's own name plays no part; with `below`, only
-    rounds numbered under it count."""
+    left the Frame open. The current report's own name plays no part."""
     folder = os.path.dirname(os.path.abspath(report))
     rounds = sorted(((int(m.group(1)), name) for name in os.listdir(folder)
-                     if (m := _ROUND.fullmatch(name)) and not os.path.samefile(os.path.join(folder, name), report)
-                     and (below is None or int(m.group(1)) < below)),
+                     if (m := _ROUND.fullmatch(name)) and not os.path.samefile(os.path.join(folder, name), report)),
                     reverse=True)
     for _, name in rounds:
         lines, i, fields = _read_report(os.path.join(folder, name))
@@ -2556,56 +2554,58 @@ RETRIES = 3
 ROUND_LOG = 'verify-rounds.log'
 _LOG_LINE = re.compile(r'round (\d+) started (\S+) report (verify-r\d+\.md)( cut)?')
 _UNREACHABLE_LINE = re.compile(r'round (\d+) unreachable (\S+)')
+_CLEAR_LINE = re.compile(r'clear (\S+) report (\S+)')
 
 
-def _started_rounds(path):
-    """The rounds `round` has started, in order, from its log: {'report', 'cut', 'unreachable'}."""
+def _log_lock(folder):
+    try:
+        import fcntl
+    except ImportError:
+        raise InputError('round needs a POSIX file lock (fcntl) to count rounds safely')
+    lock = open(os.path.join(folder, ROUND_LOG + '.lock'), 'a', encoding='utf-8')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
+def _log_clear(ledger, report):
+    """A receipt PASS starts a new budget: the log alone holds the count."""
+    folder = os.path.dirname(os.path.abspath(ledger))
+    with _log_lock(folder):
+        with open(os.path.join(folder, ROUND_LOG), 'a', encoding='utf-8') as fh:
+            fh.write(f'clear {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")} '
+                     f'report {os.path.basename(report)}\n')
+
+
+def _read_log(path):
+    """The rounds `round` has started since the last receipt PASS, in order, how many it has
+    started in all, and the highest report number it has named: ([{'report', 'cut', 'unreachable'}], total, top)."""
     if not os.path.exists(path):
-        return []
-    out = []
+        return [], 0, 0
+    out, total, names = [], 0, set()
     with open(path, encoding='utf-8') as fh:
         for n, line in enumerate(fh, 1):
             if not line.strip():
                 continue
             m = _LOG_LINE.fullmatch(line.strip())
             u = _UNREACHABLE_LINE.fullmatch(line.strip())
-            if m and int(m.group(1)) == len(out) + 1 and all(r['report'] != m.group(3) for r in out):
+            if m and int(m.group(1)) == total + 1 and m.group(3) not in names:
+                total += 1
+                names.add(m.group(3))
                 out.append({'report': m.group(3), 'cut': bool(m.group(4)), 'unreachable': False})
-            elif u and out and int(u.group(1)) == len(out) and not out[-1]['unreachable']:
+            elif u and out and int(u.group(1)) == total and not out[-1]['unreachable']:
                 out[-1]['unreachable'] = True
+            elif _CLEAR_LINE.fullmatch(line.strip()):
+                out = []
             else:
-                raise InputError(f'{path} line {n} is not "round {len(out) + 1} started <time> report <name>"; '
+                raise InputError(f'{path} line {n} is not "round {total + 1} started <time> report <name>"; '
                                  'this file belongs to the round command, so leave it as written')
-    return out
+    return out, total, max((int(_ROUND.fullmatch(r).group(1)) for r in names), default=0)
 
 
-def _clear(path):
-    """A CLEAR report the receipt would accept, apart from matching the files it covers."""
-    try:
-        lines, i, fields = _read_report(path)
-        f = Findings()
-        _check_report_header(f, lines, i, fields)
-        _check_report_verdict(f, path, lines, i, fields, int(_ROUND.fullmatch(os.path.basename(path)).group(1)))
-    except (OSError, UnicodeError):
-        return False
-    return (not f.fails and bool(_report_artifact_hashes(fields)) and not _parse_evidence_header(fields)[1]
-            and len(ledger := _report_ledger_hashes(fields)) == 1 and bool(_SHA256_RE.fullmatch(ledger[0])))
-
-
-def _since_clear(folder, started):
-    """The starts after the last one whose report is CLEAR: the budget resets on CLEAR."""
-    last = max((k for k, r in enumerate(started) if _clear(os.path.join(folder, r['report']))), default=-1)
-    return started[last + 1:]
-
-
-def _refunded(folder, r):
-    return r['unreachable'] and not os.path.exists(os.path.join(folder, r['report']))
-
-
-def _unreachable_run(folder, started):
+def _unreachable_run(window):
     run = 0
-    for r in reversed(started):
-        if not _refunded(folder, r):
+    for r in reversed(window):
+        if not r['unreachable']:
             break
         run += 1
     return run
@@ -2615,121 +2615,78 @@ _NOT_SENT = ('nothing with figures goes out: post the requester now, with an @-m
              '"Not sent: blocked by" and what blocks it, and close the deliverable.')
 
 
-def _mark_unreachable(log, folder, started, report):
-    if (not started or started[-1]['report'] != report or started[-1]['unreachable']
+def _mark_unreachable(log, folder, window, total, report):
+    if (not window or window[-1]['report'] != report or window[-1]['unreachable']
             or os.path.exists(os.path.join(folder, report))):
         raise InputError(f'--unreachable {report} marks the last round started, by the report name round gave it, '
                          'before any report for it exists')
-    n = len(started)
     with open(log, 'a', encoding='utf-8') as fh:
-        fh.write(f'round {n} unreachable {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}\n')
-    started[-1]['unreachable'] = True
-    tries = _unreachable_run(folder, started)
+        fh.write(f'round {total} unreachable {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}\n')
+    window[-1]['unreachable'] = True
+    tries = _unreachable_run(window)
     if tries > RETRIES:
         print(f'END: the verifier was unreachable {tries} times in a row; {_NOT_SENT}')
         return 1
-    print(f'UNREACHABLE round {n} does not count against the budget. Post the requester now, with an @-mention '
-          'and no figure, that the check is blocked and why. Schedule the retry yourself (wait or continue_work, '
-          f'{RETRIES - tries + 1} more at most, spread over about an hour) and carry on with other work.')
+    print(f'UNREACHABLE round {total} does not count against the budget. Post the requester now, with an '
+          '@-mention and no figure, that the check is blocked and why. Schedule the retry yourself (wait or '
+          f'continue_work, {RETRIES - tries + 1} more at most, spread over about an hour) and carry on with other '
+          'work. If you can\'t schedule it, ' + _NOT_SENT)
     return 0
 
 
 def cmd_round(args):
-    try:
-        import fcntl
-    except ImportError:
-        raise InputError('round needs a POSIX file lock (fcntl) to count rounds safely')
     if not os.path.isfile(args.ledger):
         raise InputError(f'{args.ledger} does not exist')
     folder = os.path.dirname(os.path.abspath(args.ledger))
     log = os.path.join(folder, ROUND_LOG)
-    with open(os.path.join(folder, ROUND_LOG + '.lock'), 'a', encoding='utf-8') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            started = _started_rounds(log)
-            if args.unreachable is not None:
-                return _mark_unreachable(log, folder, started, args.unreachable)
-            if (tries := _unreachable_run(folder, started)) > RETRIES:
-                print(f'END: the verifier was unreachable {tries} times in a row; {_NOT_SENT}')
-                return 1
-            window = _since_clear(folder, started)
-            spent = [r for r in window if not _refunded(folder, r)]
-            if any(r['cut'] for r in spent) or len(spent) >= BUDGET:
-                print(f'END: the cut round has run and did not end CLEAR; {_NOT_SENT}')
-                return 1
-            n = len(spent) + 1
-            cut = args.cut or n >= BUDGET or any(r['cut'] for r in window)
-            taken = [int(m.group(1)) for name in [*os.listdir(folder), *(r['report'] for r in started)]
-                     if (m := _ROUND.fullmatch(name))]
-            report = f'verify-r{max(taken, default=0) + 1}.md'
-            with open(log, 'a', encoding='utf-8') as fh:
-                fh.write(f'round {len(started) + 1} started '
-                         f'{dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")} '
-                         f'report {report}{" cut" if cut else ""}\n')
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
-    last = started[-1] if started else None
+    with _log_lock(folder):
+        window, total, top = _read_log(log)
+        if args.unreachable is not None:
+            return _mark_unreachable(log, folder, window, total, args.unreachable)
+        if (tries := _unreachable_run(window)) > RETRIES:
+            print(f'END: the verifier was unreachable {tries} times in a row; {_NOT_SENT}')
+            return 1
+        spent = [r for r in window if not r['unreachable']]
+        if any(r['cut'] for r in spent):
+            print(f'END: the cut round has run and its report earned no receipt; {_NOT_SENT}')
+            return 1
+        if len(spent) >= BUDGET:
+            print(f'END: the budget is spent, {len(spent)} rounds since the last receipt; {_NOT_SENT}')
+            return 1
+        n = len(spent) + 1
+        cut = args.cut or n >= BUDGET or any(r['cut'] for r in window)
+        taken = [int(m.group(1)) for name in os.listdir(folder) if (m := _ROUND.fullmatch(name))]
+        report = f'verify-r{max([*taken, top]) + 1}.md'
+        with open(log, 'a', encoding='utf-8') as fh:
+            fh.write(f'round {total + 1} started {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")} '
+                     f'report {report}{" cut" if cut else ""}\n')
+    last = window[-1] if window else None
     if last and not last['unreachable'] and not os.path.exists(os.path.join(folder, last['report'])):
         print(f'NOTE no report  {last["report"]} was never written, so that attempt counts (a timeout does). '
               'When the verifier can\'t be reached, run round --unreachable <report> before the next start instead.')
     if cut:
         print(f'ROUND {n} of {BUDGET} is the cut round, and the last. Cut every claim with an open finding and '
               'everything that rests on it, re-run the checks, and give the verifier the cut file and the report '
-              f'name {report}. Send only on CLEAR with a receipt, if what is left still answers the request, '
-              'naming what was cut. Otherwise ' + _NOT_SENT)
+              f'name {report}. Send only with a receipt, if what is left still answers the request, naming what was '
+              'cut. Otherwise ' + _NOT_SENT)
         status = f'round {n} of {BUDGET}, checking the cut'
     else:
         print(f'ROUND {n} of {BUDGET}: give the verifier the report name {report}; it never overwrites an existing '
-              'report.' + (f' If it doesn\'t end CLEAR, round {BUDGET} is the cut.' if n == BUDGET - 1 else ''))
+              'report.' + (f' Without a receipt on it, round {BUDGET} is the cut.' if n == BUDGET - 1 else ''))
         status = f'round {n} of {BUDGET}'
     print(f'Post this to the person now, as one line: "Checking the numbers: {status}."')
     return 0
 
 
-def _check_report_header(f, lines, i, fields):
+def cmd_receipt(args):
+    lines, i, fields = _read_report(args.report)
+    f = Findings()
     for line in lines[i:]:
         if _META.match(line):
             f.fail('receipt', f'"{line.strip()[:60]}" is outside the header block at the top of the report')
     for key in ('ledger-sha256', 'verifier', 'family', 'verdict'):
         if len(fields.get(key, [])) != 1:
             f.fail('receipt', f'the header needs exactly one "{key}:" line (found {len(fields.get(key, []))})')
-
-
-def _check_report_verdict(f, report, lines, i, fields, below=None):
-    """What the receipt checks in the report itself, apart from the files it covers."""
-    verdict = (fields.get('verdict') or [''])[0].upper()
-    who = (fields.get('verifier') or [''])[0]
-    if verdict != 'CLEAR':
-        f.fail('receipt', f'verdict is {verdict or "missing"}, not CLEAR')
-    if not who:
-        f.fail('receipt', 'no verifier named')
-    family = (fields.get('family') or [''])[0].lower()
-    if family not in ('other', 'same'):
-        f.fail('receipt', '"family:" is other or same: whether the verifier is a different model family from the author')
-    elif family == 'same' and verdict == 'CLEAR' and (earlier := _open_cross_family_frame(report, below)):
-        f.fail('receipt', f'{earlier}, a cross-family round, left the Frame open; a same-family round can\'t '
-                          'clear it. Send the Frame back to a different model family')
-    gaps, frame = _frame(lines[i:])
-    if gaps:
-        f.fail('receipt', 'the report must open with its Frame, the question the verifier checked the deliverable '
-                          'against; missing: ' + ', '.join(gaps))
-    elif verdict == 'CLEAR':
-        for field in _frame_open(frame):
-            f.fail('receipt', f'CLEAR, but the Frame says "{field.capitalize()}: {frame[field][:40]}": a finding '
-                              'is still open')
-    open_counts = _open_findings(lines[i:])
-    for section in _OPEN_SECTIONS:
-        if section not in open_counts:
-            f.fail('receipt', f'the report has no "{section.capitalize()}" section')
-        elif open_counts[section] and verdict == 'CLEAR':
-            f.fail('receipt', f'CLEAR with {open_counts[section]} open item(s) under "{section.capitalize()}"')
-    return who
-
-
-def cmd_receipt(args):
-    lines, i, fields = _read_report(args.report)
-    f = Findings()
-    _check_report_header(f, lines, i, fields)
     arts = {v.split()[0].lower() for v in fields.get('artifact-sha256', []) if v}
     for p in args.deliverables:
         if sha256(p) not in arts:
@@ -2762,12 +2719,38 @@ def cmd_receipt(args):
         elif not digests or next(iter(digests)) != actual:
             f.fail('receipt', f'{rel} ({field} on source {sid}) is not the file that was verified '
                               '(edited after the check, or never checked)')
-    who = _check_report_verdict(f, args.report, lines, i, fields)
+    verdict = (fields.get('verdict') or [''])[0].upper()
+    who = (fields.get('verifier') or [''])[0]
+    if verdict != 'CLEAR':
+        f.fail('receipt', f'verdict is {verdict or "missing"}, not CLEAR')
+    if not who:
+        f.fail('receipt', 'no verifier named')
+    family = (fields.get('family') or [''])[0].lower()
+    if family not in ('other', 'same'):
+        f.fail('receipt', '"family:" is other or same: whether the verifier is a different model family from the author')
+    elif family == 'same' and verdict == 'CLEAR' and (earlier := _open_cross_family_frame(args.report)):
+        f.fail('receipt', f'{earlier}, a cross-family round, left the Frame open; a same-family round can\'t '
+                          'clear it. Send the Frame back to a different model family')
+    gaps, frame = _frame(lines[i:])
+    if gaps:
+        f.fail('receipt', 'the report must open with its Frame, the question the verifier checked the deliverable '
+                          'against; missing: ' + ', '.join(gaps))
+    elif verdict == 'CLEAR':
+        for field in _frame_open(frame):
+            f.fail('receipt', f'CLEAR, but the Frame says "{field.capitalize()}: {frame[field][:40]}": a finding '
+                              'is still open')
+    open_counts = _open_findings(lines[i:])
+    for section in _OPEN_SECTIONS:
+        if section not in open_counts:
+            f.fail('receipt', f'the report has no "{section.capitalize()}" section')
+        elif open_counts[section] and verdict == 'CLEAR':
+            f.fail('receipt', f'CLEAR with {open_counts[section]} open item(s) under "{section.capitalize()}"')
     for line in f.fails:
         print(line)
     if f.fails:
         print('RESULT: FAIL: this receipt does not cover these exact files with a clean verdict.')
         return 1
+    _log_clear(args.ledger, args.report)
     print(f'RESULT: PASS: verified as-is by {who}. A receipt shows what a verifier wrote, not who wrote it.')
     return 0
 
