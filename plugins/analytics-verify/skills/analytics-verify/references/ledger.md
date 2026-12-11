@@ -247,7 +247,7 @@ changed   OLD NEW [--old-ledger A --new-ledger B [--old-report R]]  # link desti
 hash      FILE...
 labels    claims.json DELIVERABLE...         # each shown number beside what its source calls it
 receipt   verify-r2.md claims.json DELIVERABLE...
-round     claims.json [--cut|--unreachable]  # before every verifier run; ten rounds, the tenth checks a cut
+round     claims.json [--cut | --unreachable verify-rN.md]  # before every verifier run; ten rounds, the tenth checks a cut
 ```
 
 Exit status: 0 pass, 1 findings, 2 input the script can't check.
@@ -289,11 +289,14 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   - A deliverable gets ten rounds, counted since its last CLEAR report. Every start
     counts, with or without a report, except one marked `--unreachable`.
   - Round 10 is the cut round; `--cut` makes any round the cut round. Once a cut round
-    has started, the next call starts nothing and prints END (exit 1) unless the cut
-    report is CLEAR, which resets the count.
-  - `--unreachable` marks the last start as never run, before any report for it exists.
-    It prints the notice to post and allows three retries; the fourth unreachable start
-    in a row prints END (exit 1), as does every later call.
+    (or a tenth round in a log from an older version) has started, the next call starts
+    nothing and prints END (exit 1) unless that report is CLEAR, which resets the count.
+    A CLEAR report counts only when its header, Frame and finding sections are as the
+    receipt requires.
+  - `--unreachable <report>` marks the last start, named by its report, as never run,
+    before any report for it exists. It prints the notice to post and allows three
+    retries; the fourth unreachable start in a row prints END (exit 1), as does every
+    later call. A marked start whose report appears anyway counts.
 
   A log that doesn't hold its shape stops `round` (exit 2). Nothing else reads the log:
   `receipt` is unchanged, so skipping `round` costs verifier runs, never accuracy.

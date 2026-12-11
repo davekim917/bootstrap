@@ -135,8 +135,8 @@ If you're unsure which loop a data claim needs, use the full loop.
       family words to the current id (its first lines carry `nanoclaw-codex-rotation-shim`).
       With any other `codex`, put the lowest-`priority` listed `-sol` slug from
       `codex debug models --bundled` (the jq command in the workflow plugin's
-      cross-model contract) in its place before the run, never a bare `sol`, and stop if
-      there is none. Reviewing work another family wrote (a Codex peer's draft), it's a
+      cross-model contract) in its place before the run, never a bare `sol`; if
+      there is none, use the next verifier below. Reviewing work another family wrote (a Codex peer's draft), it's a
       fresh-context subagent of your own model, at `<effort>`. Don't use `claude -p`:
       inside an agent container it fails with "Not logged in";
    2. a peer agent in this conversation on a different family from the author's
@@ -163,8 +163,8 @@ If you're unsure which loop a data claim needs, use the full loop.
 
    A same-family round can't clear a Frame that a cross-family round left open (the
    receipt refuses it). When the other family can't be reached (after `codex-exec`'s
-   fallback account), run `round --unreachable`: that start doesn't count against the
-   budget. Nothing with figures goes out: post the requester at once a figure-free
+   fallback account), run `round --unreachable <report>`, naming the report that start was
+   given: it doesn't count against the budget. Nothing with figures goes out: post the requester at once a figure-free
    notice with an @-mention saying the check is blocked and why, schedule the retry
    yourself (`wait` or `continue_work`, at most three retries over about an hour), and
    carry on with other work. When the retries run out, `round` prints END: post "Not
@@ -194,7 +194,8 @@ If you're unsure which loop a data claim needs, use the full loop.
    When round 9 doesn't end CLEAR, `round` makes round 10 the cut round. You can make
    any round the cut round sooner with `round --cut`. To cut, remove every claim with an
    open finding and everything that rests on it, re-run step 4, and run the cut round,
-   which checks only that what remains is still true and not misleading. Then:
+   which checks only that what remains is still true and not misleading. Every cut, for
+   any reason, goes through this one gate:
    - **CLEAR**, and what is left still answers the request: run the receipt (step 7) and
      send it. Tell the requester what you cut and why; the wrong figure itself appears
      only as the verifier's finding, never as a result.
@@ -205,8 +206,10 @@ If you're unsure which loop a data claim needs, use the full loop.
 
    When a claim rests on a choice only the requester can make (a business definition, a
    measure or period only they can settle), ask them in the thread with an @-mention,
-   cut that claim from this send, and ship the rest once it is CLEAR. Never wait
-   silently.
+   cut that claim, and send the rest only through the gate above. Never wait silently.
+
+   When `round` exits 2 (its log can't be read as it wrote it), post the figure-free
+   "Not sent: blocked by" alert naming the error, and close the deliverable.
 7. **Deliver with a receipt and a one-line stamp.** Run
    `check_claims.py receipt verify-r<N>.md claims.json <deliverable> [<notes>]` first,
    naming every verified file. PASS means

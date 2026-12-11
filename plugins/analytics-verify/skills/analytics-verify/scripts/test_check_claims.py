@@ -2373,9 +2373,11 @@ class Rounds(ReceiptCase):
         with open(os.path.join(self.dir, 'verify-rounds.log'), encoding='utf-8') as fh:
             return [line.split()[1] for line in fh if ' started ' in line]
 
-    def verified(self, verdict='CHANGES'):
-        name = re.search(r'report name (verify-r\d+\.md)', self.last).group(1)
-        self.write(name, self.header(verdict=verdict) + SECTIONS)
+    def report_name(self):
+        return re.search(r'report name (verify-r\d+\.md)', self.last).group(1)
+
+    def verified(self, verdict='CHANGES', body=SECTIONS):
+        self.write(self.report_name(), self.header(verdict=verdict) + body)
 
     def start(self, *extra):
         code, self.last = self.round(*extra)
@@ -2426,7 +2428,7 @@ class Rounds(ReceiptCase):
 
     def test_an_unreachable_verifier_costs_no_round_and_ends_after_three_retries(self):
         self.start()
-        code, out = self.round('--unreachable')
+        code, out = self.round('--unreachable', self.report_name())
         self.assertEqual(code, 0, out)
         self.assertIn('UNREACHABLE round 1 does not count against the budget. Post the requester now, with an '
                       '@-mention and no figure', out)
@@ -2435,7 +2437,7 @@ class Rounds(ReceiptCase):
         for retries_left in (2, 1, 0):
             out = self.start()
             self.assertIn('round 1 of 10', out)
-            code, out = self.round('--unreachable')
+            code, out = self.round('--unreachable', self.report_name())
             if retries_left:
                 self.assertEqual(code, 0, out)
                 self.assertIn(f'{retries_left} more at most', out)
@@ -2445,17 +2447,61 @@ class Rounds(ReceiptCase):
         self.assertEqual(code, 1, out)
         self.assertIn('END: the verifier was unreachable 4 times', out)
 
-    def test_unreachable_marks_only_a_start_with_no_report(self):
-        self.assertEqual(self.round('--unreachable')[0], 2)
+    def test_unreachable_marks_only_the_last_start_by_name_before_its_report(self):
+        self.assertEqual(self.round('--unreachable', 'verify-r1.md')[0], 2)
         self.start()
+        self.assertEqual(self.round('--unreachable', 'verify-r9.md')[0], 2)
         self.verified()
-        self.assertEqual(self.round('--unreachable')[0], 2)
+        self.assertEqual(self.round('--unreachable', 'verify-r1.md')[0], 2)
 
-    def test_a_leftover_grants_file_is_ignored(self):
+    def test_a_marked_start_whose_report_appears_counts(self):
+        self.start()
+        self.assertEqual(self.round('--unreachable', 'verify-r1.md')[0], 0)
+        self.verified()
+        self.assertIn('round 2 of 10', self.start())
+
+    def test_only_a_complete_clear_report_resets_the_count(self):
+        self.start()
+        for body in ('', SECTIONS.replace('## Stale or overstated\nnone', '## Stale or overstated\n- undated menu'),
+                     SECTIONS.replace('Answers it: yes.', 'Answers it: partly.')):
+            self.verified('CLEAR', body)
+            self.assertIn('round 2 of 10', self.round()[1])
+            with open(os.path.join(self.dir, 'verify-rounds.log'), encoding='utf-8') as fh:
+                kept = fh.readlines()[:1]
+            with open(os.path.join(self.dir, 'verify-rounds.log'), 'w', encoding='utf-8') as fh:
+                fh.writelines(kept)
+
+    def test_an_older_log_past_ten_starts_gets_one_cut_then_ends(self):
+        for starts in (9, 12):
+            with self.subTest(starts=starts):
+                with open(os.path.join(self.dir, 'verify-rounds.log'), 'w', encoding='utf-8') as fh:
+                    fh.writelines(f'round {n} started 2026-12-09T00:00:00+00:00 report verify-r{n}.md\n'
+                                  for n in range(1, starts + 1))
+                code, out = self.round()
+                if starts < 10:
+                    self.assertEqual(code, 0, out)
+                    self.assertIn('ROUND 10 of 10 is the cut round', out)
+                else:
+                    self.assertEqual(code, 1, out)
+                    self.assertIn('END: the cut round has run and did not end CLEAR', out)
+
+    def test_a_log_that_names_one_report_twice_stops_round(self):
+        with open(os.path.join(self.dir, 'verify-rounds.log'), 'w', encoding='utf-8') as fh:
+            fh.write('round 1 started 2026-12-09T00:00:00+00:00 report verify-r1.md cut\n'
+                     'round 2 started 2026-12-09T00:00:00+00:00 report verify-r1.md\n')
+        self.assertEqual(self.round()[0], 2)
+
+    def test_a_leftover_grants_file_is_never_read(self):
+        real_open = open
+        def guarded(path, *a, **k):
+            if os.path.basename(str(path)) == 'more-rounds.json':
+                raise AssertionError('round opened more-rounds.json')
+            return real_open(path, *a, **k)
         for grants in ({'grants': [{'rounds': [11], 'words': 'one more', 'from': 'the thread'}]}, {'grants': []}, 'x'):
             with self.subTest(grants=grants):
                 self.write('more-rounds.json', grants)
-                out = self.start()
+                with mock.patch('builtins.open', guarded):
+                    out = self.start()
                 self.assertNotIn('granted', out)
         self.assertEqual(self.log(), ['1', '2', '3'])
 

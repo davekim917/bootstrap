@@ -2567,7 +2567,7 @@ def _started_rounds(path):
                 continue
             m = _LOG_LINE.fullmatch(line.strip())
             u = _UNREACHABLE_LINE.fullmatch(line.strip())
-            if m and int(m.group(1)) == len(out) + 1:
+            if m and int(m.group(1)) == len(out) + 1 and all(r['report'] != m.group(3) for r in out):
                 out.append({'report': m.group(3), 'cut': bool(m.group(4)), 'unreachable': False})
             elif u and out and int(u.group(1)) == len(out) and not out[-1]['unreachable']:
                 out[-1]['unreachable'] = True
@@ -2578,11 +2578,21 @@ def _started_rounds(path):
 
 
 def _clear(path):
+    """A finished CLEAR report: its header, Frame and finding sections as the receipt requires them.
+    The receipt alone checks that it covers the files sent."""
     try:
-        _, _, fields = _read_report(path)
+        lines, i, fields = _read_report(path)
     except (OSError, UnicodeError):
         return False
-    return (fields.get('verdict') or [''])[0].upper() == 'CLEAR'
+    body = lines[i:]
+    gaps, frame = _frame(body)
+    counts = _open_findings(body)
+    return ((fields.get('verdict') or [''])[0].upper() == 'CLEAR'
+            and all(len(fields.get(k, [])) == 1 for k in ('ledger-sha256', 'verifier', 'family', 'verdict'))
+            and fields['family'][0].lower() in ('other', 'same') and bool(fields.get('artifact-sha256'))
+            and not any(_META.match(line) for line in body)
+            and not gaps and not _frame_open(frame)
+            and all(counts.get(k) == 0 for k in _OPEN_SECTIONS))
 
 
 def _since_clear(folder, started):
@@ -2591,10 +2601,14 @@ def _since_clear(folder, started):
     return started[last + 1:]
 
 
-def _unreachable_run(started):
+def _refunded(folder, r):
+    return r['unreachable'] and not os.path.exists(os.path.join(folder, r['report']))
+
+
+def _unreachable_run(folder, started):
     run = 0
     for r in reversed(started):
-        if not r['unreachable']:
+        if not _refunded(folder, r):
             break
         run += 1
     return run
@@ -2604,14 +2618,16 @@ _NOT_SENT = ('nothing with figures goes out: post the requester now, with an @-m
              '"Not sent: blocked by" and what blocks it, and close the deliverable.')
 
 
-def _mark_unreachable(log, folder, started):
-    if not started or started[-1]['unreachable'] or os.path.exists(os.path.join(folder, started[-1]['report'])):
-        raise InputError('--unreachable marks the last round started, before any report for it exists')
+def _mark_unreachable(log, folder, started, report):
+    if (not started or started[-1]['report'] != report or started[-1]['unreachable']
+            or os.path.exists(os.path.join(folder, report))):
+        raise InputError(f'--unreachable {report} marks the last round started, by the report name round gave it, '
+                         'before any report for it exists')
     n = len(started)
     with open(log, 'a', encoding='utf-8') as fh:
         fh.write(f'round {n} unreachable {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}\n')
     started[-1]['unreachable'] = True
-    tries = _unreachable_run(started)
+    tries = _unreachable_run(folder, started)
     if tries > RETRIES:
         print(f'END: the verifier was unreachable {tries} times in a row; {_NOT_SENT}')
         return 1
@@ -2635,15 +2651,15 @@ def cmd_round(args):
         try:
             started = _started_rounds(log)
             if args.unreachable:
-                return _mark_unreachable(log, folder, started)
-            if _unreachable_run(started) > RETRIES:
-                print(f'END: the verifier was unreachable {_unreachable_run(started)} times in a row; {_NOT_SENT}')
+                return _mark_unreachable(log, folder, started, args.unreachable)
+            if (tries := _unreachable_run(folder, started)) > RETRIES:
+                print(f'END: the verifier was unreachable {tries} times in a row; {_NOT_SENT}')
                 return 1
-            spent = [r for r in _since_clear(folder, started) if not r['unreachable']]
-            if any(r['cut'] for r in spent):
+            spent = [r for r in _since_clear(folder, started) if not _refunded(folder, r)]
+            if any(r['cut'] for r in spent) or len(spent) > BUDGET:
                 print(f'END: the cut round has run and did not end CLEAR; {_NOT_SENT}')
                 return 1
-            n = len(spent) + 1
+            n = min(len(spent) + 1, BUDGET)
             cut = args.cut or n >= BUDGET
             taken = [int(m.group(1)) for name in [*os.listdir(folder), *(r['report'] for r in started)]
                      if (m := _ROUND.fullmatch(name))]
@@ -2657,7 +2673,7 @@ def cmd_round(args):
     last = started[-1] if started else None
     if last and not last['unreachable'] and not os.path.exists(os.path.join(folder, last['report'])):
         print(f'NOTE no report  {last["report"]} was never written, so that attempt counts (a timeout does). '
-              'When the verifier can\'t be reached, run round --unreachable before the next start instead.')
+              'When the verifier can\'t be reached, run round --unreachable <report> before the next start instead.')
     if cut:
         print(f'ROUND {n} of {BUDGET} is the cut round, and the last. Cut every claim with an open finding and '
               'everything that rests on it, re-run the checks, and give the verifier the cut file and the report '
@@ -2797,8 +2813,8 @@ def main(argv=None):
     p = sub.add_parser('round', help='start the next of ten verifier rounds; the tenth checks a cut')
     p.add_argument('ledger')
     p.add_argument('--cut', action='store_true', help='this round checks a cut and is the last, at any round')
-    p.add_argument('--unreachable', action='store_true',
-                   help='mark the last round started as never run: the verifier could not be reached')
+    p.add_argument('--unreachable', metavar='REPORT',
+                   help='mark the last round started, by its report name, as never run: the verifier was unreachable')
     p.set_defaults(fn=cmd_round)
 
     p = sub.add_parser('receipt', help='confirm a verification report covers these exact files')
