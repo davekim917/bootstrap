@@ -2482,9 +2482,10 @@ class Rounds(ReceiptCase):
         self.start()
         for body in ('', SECTIONS.replace('## Stale or overstated\nnone', '## Stale or overstated\n- undated menu'),
                      SECTIONS.replace('Answers it: yes.', 'Answers it: partly.'),
-                     'evidence-sha256: not-a-digest\n' + SECTIONS, 'LEDGER'):
-            if body == 'LEDGER':
-                self.write(self.report_name(), self.header().replace(cc.sha256(self.led), 'not-a-digest') + SECTIONS)
+                     'evidence-sha256: not-a-digest\n' + SECTIONS, 'LEDGER', 'BLANK LEDGER'):
+            if body in ('LEDGER', 'BLANK LEDGER'):
+                self.write(self.report_name(), self.header().replace(
+                    cc.sha256(self.led), 'not-a-digest' if body == 'LEDGER' else '') + SECTIONS)
             else:
                 self.verified('CLEAR', body)
             self.assertEqual(run(['receipt', os.path.join(self.dir, self.report_name()), self.led, self.doc])[0], 1)

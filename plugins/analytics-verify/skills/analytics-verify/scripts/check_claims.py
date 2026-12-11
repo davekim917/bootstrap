@@ -2589,7 +2589,7 @@ def _clear(path):
     except (OSError, UnicodeError):
         return False
     return (not f.fails and bool(_report_artifact_hashes(fields)) and not _parse_evidence_header(fields)[1]
-            and all(_SHA256_RE.fullmatch(v.lower()) for v in _report_ledger_hashes(fields)))
+            and len(ledger := _report_ledger_hashes(fields)) == 1 and bool(_SHA256_RE.fullmatch(ledger[0])))
 
 
 def _since_clear(folder, started):
