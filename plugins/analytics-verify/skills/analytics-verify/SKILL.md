@@ -122,9 +122,9 @@ If you're unsure which loop a data claim needs, use the full loop.
      ("only", "the main driver") the same way.
 5. **Get an independent verifier.** Before every verifier run, first, re-check and retry
    alike, run `python3 <skill-dir>/scripts/check_claims.py round claims.json`. It numbers
-   the round, names the report the verifier writes (never an existing one), and gives
-   you a one-line status: post it to the person now, so a long verification is never
-   silent. The line names the round, never a figure from the analysis. Keep one
+   the round and names the report the verifier writes (never an existing one). The
+   round number is for your own log: verification is silent to the person, so post
+   nothing about a round. Keep one
    folder per deliverable for every round: its ledger, reports and `changed` output;
    never per-round subfolders. A revision the requester asks for after a send is a new
    deliverable in a new folder. Use the first of these verifiers you have:
@@ -250,7 +250,7 @@ If you're unsure which loop a data claim needs, use the full loop.
    and states no other figure or finding from it; the stamp is the one exception.
    A restated figure can be retyped wrong, and the receipt can't see it. Anything that
    states a figure, comparison or claim from the analysis, in this message or a later
-   status post, goes back to step 6.
+   one, goes back to step 6.
 
 ## Domain checks
 
