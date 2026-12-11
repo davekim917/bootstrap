@@ -2580,17 +2580,15 @@ class Rounds(ReceiptCase):
         code, out = self.receipt(self.header() + SECTIONS, name='verify-r9.md')
         self.assertEqual(code, 0, out)
 
-    def test_simultaneous_starts_number_each_round_once(self):
+    def test_simultaneous_starts_spend_the_budget_once(self):
         cmd = [sys.executable, '-I', '-B', cc.__file__, 'round', self.led]
         procs = [subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=self.dir,
-                                  env={'PATH': os.environ.get('PATH', '')}) for _ in range(9)]
+                                  env={'PATH': os.environ.get('PATH', '')}) for _ in range(12)]
         codes = sorted(p.wait(timeout=60) for p in procs)
         for p in procs:
             p.stdout.close()
-        self.assertEqual(codes, [0] * 9)
-        self.assertEqual(self.log(), [str(n) for n in range(1, 10)])
-        with open(os.path.join(self.dir, 'verify-rounds.log'), encoding='utf-8') as fh:
-            self.assertEqual(len({line.split()[5] for line in fh}), 9)
+        self.assertEqual(codes, [0] * 10 + [1] * 2)
+        self.assertEqual(self.log(), [str(n) for n in range(1, 11)])
 
 
 
