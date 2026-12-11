@@ -2554,7 +2554,6 @@ RETRIES = 3
 ROUND_LOG = 'verify-rounds.log'
 _LOG_LINE = re.compile(r'round (\d+) started (\S+) report (verify-r\d+\.md)( cut)?')
 _UNREACHABLE_LINE = re.compile(r'round (\d+) unreachable (\S+)')
-_CLEAR_LINE = re.compile(r'clear (\S+) report (\S+)')
 
 
 def _log_lock(folder):
@@ -2567,20 +2566,11 @@ def _log_lock(folder):
     return lock
 
 
-def _log_clear(ledger, report):
-    """A receipt PASS starts a new budget: the log alone holds the count."""
-    folder = os.path.dirname(os.path.abspath(ledger))
-    with _log_lock(folder):
-        with open(os.path.join(folder, ROUND_LOG), 'a', encoding='utf-8') as fh:
-            fh.write(f'clear {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")} '
-                     f'report {os.path.basename(report)}\n')
-
-
 def _read_log(path):
-    """The rounds `round` has started since the last receipt PASS, in order, how many it has
-    started in all, and the highest report number it has named: ([{'report', 'cut', 'unreachable'}], total, top)."""
+    """The rounds `round` has started, in order, and the highest report number it has named:
+    ([{'report', 'cut', 'unreachable'}], top)."""
     if not os.path.exists(path):
-        return [], 0, 0
+        return [], 0
     out, total, names = [], 0, set()
     with open(path, encoding='utf-8') as fh:
         for n, line in enumerate(fh, 1):
@@ -2594,12 +2584,10 @@ def _read_log(path):
                 out.append({'report': m.group(3), 'cut': bool(m.group(4)), 'unreachable': False})
             elif u and out and int(u.group(1)) == total and not out[-1]['unreachable']:
                 out[-1]['unreachable'] = True
-            elif _CLEAR_LINE.fullmatch(line.strip()):
-                out = []
             else:
                 raise InputError(f'{path} line {n} is not "round {total + 1} started <time> report <name>"; '
                                  'this file belongs to the round command, so leave it as written')
-    return out, total, max((int(_ROUND.fullmatch(r).group(1)) for r in names), default=0)
+    return out, max((int(_ROUND.fullmatch(r).group(1)) for r in names), default=0)
 
 
 def _unreachable_run(window):
@@ -2640,7 +2628,8 @@ def cmd_round(args):
     folder = os.path.dirname(os.path.abspath(args.ledger))
     log = os.path.join(folder, ROUND_LOG)
     with _log_lock(folder):
-        window, total, top = _read_log(log)
+        window, top = _read_log(log)
+        total = len(window)
         if args.unreachable is not None:
             return _mark_unreachable(log, folder, window, total, args.unreachable)
         if (tries := _unreachable_run(window)) > RETRIES:
@@ -2648,10 +2637,10 @@ def cmd_round(args):
             return 1
         spent = [r for r in window if not r['unreachable']]
         if any(r['cut'] for r in spent):
-            print(f'END: the cut round has run and its report earned no receipt; {_NOT_SENT}')
+            print(f'END: the cut round has run; {_NOT_SENT}')
             return 1
         if len(spent) >= BUDGET:
-            print(f'END: the budget is spent, {len(spent)} rounds since the last receipt; {_NOT_SENT}')
+            print(f'END: the budget is spent, {len(spent)} rounds for this deliverable; {_NOT_SENT}')
             return 1
         n = len(spent) + 1
         cut = args.cut or n >= BUDGET or any(r['cut'] for r in window)
@@ -2672,7 +2661,7 @@ def cmd_round(args):
         status = f'round {n} of {BUDGET}, checking the cut'
     else:
         print(f'ROUND {n} of {BUDGET}: give the verifier the report name {report}; it never overwrites an existing '
-              'report.' + (f' Without a receipt on it, round {BUDGET} is the cut.' if n == BUDGET - 1 else ''))
+              'report.' + (f' If it doesn\'t end CLEAR, round {BUDGET} is the cut.' if n == BUDGET - 1 else ''))
         status = f'round {n} of {BUDGET}'
     print(f'Post this to the person now, as one line: "Checking the numbers: {status}."')
     return 0
@@ -2750,7 +2739,6 @@ def cmd_receipt(args):
     if f.fails:
         print('RESULT: FAIL: this receipt does not cover these exact files with a clean verdict.')
         return 1
-    _log_clear(args.ledger, args.report)
     print(f'RESULT: PASS: verified as-is by {who}. A receipt shows what a verifier wrote, not who wrote it.')
     return 0
 

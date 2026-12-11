@@ -286,14 +286,12 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   sorts below an older one. Counting and the append run under a file lock, so
   simultaneous calls can't start one round twice. It reads no grants file (a leftover
   `more-rounds.json` is ignored).
-  - A deliverable gets ten rounds, counted from the log alone since the last receipt
-    PASS: `receipt` appends `clear <time> report <name>` to the log beside the ledger
-    when it passes. Every start counts, with or without a report, except one marked
-    `--unreachable`; a report that appears later changes nothing.
+  - A deliverable gets ten rounds, counted from the log alone and never reset. Every
+    start counts, with or without a report, except one marked `--unreachable`; a report
+    that appears later changes nothing.
   - Round 10 is the cut round; `--cut` makes any round the cut round, and a retry of an
     unreachable cut is still the cut. Once a cut round has started, or ten rounds have
-    counted (an older version's log), the next call starts nothing and prints END
-    (exit 1), until a receipt PASS resets the count.
+    counted, the next call starts nothing and prints END (exit 1).
   - The count is a cost guard, not the gate: a deliverable moved to a new folder starts
     a new count. `receipt` still decides every send.
   - `--unreachable <report>` marks the last start, named by its report, as never run,
@@ -301,8 +299,8 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
     retries; the fourth unreachable start in a row prints END (exit 1), as does every
     later call.
 
-  A log that doesn't hold its shape stops `round` (exit 2). `receipt` only appends to
-  the log and never reads it, so skipping `round` costs verifier runs, never accuracy.
+  A log that doesn't hold its shape stops `round` (exit 2). Nothing else reads the log:
+  `receipt` is unchanged, so skipping `round` costs verifier runs, never accuracy.
 - `labels` prints each number the deliverable shows, with the heading (or table header)
   above it, beside what its source calls it: the column and row, the quote, the doc or
   the formula. Every appearance is listed, in the deliverable's order. It judges

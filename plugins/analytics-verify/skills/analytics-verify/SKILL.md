@@ -126,7 +126,8 @@ If you're unsure which loop a data claim needs, use the full loop.
    you a one-line status: post it to the person now, so a long verification is never
    silent. The line names the round, never a figure from the analysis. Keep one
    folder per deliverable for every round: its ledger, reports and `changed` output;
-   never per-round subfolders. Use the first of these verifiers you have:
+   never per-round subfolders. A revision the requester asks for after a send is a new
+   deliverable in a new folder. Use the first of these verifiers you have:
    1. a fresh session of a different model family from the author's, that can reach
       the same data. From a Claude agent, that's `codex exec -m sol -c
       model_reasoning_effort=<effort>` with stdin closed (`</dev/null`) or it waits
@@ -190,16 +191,15 @@ If you're unsure which loop a data claim needs, use the full loop.
    included: nothing with figures goes out until a round is CLEAR. A number that
    moved only because live data refreshed is drift to report, not a finding.
 
-   Each deliverable gets ten verifier rounds; a receipt PASS (step 7) resets the count,
-   because `receipt` records it in the round log, and `round` counts from that log alone.
-   Every start counts, a timeout included, except one the verifier never ran because it
-   couldn't be reached (step 5, `round --unreachable`). The count is a cost guard, not
-   the gate: a deliverable moved to a new folder starts a new count, and `receipt` still
-   decides every send. When the same defect comes back twice, split
+   Each deliverable gets ten verifier rounds, counted from the round log alone and never
+   reset. Every start counts, a timeout included, except one the verifier never ran
+   because it couldn't be reached (step 5, `round --unreachable`). The count is a cost
+   guard, not the gate: a deliverable moved to a new folder starts a new count, and
+   `receipt` still decides every send. When the same defect comes back twice, split
    out the verified work or redesign the analysis rather than patch it again. Nothing in
    this loop waits on anyone, and no status line says it does.
 
-   When round 9 earns no receipt, `round` makes round 10 the cut round. You can make
+   When round 9 doesn't end CLEAR, `round` makes round 10 the cut round. You can make
    any round the cut round sooner with `round --cut`. To cut, remove every claim with an
    open finding and everything that rests on it, re-run step 4, and run the cut round,
    which checks only that what remains is still true and not misleading. Every cut, for
