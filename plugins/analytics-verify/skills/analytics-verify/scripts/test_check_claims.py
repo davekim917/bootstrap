@@ -2470,7 +2470,7 @@ class Rounds(ReceiptCase):
         self.assertNotIn('@-mention', before_not_sent)
         self.assertNotIn('Post the requester', before_not_sent)
         self.assertIn('3 more at most', out)
-        self.assertIn("If you can't schedule it, nothing with figures goes out", out)
+        self.assertIn("If you can't schedule it, nothing with figures goes out: " + 'post the requester now, with an @-mention and no figure, "Not sent: blocked by" and what blocks it, and close the deliverable.', out)
         self.assert_never_waits(out)
         for retries_left in (2, 1, 0):
             self.assertIn('ROUND 1 of 10', self.start())
@@ -2479,7 +2479,7 @@ class Rounds(ReceiptCase):
                 self.assertEqual(code, 0, out)
                 self.assertIn(f'{retries_left} more at most', out)
         self.assertEqual(code, 1, out)
-        self.assertIn('END: the verifier was unreachable 4 times in a row; nothing with figures goes out', out)
+        self.assertIn('END: the verifier was unreachable 4 times in a row; nothing with figures goes out: ' + 'post the requester now, with an @-mention and no figure, "Not sent: blocked by" and what blocks it, and close the deliverable.', out)
         code, out = self.round()
         self.assertEqual(code, 1, out)
         self.assertIn('END: the verifier was unreachable 4 times', out)

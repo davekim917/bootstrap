@@ -66,7 +66,8 @@ If you're unsure which loop a data claim needs, use the full loop.
      open with the bridge;
    - every choice that could change the headline (period, population, exclusions, basis,
      date field, acceptance gates or screening rules) and who decided it. When the
-     request leaves one open, use the reference's convention, or ask in the thread. A
+     request leaves one open, use the reference's convention; ask in the thread only
+     when the requester alone can decide it, with a figure-free @-mention (step 6). A
      choice you make yourself carries its alternatives: rerun the headline under each,
      and if one flips the answer, the deliverable leads with both readings.
 2. **Put the deliverable in a file** (message, Markdown, or the HTML a PDF renders
