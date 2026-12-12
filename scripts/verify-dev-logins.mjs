@@ -68,8 +68,13 @@ export function writeGrantsOutside(grants, databases) {
     if (on === 'USER' && privilege === 'OWNERSHIP') continue;
     // An agent any privilege but MONITOR can invoke or reconfigure, wherever it lives: its version check decides.
     if (AGENT_OBJECTS.has(on) && privilege !== 'MONITOR') {
-      if (!g.runsNothing) problems.push(`${privilege} on ${on} ${g.name}`);
-      continue;
+      if (!g.runsNothing) {
+        problems.push(`${privilege} on ${on} ${g.name}`);
+        continue;
+      }
+      // Empty versions make using an agent inert; owning or modifying one can still change or drop it, so that is
+      // judged by where it lives, as for any object.
+      if (privilege === 'USAGE') continue;
     }
     const db = databaseOf(on, g.name);
     // Snowflake's own database: its procedures run with the caller's rights or need schema access the role lacks.
@@ -130,7 +135,7 @@ const AGENT_OBJECTS = new Set(['CORTEX_AGENT', 'AGENT']);
 export function agentSandboxOff(parameters) {
   return Array.isArray(parameters) && parameters.length === 1
     && String(parameters[0]?.key).toUpperCase() === 'CORTEX_AGENT_SANDBOX_DEFAULT_ON'
-    && String(parameters[0]?.value).toLowerCase() === 'false';
+    && (parameters[0]?.value === 'false' || parameters[0]?.value === false);
 }
 
 // The agent spec keys Snowflake documents; any other one is configuration this check can't read.

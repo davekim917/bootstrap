@@ -431,7 +431,7 @@ const sandbox = value => (value === undefined ? [] : [{ key: 'CORTEX_AGENT_SANDB
 
 test('the sandbox-by-default setting reads as off only from one row that says false', () => {
   assert.equal(agentSandboxOff(sandbox('false')), true);
-  for (const [why, rows] of [['on', sandbox('true')], ['no row', sandbox(undefined)], ['another key', [{ key: 'OTHER', value: 'false' }]], ['two rows', [...sandbox('false'), ...sandbox('false')]], ['not a list', null]]) {
+  for (const [why, rows] of [['on', sandbox('true')], ['no row', sandbox(undefined)], ['another key', [{ key: 'OTHER', value: 'false' }]], ['two rows', [...sandbox('false'), ...sandbox('false')]], ['a list value', sandbox(['false'])], ['upper case', sandbox('FALSE')], ['not a list', null]]) {
     assert.equal(agentSandboxOff(rows), false, why);
   }
 });
@@ -461,6 +461,14 @@ test('the grants check lists every agent version the login can use or owns, each
   };
   assert.deepEqual(problems(EMPTY, owned), ['OWNERSHIP on CORTEX_AGENT DEV_DB.S.RUNNER']);
   assert.deepEqual(problems(EMPTY, { ...owned, 'show versions in agent DEV_DB.S.RUNNER': EMPTY }), []);
+  // Owning or modifying an empty agent outside the dev databases can still change or drop it; only using one passes.
+  for (const privilege of ['OWNERSHIP', 'MODIFY']) {
+    const outside = {
+      'show grants to role "DEV_ROLE"': [g('OWNERSHIP', 'SCHEMA', 'DEV_DB.S'), g(privilege, 'CORTEX_AGENT', 'TOOLS_DB.CFG.SHARED')],
+      'show versions in agent TOOLS_DB.CFG.SHARED': EMPTY,
+    };
+    assert.deepEqual(problems(EMPTY, outside), [`${privilege} on CORTEX_AGENT TOOLS_DB.CFG.SHARED`]);
+  }
   // A quoted agent name isn't listed, so it fails as before.
   const quoted = { ...grants(EMPTY), 'show grants to role "PUBLIC"': [g('USAGE', 'CORTEX_AGENT', 'TOOLS_DB.CFG."Helper"')] };
   assert.deepEqual(writeGrantsOutside(collectGrants('AGENT', fixture(quoted), 'DEV_ROLE'), ['DEV_DB']), ['USAGE on CORTEX_AGENT TOOLS_DB.CFG."Helper"']);
