@@ -87,7 +87,7 @@ async function exercise(calls, flags) {
     const model = 'sample/gpt-fixture';
     const options = isolated(
       {
-        plugins: [guard, feedback],
+        plugins: [feedback, guard],
         permissions: [{ action: '*', resource: '*', effect: 'allow' }],
         providers: {
           sample: {
@@ -180,17 +180,24 @@ try {
   );
   assert.match(fs.readFileSync(path.join(cwd, 'example.ts'), 'utf8'), /export const x/);
   console.log(version, 'direct shell, patch and comment feedback passed');
+  const scheduled = {
+    name: 'fixture',
+    trigger: { type: 'cron', cron: '0 0 1 1 *', tz: 'UTC' },
+    action: { type: 'shell', command: 'echo fixture' },
+  };
   const nested = await exercise(
     [
       ['execute', { code: `await tools.shell(${JSON.stringify(shell)})` }, /eval is not allowed/],
       ['execute', { code: `await tools.patch(${JSON.stringify(patch)})` }, denied],
       ['execute', { code: 'await Bun.write("package-lock.json", "fixture")' }, denied],
       ['execute', { code: 'await Bun.write("safe.txt", "ok")' }, /^2$/],
+      ['execute', { code: `await tools.automation.create(${JSON.stringify(scheduled)})` }, /scheduled shell/],
+      ['execute', { code: 'await tools.cd({path:"."})' }, /session directory/],
     ],
-    'full_codemode',
+    'full_codemode,machines',
   );
   assert.equal(fs.readFileSync(path.join(nested, 'safe.txt'), 'utf8'), 'ok');
-  console.log('Code Mode shell, patch and Bun writes passed');
+  console.log('Code Mode shell, patch, Bun writes, scheduled shell and session directory checks passed');
 
   const duplicate = path.join(root, 'duplicate');
   fs.mkdirSync(duplicate);

@@ -642,6 +642,18 @@ describe('OpenCode 2 guard', () => {
         });
       }
 
+      test('refuses scheduled shell runs and session directory changes', async () => {
+        const { dispatch, stagedActions } = await loadV2();
+        const action = { type: 'shell', command: 'echo fixture' };
+        for (const name of ['automation_create', 'automation.create']) {
+          await expect(dispatch(name, { action }, codemode)).rejects.toThrow(/scheduled shell/);
+          await dispatch(name, { action: { type: 'prompt', prompt: 'check status' } }, codemode);
+        }
+        await expect(dispatch('cd', { path: 'terraform' }, codemode)).rejects.toThrow(/session directory/);
+        await dispatch('cd', { path: null }, codemode);
+        expect(stagedActions).toEqual([]);
+      });
+
       test('checks edits, writes and every patch destination, including moves', async () => {
         const { dispatch } = await loadV2();
         for (const path of ['.env', 'pnpm-lock.yaml', 'terraform/main.tf', '.git/config']) {

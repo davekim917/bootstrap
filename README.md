@@ -420,7 +420,7 @@ removes it on every runtime at once. Codex ties a hook approval to a fingerprint
 whole installed plugin, every file but `__pycache__`, `.venv`, `*.pyc` and `*.egg-info`, so an upgrade that
 changes one (a version bump or a new manifest included) invalidates it: until re-trusted, Codex runs none of that plugin's hooks, neither its
 `SessionStart` directive nor its `PreToolUse` guard. **Upgrading to workflow-agents 2.60.0, analytics-verify 1.6.0 or
-test-audit 1.2.0 needs that re-approval for each of the three**; no other plugin with Codex hooks changed in that release. **Upgrading to test-audit 1.3.0, 1.3.1 and 1.4.0, or to comment-rule 2.1.0 (its `apply_patch` feedback hook), needs it again** wherever the saved trust carries a bundle fingerprint (a legacy approval with none is re-baselined to the new bundle without a prompt). For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with
+test-audit 1.2.0 needs that re-approval for each of the three**; no other plugin with Codex hooks changed in that release. **Upgrading to test-audit 1.3.0, 1.3.1 and 1.4.0, or to comment-rule 2.1.0 or 2.2.0 (its `apply_patch` feedback hook), needs it again** wherever the saved trust carries a bundle fingerprint (a legacy approval with none is re-baselined to the new bundle without a prompt). For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with
 `codex plugin marketplace upgrade davekim917-bootstrap` before reinstalling the plugin and
 verifying the installed version (local-path marketplace installs read the local checkout directly
 and do not need `codex plugin marketplace upgrade davekim917-bootstrap`). Then, in an interactive
@@ -510,10 +510,16 @@ and comment feedback uses the parser in `plugins/comment-rule`.
 | 1.x `plugin` files | `plugins/workflow/hooks/guards/opencode-guard.ts` | `plugins/comment-rule/hooks/opencode-comment-rule.mjs` |
 | 2.x `plugins` directories | `plugins/workflow/hooks/guards/opencode2` | `plugins/comment-rule/hooks/opencode2` |
 
-A host requiring protection must verify a unique active `nanoclaw-guard` from its expected
-directory before dispatch and after configuration reloads. Refuse missing, failed, duplicate
-or displaced registrations. A startup receipt alone cannot detect subsequent removal.
-Keep full Code Mode disabled until the host validates its complete policy.
+For OpenCode 2, list the guard last in `plugins` so later hooks cannot rewrite a checked call.
+Before dispatch and after configuration changes, the host must verify the effective hook order
+and a unique active `nanoclaw-guard` from the expected directory. Refuse missing, failed,
+duplicate or displaced registrations. A startup receipt alone cannot detect subsequent
+removal. Prevent dispatch during reload, including calls in an active turn.
+
+Keep `machines` and full Code Mode disabled on the managed host. Start sessions at the
+configured location. The guard refuses session directory changes and creation of scheduled
+shell commands. Use a shell workdir for an individual command. Leave native automations
+off on the host because the guard cannot recheck previously scheduled commands at run time.
 Run `node scripts/check-opencode2.mjs /path/to/opencode2` with the 2.5.1 binary for the
 isolated loopback checks, including the Code Mode permission hook.
 

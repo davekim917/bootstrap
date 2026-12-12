@@ -42,6 +42,17 @@ export default {
       const { input, tool } = event;
       const args =
         input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+      // Scheduled shell jobs run without a new tool call or approval on each execution.
+      if (tool === 'automation_create' || tool === 'automation.create') {
+        const action = args.action;
+        if (action && typeof action === 'object' && 'type' in action && action.type === 'shell') {
+          throw new Error('BLOCKED: scheduled shell commands cannot be approved per run.');
+        }
+      }
+      // A session cd changes the base of relative permission resources without moving the plugin location.
+      if (tool === 'cd' && args.path !== null) {
+        throw new Error('BLOCKED: keep the session directory fixed. Use the shell workdir argument instead.');
+      }
       if (tool === 'shell' && typeof args.command !== 'string') throw new Error('BLOCKED: invalid shell command');
       if (tool === 'patch') return guardOpenCodeTool('apply_patch', { patchText: args.patchText }, directory);
       if (tool === 'edit' || tool === 'write') return guardOpenCodeTool(tool, { path: args.path }, directory);
