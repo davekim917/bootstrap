@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { collectGrants, duplicateConnections, publishEntry, SnowTimeout, verifyAll, verifyEntry, writeGrantsOutside } from './verify-dev-logins.mjs';
+import { agentRunsNothing, agentSandboxOff, collectGrants, duplicateConnections, publishEntry, SnowTimeout, verifyAll, verifyEntry, writeGrantsOutside } from './verify-dev-logins.mjs';
 
 const MODULE = process.env.VERIFY_DEV_LOGINS_MODULE || fileURLToPath(new URL('./verify-dev-logins.mjs', import.meta.url));
 
@@ -403,4 +403,73 @@ test('a connection listed twice: nothing is checked or published', () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+const BARE_AGENT = { models: { orchestration: 'auto' }, orchestration: {}, instructions: { sample_questions: [] }, tools: [], skills: [], tool_resources: {} };
+const version = (spec, name = null) => ({ name, agent_spec: typeof spec === 'string' ? spec : JSON.stringify(spec) });
+const CODE_EXECUTION = { ...BARE_AGENT, tools: [{ tool_spec: { type: 'code_execution', name: 'code_execution' } }] };
+
+test('an agent runs nothing only when every version, the live one included, has no tools, skills or tool resources', () => {
+  assert.equal(agentRunsNothing([version(BARE_AGENT), version(BARE_AGENT, 'VERSION$1')]), true);
+  for (const [why, rows] of [
+    ['an empty live spec over a committed version with a tool', [version(BARE_AGENT), version(CODE_EXECUTION, 'VERSION$1')]],
+    ['a tool', [version({ ...BARE_AGENT, tools: [{ tool_spec: { type: 'generic', name: 'run_proc' } }] })]],
+    ['a skill', [version({ ...BARE_AGENT, skills: ['summarize'] })]],
+    ['a tool resource', [version({ ...BARE_AGENT, tool_resources: { run_proc: { identifier: 'TOOLS_DB.S.P' } } })]],
+    ['no tools key', [version((({ tools, ...rest }) => rest)(BARE_AGENT))]],
+    ['tools that are not a list', [version({ ...BARE_AGENT, tools: {} })]],
+    ['an undocumented spec key', [version({ ...BARE_AGENT, sandbox_config: {} })]],
+    ['unreadable spec', [version('{not json')]],
+    ['no spec', [{ name: 'VERSION$1' }]],
+    ['no versions', []],
+    ['not a list', null],
+  ]) assert.equal(agentRunsNothing(rows), false, why);
+});
+
+const SANDBOX_SQL = "show parameters like 'CORTEX_AGENT_SANDBOX_DEFAULT_ON' in account";
+const sandbox = value => (value === undefined ? [] : [{ key: 'CORTEX_AGENT_SANDBOX_DEFAULT_ON', value, default: 'false', level: '' }]);
+
+test('the sandbox-by-default setting reads as off only from one row that says false', () => {
+  assert.equal(agentSandboxOff(sandbox('false')), true);
+  for (const [why, rows] of [['on', sandbox('true')], ['no row', sandbox(undefined)], ['another key', [{ key: 'OTHER', value: 'false' }]], ['two rows', [...sandbox('false'), ...sandbox('false')]], ['a list value', sandbox(['false'])], ['upper case', sandbox('FALSE')], ['not a list', null]]) {
+    assert.equal(agentSandboxOff(rows), false, why);
+  }
+});
+
+test('the grants check lists every agent version the login can use or owns, each run, and passes only empty agents with the sandbox off', () => {
+  const grants = (versions, extra = {}) => ({
+    'show grants to user "AGENT"': [{ role: 'DEV_ROLE' }],
+    'show grants to role "DEV_ROLE"': [g('OWNERSHIP', 'SCHEMA', 'DEV_DB.S')],
+    'show grants to role "PUBLIC"': [g('USAGE', 'CORTEX_AGENT', 'TOOLS_DB.CFG.HELPER')],
+    'show versions in agent TOOLS_DB.CFG.HELPER': versions,
+    [SANDBOX_SQL]: sandbox('false'),
+    ...extra,
+  });
+  const problems = (versions, extra) => writeGrantsOutside(collectGrants('AGENT', fixture(grants(versions, extra)), 'DEV_ROLE'), ['DEV_DB']);
+  const EMPTY = [version(BARE_AGENT), version(BARE_AGENT, 'VERSION$1')];
+  const HELPER = ['USAGE on CORTEX_AGENT TOOLS_DB.CFG.HELPER'];
+  assert.deepEqual(problems(EMPTY), []);
+  assert.deepEqual(problems([version(BARE_AGENT), version(CODE_EXECUTION, 'VERSION$1')]), HELPER);
+  // With sandbox-by-default on, unknown or unreadable, no spec proves an agent inert.
+  assert.deepEqual(problems(EMPTY, { [SANDBOX_SQL]: sandbox('true') }), HELPER);
+  assert.deepEqual(problems(EMPTY, { [SANDBOX_SQL]: [] }), HELPER);
+  assert.throws(() => problems(EMPTY, { [SANDBOX_SQL]: undefined }), /unexpected show parameters/);
+  // An agent the login owns in a dev database is checked like one it uses, before the dev-database exemption.
+  const owned = {
+    'show grants to role "DEV_ROLE"': [g('OWNERSHIP', 'SCHEMA', 'DEV_DB.S'), g('OWNERSHIP', 'CORTEX_AGENT', 'DEV_DB.S.RUNNER')],
+    'show versions in agent DEV_DB.S.RUNNER': [version(BARE_AGENT), version(CODE_EXECUTION, 'VERSION$1')],
+  };
+  assert.deepEqual(problems(EMPTY, owned), ['OWNERSHIP on CORTEX_AGENT DEV_DB.S.RUNNER']);
+  assert.deepEqual(problems(EMPTY, { ...owned, 'show versions in agent DEV_DB.S.RUNNER': EMPTY }), []);
+  // Owning or modifying an empty agent outside the dev databases can still change or drop it; only using one passes.
+  for (const privilege of ['OWNERSHIP', 'MODIFY']) {
+    const outside = {
+      'show grants to role "DEV_ROLE"': [g('OWNERSHIP', 'SCHEMA', 'DEV_DB.S'), g(privilege, 'CORTEX_AGENT', 'TOOLS_DB.CFG.SHARED')],
+      'show versions in agent TOOLS_DB.CFG.SHARED': EMPTY,
+    };
+    assert.deepEqual(problems(EMPTY, outside), [`${privilege} on CORTEX_AGENT TOOLS_DB.CFG.SHARED`]);
+  }
+  // A quoted agent name isn't listed, so it fails as before.
+  const quoted = { ...grants(EMPTY), 'show grants to role "PUBLIC"': [g('USAGE', 'CORTEX_AGENT', 'TOOLS_DB.CFG."Helper"')] };
+  assert.deepEqual(writeGrantsOutside(collectGrants('AGENT', fixture(quoted), 'DEV_ROLE'), ['DEV_DB']), ['USAGE on CORTEX_AGENT TOOLS_DB.CFG."Helper"']);
 });

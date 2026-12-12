@@ -66,6 +66,16 @@ export function writeGrantsOutside(grants, databases) {
     if (on === 'ACCOUNT' && ACCOUNT_FEATURE_PRIVILEGES.has(privilege)) continue;
     // Signing in as an owned user is walked like a role it holds.
     if (on === 'USER' && privilege === 'OWNERSHIP') continue;
+    // An agent any privilege but MONITOR can invoke or reconfigure, wherever it lives: its version check decides.
+    if (AGENT_OBJECTS.has(on) && privilege !== 'MONITOR') {
+      if (!g.runsNothing) {
+        problems.push(`${privilege} on ${on} ${g.name}`);
+        continue;
+      }
+      // Empty versions make using an agent inert; owning or modifying one can still change or drop it, so that is
+      // judged by where it lives, as for any object.
+      if (privilege === 'USAGE') continue;
+    }
     const db = databaseOf(on, g.name);
     // Snowflake's own database: its procedures run with the caller's rights or need schema access the role lacks.
     if (db === 'SNOWFLAKE' && on !== 'DATABASE') continue;
@@ -116,6 +126,42 @@ function describableSignature(name) {
   return String(name).replace(/\bDEFAULT\s+/g, '');
 }
 
+const AGENT_OBJECTS = new Set(['CORTEX_AGENT', 'AGENT']);
+
+/**
+ * Whether the account's sandbox-by-default setting reads as off. When it is on, Snowflake gives every agent request a
+ * sandbox whatever its stored spec says, so no spec proves an agent inert; a missing or unexpected row reads as on.
+ */
+export function agentSandboxOff(parameters) {
+  return Array.isArray(parameters) && parameters.length === 1
+    && String(parameters[0]?.key).toUpperCase() === 'CORTEX_AGENT_SANDBOX_DEFAULT_ON'
+    && (parameters[0]?.value === 'false' || parameters[0]?.value === false);
+}
+
+// The agent spec keys Snowflake documents; any other one is configuration this check can't read.
+const AGENT_SPEC_KEYS = new Set(['models', 'orchestration', 'instructions', 'tools', 'skills', 'tool_resources']);
+
+/**
+ * Whether SHOW VERSIONS IN AGENT shows nothing the agent can run: at least one version (the live one included), each
+ * with a spec of only documented keys and no tools, skills or tool resources, each present and empty. DESCRIBE AGENT
+ * shows only the live spec, while a caller can run any version. Anything unreadable or unexpected reads as runnable.
+ */
+export function agentRunsNothing(versions) {
+  if (!Array.isArray(versions) || versions.length === 0) return false;
+  const empty = v => (Array.isArray(v) ? v.length === 0 : !!v && typeof v === 'object' && Object.keys(v).length === 0);
+  return versions.every(version => {
+    let spec;
+    try {
+      spec = JSON.parse(version?.agent_spec);
+    } catch {
+      return false;
+    }
+    return !!spec && typeof spec === 'object' && !Array.isArray(spec) && Object.keys(spec).every(k => AGENT_SPEC_KEYS.has(k))
+      && Array.isArray(spec.tools) && empty(spec.tools) && Array.isArray(spec.skills) && empty(spec.skills)
+      && !!spec.tool_resources && !Array.isArray(spec.tool_resources) && empty(spec.tool_resources);
+  });
+}
+
 /**
  * The grants, current and future, of every role `user` can use, PUBLIC included, walking role and database-role
  * grants. SHOW GRANTS lists only objects the session's role can see, so a role outside `sessionRole`'s hierarchy is
@@ -134,6 +180,7 @@ export function collectGrants(user, rows, sessionRole) {
   };
   userGrants(user);
   const inSession = new Set();
+  let sandboxOff = null;
   const sessionQueue = [`ROLE:${sessionRole}`, 'ROLE:PUBLIC'];
   const edges = new Map();
   while (queue.length) {
@@ -170,6 +217,12 @@ export function collectGrants(user, rows, sessionRole) {
         }
         if (executeAs !== 'CALLER' && executeAs !== 'RESTRICTED CALLER') throw new Error(`unknown execute-as for procedure ${g.name}: ${executeAs}`);
         grants.push({ ...g, ownerWalked: true });
+        continue;
+      }
+      else if (AGENT_OBJECTS.has(on) && privilege !== 'MONITOR' && !String(g.name).includes('"')) {
+        // An agent's tools run with the caller's roles, except a custom tool's procedure, which may run as its owner.
+        sandboxOff ??= agentSandboxOff(rows("show parameters like 'CORTEX_AGENT_SANDBOX_DEFAULT_ON' in account"));
+        grants.push(sandboxOff && agentRunsNothing(rows(`show versions in agent ${g.name}`)) ? { ...g, runsNothing: true } : g);
         continue;
       }
       else if (on === 'FUNCTION' && privilege === 'USAGE' && !inSnowflakeDatabase(g.name) && !String(g.name).includes('"')) {
