@@ -120,22 +120,24 @@ function describableSignature(name) {
 const AGENT_SPEC_KEYS = new Set(['models', 'orchestration', 'instructions', 'tools', 'skills', 'tool_resources']);
 
 /**
- * Whether DESCRIBE AGENT shows an agent with nothing it can run: exactly one version, a spec with only documented keys,
- * and no tools, skills or tool resources, each present and empty. Anything unreadable or unexpected reads as runnable.
+ * Whether SHOW VERSIONS IN AGENT shows nothing the agent can run: at least one version (the live one included), each
+ * with a spec of only documented keys and no tools, skills or tool resources, each present and empty. DESCRIBE AGENT
+ * shows only the live spec, while a caller can run any version. Anything unreadable or unexpected reads as runnable.
  */
-export function agentRunsNothing(described) {
-  if (!Array.isArray(described) || described.length !== 1) return false;
-  try {
-    const spec = JSON.parse(described[0].agent_spec);
-    const versions = JSON.parse(described[0].versions);
-    if (!spec || typeof spec !== 'object' || Array.isArray(spec) || !Array.isArray(versions) || versions.length !== 1) return false;
-    if (!Object.keys(spec).every(k => AGENT_SPEC_KEYS.has(k))) return false;
-    const empty = v => (Array.isArray(v) ? v.length === 0 : !!v && typeof v === 'object' && Object.keys(v).length === 0);
-    return Array.isArray(spec.tools) && empty(spec.tools) && Array.isArray(spec.skills) && empty(spec.skills)
+export function agentRunsNothing(versions) {
+  if (!Array.isArray(versions) || versions.length === 0) return false;
+  const empty = v => (Array.isArray(v) ? v.length === 0 : !!v && typeof v === 'object' && Object.keys(v).length === 0);
+  return versions.every(version => {
+    let spec;
+    try {
+      spec = JSON.parse(version?.agent_spec);
+    } catch {
+      return false;
+    }
+    return !!spec && typeof spec === 'object' && !Array.isArray(spec) && Object.keys(spec).every(k => AGENT_SPEC_KEYS.has(k))
+      && Array.isArray(spec.tools) && empty(spec.tools) && Array.isArray(spec.skills) && empty(spec.skills)
       && !!spec.tool_resources && !Array.isArray(spec.tool_resources) && empty(spec.tool_resources);
-  } catch {
-    return false;
-  }
+  });
 }
 
 /**
@@ -196,7 +198,7 @@ export function collectGrants(user, rows, sessionRole) {
       }
       else if (on === 'CORTEX_AGENT' && privilege === 'USAGE' && !String(g.name).includes('"')) {
         // An agent's tools run with the caller's roles, except a custom tool's procedure, which may run as its owner.
-        grants.push(agentRunsNothing(rows(`describe agent ${g.name}`)) ? { ...g, runsNothing: true } : g);
+        grants.push(agentRunsNothing(rows(`show versions in agent ${g.name}`)) ? { ...g, runsNothing: true } : g);
         continue;
       }
       else if (on === 'FUNCTION' && privilege === 'USAGE' && !inSnowflakeDatabase(g.name) && !String(g.name).includes('"')) {

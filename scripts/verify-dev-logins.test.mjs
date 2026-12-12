@@ -406,36 +406,37 @@ test('a connection listed twice: nothing is checked or published', () => {
 });
 
 const BARE_AGENT = { models: { orchestration: 'auto' }, orchestration: {}, instructions: { sample_questions: [] }, tools: [], skills: [], tool_resources: {} };
-const described = (spec, versions = '["VERSION$1"]') => [{ name: 'HELPER', agent_spec: typeof spec === 'string' ? spec : JSON.stringify(spec), versions }];
+const version = (spec, name = null) => ({ name, agent_spec: typeof spec === 'string' ? spec : JSON.stringify(spec) });
+const CODE_EXECUTION = { tools: [{ tool_spec: { type: 'code_execution', name: 'code_execution' } }], tool_resources: { code_execution: {} } };
 
-test('an agent with no tools, skills or tool resources in one version runs nothing; anything else, or anything unreadable, may', () => {
-  assert.equal(agentRunsNothing(described(BARE_AGENT)), true);
+test('an agent runs nothing only when every version, the live one included, has no tools, skills or tool resources', () => {
+  assert.equal(agentRunsNothing([version(BARE_AGENT), version(BARE_AGENT, 'VERSION$1')]), true);
   for (const [why, rows] of [
-    ['a tool', described({ ...BARE_AGENT, tools: [{ tool_spec: { type: 'generic', name: 'run_proc' } }] })],
-    ['a skill', described({ ...BARE_AGENT, skills: ['summarize'] })],
-    ['a tool resource', described({ ...BARE_AGENT, tool_resources: { run_proc: { identifier: 'TOOLS_DB.S.P' } } })],
-    ['no tools key', described((({ tools, ...rest }) => rest)(BARE_AGENT))],
-    ['tools that are not a list', described({ ...BARE_AGENT, tools: {} })],
-    ['an undocumented spec key', described({ ...BARE_AGENT, mcp_servers: [] })],
-    ['a second version', described(BARE_AGENT, '["VERSION$1","VERSION$2"]')],
-    ['unreadable spec', described('{not json')],
-    ['unreadable versions', described(BARE_AGENT, 'VERSION$1')],
-    ['no row', []],
-    ['two rows', [...described(BARE_AGENT), ...described(BARE_AGENT)]],
+    ['an empty live spec over a committed version with a tool', [version(BARE_AGENT), version(CODE_EXECUTION, 'VERSION$1')]],
+    ['a tool', [version({ ...BARE_AGENT, tools: [{ tool_spec: { type: 'generic', name: 'run_proc' } }] })]],
+    ['a skill', [version({ ...BARE_AGENT, skills: ['summarize'] })]],
+    ['a tool resource', [version({ ...BARE_AGENT, tool_resources: { run_proc: { identifier: 'TOOLS_DB.S.P' } } })]],
+    ['no tools key', [version((({ tools, ...rest }) => rest)(BARE_AGENT))]],
+    ['tools that are not a list', [version({ ...BARE_AGENT, tools: {} })]],
+    ['an undocumented spec key', [version({ ...BARE_AGENT, sandbox_config: {} })]],
+    ['unreadable spec', [version('{not json')]],
+    ['no spec', [{ name: 'VERSION$1' }]],
+    ['no versions', []],
+    ['not a list', null],
   ]) assert.equal(agentRunsNothing(rows), false, why);
 });
 
-test('the grants check describes every agent the login can use, each run, and passes only an empty one', () => {
-  const grants = spec => ({
+test('the grants check lists every agent version the login can use, each run, and passes only an empty agent', () => {
+  const grants = versions => ({
     'show grants to user "AGENT"': [{ role: 'DEV_ROLE' }],
     'show grants to role "DEV_ROLE"': [g('OWNERSHIP', 'SCHEMA', 'DEV_DB.S')],
     'show grants to role "PUBLIC"': [g('USAGE', 'CORTEX_AGENT', 'TOOLS_DB.CFG.HELPER')],
-    'describe agent TOOLS_DB.CFG.HELPER': spec,
+    'show versions in agent TOOLS_DB.CFG.HELPER': versions,
   });
-  const problems = spec => writeGrantsOutside(collectGrants('AGENT', fixture(grants(spec)), 'DEV_ROLE'), ['DEV_DB']);
-  assert.deepEqual(problems(described(BARE_AGENT)), []);
-  assert.deepEqual(problems(described({ ...BARE_AGENT, tools: [{ tool_spec: { type: 'generic', name: 'run_proc' } }] })), ['USAGE on CORTEX_AGENT TOOLS_DB.CFG.HELPER']);
-  // A quoted agent name isn't described, so it fails as before.
-  const quoted = { ...grants(described(BARE_AGENT)), 'show grants to role "PUBLIC"': [g('USAGE', 'CORTEX_AGENT', 'TOOLS_DB.CFG."Helper"')] };
+  const problems = versions => writeGrantsOutside(collectGrants('AGENT', fixture(grants(versions)), 'DEV_ROLE'), ['DEV_DB']);
+  assert.deepEqual(problems([version(BARE_AGENT), version(BARE_AGENT, 'VERSION$1')]), []);
+  assert.deepEqual(problems([version(BARE_AGENT), version(CODE_EXECUTION, 'VERSION$1')]), ['USAGE on CORTEX_AGENT TOOLS_DB.CFG.HELPER']);
+  // A quoted agent name isn't listed, so it fails as before.
+  const quoted = { ...grants([version(BARE_AGENT)]), 'show grants to role "PUBLIC"': [g('USAGE', 'CORTEX_AGENT', 'TOOLS_DB.CFG."Helper"')] };
   assert.deepEqual(writeGrantsOutside(collectGrants('AGENT', fixture(quoted), 'DEV_ROLE'), ['DEV_DB']), ['USAGE on CORTEX_AGENT TOOLS_DB.CFG."Helper"']);
 });
