@@ -1,0 +1,215 @@
+import assert from 'node:assert/strict';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+
+assert.ok(process.argv[2], 'Usage: node scripts/check-opencode2.mjs <path-to-opencode2>');
+const cli = path.resolve(process.argv[2]);
+const repo = path.resolve(import.meta.dirname, '..');
+const guard = path.join(repo, 'plugins/workflow/hooks/guards/opencode2');
+const feedback = path.join(repo, 'plugins/comment-rule/hooks/opencode2');
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode2-check-'));
+
+function isolated(config, flags = '') {
+  const home = fs.mkdtempSync(path.join(root, 'home-'));
+  const cwd = path.join(home, 'workspace');
+  const receipts = path.join(home, 'receipts');
+  fs.mkdirSync(cwd);
+  fs.mkdirSync(receipts);
+  const env = {
+    PATH: process.env.PATH,
+    HOME: home,
+    OPENCODE_TEST_HOME: home,
+    OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
+    OPENCODE_FLAGS: flags,
+    OPENCODE_DISABLE_MODELS_FETCH: '1',
+    OPENCODE_DISABLE_AUTOUPDATE: '1',
+    OPENCODE_DISABLE_FFF: '1',
+    OPENCODE_FILEWATCHER_DISABLE: '1',
+    NANOCLAW_OPENCODE_PLUGIN_RECEIPTS: receipts,
+    FIXTURE_KEY: 'placeholder',
+    NO_PROXY: '127.0.0.1,localhost',
+  };
+  return { cwd, env };
+}
+
+function completion(delta, finish_reason = null) {
+  const choices = [{ index: 0, delta, finish_reason }];
+  return (
+    'data: ' +
+    JSON.stringify({
+      id: 'chatcmpl-test',
+      object: 'chat.completion.chunk',
+      created: 1,
+      model: 'gpt-fixture',
+      choices,
+    }) +
+    '\n\n'
+  );
+}
+
+async function exercise(calls, flags) {
+  const results = [];
+  const offered = [];
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const { messages, tools } = JSON.parse(body);
+    const last = messages.at(-1);
+    if (last.role === 'tool') results.push(last.content);
+    const call = tools?.length && calls[results.length];
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    if (call) {
+      const [name, args] = call;
+      offered.push(tools.map((t) => t.function.name));
+      const tool = {
+        index: 0,
+        id: 'call_' + results.length,
+        type: 'function',
+        function: { name, arguments: JSON.stringify(args) },
+      };
+      res.write(completion({ role: 'assistant', tool_calls: [tool] }));
+    } else {
+      res.write(completion({ role: 'assistant', content: 'finished' }));
+    }
+    res.end(completion({}, call ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const model = 'sample/gpt-fixture';
+    const options = isolated(
+      {
+        plugins: [guard, feedback],
+        permissions: [{ action: '*', resource: '*', effect: 'allow' }],
+        providers: {
+          sample: {
+            name: 'Sample',
+            env: ['FIXTURE_KEY'],
+            package: '@opencode/ai/providers/openai-compatible',
+            settings: { baseURL: `http://127.0.0.1:${server.address().port}/v1` },
+            models: { 'gpt-fixture': { name: 'Fixture', capabilities: { tools: true } } },
+          },
+        },
+        model,
+      },
+      flags,
+    );
+    execFileSync('git', ['init', '-q'], options);
+    await promisify(execFile)(
+      cli,
+      ['run', '--standalone', '--format', 'json', '--model', model, '--title', 'guard probe', 'check'],
+      {
+        ...options,
+        timeout: 45000,
+      },
+    );
+    assert.ok(fs.existsSync(path.join(options.env.NANOCLAW_OPENCODE_PLUGIN_RECEIPTS, 'nanoclaw-guard')));
+    assert.equal(results.length, calls.length);
+    for (const [i, [name, , expected]] of calls.entries()) {
+      assert.ok(offered[i].includes(name), `${name} was not offered`);
+      assert.match(results[i], expected);
+    }
+    assert.ok(!fs.existsSync(path.join(options.cwd, 'package-lock.json')));
+    return options.cwd;
+  } finally {
+    server.close();
+  }
+}
+
+async function inventory(plugins) {
+  const options = isolated({ plugins });
+  const password = randomBytes(32).toString('base64url');
+  const child = spawn(cli, ['serve', '--stdio', '--port', '0'], {
+    ...options,
+    env: { ...options.env, OPENCODE_PASSWORD: password },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const exited = once(child, 'exit');
+  const lines = createInterface({ input: child.stdout });
+  const signal = AbortSignal.timeout(15000);
+  try {
+    const [line] = await once(lines, 'line', { signal });
+    const { url } = JSON.parse(line);
+    const headers = { Authorization: 'Basic ' + Buffer.from('opencode:' + password).toString('base64') };
+    for (;;) {
+      const response = await fetch(new URL('/api/plugin', url), { headers, signal });
+      assert.equal(response.status, 200);
+      const { data } = await response.json();
+      if (data.length) return data.filter((item) => item.id === 'nanoclaw-guard');
+      await delay(25, undefined, { signal });
+    }
+  } finally {
+    child.stdin.end();
+    const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
+    try {
+      await exited;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+try {
+  const version = execFileSync(cli, ['--version'], { ...isolated({}), encoding: 'utf8' }).trim();
+  assert.equal(version, 'opencode v2.5.1');
+  const shell = { command: "eval 'echo hello'" };
+  const patch = { patchText: '*** Begin Patch\n*** Add File: package-lock.json\n+fixture\n*** End Patch' };
+  const denied = /file-protection .*package-lock\.json/;
+  const cwd = await exercise(
+    [
+      ['shell', shell, /eval is not allowed/],
+      ['patch', patch, denied],
+      [
+        'patch',
+        {
+          patchText:
+            '*** Begin Patch\n*** Add File: example.ts\n+// see PR #5150 for why\n+export const x = 2;\n*** End Patch',
+        },
+        /Updated the following files:[\s\S]*comment-rule:[\s\S]*example\.ts:1/,
+      ],
+    ],
+    '-full_codemode',
+  );
+  assert.match(fs.readFileSync(path.join(cwd, 'example.ts'), 'utf8'), /export const x/);
+  console.log(version, 'direct shell, patch and comment feedback passed');
+  const nested = await exercise(
+    [
+      ['execute', { code: `await tools.shell(${JSON.stringify(shell)})` }, /eval is not allowed/],
+      ['execute', { code: `await tools.patch(${JSON.stringify(patch)})` }, denied],
+      ['execute', { code: 'await Bun.write("package-lock.json", "fixture")' }, denied],
+      ['execute', { code: 'await Bun.write("safe.txt", "ok")' }, /^2$/],
+    ],
+    'full_codemode',
+  );
+  assert.equal(fs.readFileSync(path.join(nested, 'safe.txt'), 'utf8'), 'ok');
+  console.log('Code Mode shell, patch and Bun writes passed');
+
+  const duplicate = path.join(root, 'duplicate');
+  fs.mkdirSync(duplicate);
+  fs.writeFileSync(path.join(duplicate, 'index.ts'), "export default { id: 'nanoclaw-guard', setup() {} };\n");
+  const active = (rows) => rows.length === 1 && rows[0].state.status === 'active' && rows[0].source.path === guard;
+  assert.ok(active(await inventory([guard])));
+  assert.deepEqual(await inventory([guard, '-nanoclaw-guard']), []);
+  assert.deepEqual(await inventory([guard, '-*']), []);
+  for (const pair of [
+    [guard, duplicate],
+    [duplicate, guard],
+  ]) {
+    const rows = await inventory(pair);
+    assert.equal(rows.length, 2);
+    assert.equal(rows.find((row) => row.state.status === 'active')?.source.path, pair[0]);
+    assert.equal(rows.find((row) => row.state.status === 'failed')?.source.path, pair[1]);
+    assert.ok(!active(rows));
+  }
+  console.log('plugin removal and both duplicate orders distinguished from a unique active source');
+} finally {
+  fs.rmSync(root, { recursive: true, force: true });
+}

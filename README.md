@@ -13,7 +13,7 @@ receives security, rollback, and verification depth.
 
 | Runtime | Plugin | Version | What it provides |
 |---|---|---:|---|
-| Claude Code | `bootstrap-workflow` | 5.61.0 | The seven `team-*` skills, the safety gates, and the always-on operating-model directive |
+| Claude Code | `bootstrap-workflow` | 5.64.0 | The seven `team-*` skills, the safety gates, and the always-on operating-model directive |
 | Codex / OpenCode / agy | `bootstrap-workflow-agents` | 2.66.0 | The same, runtime-neutral |
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
 | Claude Code / Codex / agy | `wwbd` | 1.7.0 | Boris Cherny-inspired engineering-judgment advisory skill, invoked by name or description |
@@ -21,7 +21,7 @@ receives security, rollback, and verification depth.
 | Claude Code / Codex / agy | `audacious` | 1.1.0 | Bold framing skills (starting with `delulu`) for order-of-magnitude escalation and practitioner depth locked to hard invariants and external verification, invoked by name or description |
 | Claude Code / Codex / agy | `analytics-verify` | 1.9.1 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
 | Claude Code / Codex / agy | `test-audit` | 1.4.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-audit` (named `ci-speed` before 1.4.0), loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
-| Claude Code / Codex / OpenCode / agy | `comment-rule` | 2.1.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet. Also `comment-audit`, loaded on demand: a batched sweep that deletes, files, moves or enforces each comment in one scope per pull request |
+| Claude Code / Codex / OpenCode / agy | `comment-rule` | 2.2.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet. Also `comment-audit`, loaded on demand: a batched sweep that deletes, files, moves or enforces each comment in one scope per pull request |
 | Claude Code / Codex / agy / NanoClaw | `concise` | 1.1.0 | Session-only concise, grammatical chat mode |
 
 ### Delegation is the agent's choice; how it delegates is not
@@ -498,10 +498,24 @@ its review. Adapted from a prompt by Matt Pocock.
 
 **Write-time feedback, never a block.** After each edit the post-edit hook checks the edited file
 against `HEAD` and, when the file gained a prohibited form, tells the agent which line. Each
-finding is raised once per session; new comment lines alone are left to review. Claude runs it from `Edit|Write|MultiEdit`,
-Codex from `apply_patch`; OpenCode has no hook manifest, so a host adds
-`plugins/comment-rule/hooks/opencode-comment-rule.mjs` to its OpenCode config's `plugin` list,
-which appends the same feedback to the edit tool's output. Any error leaves the edit silent.
+finding is raised once per session. Claude runs the check after edits and writes, Codex after
+`apply_patch`, and OpenCode through the host configuration below.
+
+**OpenCode host integration.** Keep each runtime's entrypoints separate. Configure absolute
+paths from the installed checkout. The guard needs the dependencies in `plugins/workflow/hooks`
+and comment feedback uses the parser in `plugins/comment-rule`.
+
+| Runtime | Guard | Comment feedback |
+|---|---|---|
+| 1.x `plugin` files | `plugins/workflow/hooks/guards/opencode-guard.ts` | `plugins/comment-rule/hooks/opencode-comment-rule.mjs` |
+| 2.x `plugins` directories | `plugins/workflow/hooks/guards/opencode2` | `plugins/comment-rule/hooks/opencode2` |
+
+A host requiring protection must verify a unique active `nanoclaw-guard` from its expected
+directory before dispatch and after configuration reloads. Refuse missing, failed, duplicate
+or displaced registrations. A startup receipt alone cannot detect subsequent removal.
+Keep full Code Mode disabled until the host validates its complete policy.
+Run `node scripts/check-opencode2.mjs /path/to/opencode2` with the 2.5.1 binary for the
+isolated loopback checks, including the Code Mode permission hook.
 
 **Lost-constraint review.** `plugins/comment-rule/review/lost-constraint.md` is the prompt for a
 fresh-context review of a change that deletes or shortens comments (`{{BASE}}` set to the merge
