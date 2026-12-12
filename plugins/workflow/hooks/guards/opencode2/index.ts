@@ -15,6 +15,7 @@ type Call = {
 type Permission = {
   action: string;
   resources: readonly string[];
+  metadata?: Record<string, unknown>;
   effect: 'allow' | 'ask' | 'deny';
   message?: string;
 };
@@ -42,6 +43,9 @@ export default {
       const { input, tool } = event;
       const args =
         input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+      if (tool === 'opencode_worktree_remove' || tool === 'opencode.worktree_remove') {
+        throw new Error('BLOCKED: native worktree removal is disabled. Use the managed removal gate.');
+      }
       // Scheduled shell jobs run without a new tool call or approval on each execution.
       if (tool === 'automation_create' || tool === 'automation.create') {
         const action = args.action;
@@ -53,7 +57,14 @@ export default {
       if (tool === 'cd' && args.path !== null) {
         throw new Error('BLOCKED: keep the session directory fixed. Use the shell workdir argument instead.');
       }
-      if (tool === 'shell' && typeof args.command !== 'string') throw new Error('BLOCKED: invalid shell command');
+      if (tool === 'shell') {
+        if (typeof args.command !== 'string') throw new Error('BLOCKED: invalid shell command');
+        // OpenCode expands home and machine paths before execution. The shared shell guard resolves plain paths.
+        const dir = args.workdir;
+        if (dir !== undefined && (typeof dir !== 'string' || !dir || /^(?:~|[^/]+:)|\\/.test(dir))) {
+          throw new Error('BLOCKED: use a plain local path for the shell workdir.');
+        }
+      }
       if (tool === 'patch') return guardOpenCodeTool('apply_patch', { patchText: args.patchText }, directory);
       if (tool === 'edit' || tool === 'write') return guardOpenCodeTool(tool, { path: args.path }, directory);
       const name = tool === 'shell' ? 'bash' : tool === 'subagent' ? 'task' : tool;
@@ -62,7 +73,21 @@ export default {
 
     // Code Mode's Bun file APIs ask for edit permission without executing a write tool.
     await ctx.permission.hook('evaluate', (event) => {
-      if (event.action !== 'edit' || event.effect === 'deny' || process.env.SKIP_FILE_PROTECTION === '1') return;
+      if (event.effect === 'deny') return;
+      // The native read-only webfetch tool supplies a decoded format. Code Mode fetch supplies a method instead.
+      if (event.action === 'webfetch') {
+        const meta = event.metadata;
+        if (meta && !('method' in meta) && ['text', 'html', 'markdown'].includes(String(meta.format))) return;
+        event.effect = 'deny';
+        event.message = 'BLOCKED: Code Mode fetch is disabled. Use the read-only webfetch tool.';
+        return;
+      }
+      if (event.action === 'shell' && event.resources.some((resource) => /^opencode api(?:\s|$)/.test(resource))) {
+        event.effect = 'deny';
+        event.message = 'BLOCKED: the OpenCode API transport is disabled.';
+        return;
+      }
+      if (event.action !== 'edit' || process.env.SKIP_FILE_PROTECTION === '1') return;
       const blocked =
         event.resources.length && event.resources.every((path) => typeof path === 'string' && path)
           ? firstProtectedPath([...event.resources], directory)

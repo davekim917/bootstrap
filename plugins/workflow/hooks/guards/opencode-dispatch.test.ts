@@ -642,6 +642,26 @@ describe('OpenCode 2 guard', () => {
         });
       }
 
+      test('denies native worktree removal even when edit permission is allowed', async () => {
+        const { dispatch, stagedActions } = await loadV2();
+        for (const name of ['opencode_worktree_remove', 'opencode.worktree_remove']) {
+          for (const force of [false, true]) {
+            await expect(dispatch(name, { directory: '/repo/fixture', force }, codemode)).rejects.toThrow(/worktree removal/);
+          }
+        }
+        await dispatch('opencode_worktree_list', {}, codemode);
+        expect(stagedActions).toEqual([]);
+      });
+
+      test('rejects shell workdirs that require home or machine resolution', async () => {
+        const { dispatch } = await loadV2();
+        for (const workdir of ['~', '~/project', 'local:/project', 'runner:~/project', 1]) {
+          await expect(dispatch('shell', { command: 'pwd', workdir }, codemode)).rejects.toThrow(/workdir/);
+        }
+        await dispatch('shell', { command: 'pwd', workdir: 'src' }, codemode);
+        await dispatch('shell', { command: 'pwd', workdir: '/repo/src' }, codemode);
+      });
+
       test('refuses scheduled shell runs and session directory changes', async () => {
         const { dispatch, stagedActions } = await loadV2();
         const action = { type: 'shell', command: 'echo fixture' };
@@ -691,6 +711,26 @@ describe('OpenCode 2 guard', () => {
     await expect(dispatch('shell', { command: 'echo ok > report.txt', workdir: 'terraform' })).rejects.toThrow(/file-protection/);
     const child = await loadV2('approved', '/workspace/worktrees/sample/terraform');
     await expect(child.dispatch('write', { path: 'main.tf' })).rejects.toThrow(/file-protection/);
+  });
+
+  test('refuses Code Mode network and internal API transports without approving native webfetch', async () => {
+    const { evaluate } = await loadV2();
+    const url = 'https://fixture.invalid/';
+    const check = (action: string, resource: string, metadata?: Record<string, unknown>) => {
+      const event: Parameters<Evaluate>[0] = { action, resources: [resource], metadata, effect: 'allow' };
+      evaluate(event);
+      return event.effect;
+    };
+    for (const method of ['GET', 'POST']) {
+      expect(check('webfetch', url, { method, url })).toBe('deny');
+      expect(check('shell', 'opencode api get /api/session', { method, url: 'opencode:///api/session' })).toBe('deny');
+    }
+    expect(check('shell', 'opencode api get /api/session')).toBe('deny');
+    expect(check('webfetch', url)).toBe('deny');
+    expect(check('shell', 'pwd')).toBe('allow');
+    const read = { action: 'webfetch', resources: [url], metadata: { url, format: 'text' }, effect: 'ask' as const };
+    evaluate(read);
+    expect(read.effect).toBe('ask');
   });
 
   test('denies protected Bun write resources without granting any other permission', async () => {

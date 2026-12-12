@@ -656,7 +656,6 @@ for (const file of [
   'bin/comment-rule.mjs',
   'hooks/post-edit.mjs',
   'hooks/opencode-comment-rule.mjs',
-  'hooks/opencode2/index.mjs',
   'lib/lang/python_ranges.py',
   'lib/ratchet.mjs',
   'review/lost-constraint.md',
@@ -664,6 +663,9 @@ for (const file of [
   'package-lock.json',
 ]) {
   if (!exists(`plugins/comment-rule/${file}`)) fail(`plugins/comment-rule must ship ${file}`);
+}
+if (!exists('integrations/opencode2/comment-rule/index.mjs')) {
+  fail('OpenCode 2 comment feedback must ship outside the Codex comment-rule bundle');
 }
 requireTextTokens('plugins/comment-rule/hooks/comment-rule-hooks.json', ['${CLAUDE_PLUGIN_ROOT}/hooks/post-edit.mjs', 'PostToolUse'], 'the Claude post-edit hook');
 requireTextTokens('plugins/comment-rule/hooks/comment-rule-codex-hooks.json', ['${PLUGIN_ROOT}/hooks/post-edit.mjs', 'apply_patch'], 'the Codex post-edit hook');

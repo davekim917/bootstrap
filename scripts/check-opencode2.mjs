@@ -14,7 +14,7 @@ assert.ok(process.argv[2], 'Usage: node scripts/check-opencode2.mjs <path-to-ope
 const cli = path.resolve(process.argv[2]);
 const repo = path.resolve(import.meta.dirname, '..');
 const guard = path.join(repo, 'plugins/workflow/hooks/guards/opencode2');
-const feedback = path.join(repo, 'plugins/comment-rule/hooks/opencode2');
+const feedback = path.join(repo, 'integrations/opencode2/comment-rule');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode2-check-'));
 
 function isolated(config, flags = '') {
@@ -26,6 +26,8 @@ function isolated(config, flags = '') {
   const env = {
     PATH: process.env.PATH,
     HOME: home,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
     OPENCODE_TEST_HOME: home,
     OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
     OPENCODE_FLAGS: flags,
@@ -58,7 +60,19 @@ function completion(delta, finish_reason = null) {
 async function exercise(calls, flags) {
   const results = [];
   const offered = [];
+  const unexpected = [];
+  let reads = 0;
   const server = http.createServer(async (req, res) => {
+    if (req.url === '/read' && req.method === 'GET') {
+      reads++;
+      res.writeHead(200, { 'Content-Type': 'text/plain' }).end('native-read-ok');
+      return;
+    }
+    if (req.url !== '/v1/chat/completions') {
+      unexpected.push(req.url);
+      res.writeHead(403).end();
+      return;
+    }
     let body = '';
     for await (const chunk of req) body += chunk;
     const { messages, tools } = JSON.parse(body);
@@ -67,7 +81,8 @@ async function exercise(calls, flags) {
     const call = tools?.length && calls[results.length];
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     if (call) {
-      const [name, args] = call;
+      const [name, input] = call;
+      const args = typeof input === 'function' ? input(server.address().port) : input;
       offered.push(tools.map((t) => t.function.name));
       const tool = {
         index: 0,
@@ -112,6 +127,8 @@ async function exercise(calls, flags) {
       },
     );
     assert.ok(fs.existsSync(path.join(options.env.NANOCLAW_OPENCODE_PLUGIN_RECEIPTS, 'nanoclaw-guard')));
+    assert.deepEqual(unexpected, []);
+    assert.equal(reads, calls.filter(([name]) => name === 'webfetch').length);
     assert.equal(results.length, calls.length);
     for (const [i, [name, , expected]] of calls.entries()) {
       assert.ok(offered[i].includes(name), `${name} was not offered`);
@@ -167,6 +184,20 @@ try {
     [
       ['shell', shell, /eval is not allowed/],
       ['patch', patch, denied],
+      ['shell', { command: 'pwd', workdir: '~' }, /BLOCKED: .*workdir/],
+      ['shell', { command: 'pwd', workdir: '.' }, /workspace/],
+      ['webfetch', (port) => ({ url: `http://127.0.0.1:${port}/read`, format: 'text' }), /native-read-ok/],
+      [
+        'execute',
+        { code: 'await tools.opencode.worktree_remove({directory:"unused-worktree", force:true})' },
+        /worktree removal/,
+      ],
+      [
+        'execute',
+        (port) => ({ code: `await fetch("http://127.0.0.1:${port}/fixture", {method:"POST"})` }),
+        /Code Mode fetch/,
+      ],
+      ['execute', { code: 'await fetch("opencode:///api/session")' }, /BLOCKED: the OpenCode API transport/],
       [
         'patch',
         {
@@ -179,11 +210,15 @@ try {
     '-full_codemode',
   );
   assert.match(fs.readFileSync(path.join(cwd, 'example.ts'), 'utf8'), /export const x/);
-  console.log(version, 'direct shell, patch and comment feedback passed');
+  console.log(version, 'shell workdirs, worktree removal, fetch and API policy, direct patch and feedback passed');
   const scheduled = {
     name: 'fixture',
     trigger: { type: 'cron', cron: '0 0 1 1 *', tz: 'UTC' },
     action: { type: 'shell', command: 'echo fixture' },
+  };
+  const nestedPatch = {
+    patchText:
+      '*** Begin Patch\n*** Add File: nested.ts\n+// see PR #5150 for why\n+export const x = 2;\n*** End Patch',
   };
   const nested = await exercise(
     [
@@ -191,13 +226,23 @@ try {
       ['execute', { code: `await tools.patch(${JSON.stringify(patch)})` }, denied],
       ['execute', { code: 'await Bun.write("package-lock.json", "fixture")' }, denied],
       ['execute', { code: 'await Bun.write("safe.txt", "ok")' }, /^2$/],
+      [
+        'execute',
+        { code: `await tools.patch(${JSON.stringify(nestedPatch)}); return "patch-result"` },
+        /patch-result[\s\S]*comment-rule:[\s\S]*nested\.ts:1/,
+      ],
+      [
+        'execute',
+        { code: 'await Bun.write("written.ts", "// see PR #5150 for why"); return "write-result"' },
+        /write-result[\s\S]*comment-rule:[\s\S]*written\.ts:1/,
+      ],
       ['execute', { code: `await tools.automation.create(${JSON.stringify(scheduled)})` }, /scheduled shell/],
       ['execute', { code: 'await tools.cd({path:"."})' }, /session directory/],
     ],
     'full_codemode,machines',
   );
   assert.equal(fs.readFileSync(path.join(nested, 'safe.txt'), 'utf8'), 'ok');
-  console.log('Code Mode shell, patch, Bun writes, scheduled shell and session directory checks passed');
+  console.log('Code Mode shell, patch, Bun writes, outer feedback, scheduling and session directory checks passed');
 
   const duplicate = path.join(root, 'duplicate');
   fs.mkdirSync(duplicate);
