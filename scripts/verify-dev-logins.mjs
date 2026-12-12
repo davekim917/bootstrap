@@ -116,6 +116,28 @@ function describableSignature(name) {
   return String(name).replace(/\bDEFAULT\s+/g, '');
 }
 
+// The agent spec keys Snowflake documents; any other one is configuration this check can't read.
+const AGENT_SPEC_KEYS = new Set(['models', 'orchestration', 'instructions', 'tools', 'skills', 'tool_resources']);
+
+/**
+ * Whether DESCRIBE AGENT shows an agent with nothing it can run: exactly one version, a spec with only documented keys,
+ * and no tools, skills or tool resources, each present and empty. Anything unreadable or unexpected reads as runnable.
+ */
+export function agentRunsNothing(described) {
+  if (!Array.isArray(described) || described.length !== 1) return false;
+  try {
+    const spec = JSON.parse(described[0].agent_spec);
+    const versions = JSON.parse(described[0].versions);
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec) || !Array.isArray(versions) || versions.length !== 1) return false;
+    if (!Object.keys(spec).every(k => AGENT_SPEC_KEYS.has(k))) return false;
+    const empty = v => (Array.isArray(v) ? v.length === 0 : !!v && typeof v === 'object' && Object.keys(v).length === 0);
+    return Array.isArray(spec.tools) && empty(spec.tools) && Array.isArray(spec.skills) && empty(spec.skills)
+      && !!spec.tool_resources && !Array.isArray(spec.tool_resources) && empty(spec.tool_resources);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The grants, current and future, of every role `user` can use, PUBLIC included, walking role and database-role
  * grants. SHOW GRANTS lists only objects the session's role can see, so a role outside `sessionRole`'s hierarchy is
@@ -170,6 +192,11 @@ export function collectGrants(user, rows, sessionRole) {
         }
         if (executeAs !== 'CALLER' && executeAs !== 'RESTRICTED CALLER') throw new Error(`unknown execute-as for procedure ${g.name}: ${executeAs}`);
         grants.push({ ...g, ownerWalked: true });
+        continue;
+      }
+      else if (on === 'CORTEX_AGENT' && privilege === 'USAGE' && !String(g.name).includes('"')) {
+        // An agent's tools run with the caller's roles, except a custom tool's procedure, which may run as its owner.
+        grants.push(agentRunsNothing(rows(`describe agent ${g.name}`)) ? { ...g, runsNothing: true } : g);
         continue;
       }
       else if (on === 'FUNCTION' && privilege === 'USAGE' && !inSnowflakeDatabase(g.name) && !String(g.name).includes('"')) {

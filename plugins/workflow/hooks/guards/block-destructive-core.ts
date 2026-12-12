@@ -11770,6 +11770,10 @@ function* gatedSteps(
                 };
                 continue;
             }
+            if (cmd.name === 'git' && reason.includes(GIT_NOT_OWN_COMMAND) && gitAlias(cmd) === 'git') {
+                yield { cmd, reason, outer, moves, fix: '`git git` repeats the word git, so git looks for an alias or git-git program named git; with none, it errors. Drop the extra `git` and run the command you meant.' };
+                continue;
+            }
             const unknown = cmd.name === 'render' ? renderUnknownCommand(cmd.args) : null;
             if (unknown !== null) {
                 yield {

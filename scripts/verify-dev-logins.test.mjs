@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { collectGrants, duplicateConnections, publishEntry, SnowTimeout, verifyAll, verifyEntry, writeGrantsOutside } from './verify-dev-logins.mjs';
+import { agentRunsNothing, collectGrants, duplicateConnections, publishEntry, SnowTimeout, verifyAll, verifyEntry, writeGrantsOutside } from './verify-dev-logins.mjs';
 
 const MODULE = process.env.VERIFY_DEV_LOGINS_MODULE || fileURLToPath(new URL('./verify-dev-logins.mjs', import.meta.url));
 
@@ -403,4 +403,39 @@ test('a connection listed twice: nothing is checked or published', () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+const BARE_AGENT = { models: { orchestration: 'auto' }, orchestration: {}, instructions: { sample_questions: [] }, tools: [], skills: [], tool_resources: {} };
+const described = (spec, versions = '["VERSION$1"]') => [{ name: 'HELPER', agent_spec: typeof spec === 'string' ? spec : JSON.stringify(spec), versions }];
+
+test('an agent with no tools, skills or tool resources in one version runs nothing; anything else, or anything unreadable, may', () => {
+  assert.equal(agentRunsNothing(described(BARE_AGENT)), true);
+  for (const [why, rows] of [
+    ['a tool', described({ ...BARE_AGENT, tools: [{ tool_spec: { type: 'generic', name: 'run_proc' } }] })],
+    ['a skill', described({ ...BARE_AGENT, skills: ['summarize'] })],
+    ['a tool resource', described({ ...BARE_AGENT, tool_resources: { run_proc: { identifier: 'TOOLS_DB.S.P' } } })],
+    ['no tools key', described((({ tools, ...rest }) => rest)(BARE_AGENT))],
+    ['tools that are not a list', described({ ...BARE_AGENT, tools: {} })],
+    ['an undocumented spec key', described({ ...BARE_AGENT, mcp_servers: [] })],
+    ['a second version', described(BARE_AGENT, '["VERSION$1","VERSION$2"]')],
+    ['unreadable spec', described('{not json')],
+    ['unreadable versions', described(BARE_AGENT, 'VERSION$1')],
+    ['no row', []],
+    ['two rows', [...described(BARE_AGENT), ...described(BARE_AGENT)]],
+  ]) assert.equal(agentRunsNothing(rows), false, why);
+});
+
+test('the grants check describes every agent the login can use, each run, and passes only an empty one', () => {
+  const grants = spec => ({
+    'show grants to user "AGENT"': [{ role: 'DEV_ROLE' }],
+    'show grants to role "DEV_ROLE"': [g('OWNERSHIP', 'SCHEMA', 'DEV_DB.S')],
+    'show grants to role "PUBLIC"': [g('USAGE', 'CORTEX_AGENT', 'TOOLS_DB.CFG.HELPER')],
+    'describe agent TOOLS_DB.CFG.HELPER': spec,
+  });
+  const problems = spec => writeGrantsOutside(collectGrants('AGENT', fixture(grants(spec)), 'DEV_ROLE'), ['DEV_DB']);
+  assert.deepEqual(problems(described(BARE_AGENT)), []);
+  assert.deepEqual(problems(described({ ...BARE_AGENT, tools: [{ tool_spec: { type: 'generic', name: 'run_proc' } }] })), ['USAGE on CORTEX_AGENT TOOLS_DB.CFG.HELPER']);
+  // A quoted agent name isn't described, so it fails as before.
+  const quoted = { ...grants(described(BARE_AGENT)), 'show grants to role "PUBLIC"': [g('USAGE', 'CORTEX_AGENT', 'TOOLS_DB.CFG."Helper"')] };
+  assert.deepEqual(writeGrantsOutside(collectGrants('AGENT', fixture(quoted), 'DEV_ROLE'), ['DEV_DB']), ['USAGE on CORTEX_AGENT TOOLS_DB.CFG."Helper"']);
 });
