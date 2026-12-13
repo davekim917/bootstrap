@@ -9,6 +9,7 @@ import {
 
 type Call = {
   tool: string;
+  codemode: boolean;
   input: unknown;
   info?: { name: string; options?: { namespace?: string } };
 };
@@ -21,16 +22,49 @@ type Permission = {
 };
 type Context = {
   location: { directory: string };
-  tool: { hook(name: 'execute.before', callback: (call: Call) => Promise<void>): Promise<unknown> };
+  tool: {
+    hook(name: 'execute.before', callback: (call: Call) => Promise<void>): Promise<unknown>;
+  };
   permission: { hook(name: 'evaluate', callback: (event: Permission) => void): Promise<unknown> };
   mcp: { list(): Promise<{ data: { name: string; status: { status: string } }[] }> };
 };
 
-async function isRemote(ctx: Context, { tool, info }: Call) {
+// The host controls the launch environment. A project's plugin options cannot grant tools.
+function mcpAllowlist() {
+  const raw = process.env.NANOCLAW_OPENCODE2_MCP_TOOLS;
+  const allowed = new Map<string, { server: string; name: string }>();
+  if (raw === undefined) return allowed;
+  const servers = JSON.parse(raw);
+  if (!servers || typeof servers !== 'object' || Array.isArray(servers)) throw new Error('Invalid MCP allowlist');
+  for (const [server, names] of Object.entries(servers)) {
+    if (!server || server.includes('*') || !Array.isArray(names)) throw new Error('Invalid MCP server entry');
+    for (const name of names) {
+      if (typeof name !== 'string' || !name || name.includes('*')) throw new Error('Invalid MCP tool name');
+      const id = `${sanitizeMcpName(server)}_${sanitizeMcpName(name)}`;
+      if (id.startsWith('opencode_') || allowed.has(id)) throw new Error(`Reserved or ambiguous MCP tool: ${id}`);
+      allowed.set(id, { server, name });
+    }
+  }
+  return allowed;
+}
+
+async function allowedMcp(ctx: Context, { tool, info }: Call, allowed: ReturnType<typeof mcpAllowlist>) {
+  const entry = allowed.get(tool);
   const namespace = info?.options?.namespace;
-  if (!namespace || tool !== `${namespace}_${sanitizeMcpName(info.name)}`) return false;
+  if (!entry || !namespace || info.name !== entry.name || sanitizeMcpName(entry.server) !== namespace) return false;
   const { data } = await ctx.mcp.list();
-  return data.some((server) => server.status.status === 'connected' && sanitizeMcpName(server.name) === namespace);
+  const matches = data.filter((server) => sanitizeMcpName(server.name) === namespace);
+  return matches.length === 1 && matches[0].name === entry.server && matches[0].status.status === 'connected';
+}
+
+function expandedWorkdir(dir: unknown) {
+  if (dir === undefined) return false;
+  if (typeof dir !== 'string' || !dir) return true;
+  if (dir === '~' || dir.startsWith('~/') || (process.platform === 'win32' && dir.startsWith('~\\'))) return true;
+  // Project config can enable machines unless the host pins the flag off. A literal colon alone is not a machine path.
+  if (!/^(?:[a-z][a-z0-9-]{1,62}|wrk_[A-Za-z0-9_-]+):(?:\/(?!\/)|~|[A-Za-z]:[\\/]|\\)/.test(dir)) return false;
+  const flags = (process.env.OPENCODE_FLAGS ?? '').split(',').map((flag) => flag.trim());
+  return flags.findLast((flag) => flag === 'machines' || flag === '-machines') !== '-machines';
 }
 
 export default {
@@ -39,36 +73,39 @@ export default {
     assertCoreExports();
     const { directory } = ctx.location;
     if (!directory) throw new Error('OpenCode guard needs a location directory');
+    const allowed = mcpAllowlist();
     await ctx.tool.hook('execute.before', async (event) => {
       const { input, tool } = event;
       const args =
         input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
-      if (tool === 'opencode_worktree_remove' || tool === 'opencode.worktree_remove') {
-        throw new Error('BLOCKED: native worktree removal is disabled. Use the managed removal gate.');
+      switch (tool) {
+        case 'shell':
+          if (typeof args.command !== 'string') throw new Error('BLOCKED: invalid shell command');
+          if (expandedWorkdir(args.workdir)) {
+            throw new Error('BLOCKED: use a plain local path for the shell workdir.');
+          }
+          return guardOpenCodeTool('bash', args, directory);
+        case 'patch':
+          return guardOpenCodeTool('apply_patch', { patchText: args.patchText }, directory);
+        case 'edit':
+        case 'write':
+          return guardOpenCodeTool(tool, { path: args.path }, directory);
+        case 'subagent':
+          return guardOpenCodeTool('task', args, directory);
+        case 'read':
+        case 'grep':
+        case 'glob':
+        case 'skill':
+        case 'websearch':
+        case 'webfetch':
+          return guardOpenCodeTool(tool, args, directory);
+        case 'execute':
+          if (!event.codemode) return;
+          break;
+        default:
+          if (await allowedMcp(ctx, event, allowed)) return guardOpenCodeTool(tool, args, directory, 'remote');
       }
-      // Scheduled shell jobs run without a new tool call or approval on each execution.
-      if (tool === 'automation_create' || tool === 'automation.create') {
-        const action = args.action;
-        if (action && typeof action === 'object' && 'type' in action && action.type === 'shell') {
-          throw new Error('BLOCKED: scheduled shell commands cannot be approved per run.');
-        }
-      }
-      // A session cd changes the base of relative permission resources without moving the plugin location.
-      if (tool === 'cd' && args.path !== null) {
-        throw new Error('BLOCKED: keep the session directory fixed. Use the shell workdir argument instead.');
-      }
-      if (tool === 'shell') {
-        if (typeof args.command !== 'string') throw new Error('BLOCKED: invalid shell command');
-        // OpenCode expands home and machine paths before execution. The shared shell guard resolves plain paths.
-        const dir = args.workdir;
-        if (dir !== undefined && (typeof dir !== 'string' || !dir || /^(?:~|[^/]+:)|\\/.test(dir))) {
-          throw new Error('BLOCKED: use a plain local path for the shell workdir.');
-        }
-      }
-      if (tool === 'patch') return guardOpenCodeTool('apply_patch', { patchText: args.patchText }, directory);
-      if (tool === 'edit' || tool === 'write') return guardOpenCodeTool(tool, { path: args.path }, directory);
-      const name = tool === 'shell' ? 'bash' : tool === 'subagent' ? 'task' : tool;
-      guardOpenCodeTool(name, args, directory, (await isRemote(ctx, event)) ? 'remote' : 'local');
+      throw new Error(`BLOCKED: tool "${tool}" is not allowed by the OpenCode 2 guard.`);
     });
 
     // Code Mode's Bun file APIs ask for edit permission without executing a write tool.

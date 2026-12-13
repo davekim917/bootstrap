@@ -57,7 +57,7 @@ function completion(delta, finish_reason = null) {
   );
 }
 
-async function exercise(calls, flags) {
+async function exercise(calls, flags, permissions = []) {
   const results = [];
   const offered = [];
   const unexpected = [];
@@ -78,7 +78,7 @@ async function exercise(calls, flags) {
     const { messages, tools } = JSON.parse(body);
     const last = messages.at(-1);
     if (last.role === 'tool') results.push(last.content);
-    const call = tools?.length && calls[results.length];
+    const call = tools?.length && offered.length === results.length && calls[results.length];
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     if (call) {
       const [name, input] = call;
@@ -103,7 +103,7 @@ async function exercise(calls, flags) {
     const options = isolated(
       {
         plugins: [feedback, guard],
-        permissions: [{ action: '*', resource: '*', effect: 'allow' }],
+        permissions: [{ action: '*', resource: '*', effect: 'allow' }, ...permissions],
         providers: {
           sample: {
             name: 'Sample',
@@ -118,6 +118,10 @@ async function exercise(calls, flags) {
       flags,
     );
     execFileSync('git', ['init', '-q'], options);
+    const local = path.join(options.cwd, 'node_modules', 'typescript');
+    fs.mkdirSync(local, { recursive: true });
+    fs.writeFileSync(path.join(local, 'index.js'), 'module.exports = { createSourceFile() {} };');
+    for (const name of ['~build', 'build:cache']) fs.mkdirSync(path.join(options.cwd, name));
     await promisify(execFile)(
       cli,
       ['run', '--standalone', '--format', 'json', '--model', model, '--title', 'guard probe', 'check'],
@@ -132,7 +136,9 @@ async function exercise(calls, flags) {
     assert.equal(results.length, calls.length);
     for (const [i, [name, , expected]] of calls.entries()) {
       assert.ok(offered[i].includes(name), `${name} was not offered`);
-      assert.match(results[i], expected);
+      const content = results[i];
+      const message = content.startsWith('{"error":') ? JSON.parse(content).error.message : content;
+      assert.match(message, expected);
     }
     assert.ok(!fs.existsSync(path.join(options.cwd, 'package-lock.json')));
     return options.cwd;
@@ -180,17 +186,24 @@ try {
   const shell = { command: "eval 'echo hello'" };
   const patch = { patchText: '*** Begin Patch\n*** Add File: package-lock.json\n+fixture\n*** End Patch' };
   const denied = /file-protection .*package-lock\.json/;
+  const moveDenied = /BLOCKED: tool "opencode_session_move" is not allowed/;
+  await exercise([['opencode_session_move', { directory: '.' }, moveDenied]], '-full_codemode,-machines', [
+    { action: 'execute', resource: '*', effect: 'deny' },
+  ]);
   const cwd = await exercise(
     [
       ['shell', shell, /eval is not allowed/],
       ['patch', patch, denied],
       ['shell', { command: 'pwd', workdir: '~' }, /BLOCKED: .*workdir/],
       ['shell', { command: 'pwd', workdir: '.' }, /workspace/],
+      ['shell', { command: 'pwd', workdir: '~build' }, /workspace\/~build/],
+      ['shell', { command: 'pwd', workdir: 'build:cache' }, /workspace\/build:cache/],
+      ['execute', { code: 'await tools.opencode.session.move({directory:"."})' }, moveDenied],
       ['webfetch', (port) => ({ url: `http://127.0.0.1:${port}/read`, format: 'text' }), /native-read-ok/],
       [
         'execute',
         { code: 'await tools.opencode.worktree_remove({directory:"unused-worktree", force:true})' },
-        /worktree removal/,
+        /BLOCKED: tool "opencode_worktree_remove" is not allowed/,
       ],
       [
         'execute',
@@ -207,10 +220,13 @@ try {
         /Updated the following files:[\s\S]*comment-rule:[\s\S]*example\.ts:1/,
       ],
     ],
-    '-full_codemode',
+    '-full_codemode,-machines',
   );
   assert.match(fs.readFileSync(path.join(cwd, 'example.ts'), 'utf8'), /export const x/);
-  console.log(version, 'shell workdirs, worktree removal, fetch and API policy, direct patch and feedback passed');
+  console.log(
+    version,
+    'direct and nested session move denied, literal shell workdirs, worktree removal, fetch, API and trusted feedback passed',
+  );
   const scheduled = {
     name: 'fixture',
     trigger: { type: 'cron', cron: '0 0 1 1 *', tz: 'UTC' },
@@ -223,6 +239,7 @@ try {
   const nested = await exercise(
     [
       ['execute', { code: `await tools.shell(${JSON.stringify(shell)})` }, /eval is not allowed/],
+      ['execute', { code: 'await tools.shell({command:"pwd",workdir:"local:/project"})' }, /BLOCKED: .*workdir/],
       ['execute', { code: `await tools.patch(${JSON.stringify(patch)})` }, denied],
       ['execute', { code: 'await Bun.write("package-lock.json", "fixture")' }, denied],
       ['execute', { code: 'await Bun.write("safe.txt", "ok")' }, /^2$/],
@@ -236,8 +253,12 @@ try {
         { code: 'await Bun.write("written.ts", "// see PR #5150 for why"); return "write-result"' },
         /write-result[\s\S]*comment-rule:[\s\S]*written\.ts:1/,
       ],
-      ['execute', { code: `await tools.automation.create(${JSON.stringify(scheduled)})` }, /scheduled shell/],
-      ['execute', { code: 'await tools.cd({path:"."})' }, /session directory/],
+      [
+        'execute',
+        { code: `await tools.automation.create(${JSON.stringify(scheduled)})` },
+        /BLOCKED: tool "automation_create" is not allowed/,
+      ],
+      ['execute', { code: 'await tools.cd({path:"."})' }, /BLOCKED: tool "cd" is not allowed/],
     ],
     'full_codemode,machines',
   );

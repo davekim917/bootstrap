@@ -517,13 +517,24 @@ and a unique active `nanoclaw-guard` from the expected directory. Refuse missing
 duplicate or displaced registrations. A startup receipt alone cannot detect subsequent
 removal. Prevent dispatch during reload, including calls in an active turn.
 
-Keep `machines`, native automations, `opencode_api` and full Code Mode disabled on the
-managed host. Start sessions at the configured location. The guard refuses native worktree
-removal, session directory changes, scheduled shell creation and shell workdirs requiring
-home or machine expansion. Use plain local workdirs and the managed removal gate.
-The permission hook denies Code Mode fetch and internal API requests even in plain Code
-Mode. Keep host egress restrictions in force. Verify guard, tool and egress policy at
-startup and after reload before permitting work.
+The OpenCode 2 guard allows `shell`, `edit`, `write`, `patch`, `subagent`, `read`, `grep`,
+`glob`, `skill`, `websearch`, `webfetch` and top-level `execute`. The same checks apply to
+nested tool calls. Unlisted tools, including native `opencode_*` actions, are denied.
+The host can grant specific MCP tools at launch with `NANOCLAW_OPENCODE2_MCP_TOOLS`,
+a JSON map of server names to exact tool names such as `{"catalog":["lookup"]}`.
+By default no MCP calls are allowed. Pin the corresponding server definitions on the host.
+The guard requires an unambiguous connected server and still applies the send gates.
+
+Keep native automations, `opencode_api` and full Code Mode disabled. Pin `-machines` in
+`OPENCODE_FLAGS` so project configuration cannot reinterpret machine paths. Use plain
+local workdirs. Literal names such as `~build` and `build:cache` are supported. Write
+`./` before a rooted machine-like name to make it unambiguously local. The permission
+hook denies Code Mode fetch and internal API requests even in plain Code Mode. Verify
+host egress policy at startup and after reload before permitting work.
+
+Install the comment checker dependencies with `npm ci --ignore-scripts` under the trusted
+`plugins/comment-rule` directory. The 2.x adapter requires the bundled TypeScript parser
+before registering feedback. Keep this installation outside the editable workspace.
 
 CI runs `node scripts/check-opencode2.mjs /path/to/opencode2` against a digest-pinned
 2.5.1 Linux binary with a loopback model. It checks the guard, plugin inventory and

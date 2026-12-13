@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -23,10 +24,10 @@ function fixture(t) {
   return directory;
 }
 
-async function register(t) {
+async function register(t, directory = fixture(t)) {
   let after;
   await plugin.setup({
-    location: { directory: fixture(t) },
+    location: { directory },
     tool: {
       hook: async (name, fn) => {
         assert.equal(name, 'execute.after');
@@ -38,6 +39,24 @@ async function register(t) {
 }
 
 const patchText = '*** Begin Patch\n*** Update File: q.ts\n@@\n-a\n+b\n*** End Patch';
+
+test('a cold feedback check ignores the edited project’s TypeScript package', async (t) => {
+  const directory = fixture(t);
+  const local = path.join(directory, 'node_modules', 'typescript', 'index.js');
+  fs.mkdirSync(path.dirname(local), { recursive: true });
+  fs.writeFileSync(local, 'module.exports = { createSourceFile() {} };');
+  const after = await register(t, directory);
+  const event = {
+    sessionID: 'first',
+    status: 'completed',
+    tool: 'write',
+    input: { path: 'q.ts' },
+    result: { output: 'done' },
+  };
+  await after(event);
+  assert.equal(createRequire(import.meta.url).cache[local], undefined);
+  assert.match(event.result.content.at(-1).text, /q\.ts:1 history reference/);
+});
 
 test('direct feedback preserves results, ignores failures, and deduplicates within each session', async (t) => {
   const after = await register(t);

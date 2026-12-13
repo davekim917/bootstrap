@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module';
+import { loadTypeScript } from '../../../plugins/comment-rule/lib/lang/typescript.mjs';
 import { checkFileAgainstHead } from '../../../plugins/comment-rule/lib/check.mjs';
 import { editedFiles, feedbackMessage } from '../../../plugins/comment-rule/lib/feedback.mjs';
 
@@ -30,6 +32,11 @@ function contentParts({ content, output }) {
 export default {
   id: 'comment-rule',
   async setup(ctx) {
+    // The shared checker caches its first parser. Pin that cache before any workspace path reaches it.
+    const bundled = createRequire(import.meta.url)('../../../plugins/comment-rule/node_modules/typescript');
+    if (typeof bundled.createSourceFile !== 'function' || loadTypeScript(null) !== bundled) {
+      throw new Error('OpenCode comment feedback requires the bundled TypeScript parser');
+    }
     const reportedBySession = new Map();
     await ctx.tool.hook('execute.after', (event) => {
       if (event.status !== 'completed') return;

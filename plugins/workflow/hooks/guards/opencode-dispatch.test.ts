@@ -618,6 +618,8 @@ describe('OpenCode 2 guard', () => {
     NANOCLAW_IS_SCHEDULED_TASK: process.env.NANOCLAW_IS_SCHEDULED_TASK,
     NANOCLAW_OPENCODE_PLUGIN_RECEIPTS: process.env.NANOCLAW_OPENCODE_PLUGIN_RECEIPTS,
     SKIP_FILE_PROTECTION: process.env.SKIP_FILE_PROTECTION,
+    NANOCLAW_OPENCODE2_MCP_TOOLS: process.env.NANOCLAW_OPENCODE2_MCP_TOOLS,
+    OPENCODE_FLAGS: process.env.OPENCODE_FLAGS,
   };
   beforeEach(() => {
     for (const key of Object.keys(saved)) delete process.env[key];
@@ -642,36 +644,32 @@ describe('OpenCode 2 guard', () => {
         });
       }
 
-      test('denies native worktree removal even when edit permission is allowed', async () => {
+      test('only audited tool IDs can run, including on child sessions', async () => {
         const { dispatch, stagedActions } = await loadV2();
-        for (const name of ['opencode_worktree_remove', 'opencode.worktree_remove']) {
-          for (const force of [false, true]) {
-            await expect(dispatch(name, { directory: '/repo/fixture', force }, codemode)).rejects.toThrow(/worktree removal/);
-          }
+        for (const tool of [
+          'new_tool', 'new.tool', 'constructor', '__proto__', 'opencode_worktree_list',
+          'opencode_worktree_remove', 'opencode.worktree_remove', 'opencode_session_move',
+          'opencode.session.move', 'opencode_new_tool', 'automation_create', 'automation.create', 'cd',
+        ]) {
+          const args = { directory: '/repo/fixture', force: true, action: { type: 'shell', command: 'echo fixture' } };
+          await expect(dispatch(tool, args, codemode)).rejects.toThrow(`BLOCKED: tool "${tool}" is not allowed`);
         }
-        await dispatch('opencode_worktree_list', {}, codemode);
+        for (const tool of ['read', 'glob', 'grep', 'skill', 'websearch', 'webfetch']) {
+          await dispatch(tool, {}, codemode);
+        }
         expect(stagedActions).toEqual([]);
       });
 
-      test('rejects shell workdirs that require home or machine resolution', async () => {
+      test('keeps literal workdirs distinct from expanded paths', async () => {
         const { dispatch } = await loadV2();
-        for (const workdir of ['~', '~/project', 'local:/project', 'runner:~/project', 1]) {
-          await expect(dispatch('shell', { command: 'pwd', workdir }, codemode)).rejects.toThrow(/workdir/);
-        }
-        await dispatch('shell', { command: 'pwd', workdir: 'src' }, codemode);
-        await dispatch('shell', { command: 'pwd', workdir: '/repo/src' }, codemode);
-      });
-
-      test('refuses scheduled shell runs and session directory changes', async () => {
-        const { dispatch, stagedActions } = await loadV2();
-        const action = { type: 'shell', command: 'echo fixture' };
-        for (const name of ['automation_create', 'automation.create']) {
-          await expect(dispatch(name, { action }, codemode)).rejects.toThrow(/scheduled shell/);
-          await dispatch(name, { action: { type: 'prompt', prompt: 'check status' } }, codemode);
-        }
-        await expect(dispatch('cd', { path: 'terraform' }, codemode)).rejects.toThrow(/session directory/);
-        await dispatch('cd', { path: null }, codemode);
-        expect(stagedActions).toEqual([]);
+        const pwd = (workdir: unknown) => dispatch('shell', { command: 'pwd', workdir }, codemode);
+        for (const workdir of ['~', '~/project', 1]) await expect(pwd(workdir)).rejects.toThrow(/workdir/);
+        await expect(pwd('local:/project')).rejects.toThrow(/workdir/);
+        process.env.OPENCODE_FLAGS = 'all,-machines';
+        for (const path of ['src', '/repo/src', '~build', 'build:cache', 'local:/project', 'runner:~/project']) await pwd(path);
+        process.env.OPENCODE_FLAGS = '-machines,machines';
+        for (const path of ['local:/project', 'runner:~/project']) await expect(pwd(path)).rejects.toThrow(/workdir/);
+        for (const path of ['~build', 'build:cache', './local:/project']) await pwd(path);
       });
 
       test('checks edits, writes and every patch destination, including moves', async () => {
@@ -690,19 +688,38 @@ describe('OpenCode 2 guard', () => {
       });
 
       test('gates namespaced MCP sends and checks local tools sharing a server prefix', async () => {
+        const unconfigured = await loadV2();
+        const read = { name: 'read', options: { namespace: 'mail_box' } };
+        await expect(unconfigured.dispatch('mail_box_read', {}, codemode, read)).rejects.toThrow(/not allowed/);
+        process.env.NANOCLAW_OPENCODE2_MCP_TOOLS = JSON.stringify({ 'mail.box': ['read', 'send_email'] });
         const { dispatch, stagedActions, servers } = await loadV2('denied');
         const info = { name: 'send_email', options: { namespace: 'mail_box' } };
         await expect(dispatch('mail_box_send_email', { to: 'reader@example.test' }, codemode, info)).rejects.toThrow(/Cancelled/);
         expect(stagedActions).toEqual(['request_bash_gate']);
-        const read = { name: 'read', options: { namespace: 'mail_box' } };
         const args = { path: '.env' };
         await dispatch('mail_box_read', args, codemode, read);
-        await expect(dispatch('mail_box_read', args, codemode)).rejects.toThrow(/file-protection/);
+        await expect(dispatch('mail_box_read', args, codemode)).rejects.toThrow(/not allowed/);
+        await expect(dispatch('mail_box_other', {}, codemode, { ...read, name: 'other' })).rejects.toThrow(/not allowed/);
+        servers.push({ name: 'mail_box', status: { status: 'connected' } });
+        await expect(dispatch('mail_box_read', args, codemode, read)).rejects.toThrow(/not allowed/);
         servers.length = 0;
-        await expect(dispatch('mail_box_read', args, codemode, read)).rejects.toThrow(/file-protection/);
+        await expect(dispatch('mail_box_read', args, codemode, read)).rejects.toThrow(/not allowed/);
       });
     });
   }
+
+  test('rejects ambiguous, wildcard or reserved grants at setup', async () => {
+    for (const config of [
+      { files: ['*'] },
+      { '*': ['read'] },
+      { opencode: ['session_move'] },
+      { 'opencode.session': ['move'] },
+      { 'mail.box': ['read'], mail_box: ['read'] },
+    ]) {
+      process.env.NANOCLAW_OPENCODE2_MCP_TOOLS = JSON.stringify(config);
+      await expect(loadV2()).rejects.toThrow(/MCP/);
+    }
+  });
 
   test('resolves child tool calls and relative shell workdirs against the active worktree', async () => {
     const { dispatch } = await loadV2('approved', '/workspace/worktrees/sample');
