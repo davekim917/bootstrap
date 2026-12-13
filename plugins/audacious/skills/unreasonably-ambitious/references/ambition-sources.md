@@ -2,7 +2,7 @@
 
 Quote bank for a skill that pushes an agent toward extraordinary work rather than incremental work, without letting it fake the result. Every quote was checked word for word against the source fetched on 2026-12-13, except where a line says otherwise. Researched 2026-12-13. A quote marked *(secondhand)* is someone else's account of what the person said. A quote marked *(machine transcript)* comes from an automatic transcript of a recording. Inner quotation marks are shown as single quotes, and typographic characters such as curly quotes and ligatures are normalized. Do not quote anyone beyond what is here, and do not attribute a narrator's summary to the person it describes.
 
-Judgment lives in `../SKILL.md`. This file is the evidence.
+Judgment lives in `../SKILL.md`. This file is the evidence. The quotations remain their authors' and publishers'; they are excerpted here with attribution and are not covered by this repository's MIT licence.
 
 **Sources**
 
@@ -143,6 +143,6 @@ For an agent: hold the bold claim and the evidence against it at once. Report wh
 
 > "You think, well, focusing is saying yes. No. Focusing is about saying no." *(Jobs, WWDC 1997, machine transcript)*
 
-> "The sayings from the previous retreat, held in September 1982, were 'It's Not Done Until It Ships', 'Don't Compromise!' and 'The Journey Is The Reward'. This time, they were 'Real Artists Ship'". *(secondhand: Hertzfeld, folklore.org, on Jobs's retreat slogans of September 1982 and January 1983)*
+> "The sayings from the previous retreat, held in September 1982, were 'It's Not Done Until It Ships', 'Don't Compromise!' and 'The Journey Is The Reward'. This time, they were 'Real Artists Ship' …". *(secondhand: Hertzfeld, folklore.org, on Jobs's retreat slogans of September 1982 and January 1983)*
 
 For an agent: ambition means doing fewer things to a higher standard. "Don't compromise" and "it's not done until it ships" belonged to the same set of slogans. Work that is extraordinary but never delivered doesn't count.

@@ -17,6 +17,10 @@ of an earlier skill, `delulu`, that synthesized ideas from three sources:
 3. **Felix Rieseberg (Anthropic)** — credited by `be-ambitious` for the original "deeper
    version of this task, not a bigger one" prompt.
 
+Quotations collected in [references/ambition-sources.md](references/ambition-sources.md) belong to
+their authors and publishers and are excerpted with attribution; the MIT licence of this repository
+does not cover them.
+
 ## Changes
 
 `unreasonably-ambitious` is freshly written, not a copy of any upstream skill:
