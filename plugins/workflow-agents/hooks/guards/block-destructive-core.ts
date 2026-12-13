@@ -12488,7 +12488,6 @@ export function consumeGateApproval(_command: string): boolean {
 
 export const GATE_CLAIM_DIR = `${GATE_DIR}/claims`;
 
-/** How long a loser waits for the owner to publish its requestId. */
 /** The longest wait an adapter may name; the host never keeps a card open longer. */
 export const MAX_GATE_WAIT_SECONDS = 4 * 60 * 60;
 /** What a hook whose adapter names no wait holds out for, and what the host allows a request that names none. */
@@ -12501,18 +12500,22 @@ let gateDeadlineMs: number | undefined;
  * Named once by an adapter whose runtime kills this hook process no sooner than `seconds` after `startedAtMs`. Every
  * gate the process then raises files and waits only the time left, so a second gate after a long first one still
  * answers before the kill. A runtime that lets the tool run when it kills a hook must never be named from a source
- * other than its own registration; an adapter that never calls this waits the hour hooks always waited.
+ * other than its own registration; an adapter that never calls this, or names no positive whole number of seconds,
+ * waits the hour hooks always waited.
  */
 export function nameGateWait(seconds: number, startedAtMs: number): void {
-    if (!Number.isSafeInteger(seconds) || seconds <= 0 || !Number.isFinite(startedAtMs)) return;
-    gateDeadlineMs = startedAtMs + Math.min(seconds, MAX_GATE_WAIT_SECONDS) * 1000;
+    gateDeadlineMs =
+        Number.isSafeInteger(seconds) && seconds > 0 && Number.isFinite(startedAtMs)
+            ? startedAtMs + Math.min(seconds, MAX_GATE_WAIT_SECONDS) * 1000
+            : undefined;
 }
 
-/** The wait left for the next gate: undefined when no adapter named one. */
+/** The whole milliseconds left for the next gate (a process clock can be fractional): undefined when none was named. */
 function namedGateWaitMs(): number | undefined {
-    return gateDeadlineMs === undefined ? undefined : gateDeadlineMs - Date.now();
+    return gateDeadlineMs === undefined ? undefined : Math.floor(gateDeadlineMs - Date.now());
 }
 
+/** How long a loser waits for the owner to publish its requestId. */
 const CLAIM_PUBLISH_TIMEOUT_MS = 15_000;
 const CLAIM_POLL_INTERVAL_MS = 25;
 /** Claims older than this are swept; matches the longest gate wait. */

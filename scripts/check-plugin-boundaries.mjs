@@ -762,7 +762,15 @@ if (!codexHookManifest?.hooks?.PreToolUse) {
 // NANOCLAW_GATE_WAIT_SECONDS, capped at four hours. Claude Code lets a command hook that times out run the tool unless
 // it sets onFailure: block, so a hook timeout at or below the wait lets a rejected command run.
 const GATE_WAIT_SECONDS = 60 * 60;
-const MAX_NAMED_GATE_WAIT_SECONDS = 4 * 60 * 60;
+// The core's own cap, read from its source so the two cannot drift.
+const MAX_NAMED_GATE_WAIT_SECONDS = (() => {
+  const factors = /^export const MAX_GATE_WAIT_SECONDS = ([\d\s*]+);$/m
+    .exec(readText('plugins/workflow/hooks/guards/block-destructive-core.ts') ?? '')?.[1]
+    ?.split('*')
+    .map(Number);
+  if (!factors?.every(Number.isSafeInteger)) fail('block-destructive-core.ts must export MAX_GATE_WAIT_SECONDS as a product of integers');
+  return factors?.reduce((a, b) => a * b, 1) ?? 0;
+})();
 const claudeGateHook = readJson('plugins/workflow/hooks/workflow-hooks.json')?.hooks?.PreToolUse
   ?.flatMap((entry) => entry.hooks ?? [])
   .find((hook) => hook.command?.includes('guards/block-destructive.ts'));
