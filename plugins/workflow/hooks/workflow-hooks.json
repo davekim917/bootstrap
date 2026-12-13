@@ -15,8 +15,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.sh guards/block-destructive.ts",
-            "timeout": 3660,
+            "command": "NANOCLAW_GATE_WAIT_SECONDS=14400 ${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.sh guards/block-destructive.ts",
+            "timeout": 14460,
             "onFailure": "block"
           }
         ]

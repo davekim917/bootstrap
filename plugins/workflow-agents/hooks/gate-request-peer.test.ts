@@ -31,7 +31,7 @@ interface Verdict {
     wholeEmail?: string;
 }
 
-function inTreeRequest(verdict: Verdict, command: string, toolUseId: string, requestId: string): Record<string, unknown> {
+function inTreeRequest(verdict: Verdict, command: string, toolUseId: string, requestId: string, waitMs?: number): Record<string, unknown> {
     const verb = command.match(/\+(send|reply|reply-all|forward)\b/)?.[1] ?? 'send';
     const request: Record<string, unknown> = {
         action: 'request_bash_gate',
@@ -45,6 +45,7 @@ function inTreeRequest(verdict: Verdict, command: string, toolUseId: string, req
         ...(typeof verdict.wholeEmail === 'string' && verdict.wholeEmail ? { wholeEmail: verdict.wholeEmail } : {}),
         command,
         toolUseId,
+        ...(waitMs !== undefined ? { waitMs } : {}),
     };
     return { action: request.action, requestId, ...request };
 }
@@ -108,6 +109,7 @@ const FORWARD = `${CREDS}\n${['gws', 'gmail', '+forward'].join(' ')} --message-i
 async function stagedRequests(inNanoclaw = false) {
     const real = await import(CORE);
     const staged: Record<string, unknown>[] = [];
+    const waited: number[] = [];
     mock.module(CORE, () => ({
         ...real,
         ...(inNanoclaw ? { IS_NANOCLAW: true } : {}),
@@ -115,16 +117,19 @@ async function stagedRequests(inNanoclaw = false) {
             staged.push(JSON.parse(real.gateRequestContent(REQUEST_ID, ...args)));
             return REQUEST_ID;
         },
-        pollDeliveredTable: (): 'approved' => 'approved',
+        pollDeliveredTable: (_requestId: string, timeoutMs: number): 'approved' => {
+            waited.push(timeoutMs);
+            return 'approved';
+        },
         claimGateRequest: (): { owner: true } => ({ owner: true }),
         publishGateClaim: (): void => {},
     }));
-    return { staged, core: await import(CORE), evaluate: (await import(EMAIL_CORE)).evaluateEmailSend, guard: await import('./guard-policy') };
+    return { staged, waited, core: await import(CORE), evaluate: (await import(EMAIL_CORE)).evaluateEmailSend, guard: await import('./guard-policy') };
 }
 
 /** Stages one send the way decideToolCall does for a gated shell email, and the verdict the in-tree hook reads. */
 async function stage(commands: string[], toolUseId: string | undefined) {
-    const { staged, core, evaluate, guard } = await stagedRequests(true);
+    const { staged, waited, core, evaluate, guard } = await stagedRequests(true);
     const verdicts: Verdict[] = [];
     for (const command of commands) {
         const email = guard.emailReason(command);
@@ -132,7 +137,7 @@ async function stage(commands: string[], toolUseId: string | undefined) {
         core.runEmailGate(command, email.reason, () => {}, email.summary, toolUseId, email.card);
         verdicts.push(evaluate(command, { isScheduledTask: false }) as Verdict);
     }
-    return { staged, verdicts, core };
+    return { staged, waited, verdicts, core };
 }
 
 describe('the email card this adapter stages is the one the in-tree Codex hook would file', () => {
@@ -197,6 +202,24 @@ describe('the email card this adapter stages is the one the in-tree Codex hook w
         const before = realCore.gateRequestContent(REQUEST_ID, 'Email send to pat@example.com', 'summary', 'cmd', 'request_bash_gate', card);
         const after = realCore.gateRequestContent(REQUEST_ID, 'Email send to pat@example.com', 'summary', 'cmd', 'request_bash_gate', card, 'call-1');
         expect(after).toBe(`${before.slice(0, -1)},"toolUseId":"call-1"}`);
+    });
+
+    test('a registration naming a wait files it and waits it, and the in-tree hook under the same wait joins', async () => {
+        const command = SENDS['heredoc body, pure'];
+        process.env.NANOCLAW_GATE_WAIT_SECONDS = '14400';
+        try {
+            const { staged, waited, verdicts } = await stage([command], 'call-1');
+            expect([staged[0].waitMs, waited]).toEqual([14_400_000, [14_400_000]]);
+            expect(peerRequestMatches(staged[0], REQUEST_ID, inTreeRequest(verdicts[0], command, 'call-1', REQUEST_ID, 14_400_000))).toBe(true);
+            expect(peerRequestMatches(staged[0], REQUEST_ID, inTreeRequest(verdicts[0], command, 'call-1', REQUEST_ID))).toBe(false);
+        } finally {
+            delete process.env.NANOCLAW_GATE_WAIT_SECONDS;
+        }
+    });
+
+    test('a registration naming no wait files none and waits the hour', async () => {
+        const { staged, waited } = await stage([SENDS['heredoc body, pure']], 'call-1');
+        expect(['waitMs' in staged[0], waited]).toEqual([false, [3_600_000]]);
     });
 
     test('with no tool call the staged request is the one staged before this change', async () => {

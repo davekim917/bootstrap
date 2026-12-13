@@ -12489,10 +12489,26 @@ export function consumeGateApproval(_command: string): boolean {
 export const GATE_CLAIM_DIR = `${GATE_DIR}/claims`;
 
 /** How long a loser waits for the owner to publish its requestId. */
+/** The longest wait a registration may name; the host never keeps a card open longer. */
+export const MAX_GATE_WAIT_SECONDS = 4 * 60 * 60;
+/** What a hook whose registration names no wait holds out for, and what the host allows a request that names none. */
+const UNNAMED_GATE_WAIT_MS = 60 * 60 * 1000;
+
+/**
+ * The approval wait the registration that started this hook names, or undefined when it names none. The registration
+ * sets NANOCLAW_GATE_WAIT_SECONDS beside the timeout its runtime kills the hook at, and Codex runs the tool once that
+ * timeout passes, so a wait read from anywhere else could outlast the kill. codex-guard.sh and agy-supervisor.ts read
+ * the same variable for their watchdogs.
+ */
+export function namedGateWaitMs(raw: string | undefined = process.env.NANOCLAW_GATE_WAIT_SECONDS): number | undefined {
+    if (raw === undefined || !/^[1-9][0-9]{0,8}$/.test(raw)) return undefined;
+    return Math.min(Number(raw), MAX_GATE_WAIT_SECONDS) * 1000;
+}
+
 const CLAIM_PUBLISH_TIMEOUT_MS = 15_000;
 const CLAIM_POLL_INTERVAL_MS = 25;
-/** Claims older than this are swept; matches the 60-minute gate window. */
-const CLAIM_MAX_AGE_MS = 60 * 60 * 1000;
+/** Claims older than this are swept; matches the longest gate wait. */
+const CLAIM_MAX_AGE_MS = MAX_GATE_WAIT_SECONDS * 1000;
 
 /**
  * Identity of ONE approval card: the tool call, plus which gate is asking.
@@ -12732,6 +12748,7 @@ export function gateRequestContent(
     action: GateAction,
     card: GateRequestCard = {},
     toolUseId?: string,
+    waitMs?: number,
 ): string {
     return JSON.stringify({
         action,
@@ -12750,6 +12767,8 @@ export function gateRequestContent(
         ...(card.textInFile ? { textInFile: true } : {}),
         ...(card.postFields !== undefined ? { postFields: card.postFields } : {}),
         ...(toolUseId ? { toolUseId } : {}),
+        // The host keeps the card open no longer than this; a request without it gets the hour hooks used to wait.
+        ...(waitMs !== undefined ? { waitMs } : {}),
     });
 }
 
@@ -12760,6 +12779,7 @@ export function writeGateRequest(
     action: GateAction = 'request_destructive_gate',
     card: GateRequestCard = {},
     toolUseId?: string,
+    waitMs?: number,
 ): string {
     // Dynamic import so non-NanoClaw environments (plain Claude Code) never
     // touch bun:sqlite — the module is only present under bun runtime.
@@ -12767,7 +12787,7 @@ export function writeGateRequest(
     const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
 
     const requestId = `gate-${Date.now()}-${randomBytes(4).toString('hex')}`;
-    const content = gateRequestContent(requestId, label, summary, command, action, card, toolUseId);
+    const content = gateRequestContent(requestId, label, summary, command, action, card, toolUseId, waitMs);
 
     const outbound = new Database(NANOCLAW_OUTBOUND_DB);
     outbound.exec('PRAGMA busy_timeout = 5000');
@@ -12878,7 +12898,7 @@ const RECEIPT_REFUSAL = "Refused: the host's approval does not name the request 
  * Poll inbound.db's `delivered` table for the host's decision on our
  * requestId. delivered writes come from:
  *   - admin click-through → bash-gate handler writes status='delivered'
- *   - admin rejects / 60-min timeout on the host → status='failed'
+ *   - admin rejects / the card's window ends on the host → status='failed'
  *
  * Opening a fresh connection per poll (instead of persisting one) sidesteps
  * cross-mount visibility issues where a long-held SQLite reader can freeze
@@ -12929,8 +12949,8 @@ export function pollDeliveredTable(
 /**
  * Lower-level NanoClaw session-DB approval gate, parameterized on the gate
  * `action`. Stage an approval request on outbound.db, then poll inbound.db's
- * `delivered` table for the host's decision (60-min window, matching host
- * BASH_GATE_TIMEOUT_MS).
+ * `delivered` table for the host's decision, for as long as the registration
+ * that started this hook names (an hour when it names none).
  *
  * `opts.action` selects the host-side handler the staged request routes to:
  *   - 'request_destructive_gate' — the destructive-command gate (default path).
@@ -12968,15 +12988,16 @@ export function runGateRequest(
 ): GateDecision {
     const label = opts.label ?? reason;
     const summary = opts.summary ?? reason;
+    const waitMs = namedGateWaitMs();
     const key = opts.toolUseId ? gateClaimKey(opts.toolUseId, opts.action) : null;
     if (key) {
         const claim = claimGateRequest(key);
         if (!claim.owner && claim.requestId && !gateRequestAlreadyDecided(claim.requestId)) {
             // A peer guard already staged this exact card. Wait on ITS decision
             // so the human answers once and both guards honour that one answer.
-            const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId);
+            const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
             const receipt = peerReceipt(stagedRequest(claim.requestId), own);
-            if (receipt) return pollDeliveredTable(claim.requestId, 60 * 60 * 1000, receipt, opts.onRefused);
+            if (receipt) return pollDeliveredTable(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
         }
         // Either we own the claim, or nobody published in time. Both stage
         // below; the second case is the fail-closed fallback (two cards beats
@@ -12985,7 +13006,7 @@ export function runGateRequest(
 
     let requestId: string;
     try {
-        requestId = writeGateRequest(label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined);
+        requestId = writeGateRequest(label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs);
     } catch (err) {
         // If we can't even stage the request, the session DBs are in a broken
         // state. Deny rather than silently allowing — the gate is fail-closed.
@@ -12995,8 +13016,8 @@ export function runGateRequest(
     }
     if (key) publishGateClaim(key, requestId);
 
-    const receipt = gateReceiptOf(gateRequestContent(requestId, label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined));
-    return pollDeliveredTable(requestId, 60 * 60 * 1000, receipt, opts.onRefused); // 60 min, matches host BASH_GATE_TIMEOUT_MS
+    const receipt = gateReceiptOf(gateRequestContent(requestId, label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs));
+    return pollDeliveredTable(requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
 }
 
 /**

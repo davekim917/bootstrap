@@ -82,10 +82,11 @@ Hand-maintained, because the Claude plugin has no counterpart to generate them f
 - `hooks/agy-guard.ts`, `hooks/agy-guard.sh` and `hooks/agy-supervisor.ts` — the adapter for agy
   (Antigravity CLI). It is not wired in `workflow-hooks.json`, nor in a `hooks.json` at this plugin's root, which agy would
   load and drop again when the plugin is disabled: agy reads hooks from its own
-  `hooks.json`, and the host install registers `agy-guard.sh` there with `timeout: 3660`. The shell
+  `hooks.json`, and the host install registers `agy-guard.sh` there with `timeout: 3660`, naming no approval wait. The shell
   file only clears shell startup variables and execs bun with `--no-env-file --config=/dev/null` on
   the supervisor, printing a fixed deny if that exec fails. The supervisor refuses a bun that is not a
-  plain release of 1.3.3 or newer, runs the guard in its own process group under a 3630 s deadline,
+  plain release of 1.3.3 or newer, runs the guard in its own process group under a deadline 30 s past the
+  approval wait (3630 s when the registration names no `NANOCLAW_GATE_WAIT_SECONDS`),
   kills that group on the deadline or a SIGTERM/SIGINT/SIGHUP, and prints exactly one reply: the
   guard's, only when it parses as agy's decision shape, else a deny.
 - `hooks/agy-builtins.json` — agy's built-in subagents, which the agy adapter admits with no definition

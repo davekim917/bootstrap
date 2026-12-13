@@ -103,7 +103,7 @@ describe('claimGateRequest', () => {
     test('publishing is ATOMIC — a loser never reads a half-written id', () => {
         // The id is written to `<claim>.tmp` and renamed, so `<claim>` only ever
         // exists complete. A loser reading a truncated id would poll a
-        // nonexistent request and time out at 60 minutes.
+        // nonexistent request and wait out its whole window.
         const key = gateClaimKey('exec-1', 'a');
         claimGateRequest(key);
         publishGateClaim(key, 'gate-atomic-1');
@@ -112,14 +112,14 @@ describe('claimGateRequest', () => {
     });
 
     test('a stale claim from an earlier session is swept, not honoured', () => {
-        // A requestId older than the 60-minute gate window names a decision
-        // nobody is going to make. Polling it would hang the new tool call for
-        // an hour; sweeping it means this call stages a fresh card.
+        // A requestId older than the longest gate wait (four hours) names a
+        // decision nobody is going to make. Polling it would hang the new tool
+        // call for its whole window; sweeping it means this call stages a fresh card.
         const key = gateClaimKey('exec-old', 'a');
         mkdirSync(GATE_CLAIM_DIR, { recursive: true });
         for (const p of [`${GATE_CLAIM_DIR}/${key}`, `${GATE_CLAIM_DIR}/${key}.lock`]) {
             writeFileSync(p, 'gate-ancient');
-            const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+            const old = new Date(Date.now() - 5 * 60 * 60 * 1000);
             utimesSync(p, old, old);
         }
         expect(claimGateRequest(key)).toEqual({ owner: true });

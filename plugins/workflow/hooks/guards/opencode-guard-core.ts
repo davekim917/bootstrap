@@ -193,7 +193,7 @@ export function gateBashOrThrow(command: string, cwd?: string): void {
     // No gate-file shortcut: the /tmp marker was agent-writable and nothing ever
     // wrote it legitimately. The session-DB gate is the only path.
     if (IS_NANOCLAW) {
-      // session-DB approval gate: blocks until the host's approver decides (or 60-min timeout).
+      // session-DB approval gate: blocks until the host's approver decides (or the hook's wait ends).
       const decision = runNanoclawGate(command, reason, undefined, undefined, cwd, refuse);
       if (decision === 'approved') {
         // Re-check the rm tier that the gate short-circuited (matches the hook).
