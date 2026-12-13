@@ -6,7 +6,7 @@ Judgment lives in `../SKILL.md`. This file is the evidence. The quotations remai
 
 **Sources**
 
-- Steve Jobs, Apple annual shareholders meeting (Macintosh launch), 1984-01-24. Transcript of the recording at https://archive.org/details/1984complete
+- Steve Jobs, Apple annual shareholders meeting (Macintosh launch), 1984-01-24. Checked against the automatic caption track of the recording at https://archive.org/details/1984complete
 - Steve Jobs, *Playboy* interview by David Sheff, February 1985. The magazine text is quoted from a reproduction at https://allaboutstevejobs.com/verbatim/interviews/playboy_1985
 - Steve Jobs, WWDC 1997 fireside chat, May 1997. *(machine transcript)* https://thinkersarchive.com/steve-jobs/focus-great-products-wwdc-1997/ The quoted line matches a second, independent transcript of the talk.
 - Andy Hertzfeld, "Credit Where Due", folklore.org, about the January 1983 Macintosh team retreat. *(secondhand)* https://www.folklore.org/Credit_Where_Due.html
@@ -95,7 +95,7 @@ For an agent: ask whether this task is one case of a class. The general solution
 
 > "The sweet spot for OKRs is somewhere in the 60-70% range. Scoring lower may mean the organization is not achieving enough of what it could be. Scoring higher may mean the aspirational goals are not being set high enough." *(Google re:Work Editorial Team, OKR guide)*
 
-> "If you set a crazy, ambitious goal and miss it, you'll still achieve something remarkable." *(secondhand: attributed to Larry Page by John Doerr in* Measure What Matters*, ch. 13, with no date or venue. No primary source was found. The wording was checked against an online copy of the book, not the printed edition.)*
+> "If you set a crazy, ambitious goal and miss it, you'll still achieve something remarkable." *(secondhand: attributed to Larry Page by John Doerr in* Measure What Matters*, ch. 13, with no date or venue. No primary source was found; Doerr's endnote cites Laszlo Bock's *Work Rules!*. The wording was checked against an online copy of the book, not the printed edition.)*
 
 For an agent: say plainly which parts of the ambitious target you reached and which you missed. A stretch that always reports 100% was not a stretch.
 

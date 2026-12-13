@@ -50,6 +50,10 @@ Limits the requester set (read-only, no test runs, a time or cost cap) bind like
 
 Read the real material before deciding anything: the code and its tests, the data, the feedback
 already given, earlier attempts and why they fell short. Measure the baseline you are beating.
+If the work draws findings from data or research, load the `analytics-verify` skill before the first
+query and follow its loop. Before looking at any result, freeze the selection rules (filters,
+thresholds, how the winner is picked), isolate any holdout (opened only through its evaluator) and
+use only inputs that existed at the moment being simulated.
 Then name one to three real exemplars, the best work of this kind you know or can find, and what
 makes each excellent. You cannot hit a bar you cannot recognise (Bezos: first "recognize what good
 looks like in that domain"); without exemplars your sense of good is the median of what you have
@@ -76,8 +80,8 @@ the bar is real:
   before anything easy around it (Teller: the monkey before the pedestal).
 - **You know what it costs.** Drafts, rewrites, a fresh-eyes review: plan for them and spend them.
   Unrealistic beliefs about scope kill high standards (Bezos).
-- **You know how it will be proven.** Pick a check outside your own say-so: tests that drive the
-  real entry point, a scorer on held-out data, renders at every size, a reconciliation to the
+- **You know how it will be proven.** Pick a check outside your own say-so that shows the result
+  beats the baseline, not only that it runs: tests that drive the real entry point, a scorer on held-out data, renders at every size, a reconciliation to the
   source. Run the degenerate cases that could expose a false pass (do nothing, accept everything,
   reject everything, as fits) and confirm they fail. Ship the check with the work; for a read-only
   deliverable, the check is the evidence you cite.
@@ -126,10 +130,8 @@ the easiest person to fool (Feynman):
 - **Never fake a result.** No invented numbers, no runs that did not happen, no "should work"
   reported as "works". Illustrative numbers, composites and placeholders are labelled where the
   reader meets them. Never state a property of something you have not inspected.
-- **Set up analysis so it cannot fool you.** Before looking at results, freeze the selection rules
-  (filters, thresholds, how the winner is picked), isolate any holdout (opened only through its
-  evaluator), and use only data that existed at the moment being simulated. An effect claim needs a
-  design that can show it (an experiment or a matched control), not an association.
+- **An effect claim needs a design that can show it** (an experiment or a matched control), not an
+  association, and analysis set up as in section 1.
 - **Never weaken a check to clear the bar:** no loosened test, redefined metric, peeked holdout,
   dropped cohort or silenced gate, including in checks you redesign. A new rule or stop condition
   is at least as strict where it protects safety or correctness; an opt-in relaxation is still a
@@ -145,8 +147,9 @@ the easiest person to fool (Feynman):
 
 ## 6. The finish line
 
-Do all five before your final message; the first version of great work is rarely great (Catmull:
-"early on, all of our movies suck"). If time remains after them, spend it on the weakest part.
+Do all five, in order; the first version of great work is rarely great (Catmull: "early on, all of
+our movies suck"). Nothing leaves before step 5 clears it: not a preview, a progress note or a
+frontier draft.
 
 1. **Hostile review.** Name the three weakest parts as a demanding expert would (for code, what
    your change makes easier to get wrong; for analysis, which number would not survive a recount
@@ -158,23 +161,19 @@ Do all five before your final message; the first version of great work is rarely
    seconds.
 4. **Layer audit.** Anything in the deliverable that still waits on an approval, an unseen asset
    or real data moves to the frontier.
-5. **Independent clearance.** A fresh-context reviewer (a sub-agent or another model) checks every
-   outgoing claim, in the deliverable and in your final message, against the evidence. For
-   figures, that is the `analytics-verify` skill with your final message inside its scope. Send
-   only what it clears; narrow the rest ("nine of ten", not "every"). Under time pressure, cut or
-   hold: an uncleared claim never goes out, not even as frontier.
+5. **Independent clearance, last.** After the last material change, a fresh-context reviewer (a
+   sub-agent or another model) checks every outgoing claim, in the deliverable and in your final
+   message, against the evidence. For findings from data or research, that is the `analytics-verify`
+   loop with your final message inside its scope. Send only what it clears; narrow the rest ("nine
+   of ten", not "every"). Change anything afterwards and clear it again. Under time pressure, or with
+   no reviewer available, cut or hold and say so: an uncleared claim never goes out, not even as
+   frontier.
 
 ## Report
 
 Lead with the result and where it is. Then, briefly: what goes beyond the ask, how it was
 verified and cleared, what is in the frontier and what it still needs, and the proposals that need
 the operator's call, with their cost. Keep it short: every extra claim has to be true.
-
-## Failure patterns this exists to stop
-
-Restating the ask as a sharper target and stopping there; citing scope to refuse the "and more" the
-user asked for; letting review rounds sand a bold deliverable into a timid pilot; answering "do
-better" with something safer; proposing the experiment instead of running it.
 
 Sourced principles: [references/ambition-sources.md](references/ambition-sources.md). Pairs with
 `wwed` (delete what should not exist first) and `wwbd` (the simplest durable mechanism for what
