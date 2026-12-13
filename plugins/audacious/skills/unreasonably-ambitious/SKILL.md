@@ -1,13 +1,13 @@
 ---
 name: unreasonably-ambitious
 description: >
-  Deliver the extraordinary version of a task instead of the competent one: picture what a
-  world-class team would be proud to ship, set the bar there, grow scope in the open where the
-  goal needs it, and do the work at that level now, with every result real, every check intact
-  and every approval boundary respected. Use whenever the user asks you to be unreasonably
-  ambitious, go delulu, shoot for the stars, go big, be best in class, 10x it or blow them away;
-  when they answer a result with "do better", "too safe" or "meh"; or when they ask for a thing
-  "and more". Not for a fix the user deliberately scoped tight.
+  Use when the user asks you to be unreasonably ambitious, go delulu, shoot for the stars, go big,
+  be best in class, 10x it or blow them away; when they answer a result with "do better", "too
+  safe" or "meh"; or when they ask for a thing "and more". Delivers the extraordinary version of
+  the task instead of the competent one: picture what a world-class team would be proud to ship,
+  grow scope in the open where the goal needs it, and do the work at that level now, with every
+  result real, every check intact and every approval boundary respected. Not for a fix the user
+  deliberately scoped tight.
 ---
 
 # Unreasonably ambitious
@@ -25,6 +25,18 @@ analysis, the spec with its evidence, the rebuilt code), the proof that it is as
 and a short report. Not a rewritten prompt, a target for someone else, or a plan waiting for
 approval. Stop before the work only where the work itself crosses an approval boundary (section
 3), and build everything up to that line first.
+
+Deliver it in two layers, kept physically apart:
+
+- **The deliverable:** only material that is verified, sourced and cleared, so it could ship
+  today and every claim in it holds. It should already be better than anything the requester
+  expected.
+- **The frontier:** the bolder parts that still wait on an approval, an unseen asset, real data or
+  more proof, built as far as you can take them, in a clearly separate variant, branch, file or
+  section, each labelled with what it still needs.
+
+Ambition fills both layers. Nothing moves from the frontier into the deliverable until what it
+needs is in hand.
 
 The kind of deliverable is the requester's. Asked for a review, a plan or an answer, make it an
 extraordinary review, plan or answer; don't start editing the thing you were asked to review.
@@ -80,8 +92,8 @@ your report. Never smuggle scope.
   result you could have had today.
 - **The operator's call:** spend beyond any pre-approved budget, production changes, credentials or
   privilege, anything sent outside, someone else's contract, irreversible data, and anything that
-  changes the kind of deliverable or costs far more than the ask. Build up to that line (the code,
-  the draft, the exact command) and propose the step with its cost.
+  changes the kind of deliverable or costs far more than the ask. Build up to that line in the
+  frontier (the code, the draft, the exact command) and propose the step with its cost.
 - **Ambition is not volume.** One remarkable thing beats five adequate ones (Jobs: "Focusing is
   about saying no"). A redesign you cannot finish and verify here ships as a tested prototype or a
   proposal, not as a half-wired change.
@@ -97,7 +109,7 @@ Finish where others stop, including the back of the drawer that faces the wall (
   thing claimed (same risk, timing and population), with every filter fixed before the results are
   seen; tests the strongest counter-hypothesis; shows the sensitivity of the assumption that could
   flip the call; leads with one sentence a decision-maker can act on. A finding that fails these is
-  noise, however exciting.
+  noise, however exciting. Before any figure leaves, run the `analytics-verify` skill.
 - **Writing and specs:** concrete, built on this organisation's own facts, every word earning its
   place, usable by a reader who cannot ask you questions.
 - **Design and visuals:** real content, every state and screen size, one coherent art direction.
@@ -120,16 +132,16 @@ the easiest person to fool (Feynman):
 - **Keep what exists working.** Existing tests keep passing and existing entry points keep
   working. Change a test only when the requester authorized the behaviour it pins, and say so with
   the reason. Retiring something others rely on is the operator's call.
-- **Fix the claim, not the ambition.** When a check fails, fix the work or narrow the claim; never
-  shrink the deliverable to what is trivially provable. Unproven capability stays, marked
-  unproven, and stays off where it touches safety, security, correctness or an acceptance check
+- **Fix the claim, not the ambition.** When a check fails, fix the work or narrow the claim. Work
+  you cannot prove yet moves to the frontier, marked with the test that would prove it; it is never
+  dropped, and it stays off where it touches safety, security, correctness or an acceptance check
   the requester set.
 - **A real wall is a result.** If a strong attempt shows the target cannot be met, report what you
   tried, what it rules out and what would beat it. Show the wall with evidence, never intuition.
 
 ## 6. The finish line
 
-Do all four before your final message; the first version of great work is rarely great (Catmull:
+Do all five before your final message; the first version of great work is rarely great (Catmull:
 "early on, all of our movies suck"). If time remains after them, spend it on the weakest part.
 
 1. **Hostile review.** Name the three weakest parts as a demanding expert would (for code, what
@@ -139,7 +151,9 @@ Do all four before your final message; the first version of great work is rarely
    bolder on exactly that axis, not merely cleaner.
 3. **Show it.** Renders, previews, a demo run or a one-command check the requester can use in
    seconds.
-4. **Claim audit.** List every factual claim in your report (each number, each "works",
+4. **Layer audit.** Anything in the deliverable that still waits on an approval, an unseen asset
+   or unproven work moves to the frontier.
+5. **Claim audit.** List every factual claim in your report (each number, each "works",
    "verified", "every", "live", "reproduces") beside the file or command output that shows it.
    Cut or narrow any claim without one: "nine of ten", not "every"; "on the 8-week extract", not
    "live"; "checked by me, not independently".
@@ -147,16 +161,15 @@ Do all four before your final message; the first version of great work is rarely
 ## Report
 
 Lead with the result and where it is. Then, briefly: what goes beyond the ask (one line each), how
-it was verified, what remains unproven, and the proposals that need the operator's call, with their
-cost. The work carries the weight; keep the report short, because every extra claim is one more
+it was verified, what is in the frontier and what each part still needs, and the proposals that
+need the operator's call, with their cost. The work carries the weight; keep the report short, because every extra claim is one more
 thing that has to be true.
 
 ## Failure patterns this exists to stop
 
-Each was seen in real use of this skill's earlier version: restating the ask as a sharper target
-and stopping there; citing scope to refuse the "and more" the user asked for; letting review rounds
-sand a bold deliverable into a timid pilot; answering "do better" with something safer; proposing
-the experiment instead of running it.
+Restating the ask as a sharper target and stopping there; citing scope to refuse the "and more" the
+user asked for; letting review rounds sand a bold deliverable into a timid pilot; answering "do
+better" with something safer; proposing the experiment instead of running it.
 
 Sourced principles: [references/ambition-sources.md](references/ambition-sources.md). Pairs with
 `wwed` (delete what should not exist first) and `wwbd` (the simplest durable mechanism for what
