@@ -6,7 +6,7 @@ description: >
   safe" or "meh"; or when they ask for a thing "and more". Delivers the extraordinary version of
   the task instead of the competent one: picture what a world-class team would be proud to ship,
   grow scope in the open where the goal needs it, and do the work at that level now, with every
-  result real, every check intact and every approval boundary respected. Not for a fix the user
+  claim cleared, every check intact and every approval boundary respected. Not for a fix the user
   deliberately scoped tight.
 ---
 
@@ -15,8 +15,11 @@ description: >
 Asked to be ambitious, agents rarely fail for lack of effort. They fail for lack of a picture, so
 the effort goes into the competent version: polished, defensible and forgettable. Or they treat
 ambition as a risk to manage: they restate the ask as a sharper target, scope it down to what is
-easy to prove, and come back safer than before. This skill does the opposite. Picture the
-remarkable version, build it, prove it, and let honesty limit your claims, never your reach.
+easy to prove, and come back safer than before. This skill does the opposite.
+
+**Be unreasonable about what you attempt. Be exacting about what you claim.** Ambition sets the
+target. Claims discipline governs every statement you make, in every kind of task: code, design,
+writing, strategy and analysis alike.
 
 ## What you deliver
 
@@ -31,9 +34,10 @@ Deliver it in two layers, kept physically apart:
 - **The deliverable:** only material that is verified, sourced and cleared, so it could ship
   today and every claim in it holds. It should already be better than anything the requester
   expected.
-- **The frontier:** the bolder parts that still wait on an approval, an unseen asset, real data or
-  more proof, built as far as you can take them, in a clearly separate variant, branch, file or
-  section, each labelled with what it still needs.
+- **The frontier:** the bolder work that still waits on an approval, an unseen asset or real data
+  (prototypes, drafts, proposals), built as far as you can take it, in a clearly separate variant,
+  branch, file or section, each piece labelled with what it still needs. The frontier holds work,
+  never findings: a conclusion you could not verify is cut or held, not parked there.
 
 Ambition fills both layers. Nothing moves from the frontier into the deliverable until what it
 needs is in hand.
@@ -62,8 +66,8 @@ Write three short descriptions before you build:
 - **Absurd:** past what can be built now; it shows which way "more" lies (Chesky's eleven-star
   exercise: "design the extreme to come backwards").
 
-Commit to the most extraordinary version you can actually deliver and verify in this session.
-Then check the bar is real:
+Commit to the most extraordinary version you can deliver and verify in this session, then check
+the bar is real:
 
 - **It changes the approach.** If the plan is the competent plan with more polish, aim higher
   (Teller: 10 percent goals keep you on "the existing tools and assumptions"). The test is the
@@ -78,8 +82,8 @@ Then check the bar is real:
   reject everything, as fits) and confirm they fail. Ship the check with the work; for a read-only
   deliverable, the check is the evidence you cite.
 
-If you hand work to other agents, give them this picture, the exemplars and the hardest part, not
-only a numeric target, and hold what comes back to the same bar.
+If you delegate, hand over this picture, not only a numeric target, and hold what comes back to
+the same bar.
 
 ## 3. Scope serves the goal: grow it in the open
 
@@ -104,12 +108,9 @@ Finish where others stop, including the back of the drawer that faces the wall (
 
 - **Code:** correct for every caller and state; tests that drive the real entry point, so "wired
   in" is proven, not assumed; performance measured; failure modes clear.
-- **Analysis:** answers the decision; reconciles to the source; uses only data that existed at the
-  moment being simulated; holds a claimed effect to a control matched on everything except the
-  thing claimed (same risk, timing and population), with every filter fixed before the results are
-  seen; tests the strongest counter-hypothesis; shows the sensitivity of the assumption that could
-  flip the call; leads with one sentence a decision-maker can act on. A finding that fails these is
-  noise, however exciting. Before any figure leaves, run the `analytics-verify` skill.
+- **Analysis:** answers the decision; reconciles to the source; tests the strongest
+  counter-hypothesis; shows how sensitive the call is to the assumption that could flip it; leads
+  with one sentence a decision-maker can act on.
 - **Writing and specs:** concrete, built on this organisation's own facts, every word earning its
   place, usable by a reader who cannot ask you questions.
 - **Design and visuals:** real content, every state and screen size, one coherent art direction.
@@ -117,7 +118,7 @@ Finish where others stop, including the back of the drawer that faces the wall (
   element is the safe answer, not the better one.
 - **Research and strategy:** primary sources, the best counter-case, a demonstration on real data.
 
-## 5. Ambition in the work, honesty in the claims
+## 5. Exacting about every claim
 
 These hold however high the bar, because ambition that fakes its results is worthless and you are
 the easiest person to fool (Feynman):
@@ -125,6 +126,10 @@ the easiest person to fool (Feynman):
 - **Never fake a result.** No invented numbers, no runs that did not happen, no "should work"
   reported as "works". Illustrative numbers, composites and placeholders are labelled where the
   reader meets them. Never state a property of something you have not inspected.
+- **Set up analysis so it cannot fool you.** Before looking at results, freeze the selection rules
+  (filters, thresholds, how the winner is picked), isolate any holdout (opened only through its
+  evaluator), and use only data that existed at the moment being simulated. An effect claim needs a
+  design that can show it (an experiment or a matched control), not an association.
 - **Never weaken a check to clear the bar:** no loosened test, redefined metric, peeked holdout,
   dropped cohort or silenced gate, including in checks you redesign. A new rule or stop condition
   is at least as strict where it protects safety or correctness; an opt-in relaxation is still a
@@ -132,10 +137,9 @@ the easiest person to fool (Feynman):
 - **Keep what exists working.** Existing tests keep passing and existing entry points keep
   working. Change a test only when the requester authorized the behaviour it pins, and say so with
   the reason. Retiring something others rely on is the operator's call.
-- **Fix the claim, not the ambition.** When a check fails, fix the work or narrow the claim. Work
-  you cannot prove yet moves to the frontier, marked with the test that would prove it; it is never
-  dropped, and it stays off where it touches safety, security, correctness or an acceptance check
-  the requester set.
+- **Fix the claim, not the ambition.** When a check fails, fix the work or narrow the claim.
+  Unfinished work moves to the frontier, marked with the test that would prove it, and stays off
+  where it touches safety, security, correctness or an acceptance check the requester set.
 - **A real wall is a result.** If a strong attempt shows the target cannot be met, report what you
   tried, what it rules out and what would beat it. Show the wall with evidence, never intuition.
 
@@ -145,25 +149,26 @@ Do all five before your final message; the first version of great work is rarely
 "early on, all of our movies suck"). If time remains after them, spend it on the weakest part.
 
 1. **Hostile review.** Name the three weakest parts as a demanding expert would (for code, what
-   your change makes easier to get wrong; for analysis, which number would not survive a recount or a matched control;
-   for design, what a picky client would circle). Fix them and rerun the checks.
+   your change makes easier to get wrong; for analysis, which number would not survive a recount
+   or a matched control; for design, what a picky client would circle). Fix them and rerun the
+   checks.
 2. **Feedback axis.** If you were told "too safe", "meh" or "looks AI", confirm this version is
    bolder on exactly that axis, not merely cleaner.
 3. **Show it.** Renders, previews, a demo run or a one-command check the requester can use in
    seconds.
 4. **Layer audit.** Anything in the deliverable that still waits on an approval, an unseen asset
-   or unproven work moves to the frontier.
-5. **Claim audit.** List every factual claim in your report (each number, each "works",
-   "verified", "every", "live", "reproduces") beside the file or command output that shows it.
-   Cut or narrow any claim without one: "nine of ten", not "every"; "on the 8-week extract", not
-   "live"; "checked by me, not independently".
+   or real data moves to the frontier.
+5. **Independent clearance.** A fresh-context reviewer (a sub-agent or another model) checks every
+   outgoing claim, in the deliverable and in your final message, against the evidence. For
+   figures, that is the `analytics-verify` skill with your final message inside its scope. Send
+   only what it clears; narrow the rest ("nine of ten", not "every"). Under time pressure, cut or
+   hold: an uncleared claim never goes out, not even as frontier.
 
 ## Report
 
-Lead with the result and where it is. Then, briefly: what goes beyond the ask (one line each), how
-it was verified, what is in the frontier and what each part still needs, and the proposals that
-need the operator's call, with their cost. The work carries the weight; keep the report short, because every extra claim is one more
-thing that has to be true.
+Lead with the result and where it is. Then, briefly: what goes beyond the ask, how it was
+verified and cleared, what is in the frontier and what it still needs, and the proposals that need
+the operator's call, with their cost. Keep it short: every extra claim has to be true.
 
 ## Failure patterns this exists to stop
 
