@@ -209,33 +209,3 @@ describe('a bun that cannot honour --no-env-file is refused', () => {
         expect(JSON.parse((await run(withStandIn(allowed), '{}', { env: bunReporting(version) })).stdout)).toEqual({ continue: true });
     });
 });
-
-describe('the watchdog follows the wait the manifest names', () => {
-    /** The shipped wrapper up to its watchdog choice, printing the choice. */
-    function watchdogOf(env: Record<string, string>): string {
-        const source = readFileSync(WRAPPER, 'utf8');
-        const end = source.indexOf('\nfi\n', source.indexOf('NANOCLAW_GATE_WAIT_SECONDS')) + '\nfi\n'.length;
-        expect(end).toBeGreaterThan('\nfi\n'.length);
-        const proc = Bun.spawnSync(['bash', '-c', `${source.slice(0, end)}printf %s "$WATCHDOG_SECONDS"`], { env: { ...without('NANOCLAW_GATE_WAIT_SECONDS'), ...env } });
-        return proc.stdout.toString();
-    }
-
-    test.each([
-        ['no wait', {}, '3630'],
-        ['four hours', { NANOCLAW_GATE_WAIT_SECONDS: '14400' }, '14430'],
-        ['a day, capped as the guard caps it', { NANOCLAW_GATE_WAIT_SECONDS: '86400' }, '14430'],
-        ['zero', { NANOCLAW_GATE_WAIT_SECONDS: '0' }, '3630'],
-        ['a leading zero', { NANOCLAW_GATE_WAIT_SECONDS: '0600' }, '3630'],
-    ])('%s', (_what, env, seconds) => {
-        expect(watchdogOf(env)).toBe(seconds);
-    });
-
-    test('the shipped manifest kills the hook only after the watchdog it names', () => {
-        const manifest = JSON.parse(readFileSync(join(import.meta.dir, 'workflow-hooks.json'), 'utf8'));
-        const hook = manifest.hooks.PreToolUse.flatMap((entry: { hooks: { command: string; timeout: number }[] }) => entry.hooks)
-            .find((h: { command: string }) => h.command.includes('codex-guard.sh'));
-        const named = /^NANOCLAW_GATE_WAIT_SECONDS=([0-9]+) /.exec(hook.command)?.[1];
-        expect(named).toBe('14400');
-        expect(Number(watchdogOf({ NANOCLAW_GATE_WAIT_SECONDS: named! }))).toBeLessThan(hook.timeout);
-    });
-});

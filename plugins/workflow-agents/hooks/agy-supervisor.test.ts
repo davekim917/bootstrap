@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { bunSupported, replyOf, watchdogSeconds } from './agy-supervisor';
+import { bunSupported, replyOf } from './agy-supervisor';
 import { environmentReads, guardSources } from './test-support/environment-inventory';
 
 const WRAPPER = join(import.meta.dir, 'agy-guard.sh');
@@ -253,18 +253,5 @@ describe("real settings arrive, the agent's working directory steers nothing", (
         expect(reasonOf(JSON.parse(inherited.stdout))).toMatch(/acme\/core, which belongs to another team/);
         writeFileSync(join(cwd, '.env'), 'GH_REPO=Acme/core\n');
         expect((await run(WRAPPER, input, { cwd, env })).stdout).toBe(baseline);
-    });
-});
-
-describe('the deadline follows the wait the registration names', () => {
-    test.each([
-        ['no wait', undefined, 3630],
-        ['four hours', '14400', 14430],
-        ['a day, capped as the guard caps it', '86400', 14430],
-        ['ten minutes', '600', 630],
-        ['zero', '0', 3630],
-        ['words', 'four hours', 3630],
-    ])('%s', (_what, named, seconds) => {
-        expect(watchdogSeconds(named)).toBe(seconds);
     });
 });

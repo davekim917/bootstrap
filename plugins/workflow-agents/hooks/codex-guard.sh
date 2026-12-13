@@ -2,14 +2,8 @@
 # Codex runs the tool when a PreToolUse hook times out, crashes or prints nothing, and it has no setting to block
 # instead. This wrapper turns each of those into a deny: the guard's own decision passes through only when the guard
 # exits 0 with output, and a guard still running at the watchdog is killed and denied, before Codex's hook timeout
-# would fire. The watchdog sits above the guard's approval wait and below the manifest's timeout: an hour when the
-# manifest names no wait, else the NANOCLAW_GATE_WAIT_SECONDS it sets beside that timeout, capped as the guard caps it.
+# would fire. The watchdog sits above the guard's one-hour approval wait and below the manifest's timeout.
 WATCHDOG_SECONDS=3630
-if [[ "${NANOCLAW_GATE_WAIT_SECONDS:-}" =~ ^[1-9][0-9]{0,8}$ ]]; then
-    named_wait=$((10#$NANOCLAW_GATE_WAIT_SECONDS))
-    (( named_wait > 14400 )) && named_wait=14400
-    WATCHDOG_SECONDS=$((named_wait + 30))
-fi
 
 # An inherited SHELLOPTS can turn these on, and errexit would end the wrapper before it prints a deny.
 set +o errexit +o pipefail +o nounset

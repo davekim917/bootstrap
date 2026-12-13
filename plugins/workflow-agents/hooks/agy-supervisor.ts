@@ -12,15 +12,6 @@ import { join } from 'node:path';
 
 /** Above the guard's one-hour approval wait, below the 3660 s timeout agy's registration sets for this hook. */
 export const WATCHDOG_SECONDS = 3630;
-
-/**
- * The deadline for this call: 30 s past the approval wait a registration names in NANOCLAW_GATE_WAIT_SECONDS, read and
- * capped as the guard reads it, or WATCHDOG_SECONDS when it names none.
- */
-export function watchdogSeconds(raw: string | undefined = process.env.NANOCLAW_GATE_WAIT_SECONDS): number {
-    if (raw === undefined || !/^[1-9][0-9]{0,8}$/.test(raw)) return WATCHDOG_SECONDS;
-    return Math.min(Number(raw), 4 * 60 * 60) + 30;
-}
 const MINIMUM_BUN = [1, 3, 3];
 /** What a shell reads at startup; the guard's children must not inherit a caller's. */
 const SHELL_STARTUP_VARIABLES = ['BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'CDPATH', 'GLOBIGNORE'];
@@ -120,8 +111,7 @@ function main(): void {
         process.exit(0);
     };
 
-    const deadline = watchdogSeconds();
-    setTimeout(() => reply(denial(`The tool guard did not finish within ${deadline} seconds, ${NOT_RUN}`)), deadline * 1000);
+    setTimeout(() => reply(denial(`The tool guard did not finish within ${WATCHDOG_SECONDS} seconds, ${NOT_RUN}`)), WATCHDOG_SECONDS * 1000);
     for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
         process.on(signal, () => reply(denial(`The tool guard was cancelled (${signal}), ${NOT_RUN}`)));
     }

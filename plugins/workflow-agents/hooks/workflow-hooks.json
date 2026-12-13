@@ -16,8 +16,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "NANOCLAW_GATE_WAIT_SECONDS=14400 bash \"${PLUGIN_ROOT}/hooks/codex-guard.sh\" PreToolUse",
-            "timeout": 14460
+            "command": "bash \"${PLUGIN_ROOT}/hooks/codex-guard.sh\" PreToolUse",
+            "timeout": 3660
           }
         ]
       }

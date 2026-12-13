@@ -12489,20 +12489,28 @@ export function consumeGateApproval(_command: string): boolean {
 export const GATE_CLAIM_DIR = `${GATE_DIR}/claims`;
 
 /** How long a loser waits for the owner to publish its requestId. */
-/** The longest wait a registration may name; the host never keeps a card open longer. */
+/** The longest wait an adapter may name; the host never keeps a card open longer. */
 export const MAX_GATE_WAIT_SECONDS = 4 * 60 * 60;
-/** What a hook whose registration names no wait holds out for, and what the host allows a request that names none. */
+/** What a hook whose adapter names no wait holds out for, and what the host allows a request that names none. */
 const UNNAMED_GATE_WAIT_MS = 60 * 60 * 1000;
+/** Too little time left for anyone to answer a card, so none is posted. */
+const MIN_GATE_WAIT_MS = 60 * 1000;
+let gateDeadlineMs: number | undefined;
 
 /**
- * The approval wait the registration that started this hook names, or undefined when it names none. The registration
- * sets NANOCLAW_GATE_WAIT_SECONDS beside the timeout its runtime kills the hook at, and Codex runs the tool once that
- * timeout passes, so a wait read from anywhere else could outlast the kill. codex-guard.sh and agy-supervisor.ts read
- * the same variable for their watchdogs.
+ * Named once by an adapter whose runtime kills this hook process no sooner than `seconds` after `startedAtMs`. Every
+ * gate the process then raises files and waits only the time left, so a second gate after a long first one still
+ * answers before the kill. A runtime that lets the tool run when it kills a hook must never be named from a source
+ * other than its own registration; an adapter that never calls this waits the hour hooks always waited.
  */
-export function namedGateWaitMs(raw: string | undefined = process.env.NANOCLAW_GATE_WAIT_SECONDS): number | undefined {
-    if (raw === undefined || !/^[1-9][0-9]{0,8}$/.test(raw)) return undefined;
-    return Math.min(Number(raw), MAX_GATE_WAIT_SECONDS) * 1000;
+export function nameGateWait(seconds: number, startedAtMs: number): void {
+    if (!Number.isSafeInteger(seconds) || seconds <= 0 || !Number.isFinite(startedAtMs)) return;
+    gateDeadlineMs = startedAtMs + Math.min(seconds, MAX_GATE_WAIT_SECONDS) * 1000;
+}
+
+/** The wait left for the next gate: undefined when no adapter named one. */
+function namedGateWaitMs(): number | undefined {
+    return gateDeadlineMs === undefined ? undefined : gateDeadlineMs - Date.now();
 }
 
 const CLAIM_PUBLISH_TIMEOUT_MS = 15_000;
@@ -12989,6 +12997,7 @@ export function runGateRequest(
     const label = opts.label ?? reason;
     const summary = opts.summary ?? reason;
     const waitMs = namedGateWaitMs();
+    if (waitMs !== undefined && waitMs < MIN_GATE_WAIT_MS) return 'timeout';
     const key = opts.toolUseId ? gateClaimKey(opts.toolUseId, opts.action) : null;
     if (key) {
         const claim = claimGateRequest(key);
