@@ -33,7 +33,7 @@ Judgment lives in `../SKILL.md`. This file is the evidence. The quotations remai
 
 > "Many of us have been working on Macintosh for over two years now, and it has turned out insanely great." *(Jobs, shareholders meeting, 1984-01-24)*
 
-> "When you're a carpenter making a beautiful chest of drawers, you're not going to use a piece of plywood on the back, even though it faces the wall and nobody will ever see it. You'll know it's there, so you're going to use a beautiful piece of wood on the back. For you to sleep well at night, the aesthetic, the quality, has to be carried all the way through." *(Jobs, Playboy, 1985)*
+> "you're not going to use a piece of plywood on the back, even though it faces the wall and nobody will ever see it. … the quality, has to be carried all the way through." *(Jobs, Playboy, 1985)*
 
 For an agent: the bar covers the parts a reviewer will never open, such as error paths, edge cases and cleanup.
 
@@ -65,11 +65,11 @@ For an agent: an ambitious target without a concrete mechanism is a wish. Name t
 
 > "Here is the surprising truth: It's often easier to make something 10 times better than it is to make it 10 percent better." *(Teller, Wired, 2013-02-11. The headline drops the "often", so quote the body.)*
 
-> "Because when you're working to make things 10 percent better, you inevitably focus on the existing tools and assumptions, and on building on top of an existing solution that many people have already spent a lot of time thinking about. Such incremental progress is driven by extra effort, extra money, and extra resources." *(Teller, Wired, 2013-02-11)*
+> "when you're working to make things 10 percent better, you inevitably focus on the existing tools and assumptions" *(Teller, Wired, 2013-02-11)*
 
 > "if I ask you to make a car that goes 50 miles a gallon, you can just retool the engine you already have. But if I tell you it has to run on a gallon of gas for 500 miles, you're going to have to start over." *(Teller, Wired UK, 2013-10-31)*
 
-For an agent: set the target high enough that the current approach cannot reach it, then redesign. A plan that meets a 10x target by grinding harder at the old method has misread the exercise.
+For an agent: set the target high enough that the current approach cannot reach it, then redesign if it truly cannot. A plan that meets a 10x target by grinding harder at the old method has misread the exercise; a focused change that genuinely reaches it has not.
 
 > "It's natural for people to want to work on things that they know aren't going to fail. But incremental improvement is guaranteed to be obsolete over time." *(Page, Wired, 2013-01-17)*
 
