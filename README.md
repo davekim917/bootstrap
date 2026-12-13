@@ -520,10 +520,25 @@ removal. Prevent dispatch during reload, including calls in an active turn.
 The OpenCode 2 guard allows `shell`, `edit`, `write`, `patch`, `subagent`, `read`, `grep`,
 `glob`, `skill`, `websearch`, `webfetch` and top-level `execute`. The same checks apply to
 nested tool calls. Unlisted tools, including native `opencode_*` actions, are denied.
-The host can grant specific MCP tools at launch with `NANOCLAW_OPENCODE2_MCP_TOOLS`,
-a JSON map of server names to exact tool names such as `{"catalog":["lookup"]}`.
-By default no MCP calls are allowed. Pin the corresponding server definitions on the host.
-The guard requires an unambiguous connected server and still applies the send gates.
+
+**Before starting the server**, enforce MCP admission in host-managed OpenCode policy.
+Deny `mcp.use` on `*` first, then allow only exact host-admitted server names in that
+same policy. Pin the definitions for those names in trusted configuration. An MCP server
+can start before a tool hook runs, so checking calls alone cannot enforce startup policy.
+
+Use the same admitted names as keys in the launch variable `NANOCLAW_OPENCODE2_MCP_TOOLS`.
+Its value is a JSON map to exact tool names such as `{"catalog":["lookup"]}`. An empty
+list admits a server without granting tools. Absence admits no servers. The guard removes
+unadmitted definitions and blocks all turns if any was enabled at startup or on an MCP
+reload. Native tool IDs and namespaces are reserved even when their features are off.
+Invalid or colliding grants block all turns. An allowed tool still needs an unambiguous
+connected server and must pass the existing send gates.
+
+Pin `-codemode_agents` in `OPENCODE_FLAGS` before startup. The guard refuses turns
+without this explicit override, including after configuration reloads. Disabling full
+Code Mode alone leaves the agent globals independently configurable. Treat a session
+hook rejection as a failed admission. The pinned server returns a generic error with
+a reference to the refusal in its log.
 
 Keep native automations, `opencode_api` and full Code Mode disabled. Pin `-machines` in
 `OPENCODE_FLAGS` so project configuration cannot reinterpret machine paths. Use plain
@@ -537,9 +552,9 @@ Install the comment checker dependencies with `npm ci --ignore-scripts` under th
 before registering feedback. Keep this installation outside the editable workspace.
 
 CI runs `node scripts/check-opencode2.mjs /path/to/opencode2` against a digest-pinned
-2.5.1 Linux binary with a loopback model. It checks the guard, plugin inventory and
-model-visible comment feedback, including Code Mode. Separate real-binary checks for
-1.18.34 compatibility, MCP and child sessions remain local. Unit tests stub the approval
+2.5.1 Linux binary with a loopback model. It checks the guard, plugin inventory, prompt
+admission at startup and on MCP reload, and model-visible comment feedback. Separate real-binary checks for
+1.18.34 compatibility, admitted MCP tool calls and child sessions remain local. Unit tests stub the approval
 decisions. End-to-end approval delivery and enforcement during host reload require the
 integrating host.
 

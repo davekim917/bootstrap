@@ -20,35 +20,114 @@ type Permission = {
   effect: 'allow' | 'ask' | 'deny';
   message?: string;
 };
+type Servers = {
+  list(): readonly [string, { disabled?: boolean }][];
+  remove(name: string): void;
+};
 type Context = {
+  session: { hook(name: 'prompt' | 'experimental.model.resolve', callback: () => void): Promise<unknown> };
   location: { directory: string };
   tool: {
     hook(name: 'execute.before', callback: (call: Call) => Promise<void>): Promise<unknown>;
   };
   permission: { hook(name: 'evaluate', callback: (event: Permission) => void): Promise<unknown> };
-  mcp: { list(): Promise<{ data: { name: string; status: { status: string } }[] }> };
+  mcp: {
+    list(): Promise<{ data: { name: string; status: { status: string } }[] }>;
+    transform(callback: (servers: Servers) => void): Promise<unknown>;
+  };
 };
 
-// The host controls the launch environment. A project's plugin options cannot grant tools.
-function mcpAllowlist() {
-  const raw = process.env.NANOCLAW_OPENCODE2_MCP_TOOLS;
-  const allowed = new Map<string, { server: string; name: string }>();
-  if (raw === undefined) return allowed;
-  const servers = JSON.parse(raw);
-  if (!servers || typeof servers !== 'object' || Array.isArray(servers)) throw new Error('Invalid MCP allowlist');
-  for (const [server, names] of Object.entries(servers)) {
-    if (!server || server.includes('*') || !Array.isArray(names)) throw new Error('Invalid MCP server entry');
-    for (const name of names) {
-      if (typeof name !== 'string' || !name || name.includes('*')) throw new Error('Invalid MCP tool name');
-      const id = `${sanitizeMcpName(server)}_${sanitizeMcpName(name)}`;
-      if (id.startsWith('opencode_') || allowed.has(id)) throw new Error(`Reserved or ambiguous MCP tool: ${id}`);
-      allowed.set(id, { server, name });
-    }
-  }
-  return allowed;
+// The V2 hook exposes the same name and namespace for native and MCP registrations.
+const nativeTools = new Set([
+  'cancel',
+  'cd',
+  'classify',
+  'edit',
+  'execute',
+  'generate_image',
+  'generate_video',
+  'glob',
+  'grep',
+  'patch',
+  'question',
+  'read',
+  'request_secret',
+  'shell',
+  'skill',
+  'structured_output',
+  'subagent',
+  'todowrite',
+  'webfetch',
+  'websearch',
+  'write',
+]);
+const nativeNamespace = /^(?:automation|browser|console_watch|machine|opencode)(?:_|$)/;
+const reserved = (id: string) => nativeTools.has(id) || nativeNamespace.test(id);
+
+function pinnedOff(key: string) {
+  const flags = (process.env.OPENCODE_FLAGS ?? '').split(',').map((flag) => flag.trim());
+  return flags.findLast((flag) => flag === key || flag === '-' + key) === '-' + key;
 }
 
-async function allowedMcp(ctx: Context, { tool, info }: Call, allowed: ReturnType<typeof mcpAllowlist>) {
+type Grants = Map<string, { server: string; name: string }>;
+
+// The host controls the launch environment. A project's plugin options cannot grant tools.
+async function registerAdmission(ctx: Context) {
+  const tools: Grants = new Map();
+  const servers = new Set<string>();
+  const namespaces = new Set<string>();
+  let invalid: string | undefined;
+  try {
+    const raw = process.env.NANOCLAW_OPENCODE2_MCP_TOOLS;
+    const grants = raw === undefined ? {} : JSON.parse(raw);
+    if (!grants || typeof grants !== 'object' || Array.isArray(grants)) throw new Error('expected a server map');
+    for (const [server, names] of Object.entries(grants)) {
+      const namespace = sanitizeMcpName(server);
+      if (
+        !server ||
+        server.includes('*') ||
+        reserved(namespace) ||
+        namespaces.has(namespace) ||
+        !Array.isArray(names)
+      ) {
+        throw new Error(`invalid, reserved or ambiguous namespace: ${server}`);
+      }
+      namespaces.add(namespace);
+      servers.add(server);
+      for (const name of names) {
+        if (typeof name !== 'string' || !name || name.includes('*')) throw new Error('invalid tool name');
+        const member = sanitizeMcpName(name);
+        const id = `${namespace}_${member}`;
+        if (reserved(member) || reserved(id) || tools.has(id)) throw new Error(`reserved or ambiguous tool: ${id}`);
+        tools.set(id, { server, name });
+      }
+    }
+  } catch (error) {
+    // Throwing out of setup or a transform unloads the guard while OpenCode continues serving.
+    invalid = 'invalid MCP admission: ' + String(error);
+    servers.clear();
+    tools.clear();
+  }
+  const flagRefusal = 'host must pin -codemode_agents';
+  if (!pinnedOff('codemode_agents')) invalid = flagRefusal;
+  let refusal: string | undefined = 'MCP configuration has not been checked';
+  const check = () => {
+    if (refusal) throw new Error(`BLOCKED: ${refusal}`);
+  };
+  await ctx.mcp.transform((editor) => {
+    refusal = invalid ?? (pinnedOff('codemode_agents') ? undefined : flagRefusal);
+    for (const [name, config] of editor.list()) {
+      if (servers.has(name)) continue;
+      if (config.disabled !== true) refusal ??= `MCP server not admitted by host: ${name}`;
+      editor.remove(name);
+    }
+  });
+  await ctx.session.hook('prompt', check);
+  await ctx.session.hook('experimental.model.resolve', check);
+  return { tools, check };
+}
+
+async function allowedMcp(ctx: Context, { tool, info }: Call, allowed: Grants) {
   const entry = allowed.get(tool);
   const namespace = info?.options?.namespace;
   if (!entry || !namespace || info.name !== entry.name || sanitizeMcpName(entry.server) !== namespace) return false;
@@ -63,8 +142,7 @@ function expandedWorkdir(dir: unknown) {
   if (dir === '~' || dir.startsWith('~/') || (process.platform === 'win32' && dir.startsWith('~\\'))) return true;
   // Project config can enable machines unless the host pins the flag off. A literal colon alone is not a machine path.
   if (!/^(?:[a-z][a-z0-9-]{1,62}|wrk_[A-Za-z0-9_-]+):(?:\/(?!\/)|~|[A-Za-z]:[\\/]|\\)/.test(dir)) return false;
-  const flags = (process.env.OPENCODE_FLAGS ?? '').split(',').map((flag) => flag.trim());
-  return flags.findLast((flag) => flag === 'machines' || flag === '-machines') !== '-machines';
+  return !pinnedOff('machines');
 }
 
 export default {
@@ -73,8 +151,9 @@ export default {
     assertCoreExports();
     const { directory } = ctx.location;
     if (!directory) throw new Error('OpenCode guard needs a location directory');
-    const allowed = mcpAllowlist();
+    const policy = await registerAdmission(ctx);
     await ctx.tool.hook('execute.before', async (event) => {
+      policy.check();
       const { input, tool } = event;
       const args =
         input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
@@ -103,7 +182,7 @@ export default {
           if (!event.codemode) return;
           break;
         default:
-          if (await allowedMcp(ctx, event, allowed)) return guardOpenCodeTool(tool, args, directory, 'remote');
+          if (await allowedMcp(ctx, event, policy.tools)) return guardOpenCodeTool(tool, args, directory, 'remote');
       }
       throw new Error(`BLOCKED: tool "${tool}" is not allowed by the OpenCode 2 guard.`);
     });

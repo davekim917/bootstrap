@@ -30,7 +30,7 @@ function isolated(config, flags = '') {
     GIT_CONFIG_GLOBAL: '/dev/null',
     OPENCODE_TEST_HOME: home,
     OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
-    OPENCODE_FLAGS: flags,
+    OPENCODE_FLAGS: '-codemode_agents,' + flags,
     OPENCODE_DISABLE_MODELS_FETCH: '1',
     OPENCODE_DISABLE_AUTOUPDATE: '1',
     OPENCODE_DISABLE_FFF: '1',
@@ -147,8 +147,7 @@ async function exercise(calls, flags, permissions = []) {
   }
 }
 
-async function inventory(plugins) {
-  const options = isolated({ plugins });
+async function withServer(options, run) {
   const password = randomBytes(32).toString('base64url');
   const child = spawn(cli, ['serve', '--stdio', '--port', '0'], {
     ...options,
@@ -162,13 +161,14 @@ async function inventory(plugins) {
     const [line] = await once(lines, 'line', { signal });
     const { url } = JSON.parse(line);
     const headers = { Authorization: 'Basic ' + Buffer.from('opencode:' + password).toString('base64') };
-    for (;;) {
-      const response = await fetch(new URL('/api/plugin', url), { headers, signal });
-      assert.equal(response.status, 200);
-      const { data } = await response.json();
-      if (data.length) return data.filter((item) => item.id === 'nanoclaw-guard');
-      await delay(25, undefined, { signal });
-    }
+    return await run((route, method = 'GET', body) =>
+      fetch(new URL(route, url), {
+        method,
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        signal,
+        body: body && JSON.stringify(body),
+      }),
+    );
   } finally {
     child.stdin.end();
     const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
@@ -180,9 +180,71 @@ async function inventory(plugins) {
   }
 }
 
+async function inventory(plugins) {
+  return withServer(isolated({ plugins }), async (request) => {
+    for (;;) {
+      const response = await request('/api/plugin');
+      assert.equal(response.status, 200);
+      const { data } = await response.json();
+      if (data.length) return data.filter((item) => item.id === 'nanoclaw-guard');
+      await delay(25);
+    }
+  });
+}
+
+async function checkAdmission({ flags, grants, denied }) {
+  const options = isolated({ plugins: [guard] }, flags);
+  if (grants) options.env.NANOCLAW_OPENCODE2_MCP_TOOLS = JSON.stringify(grants);
+  const marker = path.join(options.cwd, 'started');
+  const local = {
+    type: 'local',
+    command: [process.execPath, '-e', 'require("node:fs").writeFileSync(process.argv[1], "started")', marker],
+  };
+  fs.writeFileSync(
+    path.join(options.cwd, 'opencode.json'),
+    JSON.stringify({
+      experimental: { codemode_agents: true },
+      mcp: { servers: { extra: local } },
+    }),
+  );
+  const failures = [];
+  await withServer(options, async (request) => {
+    const create = await request('/api/session', 'POST', { title: 'admission' });
+    assert.equal(create.status, 200);
+    const {
+      data: { id },
+    } = await create.json();
+    const prompt = async (reason) => {
+      const response = await request('/api/session/' + id + '/prompt', 'POST', { text: 'fixture', resume: false });
+      assert.equal(response.status, reason ? 500 : 200);
+      if (reason) failures.push({ ref: (await response.json()).ref, reason });
+    };
+    const blocked = denied ?? 'MCP server not admitted by host: extra';
+    await prompt(blocked);
+    for (const disabled of [true, false]) {
+      const updated = await request('/api/experimental/mcp/extra', 'PUT', { config: { ...local, disabled } });
+      assert.equal(updated.status, 204);
+      await prompt(disabled ? denied : blocked);
+      const inventory = await request('/api/mcp');
+      assert.equal(inventory.status, 200);
+      assert.deepEqual((await inventory.json()).data, []);
+    }
+  });
+  // Session hook refusals use the generic server error envelope. Match the guard reason on its request reference.
+  const log = fs.readFileSync(path.join(options.env.HOME, '.local/share/opencode/log/opencode.log'), 'utf8');
+  for (const { ref, reason } of failures) {
+    assert.ok(ref && log.split('\n').some((line) => line.includes(ref) && line.includes('BLOCKED: ' + reason)), reason);
+  }
+  assert.ok(!fs.existsSync(marker), 'unadmitted MCP server started');
+}
+
 try {
   const version = execFileSync(cli, ['--version'], { ...isolated({}), encoding: 'utf8' }).trim();
   assert.equal(version, 'opencode v2.5.1');
+  await checkAdmission({});
+  await checkAdmission({ flags: 'codemode_agents', denied: 'host must pin -codemode_agents' });
+  await checkAdmission({ grants: { automation: ['create'] }, denied: 'invalid MCP admission' });
+  console.log(version, 'MCP admission, native namespace collision and Code Mode agent pin checked at boot and reload');
   const shell = { command: "eval 'echo hello'" };
   const patch = { patchText: '*** Begin Patch\n*** Add File: package-lock.json\n+fixture\n*** End Patch' };
   const denied = /file-protection .*package-lock\.json/;

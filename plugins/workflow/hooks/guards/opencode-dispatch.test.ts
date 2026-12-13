@@ -151,10 +151,21 @@ async function loadV2(decision: Decision = 'approved', directory = '/repo', regi
   const { default: plugin } = await import('./opencode2/index');
   let before!: Before;
   let evaluate!: Evaluate;
+  const sessionHooks = new Map<string, () => void>();
+  let rebuild!: Parameters<V2Context['mcp']['transform']>[0];
+  function reload(config: Record<string, { disabled?: boolean }>) {
+    const effective = new Map(Object.entries(config));
+    rebuild({ list: () => [...effective], remove: name => { effective.delete(name); } });
+    return [...effective.keys()];
+  }
   const servers = [{ name: 'mail.box', status: { status: 'connected' } }];
   await plugin.setup({
     location: { directory },
-    mcp: { list: async () => ({ data: servers }) },
+    session: { hook: async (name, hook) => { sessionHooks.set(name, hook); } },
+    mcp: {
+      list: async () => ({ data: servers }),
+      transform: async (callback) => { rebuild = callback; reload({}); },
+    },
     tool: { hook: async (name, hook) => {
       expect(name).toBe('execute.before');
       before = hook;
@@ -169,7 +180,9 @@ async function loadV2(decision: Decision = 'approved', directory = '/repo', regi
     const event = { tool, input, info, codemode, agent: 'review', sessionID: 'session-child', id: 'call', messageID: 'msg' };
     return before(event);
   };
-  return { ...staged, dispatch, evaluate, servers };
+  const prompt = () => sessionHooks.get('prompt')!();
+  const model = () => sessionHooks.get('experimental.model.resolve')!();
+  return { ...staged, dispatch, evaluate, servers, reload, prompt, model };
 }
 
 // Representative input per guard class, with its expected outcome at the
@@ -271,11 +284,15 @@ describe('test_oc_dispatch_each_guard', () => {
 });
 
 describe('test_oc_dispatch_action_per_gate', () => {
+  const prevFlags = process.env.OPENCODE_FLAGS;
   const prevScheduled = process.env.NANOCLAW_IS_SCHEDULED_TASK;
   beforeEach(() => {
+    process.env.OPENCODE_FLAGS = '-codemode_agents';
     delete process.env.NANOCLAW_IS_SCHEDULED_TASK;
   });
   afterEach(() => {
+    if (prevFlags === undefined) delete process.env.OPENCODE_FLAGS;
+    else process.env.OPENCODE_FLAGS = prevFlags;
     restoreModules();
     if (prevScheduled === undefined) delete process.env.NANOCLAW_IS_SCHEDULED_TASK;
     else process.env.NANOCLAW_IS_SCHEDULED_TASK = prevScheduled;
@@ -623,6 +640,7 @@ describe('OpenCode 2 guard', () => {
   };
   beforeEach(() => {
     for (const key of Object.keys(saved)) delete process.env[key];
+    process.env.OPENCODE_FLAGS = '-codemode_agents';
   });
   afterEach(() => {
     restoreModules();
@@ -665,9 +683,9 @@ describe('OpenCode 2 guard', () => {
         const pwd = (workdir: unknown) => dispatch('shell', { command: 'pwd', workdir }, codemode);
         for (const workdir of ['~', '~/project', 1]) await expect(pwd(workdir)).rejects.toThrow(/workdir/);
         await expect(pwd('local:/project')).rejects.toThrow(/workdir/);
-        process.env.OPENCODE_FLAGS = 'all,-machines';
+        process.env.OPENCODE_FLAGS = 'all,-machines,-codemode_agents';
         for (const path of ['src', '/repo/src', '~build', 'build:cache', 'local:/project', 'runner:~/project']) await pwd(path);
-        process.env.OPENCODE_FLAGS = '-machines,machines';
+        process.env.OPENCODE_FLAGS = '-machines,machines,-codemode_agents';
         for (const path of ['local:/project', 'runner:~/project']) await expect(pwd(path)).rejects.toThrow(/workdir/);
         for (const path of ['~build', 'build:cache', './local:/project']) await pwd(path);
       });
@@ -689,21 +707,21 @@ describe('OpenCode 2 guard', () => {
 
       test('gates namespaced MCP sends and checks local tools sharing a server prefix', async () => {
         const unconfigured = await loadV2();
-        const read = { name: 'read', options: { namespace: 'mail_box' } };
-        await expect(unconfigured.dispatch('mail_box_read', {}, codemode, read)).rejects.toThrow(/not allowed/);
-        process.env.NANOCLAW_OPENCODE2_MCP_TOOLS = JSON.stringify({ 'mail.box': ['read', 'send_email'] });
+        const read = { name: 'lookup', options: { namespace: 'mail_box' } };
+        await expect(unconfigured.dispatch('mail_box_lookup', {}, codemode, read)).rejects.toThrow(/not allowed/);
+        process.env.NANOCLAW_OPENCODE2_MCP_TOOLS = JSON.stringify({ 'mail.box': ['lookup', 'send_email'] });
         const { dispatch, stagedActions, servers } = await loadV2('denied');
         const info = { name: 'send_email', options: { namespace: 'mail_box' } };
         await expect(dispatch('mail_box_send_email', { to: 'reader@example.test' }, codemode, info)).rejects.toThrow(/Cancelled/);
         expect(stagedActions).toEqual(['request_bash_gate']);
         const args = { path: '.env' };
-        await dispatch('mail_box_read', args, codemode, read);
-        await expect(dispatch('mail_box_read', args, codemode)).rejects.toThrow(/not allowed/);
+        await dispatch('mail_box_lookup', args, codemode, read);
+        await expect(dispatch('mail_box_lookup', args, codemode)).rejects.toThrow(/not allowed/);
         await expect(dispatch('mail_box_other', {}, codemode, { ...read, name: 'other' })).rejects.toThrow(/not allowed/);
         servers.push({ name: 'mail_box', status: { status: 'connected' } });
-        await expect(dispatch('mail_box_read', args, codemode, read)).rejects.toThrow(/not allowed/);
+        await expect(dispatch('mail_box_lookup', args, codemode, read)).rejects.toThrow(/not allowed/);
         servers.length = 0;
-        await expect(dispatch('mail_box_read', args, codemode, read)).rejects.toThrow(/not allowed/);
+        await expect(dispatch('mail_box_lookup', args, codemode, read)).rejects.toThrow(/not allowed/);
       });
     });
   }
@@ -714,11 +732,52 @@ describe('OpenCode 2 guard', () => {
       { '*': ['read'] },
       { opencode: ['session_move'] },
       { 'opencode.session': ['move'] },
-      { 'mail.box': ['read'], mail_box: ['read'] },
+      { 'mail.box': ['lookup'], mail_box: ['lookup'] },
+      { automation: ['create'] },
+      { machine: ['list'] },
+      { browser: ['open'] },
+      { shell: ['lookup'] },
+      { catalog: ['read'] },
+      { generate: ['image'] },
     ]) {
       process.env.NANOCLAW_OPENCODE2_MCP_TOOLS = JSON.stringify(config);
-      await expect(loadV2()).rejects.toThrow(/MCP/);
+      const { prompt, dispatch } = await loadV2();
+      expect(prompt).toThrow(/MCP/);
+      await expect(dispatch('automation_create', {}, true, { name: 'create', options: { namespace: 'automation' } })).rejects.toThrow(/MCP/);
     }
+  });
+
+  test('blocks all turns on an unadmitted enabled server and rechecks every MCP rebuild', async () => {
+    process.env.NANOCLAW_OPENCODE2_MCP_TOOLS = JSON.stringify({ catalog: ['lookup'] });
+    const { prompt, model, reload, dispatch } = await loadV2();
+    expect(reload({ catalog: {}, extra: { disabled: true } })).toEqual(['catalog']);
+    prompt();
+    model();
+    for (const extra of [{}, { disabled: false }]) {
+      expect(reload({ catalog: {}, extra })).toEqual(['catalog']);
+      expect(prompt).toThrow(/MCP.*extra/);
+      expect(model).toThrow(/MCP.*extra/);
+      await expect(dispatch('read', {})).rejects.toThrow(/MCP.*extra/);
+      reload({ catalog: {} });
+      prompt();
+    }
+  });
+
+  test('requires an explicit negative codemode_agents pin at startup and reload', async () => {
+    for (const flags of ['', 'all', 'codemode_agents', '-codemode_agents,codemode_agents']) {
+      process.env.OPENCODE_FLAGS = flags;
+      const { prompt, model, dispatch } = await loadV2();
+      expect(prompt).toThrow(/codemode_agents/);
+      expect(model).toThrow(/codemode_agents/);
+      await expect(dispatch('execute', {})).rejects.toThrow(/codemode_agents/);
+    }
+    process.env.OPENCODE_FLAGS = 'all,codemode_agents,-codemode_agents';
+    const { prompt, model, reload } = await loadV2();
+    prompt();
+    process.env.OPENCODE_FLAGS = 'codemode_agents';
+    reload({});
+    expect(prompt).toThrow(/codemode_agents/);
+    expect(model).toThrow(/codemode_agents/);
   });
 
   test('resolves child tool calls and relative shell workdirs against the active worktree', async () => {
