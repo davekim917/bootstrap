@@ -79,7 +79,7 @@ the bar is real:
   outcome, not novelty: a focused change that truly reaches the bar is the extraordinary version.
 - **The hardest part goes first.** Name the piece that decides whether it works and attack it
   before anything easy around it (Teller: the monkey before the pedestal).
-- **You know what it costs.** Drafts, rewrites, a fresh-eyes review: plan for them and spend them.
+- **You know what it costs.** Set the time or cost budget for the attempt before building. Drafts, rewrites, a fresh-eyes review: plan for them and spend them.
   Unrealistic beliefs about scope kill high standards (Bezos).
 - **You know how it will be proven.** Pick a check outside your own say-so that shows the result
   beats the baseline by the margin you set before building, not only that it runs: tests that drive the real entry point, a scorer on held-out data, renders at every size, a reconciliation to the
