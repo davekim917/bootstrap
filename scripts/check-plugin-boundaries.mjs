@@ -530,18 +530,20 @@ for (const [label, manifest] of [
   }
 }
 for (const file of [
+  'skills/unreasonably-ambitious/SKILL.md',
+  'skills/unreasonably-ambitious/NOTICE.md',
+  'skills/unreasonably-ambitious/LICENSE-MCATEER',
+  'skills/unreasonably-ambitious/references/ambition-sources.md',
   'skills/delulu/SKILL.md',
-  'skills/delulu/NOTICE.md',
-  'skills/delulu/LICENSE-MCATEER',
 ]) {
   if (!exists(`plugins/audacious/${file}`)) {
     fail(`plugins/audacious must ship ${file}`);
   }
 }
 const MCATEER_LICENSE_SHA256 = 'd9f4854c51a32298db4da8b686983d004e8542bfabbb2e434b23bb1f5a5e2e21';
-const mcAteerLicense = readText('plugins/audacious/skills/delulu/LICENSE-MCATEER');
+const mcAteerLicense = readText('plugins/audacious/skills/unreasonably-ambitious/LICENSE-MCATEER');
 if (mcAteerLicense !== undefined && createHash('sha256').update(mcAteerLicense).digest('hex') !== MCATEER_LICENSE_SHA256) {
-  fail('plugins/audacious/skills/delulu/LICENSE-MCATEER must be upstream DannyMac180/skills LICENSE verbatim');
+  fail('plugins/audacious/skills/unreasonably-ambitious/LICENSE-MCATEER must be upstream DannyMac180/skills LICENSE verbatim');
 }
 // wwbd, wwed and audacious are advisory skills loaded by name or description, never a standing nudge.
 for (const [plugin, claudeM, codexM] of [

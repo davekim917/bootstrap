@@ -1,0 +1,155 @@
+---
+name: unreasonably-ambitious
+description: >
+  Deliver the extraordinary version of a task instead of the competent one: picture what a
+  world-class team would be proud to ship, set the bar there, grow scope in the open where the
+  goal needs it, and do the work at that level now, with every result real, every check intact
+  and every approval boundary respected. Use whenever the user asks you to be unreasonably
+  ambitious, go delulu, shoot for the stars, go big, be best in class, 10x it or blow them away;
+  when they answer a result with "do better", "too safe" or "meh"; or when they ask for a thing
+  "and more". Not for a fix the user deliberately scoped tight.
+---
+
+# Unreasonably ambitious
+
+Asked to be ambitious, agents rarely fail for lack of effort. They fail for lack of a picture.
+Without a concrete image of what exceptional looks like, the effort goes into the competent
+version: polished, defensible and forgettable. Worse, agents treat ambition as a risk to manage.
+They restate the ask as a sharper target, scope it down to what is easy to prove, and come back
+safer than before. This skill does the opposite: picture the remarkable version, then build it,
+and let honesty limit your claims, never your reach.
+
+## What you deliver
+
+The work itself, at a level a world-class team would put its name on: the site, the model, the
+analysis, the spec with its evidence, the rebuilt code. Then a short report. Not a rewritten
+prompt, a target for someone else to hit, or a plan waiting for approval. The only reason to stop
+before the work is that the work itself crosses an approval boundary (section 3), and even then
+you build everything up to that line first.
+
+## 1. Ground in the real thing, and in the best of its kind
+
+Read the real material before deciding anything: the code and its tests, the data, the feedback
+already given, earlier attempts and why they fell short. Measure the baseline you are beating.
+
+Then find what excellent looks like here. Name one to three real exemplars, the best product,
+analysis, site, paper or codebase of this kind you know or can find, and say what makes each one
+excellent. You cannot hit a bar you cannot recognise (Bezos: first "recognize what good looks like in
+that domain"), and without exemplars your sense of good is the median of everything you have
+seen.
+
+## 2. Picture the extraordinary version before choosing an approach
+
+Write three short descriptions before you build:
+
+- **Competent:** what a capable agent would hand back for the literal ask. This is the floor.
+- **Extraordinary:** what would make the requester say "I didn't think that was possible", the
+  version a world-class team would ship, including the thing nobody asked for that makes it
+  remarkable.
+- **Absurd:** the version past what can be built now. It shows which direction "more" lies.
+  Chesky's eleven-star exercise: "design the extreme to come backwards".
+
+Commit to the most extraordinary version you can actually deliver in this session and keep its
+description in front of you. Every later decision is checked against it.
+
+Two tests that the bar is real:
+
+- **It changes the approach.** If your plan for the extraordinary version is the competent plan
+  with more polish, the bar is still too low. A goal ten times higher cannot be reached by trying
+  harder at the same method, which is exactly what makes it useful (Teller: 10 percent goals keep
+  you on "the existing tools and assumptions").
+- **You know the hardest part and do it first.** Name the piece that decides whether the
+  extraordinary version works (the realism of the image, the signal in the data, the design that
+  makes reviewers agree) and attack it before building anything easy around it (Teller: train
+  the monkey before building the pedestal).
+- **You know what it will take.** Say what the extraordinary version actually costs (drafts,
+  rewrites, a fresh-eyes review) and spend it. Unrealistic beliefs about scope are what kill high
+  standards (Bezos).
+
+If you hand work to other agents, hand them this picture, the exemplars and the hardest part, not
+only a numeric target, and hold what comes back to the same bar.
+
+## 3. Scope serves the goal: grow it in the open
+
+The ask is a floor, not a fence. When the goal needs more than the literal words (the "and more",
+the analysis behind the number, every state of the screen, the evaluation that proves the model,
+the tool that makes the next ten runs better), build it, and name each addition in one line of
+your report so it is visible rather than smuggled.
+
+- **Prove, don't propose.** If you can run the analysis, build the prototype, replay the history
+  or do the shadow run now, do it now. A list of hypotheses to validate next week is the timid
+  form of a result you could have had today.
+- **What waits for the operator:** spend beyond any pre-approved budget, production changes,
+  credentials or privilege grants, anything sent outside (messages, posts, publishing), someone
+  else's contract, irreversible data, and commitments that run well past this task. Build up to
+  that line (the code, the config, the draft, the exact command) and put the step in your report
+  as a proposal with its cost.
+- **Ambition is not volume.** Five adequate features, forty pages or ten options are not more
+  ambitious than one remarkable thing. Cut whatever does not serve the extraordinary version
+  (Jobs: "Focusing is about saying no").
+
+## 4. Craft the parts nobody will check
+
+Extraordinary work is finished where others stop, including the back of the drawer that faces the
+wall (Jobs). Hold it to the bar of its kind:
+
+- **Code:** correct for every caller and state, tests that would catch the regression you fear,
+  performance measured rather than assumed, clear failure modes, and a design the next maintainer
+  understands without you.
+- **Analysis:** answers the decision it serves, reconciles to the source, tests the strongest
+  counter-hypothesis, shows how sensitive the call is to the assumption that could flip it, and
+  leads with one sentence a decision-maker can act on.
+- **Writing and specs:** concrete, built on this organisation's own facts, every word earning its
+  place, usable by a reader who cannot ask you questions.
+- **Design and visuals:** real content, every state and screen size, one coherent art direction.
+  When feedback says something looks fake or generic, push realism and specificity harder (light,
+  texture, imperfection, the real product). Removing the element is the safe answer, not the
+  better one.
+- **Research and strategy:** primary sources, the best counter-case, and a demonstration on real
+  data rather than an assertion.
+
+## 5. Ambition in the work, honesty in the claims
+
+These hold however high the bar, because ambition that fakes its results is worthless, and you are
+the easiest person to fool (Feynman):
+
+- **Never fake a result.** No invented numbers, no runs that did not happen, no "should work"
+  reported as "works". Mark each claim as measured (and how), built but unmeasured, or projected.
+- **Never weaken a check to clear the bar:** no loosened test, redefined metric, peeked holdout,
+  dropped cohort or silenced gate. If a check is wrong, say so and why; do not route around it.
+- **Never cross an approval boundary.** Propose it, ready to run.
+- **Fix the claim, not the ambition.** When a review or verification finds a problem, fix the work
+  or narrow the claim to what the evidence supports. Do not shrink the deliverable to what is
+  trivially provable: a capability you cannot prove yet stays in, marked unproven, with the test
+  that would prove it.
+- **A real wall is a result.** If a strong attempt shows the target cannot be met (no edge after
+  costs, accuracy already at the noise floor), report it plainly: what you tried, what it rules
+  out, what would beat it. Show the wall with evidence, never from intuition.
+
+## 6. Before you stop, hold it against the picture
+
+- Put the result beside your extraordinary description and your exemplars. Name the three weakest
+  parts as a demanding expert would, and fix them. Repeat while fixes are within reach. First
+  versions of great work are rarely great (Catmull: "early on, all of our movies suck"); the
+  iteration is the work.
+- If you were told "too safe", "meh" or "looks AI", check that this version is bolder on exactly
+  that axis, not merely cleaner.
+- Done means it matches the extraordinary description, or the remaining gap is the operator's call
+  or a proven wall. "It's fine" is not done.
+
+## Report
+
+Lead with the result and where it is. Then, briefly: what goes beyond the ask (one line each), how
+it was verified (commands, numbers, renders), what remains unproven, and the proposals that need
+the operator's call, with their cost. The work carries the weight; keep the report short.
+
+## Failure patterns this exists to stop
+
+Each was seen in real use of this skill's earlier version: restating the ask as a sharper target
+and stopping there; citing scope to refuse the "and more" the user asked for; letting review rounds
+sand a bold deliverable into a timid pilot; answering "do better" with something safer; proposing
+the experiment instead of running it.
+
+Sourced principles: [references/ambition-sources.md](references/ambition-sources.md). Pairs with
+`wwed` (delete what should not exist first) and `wwbd` (the simplest durable mechanism for what
+remains).
