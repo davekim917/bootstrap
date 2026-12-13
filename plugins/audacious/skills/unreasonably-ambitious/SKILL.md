@@ -148,8 +148,8 @@ the easiest person to fool (Feynman):
 ## 6. The finish line
 
 Do all five, in order; the first version of great work is rarely great (Catmull: "early on, all of
-our movies suck"). Nothing leaves before step 5 clears it: not a preview, a progress note or a
-frontier draft.
+our movies suck"). No finding or result claim leaves before step 5 clears it, whether in a preview,
+a progress note or a frontier draft.
 
 1. **Hostile review.** Name the three weakest parts as a demanding expert would (for code, what
    your change makes easier to get wrong; for analysis, which number would not survive a recount
