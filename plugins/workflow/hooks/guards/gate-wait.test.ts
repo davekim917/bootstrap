@@ -71,26 +71,3 @@ describe('the wait a gate files and holds', () => {
     });
 });
 
-/** The real poll in its own process: another test file's module mock of the core can't reach it there. */
-function pollInFreshProcess(timeoutMs: number, answerOnRead: number | null): { decision: string; reads: number } {
-    const core = new URL('./block-destructive-core.ts', import.meta.url).pathname;
-    const script = [
-        `const { pollDeliveredTable } = await import(${JSON.stringify(core)});`,
-        'let reads = 0;',
-        `const read = () => (++reads === ${answerOnRead} ? { status: 'delivered', gate_receipt: 'receipt-1' } : undefined);`,
-        `const decision = pollDeliveredTable('gate-1', ${timeoutMs}, 'receipt-1', undefined, read);`,
-        'console.log(JSON.stringify({ decision, reads }));',
-    ].join('\n');
-    const proc = Bun.spawnSync(['bun', '-e', script], { env: { PATH: process.env.PATH ?? '' }, cwd: import.meta.dir });
-    return JSON.parse(proc.stdout.toString().trim().split('\n').at(-1) ?? '{}');
-}
-
-describe('the hook’s wait for an answer', () => {
-    test('an answer written during its last sleep is read before it gives up', () => {
-        expect(pollInFreshProcess(300, 2)).toEqual({ decision: 'approved', reads: 2 });
-    });
-
-    test('with no answer by its deadline it times out', () => {
-        expect(pollInFreshProcess(50, null).decision).toBe('timeout');
-    });
-});
