@@ -12916,34 +12916,40 @@ const RECEIPT_REFUSAL = "Refused: the host's approval does not name the request 
  * on an early snapshot and never see host writes — the same reason
  * inbound.db forces journal_mode=DELETE.
  */
+export type DeliveredRow = { status?: string; gate_receipt?: string | null; error?: string | null };
+
+function readDeliveredRow(requestId: string): DeliveredRow | undefined {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
+    const db = new Database(NANOCLAW_INBOUND_DB, { readonly: true });
+    try {
+        db.exec('PRAGMA busy_timeout = 2000');
+        return db.prepare('SELECT * FROM delivered WHERE message_out_id = ?').get(requestId) as DeliveredRow | undefined;
+    } finally {
+        db.close();
+    }
+}
+
 export function pollDeliveredTable(
     requestId: string,
     timeoutMs: number,
     receipt: string,
     onRefused?: (refusal: string) => void,
+    readRow: (requestId: string) => DeliveredRow | undefined = readDeliveredRow,
 ): GateDecision {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
     const deadline = Date.now() + timeoutMs;
 
-    while (Date.now() < deadline) {
-        const db = new Database(NANOCLAW_INBOUND_DB, { readonly: true });
-        db.exec('PRAGMA busy_timeout = 2000');
+    for (;;) {
         let decision: ReturnType<typeof deliveredDecision>;
         let refusedBeforeCard: string | null;
         try {
-            const row = db
-                .prepare('SELECT * FROM delivered WHERE message_out_id = ?')
-                .get(requestId) as { status?: string; gate_receipt?: string | null; error?: string | null } | undefined;
+            const row = readRow(requestId);
             decision = deliveredDecision(row, receipt);
             refusedBeforeCard = hostRefusal(row);
         } catch {
             // Schema mismatch (old session DB, table missing) — treat as
             // denied rather than busy-loop forever against a broken surface.
-            db.close();
             return 'denied';
-        } finally {
-            db.close();
         }
         if (decision === 'refused' || refusedBeforeCard !== null) {
             const refusal = refusedBeforeCard ?? RECEIPT_REFUSAL;
@@ -12952,9 +12958,11 @@ export function pollDeliveredTable(
             return 'denied';
         }
         if (decision) return decision;
-        sleepSync(500);
+        // Read again after every sleep, the last one included: an answer written while this hook slept still counts.
+        const left = deadline - Date.now();
+        if (left <= 0) return 'timeout';
+        sleepSync(Math.min(500, left));
     }
-    return 'timeout';
 }
 
 /**
