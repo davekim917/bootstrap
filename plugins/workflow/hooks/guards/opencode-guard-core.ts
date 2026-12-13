@@ -1,26 +1,3 @@
-// NanoClaw guard for the OpenCode runtime; opencode-guard.ts is the plugin file that exports it.
-//
-// Brings the destructive-action and outbound-email gates to OpenCode siblings,
-// at parity with the Claude Code `block-destructive` hook. Both share the SAME
-// decision cores so the runtimes cannot drift.
-//
-// Mechanism (verified against opencode 1.15.7): `tool.execute.before` THROWS to
-// abort a tool call before it runs; the Error message surfaces to the agent as
-// the tool result. We intercept `bash` commands and native email connector/MCP
-// calls, then throw on a hard block or a denied/timed-out approval gate.
-//
-// OpenCode loads it through opencode-guard.ts, named in the per-spawn config `plugin: [...]`
-// (wired host-side in src/providers/opencode.ts). It runs on Bun — same runtime as the core —
-// so `bun:sqlite` (the session-DB approval gate) and the `unbash` AST parser work unchanged.
-//
-// FOLLOW-UP (not yet ported): the Claude container runs a post-commit
-// blast-radius advisory (container/nanoclaw-plugin/hooks/post-commit-verify.cjs,
-// a PostToolUse hook). Porting it here means invoking that .cjs from a
-// `tool.execute.after` git-commit detector with a PostToolUse-shaped input + the
-// correct worktree cwd, and surfacing its checklist via the tool output. The
-// GitNexus MCP tools and skills are already available to opencode; only this
-// advisory is missing.
-
 import { writeFileSync } from 'fs';
 import { join, resolve as pathResolve } from 'path';
 import * as core from './block-destructive-core';
@@ -71,20 +48,18 @@ const OPENCODE_NON_WRITE_TOOLS = new Set([
 ]);
 
 /** OpenCode's MCP tool id: the sanitized server name, `_`, the sanitized tool name. */
-const sanitizeMcpName = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, '_');
+export const sanitizeMcpName = (name: string) => name.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+type ToolOrigin = 'local' | 'remote' | 'ambiguous';
 
 function openCodeWriteBlock(
   tool: string,
   args: Record<string, unknown>,
-  mcp: { prefixes: readonly string[]; localTools: ReadonlySet<string> | null },
+  origin: ToolOrigin,
   cwd?: string,
 ): string | null {
-  // MCP tools run outside this file system and carry their own approval gates. The hook input does not say a call
-  // is MCP, so an id OpenCode also registers locally, or any id while that list is unknown, keeps its path check.
-  if (mcp.prefixes.some((prefix) => tool.startsWith(prefix))) {
-    if (mcp.localTools && !mcp.localTools.has(tool)) return null;
-    return firstProtectedPath(editPathsFromToolInput(args), cwd);
-  }
+  if (origin === 'remote') return null;
+  if (origin === 'ambiguous') return firstProtectedPath(editPathsFromToolInput(args), cwd);
   if (EDIT_TOOLS.has(tool)) return checkEditProtection(tool, args, cwd);
   if (OPENCODE_NON_WRITE_TOOLS.has(tool)) return null;
   return firstProtectedPath(editPathsFromToolInput(args), cwd);
@@ -110,6 +85,7 @@ type GuardContext = {
 // the verdict evaluator was checked.
 const REQUIRED_CORE_FNS = [
   'commandLineOf',
+  'evaluateBashCommand',
   'evaluateSelfApproval',
   'evaluateSnowflakeConnector',
   'evaluateGitCloneDestination',
@@ -308,9 +284,31 @@ export function bashCwdOf(args: Record<string, unknown> | undefined, directory: 
  */
 const LOAD_RECEIPT_DIR = 'NANOCLAW_OPENCODE_PLUGIN_RECEIPTS';
 
-function writeLoadReceipt(): void {
+export function writeLoadReceipt(): void {
   const dir = process.env[LOAD_RECEIPT_DIR];
   if (dir) writeFileSync(join(dir, 'nanoclaw-guard'), new Date().toISOString());
+}
+
+export function fileProtectionMessage(blocked: string, tool: string, directory?: string): string {
+  const reason = blocked === UNREADABLE_EDIT_TARGET
+    ? `file-protection — no target file found in this ${tool} call, so it is refused.`
+    : editRefusal(blocked, directory);
+  return `BLOCKED: ${reason} Set SKIP_FILE_PROTECTION=1 to bypass.`;
+}
+
+export function guardOpenCodeTool(
+  tool: string,
+  args: Record<string, unknown>,
+  directory?: string,
+  origin: ToolOrigin = 'local',
+): void {
+  if (process.env.SKIP_FILE_PROTECTION !== '1') {
+    const blocked = openCodeWriteBlock(tool, args, origin, directory);
+    if (blocked) throw new Error(fileProtectionMessage(blocked, tool, directory));
+  }
+  if (EDIT_TOOLS.has(tool)) return;
+  if (gateNativeEmailToolOrThrow(tool, args)) return;
+  if (tool === 'bash') gateBashOrThrow(commandLineOf(args.command), bashCwdOf(args, directory));
 }
 
 export const NanoclawGuard = async (ctx?: GuardContext) => {
@@ -335,32 +333,10 @@ export const NanoclawGuard = async (ctx?: GuardContext) => {
       mcpPrefixes = Object.keys(cfg?.mcp ?? {}).map((name) => `${sanitizeMcpName(name)}_`);
     },
     'tool.execute.before': async (input: ToolBeforeInput, output: ToolBeforeOutput) => {
-      // File-protection: block edits to protected paths (.env, lockfiles, .git,
-      // terraform), at parity with the Claude file-protection hook. Shared core.
-      if (process.env.SKIP_FILE_PROTECTION !== '1') {
-        const mcpShaped = mcpPrefixes.some((prefix) => input.tool.startsWith(prefix));
-        const blocked = openCodeWriteBlock(
-          input.tool,
-          (output.args ?? {}) as Record<string, unknown>,
-          { prefixes: mcpPrefixes, localTools: mcpShaped ? await registeredLocalTools() : localTools },
-          ctx?.directory,
-        );
-        if (blocked === UNREADABLE_EDIT_TARGET) {
-          throw new Error(
-            `BLOCKED: file-protection — no target file found in this ${input.tool} call, so it is refused. Set SKIP_FILE_PROTECTION=1 to bypass.`,
-          );
-        }
-        if (blocked) {
-          throw new Error(
-            `BLOCKED: ${editRefusal(blocked, ctx?.directory)} Set SKIP_FILE_PROTECTION=1 to bypass.`,
-          );
-        }
-      }
-      if (EDIT_TOOLS.has(input.tool)) return;
-      if (gateNativeEmailToolOrThrow(input.tool, output.args ?? {})) return;
-      // Destructive-command gate (bash).
-      if (input.tool !== 'bash') return;
-      gateBashOrThrow(commandLineOf(output.args?.command), bashCwdOf(output.args, ctx?.directory));
+      const mcpShaped = mcpPrefixes.some((prefix) => input.tool.startsWith(prefix));
+      const local = mcpShaped ? await registeredLocalTools() : null;
+      const origin = !mcpShaped ? 'local' : local && !local.has(input.tool) ? 'remote' : 'ambiguous';
+      guardOpenCodeTool(input.tool, output.args ?? {}, ctx?.directory, origin);
     },
   };
 };

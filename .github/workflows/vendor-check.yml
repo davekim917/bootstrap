@@ -72,6 +72,18 @@ jobs:
         working-directory: plugins/comment-rule
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Run the comment-rule tests
-        run: node --test plugins/comment-rule/test/comment-rule.test.mjs
+      - name: Run comment checks with isolated Git configuration
+        run: |
+          home="$(mktemp -d)"
+          env -i PATH="$PATH" HOME="$home" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+            node --test plugins/comment-rule/test/comment-rule.test.mjs integrations/opencode2/comment-rule.test.mjs
+
+      - name: Check OpenCode 2 dispatch and feedback against the pinned Linux binary
+        run: |
+          dir="$(mktemp -d)"
+          curl --fail --silent --show-error --retry 3 --output "$dir/cli.tgz" \
+            https://registry.npmjs.org/@opencode/cli-linux-x64/-/cli-linux-x64-2.5.1.tgz
+          echo "534346e687d5b1c327a19a036acf4d51f67ee9d0dcdba4e6d72841069711d8b8a8b5e2f3cb87722a3c585454c58d2d148a7aa228b9f48897db0f31b85d438d8e  $dir/cli.tgz" | sha512sum --check
+          tar -xzf "$dir/cli.tgz" -C "$dir" package/bin/opencode
+          node scripts/check-opencode2.mjs "$dir/package/bin/opencode"
 

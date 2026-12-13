@@ -219,6 +219,7 @@ describe('B2 email gate', () => {
 describe('B3 export validation (present ≠ correct)', () => {
   const completeCore = (): Record<string, unknown> => ({
     commandLineOf: () => '',
+    evaluateBashCommand: () => ({ action: 'allow' }),
     evaluateSelfApproval: () => ({ action: 'allow' }),
     evaluateSnowflakeConnector: () => ({ action: 'allow' }),
     evaluateGitCloneDestination: () => ({ action: 'allow' }),

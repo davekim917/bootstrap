@@ -58,7 +58,9 @@ function pluginContext(localTools: string[]) {
   return { directory: '/repo', client: { tool: { ids: async () => ({ data: localTools }) } } };
 }
 
-async function loadEntrypoint(decision: 'approved' | 'denied' | 'timeout' = 'approved', ctx?: unknown, refusal?: string) {
+type Decision = 'approved' | 'denied' | 'timeout';
+
+function stubGates(decision: Decision, refusal?: string) {
   // With `refusal`, each gate reports it through the callback OpenCode handed it, as the core does for an approval that
   // names another request, and answers 'denied'.
   const refuse = (onRefused?: (refusal: string) => void): 'approved' | 'denied' | 'timeout' => {
@@ -123,6 +125,11 @@ async function loadEntrypoint(decision: 'approved' | 'denied' | 'timeout' = 'app
     pollDeliveredTable: (): 'approved' | 'denied' | 'timeout' => decision,
   }));
   mock.module(EMAIL_CORE, () => withHostRecords(REAL_EMAIL));
+  return { stagedActions, stagedSummaries, stagedSendParts, stagedCards };
+}
+
+async function loadEntrypoint(decision: Decision = 'approved', ctx?: unknown, refusal?: string) {
+  const staged = stubGates(decision, refusal);
   const { NanoclawGuard } = await import('./opencode-guard-core');
   const hooks = await NanoclawGuard(ctx as Parameters<typeof NanoclawGuard>[0]);
   const before = hooks['tool.execute.before'] as BeforeHook;
@@ -132,7 +139,50 @@ async function loadEntrypoint(decision: 'approved' | 'denied' | 'timeout' = 'app
     before({ tool, sessionID: 's', callID: 'c' }, { args: { path } });
   const runTool = (tool: string, args: Record<string, unknown> = {}) =>
     before({ tool, sessionID: 's', callID: 'c' }, { args });
-  return { hooks: hooks as typeof hooks & { config: (cfg: { mcp?: Record<string, unknown> }) => Promise<void> }, before, runBash, runEdit, runTool, stagedActions, stagedSummaries, stagedSendParts, stagedCards };
+  return { hooks: hooks as typeof hooks & { config: (cfg: { mcp?: Record<string, unknown> }) => Promise<void> }, before, runBash, runEdit, runTool, ...staged };
+}
+
+type V2Context = Parameters<typeof import('./opencode2/index').default.setup>[0];
+type Before = Parameters<V2Context['tool']['hook']>[1];
+type Evaluate = Parameters<V2Context['permission']['hook']>[1];
+
+async function loadV2(decision: Decision = 'approved', directory = '/repo', registration?: () => void) {
+  const staged = stubGates(decision);
+  const { default: plugin } = await import('./opencode2/index');
+  let before!: Before;
+  let evaluate!: Evaluate;
+  const sessionHooks = new Map<string, () => void>();
+  let rebuild!: Parameters<V2Context['mcp']['transform']>[0];
+  function reload(config: Record<string, { disabled?: boolean }>) {
+    const effective = new Map(Object.entries(config));
+    rebuild({ list: () => [...effective], remove: name => { effective.delete(name); } });
+    return [...effective.keys()];
+  }
+  const servers = [{ name: 'mail.box', status: { status: 'connected' } }];
+  await plugin.setup({
+    location: { directory },
+    session: { hook: async (name, hook) => { sessionHooks.set(name, hook); } },
+    mcp: {
+      list: async () => ({ data: servers }),
+      transform: async (callback) => { rebuild = callback; reload({}); },
+    },
+    tool: { hook: async (name, hook) => {
+      expect(name).toBe('execute.before');
+      before = hook;
+    } },
+    permission: { hook: async (name, hook) => {
+      expect(name).toBe('evaluate');
+      registration?.();
+      evaluate = hook;
+    } },
+  });
+  const dispatch = (tool: string, input: unknown, codemode = false, info?: Parameters<Before>[0]['info']) => {
+    const event = { tool, input, info, codemode, agent: 'review', sessionID: 'session-child', id: 'call', messageID: 'msg' };
+    return before(event);
+  };
+  const prompt = () => sessionHooks.get('prompt')!();
+  const model = () => sessionHooks.get('experimental.model.resolve')!();
+  return { ...staged, dispatch, evaluate, servers, reload, prompt, model };
 }
 
 // Representative input per guard class, with its expected outcome at the
@@ -234,11 +284,15 @@ describe('test_oc_dispatch_each_guard', () => {
 });
 
 describe('test_oc_dispatch_action_per_gate', () => {
+  const prevFlags = process.env.OPENCODE_FLAGS;
   const prevScheduled = process.env.NANOCLAW_IS_SCHEDULED_TASK;
   beforeEach(() => {
+    process.env.OPENCODE_FLAGS = '-codemode_agents';
     delete process.env.NANOCLAW_IS_SCHEDULED_TASK;
   });
   afterEach(() => {
+    if (prevFlags === undefined) delete process.env.OPENCODE_FLAGS;
+    else process.env.OPENCODE_FLAGS = prevFlags;
     restoreModules();
     if (prevScheduled === undefined) delete process.env.NANOCLAW_IS_SCHEDULED_TASK;
     else process.env.NANOCLAW_IS_SCHEDULED_TASK = prevScheduled;
@@ -290,6 +344,15 @@ describe('test_oc_dispatch_action_per_gate', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }
+
+  test('OpenCode 2 routes a nested Slack post through the send gate', async () => {
+    await withSendScope({ slack: { workgroups: ['acme'] } }, 'acme', async () => {
+      const { dispatch, stagedActions, stagedSendParts } = await loadV2('denied');
+      await expect(dispatch('shell', { command: SLACK_POST }, true)).rejects.toThrow(/Cancelled/);
+      expect(stagedActions).toEqual(['request_send_gate']);
+      expect(stagedSendParts).toEqual([['Numbers are in.', 'channel=CEXAMPLE1']]);
+    });
+  });
 
   test("a Slack post in a listed person's name → request_send_gate with its text", async () => {
     await withSendScope({ slack: { workgroups: ['acme'] } }, 'acme', async () => {
@@ -564,5 +627,215 @@ describe('test_oc_dispatch_file_writes', () => {
     await expect(runTool('read', { filePath: '.env' })).resolves.toBeUndefined();
     await expect(runTool('grep', { pattern: 'x', path: '.git/' })).resolves.toBeUndefined();
     await expect(runTool('nanoclaw_send_message', { text: 'hi' })).resolves.toBeUndefined();
+  });
+});
+
+describe('OpenCode 2 guard', () => {
+  const saved = {
+    NANOCLAW_IS_SCHEDULED_TASK: process.env.NANOCLAW_IS_SCHEDULED_TASK,
+    NANOCLAW_OPENCODE_PLUGIN_RECEIPTS: process.env.NANOCLAW_OPENCODE_PLUGIN_RECEIPTS,
+    SKIP_FILE_PROTECTION: process.env.SKIP_FILE_PROTECTION,
+    NANOCLAW_OPENCODE2_MCP_TOOLS: process.env.NANOCLAW_OPENCODE2_MCP_TOOLS,
+    OPENCODE_FLAGS: process.env.OPENCODE_FLAGS,
+  };
+  beforeEach(() => {
+    for (const key of Object.keys(saved)) delete process.env[key];
+    process.env.OPENCODE_FLAGS = '-codemode_agents';
+  });
+  afterEach(() => {
+    restoreModules();
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  for (const codemode of [false, true]) {
+    describe(codemode ? 'Code Mode' : 'direct', () => {
+      for (const row of BASH_ROWS) {
+        test(`shell: ${row.name}`, async () => {
+          const { dispatch, stagedActions } = await loadV2();
+          const call = dispatch('shell', { command: row.command }, codemode);
+          if (row.outcome === 'block') await expect(call).rejects.toThrow(row.throws!);
+          else await call;
+          expect(stagedActions).toEqual(row.stagedAction ? [row.stagedAction] : []);
+        });
+      }
+
+      test('only audited tool IDs can run, including on child sessions', async () => {
+        const { dispatch, stagedActions } = await loadV2();
+        for (const tool of [
+          'new_tool', 'new.tool', 'constructor', '__proto__', 'opencode_worktree_list',
+          'opencode_worktree_remove', 'opencode.worktree_remove', 'opencode_session_move',
+          'opencode.session.move', 'opencode_new_tool', 'automation_create', 'automation.create', 'cd',
+        ]) {
+          const args = { directory: '/repo/fixture', force: true, action: { type: 'shell', command: 'echo fixture' } };
+          await expect(dispatch(tool, args, codemode)).rejects.toThrow(`BLOCKED: tool "${tool}" is not allowed`);
+        }
+        for (const tool of ['read', 'glob', 'grep', 'skill', 'websearch', 'webfetch']) {
+          await dispatch(tool, {}, codemode);
+        }
+        expect(stagedActions).toEqual([]);
+      });
+
+      test('keeps literal workdirs distinct from expanded paths', async () => {
+        const { dispatch } = await loadV2();
+        const pwd = (workdir: unknown) => dispatch('shell', { command: 'pwd', workdir }, codemode);
+        for (const workdir of ['~', '~/project', 1]) await expect(pwd(workdir)).rejects.toThrow(/workdir/);
+        await expect(pwd('local:/project')).rejects.toThrow(/workdir/);
+        process.env.OPENCODE_FLAGS = 'all,-machines,-codemode_agents';
+        for (const path of ['src', '/repo/src', '~build', 'build:cache', 'local:/project', 'runner:~/project']) await pwd(path);
+        process.env.OPENCODE_FLAGS = '-machines,machines,-codemode_agents';
+        for (const path of ['local:/project', 'runner:~/project']) await expect(pwd(path)).rejects.toThrow(/workdir/);
+        for (const path of ['~build', 'build:cache', './local:/project']) await pwd(path);
+      });
+
+      test('checks edits, writes and every patch destination, including moves', async () => {
+        const { dispatch } = await loadV2();
+        for (const path of ['.env', 'pnpm-lock.yaml', 'terraform/main.tf', '.git/config']) {
+          for (const tool of ['edit', 'write']) {
+            await expect(dispatch(tool, { path }, codemode)).rejects.toThrow(/file-protection/);
+          }
+          const patchText = `*** Begin Patch\n*** Add File: ok.ts\n+x\n*** Update File: old.ts\n*** Move to: ${path}\n@@\n-a\n+b\n*** End Patch`;
+          await expect(dispatch('patch', { patchText }, codemode)).rejects.toThrow(/file-protection/);
+        }
+        await expect(dispatch('patch', { patchText: '*** Begin Patch\n*** Add File: ok.ts\n+x\n*** End Patch' }, codemode)).resolves.toBeUndefined();
+        await expect(dispatch('patch', { path: 'ok.ts' }, codemode)).rejects.toThrow(/no target/);
+        await expect(dispatch('write', { filePath: 'ok.ts' }, codemode)).rejects.toThrow(/no target/);
+        await expect(dispatch('shell', {}, codemode)).rejects.toThrow(/invalid shell/);
+      });
+
+      test('gates namespaced MCP sends and checks local tools sharing a server prefix', async () => {
+        const unconfigured = await loadV2();
+        const read = { name: 'read', options: { namespace: 'mail_box' } };
+        await expect(unconfigured.dispatch('mail_box_read', {}, codemode, read)).rejects.toThrow(/not allowed/);
+        process.env.NANOCLAW_OPENCODE2_MCP_TOOLS = JSON.stringify({ 'mail.box': ['read', 'send_email'] });
+        const { dispatch, stagedActions, servers, prompt } = await loadV2('denied');
+        prompt();
+        const info = { name: 'send_email', options: { namespace: 'mail_box' } };
+        await expect(dispatch('mail_box_send_email', { to: 'reader@example.test' }, codemode, info)).rejects.toThrow(/Cancelled/);
+        expect(stagedActions).toEqual(['request_bash_gate']);
+        const args = { path: '.env' };
+        await dispatch('mail_box_read', args, codemode, read);
+        await expect(dispatch('mail_box_read', args, codemode)).rejects.toThrow(/not allowed/);
+        await expect(dispatch('mail_box_other', {}, codemode, { ...read, name: 'other' })).rejects.toThrow(/not allowed/);
+        servers.push({ name: 'mail_box', status: { status: 'connected' } });
+        await expect(dispatch('mail_box_read', args, codemode, read)).rejects.toThrow(/not allowed/);
+        servers.length = 0;
+        await expect(dispatch('mail_box_read', args, codemode, read)).rejects.toThrow(/not allowed/);
+      });
+    });
+  }
+
+  test('rejects ambiguous, wildcard or reserved grants at setup', async () => {
+    for (const config of [
+      { files: ['*'] },
+      { '*': ['read'] },
+      { opencode: ['session_move'] },
+      { 'opencode.session': ['move'] },
+      { 'mail.box': ['lookup'], mail_box: ['lookup'] },
+      { automation: ['create'] },
+      { machine: ['list'] },
+      { browser: ['open'] },
+      { shell: ['lookup'] },
+      { generate: ['image'] },
+    ]) {
+      process.env.NANOCLAW_OPENCODE2_MCP_TOOLS = JSON.stringify(config);
+      const { prompt, dispatch } = await loadV2();
+      expect(prompt).toThrow(/MCP/);
+      await expect(dispatch('automation_create', {}, true, { name: 'create', options: { namespace: 'automation' } })).rejects.toThrow(/MCP/);
+    }
+  });
+
+  test('blocks all turns on an unadmitted enabled server and rechecks every MCP rebuild', async () => {
+    process.env.NANOCLAW_OPENCODE2_MCP_TOOLS = JSON.stringify({ catalog: ['lookup'] });
+    const { prompt, model, reload, dispatch } = await loadV2();
+    expect(reload({ catalog: {}, extra: { disabled: true } })).toEqual(['catalog']);
+    prompt();
+    model();
+    for (const extra of [{}, { disabled: false }]) {
+      expect(reload({ catalog: {}, extra })).toEqual(['catalog']);
+      expect(prompt).toThrow(/MCP.*extra/);
+      expect(model).toThrow(/MCP.*extra/);
+      await expect(dispatch('read', {})).rejects.toThrow(/MCP.*extra/);
+      reload({ catalog: {} });
+      prompt();
+    }
+  });
+
+  test('requires an explicit negative codemode_agents pin at startup and reload', async () => {
+    for (const flags of ['', 'all', 'codemode_agents', '-codemode_agents,codemode_agents']) {
+      process.env.OPENCODE_FLAGS = flags;
+      const { prompt, model, dispatch } = await loadV2();
+      expect(prompt).toThrow(/codemode_agents/);
+      expect(model).toThrow(/codemode_agents/);
+      await expect(dispatch('execute', {})).rejects.toThrow(/codemode_agents/);
+    }
+    process.env.OPENCODE_FLAGS = 'all,codemode_agents,-codemode_agents';
+    const { prompt, model, reload } = await loadV2();
+    prompt();
+    process.env.OPENCODE_FLAGS = 'codemode_agents';
+    reload({});
+    expect(prompt).toThrow(/codemode_agents/);
+    expect(model).toThrow(/codemode_agents/);
+  });
+
+  test('resolves child tool calls and relative shell workdirs against the active worktree', async () => {
+    const { dispatch } = await loadV2('approved', '/workspace/worktrees/sample');
+    await dispatch('subagent', { agent: 'review', prompt: 'inspect changes' });
+    await dispatch('shell', { command: 'echo ok > report.txt' });
+    await expect(dispatch('shell', { command: 'echo ok > report.txt', workdir: 'terraform' })).rejects.toThrow(/file-protection/);
+    const child = await loadV2('approved', '/workspace/worktrees/sample/terraform');
+    await expect(child.dispatch('write', { path: 'main.tf' })).rejects.toThrow(/file-protection/);
+  });
+
+  test('refuses Code Mode network and internal API transports without approving native webfetch', async () => {
+    const { evaluate } = await loadV2();
+    const url = 'https://fixture.invalid/';
+    const check = (action: string, resource: string, metadata?: Record<string, unknown>) => {
+      const event: Parameters<Evaluate>[0] = { action, resources: [resource], metadata, effect: 'allow' };
+      evaluate(event);
+      return event.effect;
+    };
+    for (const method of ['GET', 'POST']) {
+      expect(check('webfetch', url, { method, url })).toBe('deny');
+      expect(check('shell', 'opencode api get /api/session', { method, url: 'opencode:///api/session' })).toBe('deny');
+    }
+    expect(check('shell', 'opencode api get /api/session')).toBe('deny');
+    expect(check('webfetch', url)).toBe('deny');
+    expect(check('shell', 'pwd')).toBe('allow');
+    const read = { action: 'webfetch', resources: [url], metadata: { url, format: 'text' }, effect: 'ask' as const };
+    evaluate(read);
+    expect(read.effect).toBe('ask');
+  });
+
+  test('denies protected Bun write resources without granting any other permission', async () => {
+    const { evaluate } = await loadV2();
+    const check = (resources: string[], action = 'edit', effect: 'ask' | 'allow' | 'deny' = 'allow') => {
+      const event = { action, resources, effect };
+      evaluate(event);
+      return event;
+    };
+    expect(check(['notes.txt', '.git/config'])).toMatchObject({ effect: 'deny', message: expect.stringContaining('.git/config') });
+    expect(check([]).effect).toBe('deny');
+    expect(check(['notes.txt'], 'edit', 'ask').effect).toBe('ask');
+    expect(check(['.env'], 'read').effect).toBe('allow');
+    expect(check(['notes.txt'], 'edit', 'deny').effect).toBe('deny');
+  });
+
+  test('writes the startup receipt only after both hooks register', async () => {
+    const { mkdtempSync, readdirSync, rmSync } = await import('fs');
+    const { join } = await import('path');
+    const { tmpdir } = await import('os');
+    const dir = mkdtempSync(join(tmpdir(), 'guard-registration-'));
+    process.env.NANOCLAW_OPENCODE_PLUGIN_RECEIPTS = dir;
+    try {
+      await expect(loadV2('approved', '/repo', () => { throw new Error('registration failed'); })).rejects.toThrow('registration failed');
+      expect(readdirSync(dir)).toEqual([]);
+      await loadV2();
+      expect(readdirSync(dir)).toEqual(['nanoclaw-guard']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

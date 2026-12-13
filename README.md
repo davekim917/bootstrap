@@ -13,7 +13,7 @@ receives security, rollback, and verification depth.
 
 | Runtime | Plugin | Version | What it provides |
 |---|---|---:|---|
-| Claude Code | `bootstrap-workflow` | 5.61.0 | The seven `team-*` skills, the safety gates, and the always-on operating-model directive |
+| Claude Code | `bootstrap-workflow` | 5.64.0 | The seven `team-*` skills, the safety gates, and the always-on operating-model directive |
 | Codex / OpenCode / agy | `bootstrap-workflow-agents` | 2.66.0 | The same, runtime-neutral |
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
 | Claude Code / Codex / agy | `wwbd` | 1.7.0 | Boris Cherny-inspired engineering-judgment advisory skill, invoked by name or description |
@@ -498,10 +498,65 @@ its review. Adapted from a prompt by Matt Pocock.
 
 **Write-time feedback, never a block.** After each edit the post-edit hook checks the edited file
 against `HEAD` and, when the file gained a prohibited form, tells the agent which line. Each
-finding is raised once per session; new comment lines alone are left to review. Claude runs it from `Edit|Write|MultiEdit`,
-Codex from `apply_patch`; OpenCode has no hook manifest, so a host adds
-`plugins/comment-rule/hooks/opencode-comment-rule.mjs` to its OpenCode config's `plugin` list,
-which appends the same feedback to the edit tool's output. Any error leaves the edit silent.
+finding is raised once per session. Claude runs the check after edits and writes, Codex after
+`apply_patch`, and OpenCode through the host configuration below.
+
+**OpenCode host integration.** Keep each runtime's entrypoints separate. Configure absolute
+paths from the installed checkout. The guard needs the dependencies in `plugins/workflow/hooks`
+and comment feedback uses the checker and parser in `plugins/comment-rule`. Mount the
+OpenCode 2 integration from the same repository tree alongside that unchanged plugin.
+
+| Runtime | Guard | Comment feedback |
+|---|---|---|
+| 1.x `plugin` files | `plugins/workflow/hooks/guards/opencode-guard.ts` | `plugins/comment-rule/hooks/opencode-comment-rule.mjs` |
+| 2.x `plugins` directories | `plugins/workflow/hooks/guards/opencode2` | `integrations/opencode2/comment-rule` |
+
+For OpenCode 2, list the guard last in `plugins` so later hooks cannot rewrite a checked call.
+Before dispatch and after configuration changes, the host must verify the effective hook order
+and a unique active `nanoclaw-guard` from the expected directory. Refuse missing, failed,
+duplicate or displaced registrations. A startup receipt alone cannot detect subsequent
+removal. Prevent dispatch during reload, including calls in an active turn.
+
+The OpenCode 2 guard allows `shell`, `edit`, `write`, `patch`, `subagent`, `read`, `grep`,
+`glob`, `skill`, `websearch`, `webfetch` and top-level `execute`. The same checks apply to
+nested tool calls. Unlisted tools, including native `opencode_*` actions, are denied.
+
+**Before starting the server**, enforce MCP admission in host-managed OpenCode policy.
+Deny `mcp.use` on `*` first, then allow only exact host-admitted server names in that
+same policy. Pin the definitions for those names in trusted configuration. An MCP server
+can start before a tool hook runs, so checking calls alone cannot enforce startup policy.
+
+Use the same admitted names as keys in the launch variable `NANOCLAW_OPENCODE2_MCP_TOOLS`.
+Its value is a JSON map to exact tool names such as `{"catalog":["lookup"]}`. An empty
+list admits a server without granting tools. Absence admits no servers. The guard removes
+unadmitted definitions and blocks all turns if any was enabled at startup or on an MCP
+reload. Native tool IDs and namespaces are reserved even when their features are off.
+Invalid or colliding grants block all turns. An allowed tool still needs an unambiguous
+connected server and must pass the existing send gates.
+
+Pin `-codemode_agents` in `OPENCODE_FLAGS` before startup. The guard refuses turns
+without this explicit override, including after configuration reloads. Disabling full
+Code Mode alone leaves the agent globals independently configurable. Treat a session
+hook rejection as a failed admission. The pinned server returns a generic error with
+a reference to the refusal in its log.
+
+Keep native automations, `opencode_api` and full Code Mode disabled. Pin `-machines` in
+`OPENCODE_FLAGS` so project configuration cannot reinterpret machine paths. Use plain
+local workdirs. Literal names such as `~build` and `build:cache` are supported. Write
+`./` before a rooted machine-like name to make it unambiguously local. The permission
+hook denies Code Mode fetch and internal API requests even in plain Code Mode. Verify
+host egress policy at startup and after reload before permitting work.
+
+Install the comment checker dependencies with `npm ci --ignore-scripts` under the trusted
+`plugins/comment-rule` directory. The 2.x adapter requires the bundled TypeScript parser
+before registering feedback. Keep this installation outside the editable workspace.
+
+CI runs `node scripts/check-opencode2.mjs /path/to/opencode2` against a digest-pinned
+2.5.1 Linux binary with a loopback model. It checks the guard, plugin inventory, prompt
+admission at startup and on MCP reload, and model-visible comment feedback. Separate real-binary checks for
+1.18.34 compatibility, admitted MCP tool calls and child sessions remain local. Unit tests stub the approval
+decisions. End-to-end approval delivery and enforcement during host reload require the
+integrating host.
 
 **Lost-constraint review.** `plugins/comment-rule/review/lost-constraint.md` is the prompt for a
 fresh-context review of a change that deletes or shortens comments (`{{BASE}}` set to the merge

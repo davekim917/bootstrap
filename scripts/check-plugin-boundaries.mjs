@@ -664,6 +664,9 @@ for (const file of [
 ]) {
   if (!exists(`plugins/comment-rule/${file}`)) fail(`plugins/comment-rule must ship ${file}`);
 }
+if (!exists('integrations/opencode2/comment-rule/index.mjs')) {
+  fail('OpenCode 2 comment feedback must ship outside the Codex comment-rule bundle');
+}
 requireTextTokens('plugins/comment-rule/hooks/comment-rule-hooks.json', ['${CLAUDE_PLUGIN_ROOT}/hooks/post-edit.mjs', 'PostToolUse'], 'the Claude post-edit hook');
 requireTextTokens('plugins/comment-rule/hooks/comment-rule-codex-hooks.json', ['${PLUGIN_ROOT}/hooks/post-edit.mjs', 'apply_patch'], 'the Codex post-edit hook');
 if (readText('plugins/comment-rule/hooks/comment-rule-codex-hooks.json')?.includes('CLAUDE_PLUGIN_ROOT')) {
@@ -825,8 +828,8 @@ for (const retiredScript of [
 if (claudeManifest?.name !== 'bootstrap-workflow') {
   fail('plugins/workflow/.claude-plugin/plugin.json name must be bootstrap-workflow');
 }
-if (claudeManifest?.version !== '5.63.0') {
-  fail(`bootstrap-workflow release must be version 5.63.0 (found ${claudeManifest?.version})`);
+if (claudeManifest?.version !== '5.64.0') {
+  fail(`bootstrap-workflow release must be version 5.64.0 (found ${claudeManifest?.version})`);
 }
 if (codexManifest?.version !== '2.68.0') {
   fail(`bootstrap-workflow-agents release must be version 2.68.0 (found ${codexManifest?.version})`);
@@ -1330,8 +1333,10 @@ for (const filePath of activeContractFiles) {
       fail(`plugins/workflow/hooks/workflow-hooks.json must still register ${guard}`);
     }
   }
-  if (!exists('plugins/workflow/hooks/guards/opencode-guard.ts')) {
-    fail('plugins/workflow/hooks/guards/opencode-guard.ts must stay in the workflow plugin');
+  for (const file of ['opencode-guard.ts', 'opencode2/index.ts']) {
+    if (!exists(`plugins/workflow/hooks/guards/${file}`)) {
+      fail(`plugins/workflow/hooks/guards/${file} must stay in the workflow plugin`);
+    }
   }
 
   // 4. NO HELPER CLI, ANYWHERE. `/orchestrate` used to name
