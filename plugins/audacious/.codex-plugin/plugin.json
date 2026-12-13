@@ -1,7 +1,7 @@
 {
   "name": "audacious",
   "version": "2.0.0",
-  "description": "Audacious — the unreasonably-ambitious skill: picture the extraordinary version of a task, grow scope in the open where the goal needs it, and deliver it at a world-class bar, with every result real, every check intact and every approval boundary respected. delulu stays as an alias. Invoked by name or description.",
+  "description": "Audacious — the limitless skill: a north star past what seems possible, self-imposed limits dropped and the work done now, landing best in class with results real, checks intact and approval gates closed. delulu stays as an alias. Invoked by name or description.",
   "author": {
     "name": "David Kim"
   },
@@ -9,16 +9,16 @@
   "license": "MIT",
   "keywords": [
     "ambition",
-    "craft",
-    "quality-bar",
-    "advisory",
-    "verification"
+    "limitless",
+    "best-in-class",
+    "unlock",
+    "craft"
   ],
   "skills": "./skills/",
   "interface": {
     "displayName": "Audacious",
-    "shortDescription": "Deliver the extraordinary version of a task",
-    "longDescription": "The unreasonably-ambitious skill: picture what a world-class team would be proud to ship, grow scope in the open where the goal needs it, and do the work at that bar now, with every result real, every check intact and every approval boundary respected. delulu stays as an alias.",
+    "shortDescription": "Limitless mode: aim past the possible, land best in class",
+    "longDescription": "The limitless skill: set a north star past what seems possible, treat self-imposed limits as assumptions to test, and do the work now, so what lands is best in class, with results real, checks intact and approval gates closed. delulu stays as an alias.",
     "developerName": "David Kim",
     "category": "Coding",
     "capabilities": [
