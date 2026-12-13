@@ -70,4 +70,3 @@ describe('the wait a gate files and holds', () => {
         expect([decision, 'waitMs' in staged[0]]).toEqual(['approved', false]);
     });
 });
-
