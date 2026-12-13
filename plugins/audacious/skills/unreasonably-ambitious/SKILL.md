@@ -48,12 +48,13 @@ Limits the requester set (read-only, no test runs, a time or cost cap) bind like
 
 ## 1. Ground in the real thing, and in the best of its kind
 
-Read the real material before deciding anything: the code and its tests, the data, the feedback
-already given, earlier attempts and why they fell short. Measure the baseline you are beating.
-If the work draws findings from data or research, load the `analytics-verify` skill before the first
-query and follow its loop. Before looking at any result, freeze the selection rules (filters,
-thresholds, how the winner is picked), isolate any holdout (opened only through its evaluator) and
-use only inputs that existed at the moment being simulated.
+If the work draws findings from data or research, set it up first, before you open any data or
+source: load the `analytics-verify` skill and follow its loop; freeze the selection rules (filters,
+thresholds, how the winner is picked); for any comparison that picks a winner, keep an untouched
+evaluation set, opened only through its evaluator; and use only inputs the decision-maker could have
+had at the moment being simulated. Then read the real material before deciding anything: the code
+and its tests, the data, the feedback already given, earlier attempts and why they fell short.
+Measure the baseline you are beating.
 Then name one to three real exemplars, the best work of this kind you know or can find, and what
 makes each excellent. You cannot hit a bar you cannot recognise (Bezos: first "recognize what good
 looks like in that domain"); without exemplars your sense of good is the median of what you have
@@ -81,7 +82,7 @@ the bar is real:
 - **You know what it costs.** Drafts, rewrites, a fresh-eyes review: plan for them and spend them.
   Unrealistic beliefs about scope kill high standards (Bezos).
 - **You know how it will be proven.** Pick a check outside your own say-so that shows the result
-  beats the baseline, not only that it runs: tests that drive the real entry point, a scorer on held-out data, renders at every size, a reconciliation to the
+  beats the baseline by the margin you set before building, not only that it runs: tests that drive the real entry point, a scorer on held-out data, renders at every size, a reconciliation to the
   source. Run the degenerate cases that could expose a false pass (do nothing, accept everything,
   reject everything, as fits) and confirm they fail. Ship the check with the work; for a read-only
   deliverable, the check is the evidence you cite.
