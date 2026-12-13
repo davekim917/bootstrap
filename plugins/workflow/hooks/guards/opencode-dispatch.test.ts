@@ -707,21 +707,22 @@ describe('OpenCode 2 guard', () => {
 
       test('gates namespaced MCP sends and checks local tools sharing a server prefix', async () => {
         const unconfigured = await loadV2();
-        const read = { name: 'lookup', options: { namespace: 'mail_box' } };
-        await expect(unconfigured.dispatch('mail_box_lookup', {}, codemode, read)).rejects.toThrow(/not allowed/);
-        process.env.NANOCLAW_OPENCODE2_MCP_TOOLS = JSON.stringify({ 'mail.box': ['lookup', 'send_email'] });
-        const { dispatch, stagedActions, servers } = await loadV2('denied');
+        const read = { name: 'read', options: { namespace: 'mail_box' } };
+        await expect(unconfigured.dispatch('mail_box_read', {}, codemode, read)).rejects.toThrow(/not allowed/);
+        process.env.NANOCLAW_OPENCODE2_MCP_TOOLS = JSON.stringify({ 'mail.box': ['read', 'send_email'] });
+        const { dispatch, stagedActions, servers, prompt } = await loadV2('denied');
+        prompt();
         const info = { name: 'send_email', options: { namespace: 'mail_box' } };
         await expect(dispatch('mail_box_send_email', { to: 'reader@example.test' }, codemode, info)).rejects.toThrow(/Cancelled/);
         expect(stagedActions).toEqual(['request_bash_gate']);
         const args = { path: '.env' };
-        await dispatch('mail_box_lookup', args, codemode, read);
-        await expect(dispatch('mail_box_lookup', args, codemode)).rejects.toThrow(/not allowed/);
+        await dispatch('mail_box_read', args, codemode, read);
+        await expect(dispatch('mail_box_read', args, codemode)).rejects.toThrow(/not allowed/);
         await expect(dispatch('mail_box_other', {}, codemode, { ...read, name: 'other' })).rejects.toThrow(/not allowed/);
         servers.push({ name: 'mail_box', status: { status: 'connected' } });
-        await expect(dispatch('mail_box_lookup', args, codemode, read)).rejects.toThrow(/not allowed/);
+        await expect(dispatch('mail_box_read', args, codemode, read)).rejects.toThrow(/not allowed/);
         servers.length = 0;
-        await expect(dispatch('mail_box_lookup', args, codemode, read)).rejects.toThrow(/not allowed/);
+        await expect(dispatch('mail_box_read', args, codemode, read)).rejects.toThrow(/not allowed/);
       });
     });
   }
@@ -737,7 +738,6 @@ describe('OpenCode 2 guard', () => {
       { machine: ['list'] },
       { browser: ['open'] },
       { shell: ['lookup'] },
-      { catalog: ['read'] },
       { generate: ['image'] },
     ]) {
       process.env.NANOCLAW_OPENCODE2_MCP_TOOLS = JSON.stringify(config);

@@ -98,7 +98,7 @@ async function registerAdmission(ctx: Context) {
         if (typeof name !== 'string' || !name || name.includes('*')) throw new Error('invalid tool name');
         const member = sanitizeMcpName(name);
         const id = `${namespace}_${member}`;
-        if (reserved(member) || reserved(id) || tools.has(id)) throw new Error(`reserved or ambiguous tool: ${id}`);
+        if (reserved(id) || tools.has(id)) throw new Error(`reserved or ambiguous tool: ${id}`);
         tools.set(id, { server, name });
       }
     }
