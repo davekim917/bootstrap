@@ -19,9 +19,6 @@ of an earlier skill, `delulu`, that synthesized ideas from three sources:
 
 ## Changes
 
-`limitless` is freshly written, not a copy of any upstream skill. It keeps the delusional framing for
-the aim, including the four escalation shapes from source 1 as examples of a north star and drops the rest of the earlier skill: the same-scope rule,
-the rewritten-prompt output and the confirm-before-executing step, which in real use produced
-reworded asks and narrowed deliverables. It names common self-imposed limits as assumptions to test,
-and keeps only the real limits: results are real, checks stay intact, approval gates and
-requester-set limits hold.
+`limitless` retires the earlier `delulu` text. Its body is the single instruction "Be unreasonably
+ambitious.": in blind evals no longer text beat that phrase on ambition, and every added rule
+cost quality or integrity.

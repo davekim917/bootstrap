@@ -133,7 +133,7 @@
     {
       "name": "audacious",
       "version": "2.0.0",
-      "description": "Audacious — the limitless skill: a north star past what seems possible, self-imposed limits dropped and the work done now, landing best in class with results real, checks intact and approval gates closed. delulu stays as an alias. Invoked by name or description.",
+      "description": "Audacious — the limitless skill: be unreasonably ambitious. delulu stays as an alias for it. Invoked by name or description.",
       "source": {
         "source": "local",
         "path": "./plugins/audacious"
