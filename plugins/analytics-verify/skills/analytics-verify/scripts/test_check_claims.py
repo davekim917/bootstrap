@@ -22,6 +22,7 @@ from unittest import mock
 
 from decimal import Decimal
 
+sys.dont_write_bytecode = True
 import check_claims as cc
 
 ASK = {'request': 'How many new customers have we had, by year?', 'from': 'the CFO email, 2026-09-22',
