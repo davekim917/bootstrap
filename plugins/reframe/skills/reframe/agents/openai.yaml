@@ -1,6 +1,2 @@
-interface:
-  display_name: "Reframe"
-  short_description: "Expert words for what you are building"
-  default_prompt: "Use $reframe on this."
 policy:
   allow_implicit_invocation: false

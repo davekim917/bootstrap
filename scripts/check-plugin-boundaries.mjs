@@ -534,7 +534,7 @@ for (const skill of reframeSkills) {
     fail(`plugins/reframe/skills/${skill}/SKILL.md frontmatter must set disable-model-invocation: true`);
   }
   const yaml = readText(`plugins/reframe/skills/${skill}/agents/openai.yaml`) ?? '';
-  if (!yaml.endsWith('\npolicy:\n  allow_implicit_invocation: false\n') || yaml.split('\npolicy:').length !== 2) {
+  if (yaml !== 'policy:\n  allow_implicit_invocation: false\n') {
     fail(`plugins/reframe/skills/${skill}/agents/openai.yaml must set policy.allow_implicit_invocation: false`);
   }
 }
