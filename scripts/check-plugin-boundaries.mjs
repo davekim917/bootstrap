@@ -702,14 +702,26 @@ if (!codexHookManifest?.hooks?.PreToolUse) {
   fail('plugins/workflow-agents/hooks/workflow-hooks.json must wire PreToolUse');
 }
 
-// The approval gates wait up to an hour for a decision. Claude Code lets a command hook that times out run the
-// tool unless it sets onFailure: block, so a hook timeout at or below the wait lets a rejected command run.
+// The approval gates wait up to an hour for a decision, or as long as a hook's registration names in
+// NANOCLAW_GATE_WAIT_SECONDS, capped at four hours. Claude Code lets a command hook that times out run the tool unless
+// it sets onFailure: block, so a hook timeout at or below the wait lets a rejected command run.
 const GATE_WAIT_SECONDS = 60 * 60;
+// The core's own cap, read from its source so the two cannot drift.
+const MAX_NAMED_GATE_WAIT_SECONDS = (() => {
+  const factors = /^export const MAX_GATE_WAIT_SECONDS = ([\d\s*]+);$/m
+    .exec(readText('plugins/workflow/hooks/guards/block-destructive-core.ts') ?? '')?.[1]
+    ?.split('*')
+    .map(Number);
+  if (!factors?.every(Number.isSafeInteger)) fail('block-destructive-core.ts must export MAX_GATE_WAIT_SECONDS as a product of integers');
+  return factors?.reduce((a, b) => a * b, 1) ?? 0;
+})();
 const claudeGateHook = readJson('plugins/workflow/hooks/workflow-hooks.json')?.hooks?.PreToolUse
   ?.flatMap((entry) => entry.hooks ?? [])
   .find((hook) => hook.command?.includes('guards/block-destructive.ts'));
-if (!(claudeGateHook?.timeout > GATE_WAIT_SECONDS) || claudeGateHook?.onFailure !== 'block') {
-  fail(`the Claude block-destructive hook needs a timeout above ${GATE_WAIT_SECONDS}s and onFailure: block`);
+const claudeNamedWait = /^NANOCLAW_GATE_WAIT_SECONDS=([1-9][0-9]{0,8}) /.exec(claudeGateHook?.command ?? '')?.[1];
+const claudeGateWait = claudeNamedWait === undefined ? GATE_WAIT_SECONDS : Math.min(Number(claudeNamedWait), MAX_NAMED_GATE_WAIT_SECONDS);
+if (!(claudeGateHook?.timeout > claudeGateWait) || claudeGateHook?.onFailure !== 'block') {
+  fail(`the Claude block-destructive hook needs a timeout above its ${claudeGateWait}s approval wait and onFailure: block`);
 }
 // Codex has no onFailure: a hook that times out or crashes lets the tool run. codex-guard.sh denies on both, so its
 // watchdog must fire after the approval wait and before Codex's own timeout.
@@ -772,11 +784,11 @@ for (const retiredScript of [
 if (claudeManifest?.name !== 'bootstrap-workflow') {
   fail('plugins/workflow/.claude-plugin/plugin.json name must be bootstrap-workflow');
 }
-if (claudeManifest?.version !== '5.64.0') {
-  fail(`bootstrap-workflow release must be version 5.64.0 (found ${claudeManifest?.version})`);
+if (claudeManifest?.version !== '5.65.0') {
+  fail(`bootstrap-workflow release must be version 5.65.0 (found ${claudeManifest?.version})`);
 }
-if (codexManifest?.version !== '2.68.0') {
-  fail(`bootstrap-workflow-agents release must be version 2.68.0 (found ${codexManifest?.version})`);
+if (codexManifest?.version !== '2.69.0') {
+  fail(`bootstrap-workflow-agents release must be version 2.69.0 (found ${codexManifest?.version})`);
 }
 // One directory, two manifests: the version is pinned on both and they must agree.
 if (orchestrateClaudeManifest?.version !== '3.8.3') {
