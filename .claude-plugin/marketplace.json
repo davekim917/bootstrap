@@ -42,6 +42,12 @@
       "version": "1.0.0"
     },
     {
+      "name": "socratic-tutor",
+      "source": "./plugins/socratic-tutor",
+      "description": "Teach a topic one question at a time when you ask for tutoring or a quiz. Track progress by skill, review earlier material and finish with a mixed assessment.",
+      "version": "1.0.0"
+    },
+    {
       "name": "wwed",
       "source": "./plugins/wwed",
       "description": "What Would Elon Do \u2014 execution and simplification judgment run through Musk's five-step algorithm (question the requirement, delete, simplify, accelerate, automate), fenced off from human gates and irreversible surfaces. Complements wwbd; invoked by name or description.",

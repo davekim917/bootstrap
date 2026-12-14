@@ -1,6 +1,11 @@
 {
   "entries": [
     {
+      "path": "plugins/socratic-tutor/LICENSE.md",
+      "value": "opensource-contacts@janestreet.com",
+      "reason": "Public copyright contact in the verbatim MIT license from janestreet/agent_skills at 45a7e47ad18b692e0df94df5619bc38b482f3d51"
+    },
+    {
       "path": ".agents/plugins/marketplace.json",
       "value": "Dave Kim",
       "reason": "Published author identity of this public marketplace (matches the GitHub owner); out of scope for the boundary like any public author identity"

@@ -1,0 +1,19 @@
+{
+  "name": "socratic-tutor",
+  "version": "1.0.0",
+  "description": "Teach a topic one question at a time when you ask for tutoring or a quiz. Track progress by skill, review earlier material and finish with a mixed assessment.",
+  "author": {
+    "name": "David Kim"
+  },
+  "repository": "https://github.com/davekim917/bootstrap",
+  "license": "MIT",
+  "keywords": [
+    "tutoring",
+    "socratic",
+    "learning",
+    "quiz"
+  ],
+  "skills": [
+    "./skills"
+  ]
+}

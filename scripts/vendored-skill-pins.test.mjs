@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function copyRepo() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reframe-pins-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vendored-skill-pins-'));
   fs.cpSync(repoRoot, dir, {
     recursive: true,
     filter: (src) => !/(^|\/)(\.git|node_modules)(\/|$)/.test(path.relative(repoRoot, src)),
@@ -94,4 +94,27 @@ test('an edited vendored skill is refused', () => {
   });
   assert.notEqual(r.status, 0);
   assert.match(r.stdout + r.stderr, /sharpen\/SKILL\.md must be upstream pstack verbatim/);
+});
+
+for (const [file, reason] of [
+  ['skills/socratic-tutor/SKILL.md', /socratic-tutor\/SKILL\.md must be upstream/],
+  ['LICENSE.md', /socratic-tutor\/LICENSE\.md must be upstream/],
+]) {
+  test(`socratic-tutor rejects an edit to ${file}`, () => {
+    const r = withCopy((dir) => {
+      fs.appendFileSync(path.join(dir, 'plugins/socratic-tutor', file), '\n');
+    });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout + r.stderr, reason);
+  });
+}
+
+test('socratic-tutor must allow implicit invocation in Codex', () => {
+  const r = withCopy((dir) => {
+    const agents = path.join(dir, 'plugins/socratic-tutor/skills/socratic-tutor/agents');
+    fs.mkdirSync(agents, { recursive: true });
+    fs.writeFileSync(path.join(agents, 'openai.yaml'), 'policy:\n  allow_implicit_invocation: false\n');
+  });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout + r.stderr, /socratic-tutor.*openai\.yaml/);
 });

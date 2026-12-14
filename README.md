@@ -19,6 +19,7 @@ receives security, rollback, and verification depth.
 | Claude Code / Codex / agy | `wwbd` | 1.7.0 | Boris Cherny-inspired engineering-judgment advisory skill, invoked by name or description |
 | Claude Code / Codex / agy | `wwed` | 1.3.0 | Musk's five-step algorithm as a subtraction and cycle-time advisory skill, invoked by name or description; pairs with `wwbd` |
 | Claude Code / Codex / agy | `reframe` | 1.0.0 | pstack's reframe (expert words for what you are building, then a rewritten description) and sharpen (a deeper version of the task, then a rewritten prompt). They run only when named: `/reframe:reframe` and `/reframe:sharpen` in Claude Code, `$reframe` and `$sharpen` in Codex, `/reframe` and `/sharpen` in agy |
+| Claude Code / Codex / agy | `socratic-tutor` | 1.0.0 | Jane Street’s Socratic Tutor asks one question at a time, tracks mastery and revisits earlier material. Ask “teach me” or “quiz me” to start. One-off questions get a direct answer. |
 | Claude Code / Codex / agy | `analytics-verify` | 1.9.1 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
 | Claude Code / Codex / agy | `test-audit` | 1.4.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-audit` (named `ci-speed` before 1.4.0), loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
 | Claude Code / Codex / OpenCode / agy | `comment-rule` | 2.1.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet. Also `comment-audit`, loaded on demand: a batched sweep that deletes, files, moves or enforces each comment in one scope per pull request |
@@ -303,6 +304,7 @@ artifact, environment and command, and invalidate it after relevant changes.
 /plugin install wwbd@davekim917-bootstrap
 /plugin install wwed@davekim917-bootstrap
 /plugin install reframe@davekim917-bootstrap
+/plugin install socratic-tutor@davekim917-bootstrap
 /plugin install analytics-verify@davekim917-bootstrap
 /plugin install test-audit@davekim917-bootstrap
 /plugin install comment-rule@davekim917-bootstrap
@@ -318,6 +320,7 @@ codex plugin add bootstrap-orchestrate@davekim917-bootstrap
 codex plugin add wwbd@davekim917-bootstrap
 codex plugin add wwed@davekim917-bootstrap
 codex plugin add reframe@davekim917-bootstrap
+codex plugin add socratic-tutor@davekim917-bootstrap
 codex plugin add analytics-verify@davekim917-bootstrap
 codex plugin add test-audit@davekim917-bootstrap
 codex plugin add comment-rule@davekim917-bootstrap
@@ -333,6 +336,7 @@ codex plugin add bootstrap-orchestrate@davekim917-bootstrap
 codex plugin add wwbd@davekim917-bootstrap
 codex plugin add wwed@davekim917-bootstrap
 codex plugin add reframe@davekim917-bootstrap
+codex plugin add socratic-tutor@davekim917-bootstrap
 codex plugin add analytics-verify@davekim917-bootstrap
 codex plugin add test-audit@davekim917-bootstrap
 codex plugin add comment-rule@davekim917-bootstrap

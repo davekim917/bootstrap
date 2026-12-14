@@ -255,6 +255,8 @@ const wwedClaudeManifest = readJson('plugins/wwed/.claude-plugin/plugin.json');
 const wwedCodexManifest = readJson('plugins/wwed/.codex-plugin/plugin.json');
 const reframeClaudeManifest = readJson('plugins/reframe/.claude-plugin/plugin.json');
 const reframeCodexManifest = readJson('plugins/reframe/.codex-plugin/plugin.json');
+const tutorClaudeManifest = readJson('plugins/socratic-tutor/.claude-plugin/plugin.json');
+const tutorCodexManifest = readJson('plugins/socratic-tutor/.codex-plugin/plugin.json');
 const analyticsVerifyClaudeManifest = readJson('plugins/analytics-verify/.claude-plugin/plugin.json');
 const analyticsVerifyCodexManifest = readJson('plugins/analytics-verify/.codex-plugin/plugin.json');
 const testAuditClaudeManifest = readJson('plugins/test-audit/.claude-plugin/plugin.json');
@@ -297,6 +299,7 @@ const codexRoster = new Map([
   ['wwbd', './plugins/wwbd'],
   ['wwed', './plugins/wwed'],
   ['reframe', './plugins/reframe'],
+  ['socratic-tutor', './plugins/socratic-tutor'],
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
@@ -340,15 +343,6 @@ if (!codexWwedEntry) {
 } else if (codexWwedEntry.version !== wwedCodexManifest?.version) {
   fail(
     `wwed version must match between .agents marketplace and .codex-plugin manifest (${codexWwedEntry.version} !== ${wwedCodexManifest?.version})`,
-  );
-}
-
-const codexReframeEntry = codexEntries.find((entry) => entry.name === 'reframe');
-if (!codexReframeEntry) {
-  fail('.agents/plugins/marketplace.json must register reframe');
-} else if (codexReframeEntry.version !== reframeCodexManifest?.version) {
-  fail(
-    `reframe version must match between .agents marketplace and .codex-plugin manifest (${codexReframeEntry.version} !== ${reframeCodexManifest?.version})`,
   );
 }
 
@@ -396,6 +390,7 @@ const claudeRoster = new Map([
   ['wwbd', './plugins/wwbd'],
   ['wwed', './plugins/wwed'],
   ['reframe', './plugins/reframe'],
+  ['socratic-tutor', './plugins/socratic-tutor'],
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
@@ -440,15 +435,6 @@ if (!claudeWwedEntry) {
 } else if (claudeWwedEntry.version !== wwedClaudeManifest?.version) {
   fail(
     `wwed version must match between .claude-plugin marketplace and plugin manifest (${claudeWwedEntry.version} !== ${wwedClaudeManifest?.version})`,
-  );
-}
-
-const claudeReframeEntry = claudeEntries.find((entry) => entry.name === 'reframe');
-if (!claudeReframeEntry) {
-  fail('.claude-plugin/marketplace.json must register reframe');
-} else if (claudeReframeEntry.version !== reframeClaudeManifest?.version) {
-  fail(
-    `reframe version must match between .claude-plugin marketplace and plugin manifest (${claudeReframeEntry.version} !== ${reframeClaudeManifest?.version})`,
   );
 }
 
@@ -510,41 +496,60 @@ if (wwedClaudeManifest?.version !== wwedCodexManifest?.version) {
 if (!exists('plugins/wwed/skills/wwed/SKILL.md')) {
   fail('plugins/wwed must ship skills/wwed/SKILL.md');
 }
-// reframe is the same shape, with two skills that run only when the user names them.
-if (reframeClaudeManifest?.name !== 'reframe') {
-  fail('plugins/reframe/.claude-plugin/plugin.json name must be reframe');
-}
-if (reframeCodexManifest?.name !== 'reframe') {
-  fail('plugins/reframe/.codex-plugin/plugin.json name must be reframe');
-}
-if (reframeClaudeManifest?.version !== reframeCodexManifest?.version) {
-  fail(
-    `reframe Claude and Codex manifests must share one version (${reframeClaudeManifest?.version} !== ${reframeCodexManifest?.version})`,
-  );
-}
-if (JSON.stringify(reframeClaudeManifest?.skills) !== JSON.stringify(['./skills'])) {
-  fail('plugins/reframe/.claude-plugin/plugin.json skills must be ["./skills"], the directory this check covers');
-}
-if (reframeCodexManifest?.skills !== './skills/') {
-  fail('plugins/reframe/.codex-plugin/plugin.json skills must be "./skills/", the directory this check covers');
-}
-// SHA-256 of pstack/skills/<name>/SKILL.md at the commit plugins/reframe/NOTICE.md pins; the copies must be verbatim.
-const PSTACK_SKILL_SHA256 = {
-  reframe: '1e2e8a11da838c9169dae6fb71257041cf4e91d58862d1629354648b9bd458f3',
-  sharpen: 'aac4f8e6a1ffd70e3763314db37d3c2eb0cfea08bc63e98907aca6dae0343031',
-};
-for (const [skill, digest] of Object.entries(PSTACK_SKILL_SHA256)) {
-  const text = readText(`plugins/reframe/skills/${skill}/SKILL.md`);
-  if (text !== undefined && createHash('sha256').update(text).digest('hex') !== digest) {
-    fail(`plugins/reframe/skills/${skill}/SKILL.md must be upstream pstack verbatim`);
+function checkVerbatim(file, source, sha256) {
+  const text = readText(file);
+  if (text !== undefined && createHash('sha256').update(text).digest('hex') !== sha256) {
+    fail(`${file} must be upstream ${source} verbatim`);
   }
 }
-const reframeSkillsDir = path.join(repoRoot, 'plugins/reframe/skills');
-const reframeSkills = fs.existsSync(reframeSkillsDir) ? fs.readdirSync(reframeSkillsDir).filter((name) => fs.statSync(path.join(reframeSkillsDir, name)).isDirectory()) : [];
-for (const skill of ['reframe', 'sharpen']) {
-  if (!reframeSkills.includes(skill)) fail(`plugins/reframe must ship skills/${skill}/SKILL.md`);
+
+for (const [plugin, claudeM, codexM, upstream, pins] of [
+  ['reframe', reframeClaudeManifest, reframeCodexManifest, 'pstack', {
+    reframe: '1e2e8a11da838c9169dae6fb71257041cf4e91d58862d1629354648b9bd458f3',
+    sharpen: 'aac4f8e6a1ffd70e3763314db37d3c2eb0cfea08bc63e98907aca6dae0343031',
+  }],
+  ['socratic-tutor', tutorClaudeManifest, tutorCodexManifest, 'janestreet/agent_skills', {
+    'socratic-tutor': '9190b68440ad99be4d865c63b87939f23a362efac0776c5a67c93d1498bb5e37',
+  }],
+]) {
+  for (const [runtime, manifest, entries, skills] of [
+    ['claude', claudeM, claudeEntries, ['./skills']],
+    ['codex', codexM, codexEntries, './skills/'],
+  ]) {
+    const file = `plugins/${plugin}/.${runtime}-plugin/plugin.json`;
+    if (manifest?.name !== plugin) fail(`${file} name must be ${plugin}`);
+    if (JSON.stringify(manifest?.skills) !== JSON.stringify(skills)) {
+      fail(`${file} skills must be ${JSON.stringify(skills)}, the directory this check covers`);
+    }
+    const entry = entries.find((item) => item.name === plugin);
+    if (!entry || !entry.version || entry.version !== manifest?.version) {
+      fail(`${runtime} marketplace must register ${plugin} at the version in ${file}`);
+    }
+  }
+  if (claudeM?.version !== codexM?.version) fail(`${plugin} Claude and Codex manifests must share one version`);
+  for (const [skill, digest] of Object.entries(pins)) {
+    checkVerbatim(`plugins/${plugin}/skills/${skill}/SKILL.md`, upstream, digest);
+  }
+  for (const skill of skillNames(path.join(repoRoot, 'plugins', plugin, 'skills'))) {
+    if (!Object.hasOwn(pins, skill)) fail(`plugins/${plugin} has an unpinned skill: ${skill}`);
+  }
 }
-for (const skill of reframeSkills) {
+
+requireTextTokens(
+  'plugins/socratic-tutor/NOTICE.md',
+  ['janestreet/agent_skills', '45a7e47ad18b692e0df94df5619bc38b482f3d51', 'Jane Street Group, LLC', 'LICENSE.md'],
+  'the Socratic Tutor source and license notice',
+);
+checkVerbatim(
+  'plugins/socratic-tutor/LICENSE.md',
+  'janestreet/agent_skills/LICENSE.md',
+  '92cd3e89e1331afd684eef3d4e98c3e53259f572cc57667b63da223f61ecbc84',
+);
+if (exists('plugins/socratic-tutor/skills/socratic-tutor/agents/openai.yaml')) {
+  fail('socratic-tutor must keep upstream invocation defaults without a Codex openai.yaml override');
+}
+
+for (const skill of skillNames(path.join(repoRoot, 'plugins/reframe/skills'))) {
   const skillText = readText(`plugins/reframe/skills/${skill}/SKILL.md`) ?? '';
   const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(skillText)?.[1] ?? '';
   if (!/^disable-model-invocation: true$/m.test(frontmatter)) {
@@ -555,20 +560,20 @@ for (const skill of reframeSkills) {
     fail(`plugins/reframe/skills/${skill}/agents/openai.yaml must set policy.allow_implicit_invocation: false`);
   }
 }
-// wwbd, wwed and reframe are advisory skills loaded by name or description, never a standing nudge.
 for (const [plugin, claudeM, codexM] of [
   ['wwbd', wwbdClaudeManifest, wwbdCodexManifest],
   ['wwed', wwedClaudeManifest, wwedCodexManifest],
   ['reframe', reframeClaudeManifest, reframeCodexManifest],
+  ['socratic-tutor', tutorClaudeManifest, tutorCodexManifest],
 ]) {
   for (const activationPath of [`plugins/${plugin}/hooks`, `plugins/${plugin}/always-on.md`, `plugins/${plugin}/.nanoclaw-always-on.md`]) {
-    if (exists(activationPath)) fail(`${activationPath} must not exist; ${plugin} is invoke-only`);
+    if (exists(activationPath)) fail(`${activationPath} must not exist`);
   }
   for (const [label, manifest] of [
     ['Claude', claudeM],
     ['Codex', codexM],
   ]) {
-    if (manifest?.hooks !== undefined) fail(`plugins/${plugin} ${label} manifest must not declare hooks; ${plugin} is invoke-only`);
+    if (manifest?.hooks !== undefined) fail(`plugins/${plugin} ${label} manifest must not declare hooks`);
   }
 }
 
@@ -631,10 +636,7 @@ requireTextTokens(
 const PSTACK_LICENSE_SHA256 = 'bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e';
 for (const plugin of ['test-audit', 'wwbd', 'workflow', 'workflow-agents', 'reframe']) {
   if (!exists(`plugins/${plugin}/NOTICE.md`)) fail(`plugins/${plugin} must ship NOTICE.md for its pstack-derived text`);
-  const license = readText(`plugins/${plugin}/LICENSE-PSTACK`);
-  if (license !== undefined && createHash('sha256').update(license).digest('hex') !== PSTACK_LICENSE_SHA256) {
-    fail(`plugins/${plugin}/LICENSE-PSTACK must be upstream pstack/LICENSE verbatim`);
-  }
+  checkVerbatim(`plugins/${plugin}/LICENSE-PSTACK`, 'pstack/LICENSE', PSTACK_LICENSE_SHA256);
 }
 
 for (const plugin of ['workflow', 'workflow-agents']) {
@@ -851,6 +853,9 @@ for (const retiredScript of [
 
 if (claudeManifest?.name !== 'bootstrap-workflow') {
   fail('plugins/workflow/.claude-plugin/plugin.json name must be bootstrap-workflow');
+}
+if (tutorClaudeManifest?.version !== '1.0.0') {
+  fail(`socratic-tutor release must be version 1.0.0 (found ${tutorClaudeManifest?.version})`);
 }
 if (claudeManifest?.version !== '5.67.0') {
   fail(`bootstrap-workflow release must be version 5.67.0 (found ${claudeManifest?.version})`);
@@ -1470,6 +1475,7 @@ checkSkillMarkdownLinks(orchestrateSkillsRoot);
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwbd/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwed/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/reframe/skills'));
+checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/socratic-tutor/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/concise/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/test-audit/skills'));
 checkSkillMarkdownLinks(claudeSkillsRoot);
