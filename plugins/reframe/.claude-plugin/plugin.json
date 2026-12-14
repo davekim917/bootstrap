@@ -1,0 +1,19 @@
+{
+  "name": "reframe",
+  "version": "1.0.0",
+  "description": "Two invoke-only skills from pstack: /reframe teaches the expert terms for what you are building and rewrites your description with them; /sharpen makes a task deeper, not bigger, then rewrites the prompt.",
+  "author": {
+    "name": "David Kim"
+  },
+  "repository": "https://github.com/davekim917/bootstrap",
+  "license": "MIT",
+  "keywords": [
+    "reframe",
+    "sharpen",
+    "prompting",
+    "vocabulary"
+  ],
+  "skills": [
+    "./skills"
+  ]
+}
