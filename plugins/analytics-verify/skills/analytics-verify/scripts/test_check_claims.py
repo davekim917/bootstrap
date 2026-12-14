@@ -1,4 +1,4 @@
-"""Tests for check_claims.py: python3 -m unittest discover -s <this dir> -p 'test_*.py'
+"""Tests for check_claims.py: python3 -B -m unittest discover -s <this dir> -p 'test_*.py'
 
 The replay cases rebuild, with fictional names and figures, the errors found in two real
 agent-written deliverables (2026-09-24) and pin down which ones this script catches and which it cannot. A test that asserts
