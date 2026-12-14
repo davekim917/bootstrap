@@ -104,10 +104,11 @@ function main(): void {
         const nativeEmail = evaluateEmailToolCall(
             input.tool_name ?? '',
             input.tool_input ?? {},
-            { isScheduledTask: process.env.NANOCLAW_IS_SCHEDULED_TASK === '1' },
+            { isScheduledTask: process.env.NANOCLAW_IS_SCHEDULED_TASK === '1', nativeApproval: !IS_NANOCLAW },
         );
         if (nativeEmail.action === 'gate') {
             const reason = nativeEmail.label ?? nativeEmail.reason ?? 'Outbound email send requires approval.';
+            if (nativeEmail.deny) block(nativeEmail.deny, reason);
             if (!IS_NANOCLAW) {
                 ask(`${reason}${nativeEmail.summary ? `\n\n${nativeEmail.summary}` : ''}`);
             }

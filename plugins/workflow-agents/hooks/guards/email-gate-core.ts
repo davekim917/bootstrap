@@ -42,7 +42,7 @@
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import { BREAKS_CODE_BLOCK, CARD_SUMMARY_MAX_CHARS, HTML_MAX_CHARS, clip, code, defaultGwsConfigDir, defuse, evalWord, fitLines, freshDirProblem, gwsCachesFor, gwsCredentials, gwsProxySet, type GwsCredentials, htmlToText, inEmptyDir, inline, messageBlock, quoteBlock, readBodyFile, senderOnFile, signatureOnFile, soleVariable, viewShell, type ShellView, withoutStoredHeredocs } from './gate-card-core';
-import { isHtmlArtifactAttachment, readAttachments, unverifiedArtifactAttachment, type AttachmentProofEnvironment } from './gws-attachments-core';
+import { readAttachments, unverifiedHostAttachment, type AttachmentProofEnvironment } from './gws-attachments-core';
 
 // `gws gmail +send|+reply|+reply-all|+forward` (helper verbs) OR
 // `gws gmail users (messages|drafts) send` (raw API form).
@@ -242,14 +242,14 @@ function firstToolInputValue(
     return undefined;
 }
 
-function hasNativeArtifact(value: unknown, attachment = false, depth = 0): boolean {
-    if (depth > 8 || value === null) return false;
-    if (typeof value === 'string') {
-        return attachment && (isHtmlArtifactAttachment(value) || /^(?:text\/html|application\/(?:zip|x-zip-compressed))$/i.test(value));
-    }
-    if (typeof value !== 'object') return false;
-    return Object.entries(value).some(([key, child]) =>
-        hasNativeArtifact(child, attachment || /^(?:attachments?|attachment_paths?|files?)$/i.test(key), depth + 1));
+function hasNativeAttachment(value: unknown, depth = 0): boolean {
+    if (depth > 8 || !value || typeof value !== 'object') return false;
+    return Object.entries(value).some(([key, child]) => {
+        if (/^(?:attachments?|attachment_paths?|files?)$/i.test(key)) {
+            return !!child && (typeof child !== 'object' || Object.keys(child).length > 0);
+        }
+        return hasNativeAttachment(child, depth + 1);
+    });
 }
 
 /**
@@ -267,8 +267,9 @@ export function evaluateEmailToolCall(
     if (!action) return { action: 'allow' };
 
     const input = toolInput ?? {};
-    if (hasNativeArtifact(input)) {
-        return { action: 'gate', deny: refused('this connector cannot verify an HTML or ZIP attachment. Prepare it with send_file and attach the returned path using gws gmail +send.') };
+    if (!env.nativeApproval && (hasNativeAttachment(input) ||
+        /(?:^|_)drafts?(?:_|$)/.test(normalizedToolName(toolName)))) {
+        return { action: 'gate', deny: refused('this connector cannot verify the attachment bytes. Prepare the files with send_file and attach the returned paths using gws gmail +send.') };
     }
     if (env.isScheduledTask) return { action: 'allow' };
     const to = firstToolInputValue(
@@ -404,8 +405,10 @@ function noSendOption(command: string): string | undefined {
 
 function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
     if (!command || !GWS_EMAIL_SEND_RE.test(withoutStoredHeredocs(command))) return { action: 'allow' };
+    if (env.nativeApproval && env.isScheduledTask) return { action: 'allow' };
 
-    if (sendsNothing(command) !== null) return { action: 'allow' };
+    const bypass = sendsNothing(command);
+    if (bypass !== null && (bypass !== '--draft' || env.nativeApproval)) return { action: 'allow' };
 
     // The description comes from the parsed send when the shell parser finds
     // one and from regexes over the command otherwise: in a decoy chain the real
@@ -464,10 +467,16 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
         attachments: send ? [...argTexts(send, '-a'), ...argTexts(send, '--attach')].map(evaluated) : [],
         isHtml: send ? send.values.includes('--html') : /\s--html(?:\s|$)/.test(scanned),
     };
-    const artifactRefusal = draft?.hasArtifactAttachment
-        ? refused('a stored draft has an HTML or ZIP attachment whose bytes cannot be verified here. Prepare it again with send_file and use +send with the returned path.')
-        : unverifiedArtifactAttachment(exact ? exactAttachments : viewRead.attachments, env.cwd, env.attachmentProof);
+    const draftAttachmentRefusal = !env.nativeApproval && draft?.hasFileAttachment
+        ? refused('a stored draft has attachments whose bytes cannot be verified here. Prepare them again with send_file and use +send with the returned paths.')
+        : null;
+    const artifactRefusal = env.nativeApproval ? null : draftAttachmentRefusal && env.isScheduledTask
+        ? draftAttachmentRefusal
+        : env.isScheduledTask || bypass === '--draft'
+            ? unverifiedHostAttachment(exact ? exactAttachments : viewRead.attachments, env.cwd, env.attachmentProof)
+            : null;
     if (artifactRefusal) return { action: 'gate', deny: artifactRefusal };
+    if (bypass === '--draft' && exact) return { action: 'allow' };
     const opaqueSend = shape?.raw?.resource === 'messages' || calls.some(call => call.rawResource === 'messages') ? RAW_SEND
         : shape?.verb === 'forward' || calls.some(call => call.verb === 'forward') ? FORWARD_SEND : null;
     if (env.isScheduledTask) {
@@ -668,6 +677,12 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
     if (reached?.leftOff.length) return { action: 'gate', label, summary, deny: leftOffRefusal(reached.leftOff, replyAll) };
     const attachmentsRead = readAttachments([...shape.options.get('-a') ?? [], ...shape.options.get('--attach') ?? []], env.cwd);
     if (attachmentsRead.refusal) return { action: 'gate', label, summary, deny: attachmentsRead.refusal };
+    if (!env.nativeApproval && !draft) {
+        if (!attachmentsRead.namesAsSent)
+            return { action: 'gate', label, summary, deny: refused('an attachment path is a link to a file with another name, and the recipient sees that other name. Attach the file by its own path.') };
+        const refusal = unverifiedHostAttachment(exact ? exactAttachments : viewRead.attachments, env.cwd, env.attachmentProof);
+        if (refusal) return { action: 'gate', label, summary, deny: refusal };
+    }
     if (draftTarget && draftRead && draft) {
         const binding = { draft: { ...draftTarget, messageId: draftRead.message.id }, ...recheck };
         const draftFrom = draft.envelope.from ? addressList(draft.envelope.from)[0] : undefined;
@@ -686,6 +701,7 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
             : unsigned ? refused(`${sender.mailbox} has a Gmail signature on file, and this stored draft does not end with it byte for byte as the host keeps it at ${SIGNATURES_DIR}/${sender.account}.signature.html, right after the wrapper's closing </div>. ${DRAFT_INSTEAD}`)
             : null;
         if (unreadable !== null && !env.nativeApproval) return { action: 'gate', label, summary, deny: unreadable, ...binding };
+        if (draftAttachmentRefusal) return { action: 'gate', label, summary, deny: draftAttachmentRefusal, ...binding };
         // The whole draft, for a card with room for it or a file beside a cut one.
         const whole = draftBlockAt === null ? lines.join('\n') : lines.map((line, k) =>
             k === draftBlockAt! - 1 ? `${draftLabel}, ${[...draftText].length} characters:`
@@ -1635,7 +1651,7 @@ interface DraftView {
     /** The shown part as the draft holds it, before any reading as text. */
     source: string;
     attachments: string[];
-    hasArtifactAttachment: boolean;
+    hasFileAttachment: boolean;
     /** What the card can't show faithfully, listed first on the card so a cut summary can't drop it. */
     warnings: string[];
 }
@@ -1686,9 +1702,7 @@ function draftContent(draft: StoredDraft): DraftView {
         return kids[0];
     };
     const top = children(root);
-    const hasArtifactAttachment = top?.some(part => isAttachment(part) && (
-        isHtmlArtifactAttachment(nameOf(part)) || /^(?:text\/html|application\/(?:zip|x-zip-compressed))$/.test(mimeOf(part))
-    )) ?? false;
+    const hasFileAttachment = top?.some(isAttachment) ?? false;
     let body: DraftPart | null = null;
     if (isBody(root)) body = root;
     else if (mimeOf(root) === 'multipart/related') body = relatedBody(root);
@@ -1714,7 +1728,7 @@ function draftContent(draft: StoredDraft): DraftView {
     if (fields.some(v => FIELD_MARKUP.test(v) || CHAT_MENTION.test(v))) {
         warnings.push('⚠️ A header in this draft holds characters chat formatting may change, so it may not read here exactly as sent.');
     }
-    return { envelope, text, length, html, source: source ?? '', attachments, hasArtifactAttachment, warnings: [...new Set(warnings)] };
+    return { envelope, text, length, html, source: source ?? '', attachments, hasFileAttachment, warnings: [...new Set(warnings)] };
 }
 
 /**

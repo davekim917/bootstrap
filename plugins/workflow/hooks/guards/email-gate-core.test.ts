@@ -35,7 +35,6 @@ describe('evaluateEmailToolCall — native connector gate', () => {
             'mcp__gmail__reply_email',
             'gmail.users.messages.forward_email',
             'gmail_users_messages_send',
-            'gmail_send_draft_email',
         ]) {
             const verdict = evaluateEmailToolCall(toolName, {
                 message: {
@@ -49,6 +48,11 @@ describe('evaluateEmailToolCall — native connector gate', () => {
             expect(verdict.label).toContain('Quarterly report');
             expect(verdict.summary).toContain('> the approver reads this body before it is sent');
         }
+    });
+
+    test('a native Gmail draft send has no immutable attachment proof in NanoClaw', () => {
+        expect(evaluateEmailToolCall('gmail_send_draft_email', { draft_id: 'draft-example' }, INTERACTIVE).deny)
+            .toContain('cannot verify the attachment bytes');
     });
 
     test('allows drafts, unrelated messaging tools, read-only Gmail tools, and scheduled sends', () => {
@@ -1145,7 +1149,7 @@ describe('evaluateEmailSend — a send runs as its own command, or is refused', 
 
     test("a heredoc body the shell parser can't read (an apostrophe) is still read whole, attachments and all", () => {
         const command = `${CREDS}\nBODY=$(cat <<'EOF'\nHi Dana,\n\nIt's the May baseline.\nEOF\n)\n${withBody('"$BODY"')} -a /workspace/agent/send/May_Baseline.xlsx --format json 2>&1 | tail -8`;
-        const v = evaluateEmailSend(command, INTERACTIVE);
+        const v = evaluateEmailSend(command, { ...INTERACTIVE, nativeApproval: true });
         expect([v.pureSend, v.deny]).toEqual([true, undefined]);
         expect(v.summary).toContain("```\nHi Dana,\n\nIt's the May baseline.\n```");
         expect(v.summary).toContain('Attachments: `/workspace/agent/send/May_Baseline.xlsx`');
@@ -1334,10 +1338,11 @@ describe('evaluateEmailSend — a send runs as its own command, or is refused', 
         }
     });
 
-    test('a native email tool call keeps its card as it was, since its summary leaves fields out', () => {
+    test('a standalone native email call retains approval while NanoClaw requires attachment proof', () => {
         const input = { to: 'pat@example.com', bcc: 'lee@example.com', from: 'other@example.com', attachments: ['a.txt'], body: 'hi' };
-        const v = evaluateEmailToolCall('send_email', input, INTERACTIVE);
+        const v = evaluateEmailToolCall('send_email', input, { ...INTERACTIVE, nativeApproval: true });
         expect([v.action, v.pureSend, v.deny]).toEqual(['gate', undefined, undefined]);
+        expect(evaluateEmailToolCall('send_email', input, INTERACTIVE).deny).toContain('cannot verify the attachment bytes');
     });
 });
 

@@ -259,8 +259,10 @@ export function gateNativeEmailToolOrThrow(
 ): boolean {
   const verdict = evaluateEmailToolCall(toolName, toolInput, {
     isScheduledTask: process.env.NANOCLAW_IS_SCHEDULED_TASK === '1',
+    nativeApproval: !IS_NANOCLAW,
   });
   if (verdict.action === 'allow') return false;
+  if (verdict.deny) throw new Error(`BLOCKED: ${verdict.deny}`);
 
   const reason = verdict.label ?? verdict.reason ?? 'Outbound email send requires approval.';
   const decision = runEmailGate(`tool:${toolName}`, reason, undefined, verdict.summary, undefined, { wholeEmail: verdict.wholeEmail }, { onChanged: refuse });

@@ -47,7 +47,7 @@ const BODY = `Hi Pat,\n\nThe renewal terms are attached. ${'Details follow. '.re
 const shaped = (text: string, after = '') => `${FORMATTED_WRAPPER}\n${text.split('\n\n').map(p => `<p>${p}</p>`).join('\n')}\n</div>${after}`;
 const INTERACTIVE = { isScheduledTask: false, signaturesDir: records };
 
-function draftJson(messageId: string, overrides: { id?: string } = {}): string {
+function draftJson(messageId: string, overrides: { id?: string; attachment?: boolean } = {}): string {
     return JSON.stringify({
         id: overrides.id ?? DRAFT_ID,
         message: {
@@ -64,7 +64,7 @@ function draftJson(messageId: string, overrides: { id?: string } = {}): string {
                 ],
                 parts: [
                     { mimeType: 'text/html', body: { data: b64url(shaped(BODY)) } },
-                    { mimeType: 'application/pdf', filename: 'renewal-terms.pdf', headers: [{ name: 'Content-Disposition', value: 'attachment; filename="renewal-terms.pdf"' }], body: { attachmentId: 'att-1' } },
+                    ...(overrides.attachment ? [{ mimeType: 'application/pdf', filename: 'renewal-terms.pdf', headers: [{ name: 'Content-Disposition', value: 'attachment; filename="renewal-terms.pdf"' }], body: { attachmentId: 'att-1' } }] : []),
                 ],
             },
         },
@@ -73,8 +73,8 @@ function draftJson(messageId: string, overrides: { id?: string } = {}): string {
 
 describe('a send of a stored draft by id', () => {
     test('the card shows the envelope, a body preview and attachments read from the draft, and binds to its version', () => {
-        const gws = stubGws({ stdout: draftJson('18c00000000000a1') });
-        const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: gws.bin });
+        const gws = stubGws({ stdout: draftJson('18c00000000000a1', { attachment: true }) });
+        const v = evaluateEmailSend(SEND, { ...INTERACTIVE, nativeApproval: true, gwsBin: gws.bin });
 
         expect(v.action).toBe('gate');
         expect(v.deny).toBeUndefined();
@@ -213,7 +213,7 @@ describe('a send of a stored draft by id', () => {
             { mimeType: 'text/html', body: { data: b64url(shaped('Confirmed.')) } },
             { mimeType: 'text/plain', filename: 'terms.txt', headers: [{ name: 'Content-Disposition', value: 'attachment; filename="terms.txt"' }], body: { attachmentId: 'att-3' } },
         ] };
-        const v = evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin });
+        const v = evaluateEmailSend(SEND, { ...INTERACTIVE, nativeApproval: true, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin });
         expect([v.deny, v.pureSend]).toEqual([undefined, true]);
         expect(v.summary).toContain('Attachments: `terms.txt`');
     });
@@ -269,7 +269,7 @@ describe('a send of a stored draft by id', () => {
         const withPayload = (payload: unknown) => {
             const draft = JSON.parse(draftJson('18c00000000000c1'));
             draft.message.payload = payload;
-            return evaluateEmailSend(SEND, { ...INTERACTIVE, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin }).summary!;
+            return evaluateEmailSend(SEND, { ...INTERACTIVE, nativeApproval: true, gwsBin: stubGws({ stdout: JSON.stringify(draft) }).bin }).summary!;
         };
         const part = (mimeType: string, text: string, filename?: string) => ({ mimeType, filename, body: { data: b64url(text) } });
         const attached = (mimeType: string, filename: string) => ({ ...part(mimeType, 'x', filename), headers: [{ name: 'Content-Disposition', value: `attachment; filename="${filename}"` }] });
@@ -396,12 +396,10 @@ describe('a send of a stored draft by id', () => {
         const gws = stubGws({ stdout: draftJson('18c00000000000a7') });
         expect(evaluateEmailSend(SEND, { isScheduledTask: true, gwsBin: gws.bin })).toEqual({ action: 'allow' });
         expect(gws.calls()).toHaveLength(1);
-        const withHtml = JSON.parse(draftJson('18c00000000000a8'));
-        withHtml.message.payload.parts[1].mimeType = 'text/html';
-        const blocked = stubGws({ stdout: JSON.stringify(withHtml) });
+        const blocked = stubGws({ stdout: draftJson('18c00000000000a8', { attachment: true }) });
         for (const isScheduledTask of [true, false]) {
             expect(evaluateEmailSend(SEND, { ...INTERACTIVE, isScheduledTask, gwsBin: blocked.bin }).deny)
-                .toContain('stored draft has an HTML or ZIP attachment');
+                .toContain('stored draft has attachments whose bytes cannot be verified');
         }
     });
 });

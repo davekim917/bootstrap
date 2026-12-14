@@ -90,17 +90,18 @@ describe('evaluateEmailSend — an attachment gws would refuse is refused before
         expect(refusal('locked.txt')?.includes('it cannot be read') ?? false).toBe(unreadable);
     });
 
-    test('files gws attaches, or a send whose working directory is unknown, still get their card', () => {
+    test('standalone sends keep their existing attachment approval behavior', () => {
+        const standalone = { ...ENV, nativeApproval: true };
         for (const attachments of [[`send/${SHEET}`], [join(agent, 'send', SHEET)], [join(agent, 'big-a.bin')],
             // gws resolves `..` after a symlink from where the link points.
             ['up/../x.txt']]) {
-            expect([attachments, refusal(...attachments)]).toEqual([attachments, undefined]);
+            expect([attachments, evaluateEmailSend(send(...attachments), standalone).deny]).toEqual([attachments, undefined]);
         }
         // From a symlinked cwd, `..` climbs from the directory the link points to, which has another parent.
-        const viaLinkedCwd = evaluateEmailSend(send('../cwd-target/f.txt'), { ...ENV, cwd: join(root, 'cwd-link') });
+        const viaLinkedCwd = evaluateEmailSend(send('../cwd-target/f.txt'), { ...standalone, cwd: join(root, 'cwd-link') });
         expect(viaLinkedCwd.deny).toBeUndefined();
         for (const cwd of [undefined, 'relative/dir', join(root, 'gone')]) {
-            const v = evaluateEmailSend(send(join(shared, SHEET)), { ...ENV, cwd });
+            const v = evaluateEmailSend(send(join(shared, SHEET)), { ...standalone, cwd });
             expect([cwd, v.action, v.deny]).toEqual([cwd, 'gate', undefined]);
         }
     });
@@ -109,14 +110,23 @@ describe('evaluateEmailSend — an attachment gws would refuse is refused before
         expect(refusal('linked-inside.xlsx')).toBe('Email send refused: an attachment path is a link to a file with another name, and the recipient sees that other name. Attach the file by its own path.');
     });
 
-    test('a scheduled task, which sends without a card, is not refused here', () => {
-        expect(evaluateEmailSend(send(join(shared, SHEET)), { ...ENV, isScheduledTask: true })).toEqual({ action: 'allow' });
+    test('a scheduled send and a draft upload still require an immutable attachment', () => {
+        const file = join(agent, 'send', SHEET);
+        expect(evaluateEmailSend(send(file), { ...ENV, isScheduledTask: true }).deny).toContain('verified read-only attachment');
+        const draft = send(file).replace(' --format json', ' --draft --format json');
+        expect(evaluateEmailSend(draft, ENV).deny).toContain('verified read-only attachment');
     });
 
-    test.each(['.html', '.htm', '.zip'])('requires an exact host-prepared %s before Gmail can send', suffix => {
+    test('sniffs an HTML page labeled as a PDF', () => {
+        const file = join(agent, 'misnamed.pdf');
+        writeFileSync(file, '\ufeff\n<!-- report -->\n<!DOCTYPE HTML><body>Page</body>');
+        expect(refusal(file)).toContain('(HTML content) needs a verified read-only attachment');
+    });
+
+    test.each(['.html', '.htm', '.zip', '.pdf', '.txt'])('requires an exact host-prepared %s before Gmail can send', suffix => {
         const plain = join(agent, `ordinary${suffix}`);
         writeFileSync(plain, 'unchecked attachment');
-        expect(refusal(plain)).toContain('needs a verified HTML or ZIP attachment');
+        expect(refusal(plain)).toContain('needs a verified read-only attachment');
         expect(evaluateEmailSend(send(plain), { ...ENV, isScheduledTask: true }).deny).toContain('needs a verified');
 
         const hostRoot = join(agent, `host-proof-${suffix.slice(1)}`);

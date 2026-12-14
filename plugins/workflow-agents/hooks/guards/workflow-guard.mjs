@@ -5226,16 +5226,42 @@ function fitLines(lines, max = CARD_SUMMARY_MAX_CHARS) {
 await readSubstitutionsPastHeredocBodies();
 
 // plugins/workflow-agents/hooks/guards/gws-attachments-core.ts
-import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync2, readSync as readSync2, realpathSync as realpathSync2, statSync as statSync2 } from "fs";
+import { closeSync as closeSync2, constants, fstatSync, openSync as openSync2, readFileSync as readFileSync2, readSync as readSync2, realpathSync as realpathSync2, statSync as statSync2 } from "fs";
 import { createHash as createHash2 } from "crypto";
 import { basename, dirname as dirname2, isAbsolute, join as join2 } from "path";
+
+// plugins/workflow-agents/hooks/guards/attachment-signatures.ts
+var ATTACHMENT_SNIFF_BYTES = 8192;
+function sniffAttachment(data) {
+  const head = data.subarray(0, ATTACHMENT_SNIFF_BYTES);
+  if (head.length >= 4 && [67324752, 101010256, 134695760].includes(head.readUInt32LE(0)))
+    return "zip";
+  let text;
+  if (head[0] === 255 && head[1] === 254) {
+    text = head.subarray(2).toString("utf16le");
+  } else if (head[0] === 254 && head[1] === 255) {
+    text = Buffer.from(head.subarray(2, head.length & ~1)).swap16().toString("utf16le");
+  } else {
+    text = head.toString("utf8");
+  }
+  let prefix = text.replace(/^\ufeff/, "").trimStart();
+  while (prefix.startsWith("<!--") || prefix.startsWith("<?xml")) {
+    const end = prefix.startsWith("<!--") ? "-->" : "?>";
+    const i = prefix.indexOf(end);
+    if (i < 0)
+      return head.length === ATTACHMENT_SNIFF_BYTES ? "html" : null;
+    prefix = prefix.slice(i + end.length).trimStart();
+  }
+  if (!prefix && head.length === ATTACHMENT_SNIFF_BYTES)
+    return "html";
+  return /^(?:<!doctype\s+html(?=[\s>])|<(?:html|head|body|title|meta|script|style|iframe|div|p|table|h[1-6])(?=[\s/>]))/i.test(prefix) ? "html" : null;
+}
+
+// plugins/workflow-agents/hooks/guards/gws-attachments-core.ts
 var GWS_ATTACHMENT_MAX_TOTAL_BYTES = 25 * 1024 * 1024;
 var GWS_REFUSED_PATH_CHAR = /[\p{Cc}\u200B-\u200D\uFEFF\u202A-\u202E\u2028\u2029\u2066-\u2069]/u;
 var HOST_ROOT = "/workspace/.host";
 var PREPARED_DIRECTORY = /^email-attachment-([A-Za-z0-9_-]+)$/;
-function isHtmlArtifactAttachment(name) {
-  return /\.(?:html?|zip)$/i.test(name);
-}
 var hostProof = { hostRoot: HOST_ROOT, readMountInfo: () => readFileSync2("/proc/self/mountinfo", "utf8") };
 function inReadOnlyHostMount(filename, proof) {
   const mounts = proof.readMountInfo().split(`
@@ -5273,14 +5299,30 @@ function hasVerifiedArtifact(pathname, proof) {
     return false;
   }
 }
-function unverifiedArtifactAttachment(paths, cwd, proof = hostProof) {
+function sniffPath(pathname) {
+  try {
+    const fd = openSync2(pathname, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      if (!fstatSync(fd).isFile())
+        return null;
+      const head = Buffer.alloc(ATTACHMENT_SNIFF_BYTES);
+      return sniffAttachment(head.subarray(0, readSync2(fd, head, 0, head.length, 0)));
+    } finally {
+      closeSync2(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+function unverifiedHostAttachment(paths, cwd, proof = hostProof) {
+  const root = cwd && isAbsolute(cwd) ? physicalPath(cwd, "/") : null;
   for (const pathname of paths) {
-    const actual = isAbsolute(pathname) || cwd && isAbsolute(cwd) ? physicalPath(pathname, cwd ?? "/") : null;
-    if (!isHtmlArtifactAttachment(pathname) && !(actual && isHtmlArtifactAttachment(actual)))
-      continue;
+    const actual = isAbsolute(pathname) || root !== null ? physicalPath(pathname, root ?? "/") : null;
     if (actual === pathname && hasVerifiedArtifact(pathname, proof))
       continue;
-    return `Email send refused: ${code(inline(pathname))} needs a verified HTML or ZIP attachment. Use send_file with ` + "prepare_for_email: true and pass the returned absolute path as-is from /workspace.";
+    const kind = actual && root && actual.startsWith(`${root === "/" ? "" : root}/`) ? sniffPath(actual) : null;
+    const detected = kind === "html" ? " (HTML content)" : kind === "zip" ? " (ZIP content)" : "";
+    return `Email send refused: ${code(inline(pathname))}${detected} needs a verified read-only attachment. Use send_file with ` + "prepare_for_email: true and pass the returned absolute path as-is from /workspace.";
   }
   return null;
 }
@@ -5471,23 +5513,23 @@ function firstToolInputValue(value, wantedKeys, depth = 0) {
   }
   return;
 }
-function hasNativeArtifact(value, attachment = false, depth = 0) {
-  if (depth > 8 || value === null)
+function hasNativeAttachment(value, depth = 0) {
+  if (depth > 8 || !value || typeof value !== "object")
     return false;
-  if (typeof value === "string") {
-    return attachment && (isHtmlArtifactAttachment(value) || /^(?:text\/html|application\/(?:zip|x-zip-compressed))$/i.test(value));
-  }
-  if (typeof value !== "object")
-    return false;
-  return Object.entries(value).some(([key, child]) => hasNativeArtifact(child, attachment || /^(?:attachments?|attachment_paths?|files?)$/i.test(key), depth + 1));
+  return Object.entries(value).some(([key, child]) => {
+    if (/^(?:attachments?|attachment_paths?|files?)$/i.test(key)) {
+      return !!child && (typeof child !== "object" || Object.keys(child).length > 0);
+    }
+    return hasNativeAttachment(child, depth + 1);
+  });
 }
 function evaluateEmailToolCall(toolName, toolInput, env) {
   const action = nativeEmailAction(toolName);
   if (!action)
     return { action: "allow" };
   const input = toolInput ?? {};
-  if (hasNativeArtifact(input)) {
-    return { action: "gate", deny: refused("this connector cannot verify an HTML or ZIP attachment. Prepare it with send_file and attach the returned path using gws gmail +send.") };
+  if (!env.nativeApproval && (hasNativeAttachment(input) || /(?:^|_)drafts?(?:_|$)/.test(normalizedToolName(toolName)))) {
+    return { action: "gate", deny: refused("this connector cannot verify the attachment bytes. Prepare the files with send_file and attach the returned paths using gws gmail +send.") };
   }
   if (env.isScheduledTask)
     return { action: "allow" };
@@ -5581,7 +5623,10 @@ function noSendOption(command) {
 function gateEmailSend(command, env) {
   if (!command || !GWS_EMAIL_SEND_RE.test(withoutStoredHeredocs(command)))
     return { action: "allow" };
-  if (sendsNothing(command) !== null)
+  if (env.nativeApproval && env.isScheduledTask)
+    return { action: "allow" };
+  const bypass = sendsNothing(command);
+  if (bypass !== null && (bypass !== "--draft" || env.nativeApproval))
     return { action: "allow" };
   const view = viewShell(command);
   const calls = gwsGmailCalls(view);
@@ -5631,9 +5676,12 @@ function gateEmailSend(command, env) {
     attachments: send ? [...argTexts(send, "-a"), ...argTexts(send, "--attach")].map(evaluated) : [],
     isHtml: send ? send.values.includes("--html") : /\s--html(?:\s|$)/.test(scanned)
   };
-  const artifactRefusal = draft?.hasArtifactAttachment ? refused("a stored draft has an HTML or ZIP attachment whose bytes cannot be verified here. Prepare it again with send_file and use +send with the returned path.") : unverifiedArtifactAttachment(exact ? exactAttachments : viewRead.attachments, env.cwd, env.attachmentProof);
+  const draftAttachmentRefusal = !env.nativeApproval && draft?.hasFileAttachment ? refused("a stored draft has attachments whose bytes cannot be verified here. Prepare them again with send_file and use +send with the returned paths.") : null;
+  const artifactRefusal = env.nativeApproval ? null : draftAttachmentRefusal && env.isScheduledTask ? draftAttachmentRefusal : env.isScheduledTask || bypass === "--draft" ? unverifiedHostAttachment(exact ? exactAttachments : viewRead.attachments, env.cwd, env.attachmentProof) : null;
   if (artifactRefusal)
     return { action: "gate", deny: artifactRefusal };
+  if (bypass === "--draft" && exact)
+    return { action: "allow" };
   const opaqueSend = shape?.raw?.resource === "messages" || calls.some((call) => call.rawResource === "messages") ? RAW_SEND : shape?.verb === "forward" || calls.some((call) => call.verb === "forward") ? FORWARD_SEND : null;
   if (env.isScheduledTask) {
     if (opaqueSend)
@@ -5793,6 +5841,13 @@ function gateEmailSend(command, env) {
   const attachmentsRead = readAttachments([...shape.options.get("-a") ?? [], ...shape.options.get("--attach") ?? []], env.cwd);
   if (attachmentsRead.refusal)
     return { action: "gate", label, summary, deny: attachmentsRead.refusal };
+  if (!env.nativeApproval && !draft) {
+    if (!attachmentsRead.namesAsSent)
+      return { action: "gate", label, summary, deny: refused("an attachment path is a link to a file with another name, and the recipient sees that other name. Attach the file by its own path.") };
+    const refusal = unverifiedHostAttachment(exact ? exactAttachments : viewRead.attachments, env.cwd, env.attachmentProof);
+    if (refusal)
+      return { action: "gate", label, summary, deny: refusal };
+  }
   if (draftTarget && draftRead && draft) {
     const binding = { draft: { ...draftTarget, messageId: draftRead.message.id }, ...recheck };
     const draftFrom = draft.envelope.from ? addressList(draft.envelope.from)[0] : undefined;
@@ -5803,6 +5858,8 @@ function gateEmailSend(command, env) {
     const unreadable = sender === null ? NO_MAILBOX(shape.credentialsFile ?? "the credentials file") : fromDefault && signatureUnreadable ? signatureUnreadable : draft.warnings.length ? refused(`the card cannot show all of this stored draft: ${draft.warnings.map((w) => w.replace(/^\u26A0\uFE0F /, "")).join(" ")} ${DRAFT_INSTEAD}`) : draftFormatted && ("problem" in draftFormatted) ? refused(`this stored draft's HTML is not the email-composition shape, the only HTML the card can show exactly: ${draftFormatted.problem}. ${DRAFT_INSTEAD}`) : draft.length === null && !shaped ? refused(`this stored draft is longer than the card reads. ${DRAFT_INSTEAD}`) : unfaithful ? refused(`chat would change this stored draft's text on the card: it starts or ends with whitespace, or holds a \`\`\` fence, a < before a letter, @ or #, an HTML entity in its text, a bidirectional control character or an emoji placeholder. ${DRAFT_INSTEAD}`) : draft.attachments.some((a) => !fieldShownAsIs(a, true)) ? refused(`an attachment name in this stored draft holds a run of spaces, a line break, a backtick, a bidirectional control character or an emoji placeholder, so the card cannot show it exactly. ${DRAFT_INSTEAD}`) : unsigned ? refused(`${sender.mailbox} has a Gmail signature on file, and this stored draft does not end with it byte for byte as the host keeps it at ${SIGNATURES_DIR}/${sender.account}.signature.html, right after the wrapper's closing </div>. ${DRAFT_INSTEAD}`) : null;
     if (unreadable !== null && !env.nativeApproval)
       return { action: "gate", label, summary, deny: unreadable, ...binding };
+    if (draftAttachmentRefusal)
+      return { action: "gate", label, summary, deny: draftAttachmentRefusal, ...binding };
     const whole = draftBlockAt === null ? lines.join(`
 `) : lines.map((line, k) => k === draftBlockAt - 1 ? `${draftLabel}, ${[...draftText].length} characters:` : k === draftBlockAt ? messageBlock(draftText || "(no text part)") : line).join(`
 `);
@@ -6632,7 +6689,7 @@ function draftContent(draft) {
     return kids[0];
   };
   const top = children(root);
-  const hasArtifactAttachment = top?.some((part) => isAttachment(part) && (isHtmlArtifactAttachment(nameOf(part)) || /^(?:text\/html|application\/(?:zip|x-zip-compressed))$/.test(mimeOf(part)))) ?? false;
+  const hasFileAttachment = top?.some(isAttachment) ?? false;
   let body = null;
   if (isBody(root))
     body = root;
@@ -6660,7 +6717,7 @@ function draftContent(draft) {
   if (fields.some((v) => FIELD_MARKUP.test(v) || CHAT_MENTION.test(v))) {
     warnings.push("\u26A0\uFE0F A header in this draft holds characters chat formatting may change, so it may not read here exactly as sent.");
   }
-  return { envelope, text, length, html, source: source ?? "", attachments, hasArtifactAttachment, warnings: [...new Set(warnings)] };
+  return { envelope, text, length, html, source: source ?? "", attachments, hasFileAttachment, warnings: [...new Set(warnings)] };
 }
 function draftChangedSince(binding, gwsBin = GWS_BIN) {
   const now = readDraft(binding, "minimal", gwsBin);
@@ -20895,9 +20952,11 @@ ${handoff}` });
         return deny(`request_user_input is disabled while /team-auto is active (${sentinel}). ` + "Remove the sentinel, record one evidenced blocker in " + "docs/specs/<feature>/run.md, and stop.", "User input is disabled while /team-auto is active.");
       }
     }
-    const nativeEmail = evaluateEmailToolCall(input.tool_name ?? "", input.tool_input ?? {}, { isScheduledTask: process.env.NANOCLAW_IS_SCHEDULED_TASK === "1" });
+    const nativeEmail = evaluateEmailToolCall(input.tool_name ?? "", input.tool_input ?? {}, { isScheduledTask: process.env.NANOCLAW_IS_SCHEDULED_TASK === "1", nativeApproval: !IS_NANOCLAW });
     if (nativeEmail.action === "gate") {
       const reason = nativeEmail.label ?? nativeEmail.reason ?? "Outbound email send requires approval.";
+      if (nativeEmail.deny)
+        return deny(nativeEmail.deny, reason);
       if (!IS_NANOCLAW) {
         return needsHumanApproval(`${reason}${nativeEmail.summary ? `
 
@@ -21085,7 +21144,7 @@ if (false)
 
 // plugins/workflow-agents/hooks/agy-guard.ts
 import { spawnSync as spawnSync2 } from "child_process";
-import { closeSync as closeSync4, constants, fstatSync, lstatSync as lstatSync3, mkdirSync as mkdirSync2, openSync as openSync4, readdirSync as readdirSync3, readFileSync as readFileSync6, readlinkSync as readlinkSync3, readSync as readSync3, realpathSync as realpathSync5, statSync as statSync5, writeSync } from "fs";
+import { closeSync as closeSync4, constants as constants2, fstatSync as fstatSync2, lstatSync as lstatSync3, mkdirSync as mkdirSync2, openSync as openSync4, readdirSync as readdirSync3, readFileSync as readFileSync6, readlinkSync as readlinkSync3, readSync as readSync3, realpathSync as realpathSync5, statSync as statSync5, writeSync } from "fs";
 import { homedir as homedir4, userInfo as userInfo2 } from "os";
 import { basename as basename3, dirname as dirname6, isAbsolute as isAbsolute2, join as join6, resolve as resolve2, sep as sep2 } from "path";
 // plugins/workflow-agents/hooks/agy-builtins.json
@@ -21850,12 +21909,12 @@ function referenceImageRefusal(target, cwd) {
   }
   let fd;
   try {
-    fd = openSync4(absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    fd = openSync4(absolute, constants2.O_RDONLY | constants2.O_NOFOLLOW | constants2.O_NONBLOCK);
   } catch (error) {
     return errorCode(error) === "ELOOP" ? "is a link" : `cannot be opened (${errorCode(error)})`;
   }
   try {
-    const info = fstatSync(fd);
+    const info = fstatSync2(fd);
     if (!info.isFile())
       return "is not a regular file";
     if (info.size > REFERENCE_IMAGE_MAX_BYTES)
@@ -23191,8 +23250,8 @@ function recordUnknownTool(name, stateDir) {
     if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory())
       return;
     const filePath = join6(stateDir, UNKNOWN_TOOLS_FILE);
-    fd = openSync4(filePath, constants.O_RDWR | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK, 384);
-    const info = fstatSync(fd);
+    fd = openSync4(filePath, constants2.O_RDWR | constants2.O_CREAT | constants2.O_APPEND | constants2.O_NOFOLLOW | constants2.O_NONBLOCK, 384);
+    const info = fstatSync2(fd);
     if (!info.isFile() || info.nlink !== 1 || info.size >= UNKNOWN_TOOLS_MAX_BYTES)
       return;
     const buf = Buffer.alloc(info.size);

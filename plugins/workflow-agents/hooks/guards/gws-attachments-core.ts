@@ -6,10 +6,11 @@
  * The attachments gws would refuse after an email send's approval, read before the card is asked for so no approval
  * is spent on a send that cannot run.
  */
-import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'fs';
 import { createHash } from 'crypto';
 import { basename, dirname, isAbsolute, join } from 'path';
 import { code, inline } from './gate-card-core';
+import { ATTACHMENT_SNIFF_BYTES, sniffAttachment } from './attachment-signatures';
 
 // gws 0.22.5 refuses an attachment before it sends (crates/google-workspace-cli/src/helpers/gmail/mod.rs
 // parse_attachments, crates/google-workspace/src/validate.rs validate_safe_file_path): a control or bidi/zero-width
@@ -19,10 +20,6 @@ const GWS_ATTACHMENT_MAX_TOTAL_BYTES = 25 * 1024 * 1024;
 const GWS_REFUSED_PATH_CHAR = /[\p{Cc}\u200B-\u200D\uFEFF\u202A-\u202E\u2028\u2029\u2066-\u2069]/u;
 const HOST_ROOT = '/workspace/.host';
 const PREPARED_DIRECTORY = /^email-attachment-([A-Za-z0-9_-]+)$/;
-
-export function isHtmlArtifactAttachment(name: string): boolean {
-    return /\.(?:html?|zip)$/i.test(name);
-}
 
 export interface AttachmentProofEnvironment {
     hostRoot: string;
@@ -69,16 +66,33 @@ function hasVerifiedArtifact(pathname: string, proof: AttachmentProofEnvironment
     }
 }
 
-export function unverifiedArtifactAttachment(
+function sniffPath(pathname: string): ReturnType<typeof sniffAttachment> {
+    try {
+        const fd = openSync(pathname, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+            if (!fstatSync(fd).isFile()) return null;
+            const head = Buffer.alloc(ATTACHMENT_SNIFF_BYTES);
+            return sniffAttachment(head.subarray(0, readSync(fd, head, 0, head.length, 0)));
+        } finally {
+            closeSync(fd);
+        }
+    } catch {
+        return null;
+    }
+}
+
+export function unverifiedHostAttachment(
     paths: string[],
     cwd: string | undefined,
     proof: AttachmentProofEnvironment = hostProof,
 ): string | null {
+    const root = cwd && isAbsolute(cwd) ? physicalPath(cwd, '/') : null;
     for (const pathname of paths) {
-        const actual = isAbsolute(pathname) || (cwd && isAbsolute(cwd)) ? physicalPath(pathname, cwd ?? '/') : null;
-        if (!isHtmlArtifactAttachment(pathname) && !(actual && isHtmlArtifactAttachment(actual))) continue;
+        const actual = isAbsolute(pathname) || root !== null ? physicalPath(pathname, root ?? '/') : null;
         if (actual === pathname && hasVerifiedArtifact(pathname, proof)) continue;
-        return `Email send refused: ${code(inline(pathname))} needs a verified HTML or ZIP attachment. Use send_file with ` +
+        const kind = actual && root && actual.startsWith(`${root === '/' ? '' : root}/`) ? sniffPath(actual) : null;
+        const detected = kind === 'html' ? ' (HTML content)' : kind === 'zip' ? ' (ZIP content)' : '';
+        return `Email send refused: ${code(inline(pathname))}${detected} needs a verified read-only attachment. Use send_file with ` +
             'prepare_for_email: true and pass the returned absolute path as-is from /workspace.';
     }
     return null;
