@@ -533,8 +533,8 @@ for (const skill of reframeSkills) {
   if (!/^disable-model-invocation: true$/m.test(frontmatter)) {
     fail(`plugins/reframe/skills/${skill}/SKILL.md frontmatter must set disable-model-invocation: true`);
   }
-  const policyBlock = /^policy:\n((?:[ \t]+.*\n?)*)/m.exec(readText(`plugins/reframe/skills/${skill}/agents/openai.yaml`) ?? '')?.[1] ?? '';
-  if (!/^[ \t]+allow_implicit_invocation: false[ \t]*$/m.test(policyBlock)) {
+  const yaml = readText(`plugins/reframe/skills/${skill}/agents/openai.yaml`) ?? '';
+  if (!yaml.endsWith('\npolicy:\n  allow_implicit_invocation: false\n') || yaml.split('\npolicy:').length !== 2) {
     fail(`plugins/reframe/skills/${skill}/agents/openai.yaml must set policy.allow_implicit_invocation: false`);
   }
 }
