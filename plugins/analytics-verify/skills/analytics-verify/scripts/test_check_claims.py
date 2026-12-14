@@ -1,4 +1,4 @@
-"""Tests for check_claims.py: python3 -m unittest discover -s <this dir> -p 'test_*.py'
+"""Tests for check_claims.py: python3 -B -m unittest discover -s <this dir> -p 'test_*.py'
 
 The replay cases rebuild, with fictional names and figures, the errors found in two real
 agent-written deliverables (2026-09-24) and pin down which ones this script catches and which it cannot. A test that asserts
@@ -22,6 +22,7 @@ from unittest import mock
 
 from decimal import Decimal
 
+sys.dont_write_bytecode = True
 import check_claims as cc
 
 ASK = {'request': 'How many new customers have we had, by year?', 'from': 'the CFO email, 2026-09-22',

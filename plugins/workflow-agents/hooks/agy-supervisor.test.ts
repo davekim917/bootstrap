@@ -53,7 +53,8 @@ function withStandIn(guard: string, seconds = 30): string {
     expect(shortened).not.toBe(source);
     writeFileSync(join(root, 'agy-supervisor.ts'), shortened);
     writeFileSync(join(root, 'agy-guard.sh'), readFileSync(WRAPPER));
-    writeFileSync(join(root, 'agy-guard.ts'), guard);
+    mkdirSync(join(root, 'guards'));
+    writeFileSync(join(root, 'guards/workflow-guard.mjs'), guard);
     return join(root, 'agy-guard.sh');
 }
 

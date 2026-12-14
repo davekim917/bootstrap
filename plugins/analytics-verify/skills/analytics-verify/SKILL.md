@@ -101,9 +101,9 @@ If you're unsure which loop a data claim needs, use the full loop.
 4. **Run the mechanical checks until they pass, as the verifier will.** The script is
    `scripts/check_claims.py` in this skill's directory:
    ```
-   python3 <skill-dir>/scripts/check_claims.py check claims.json report.md
-   python3 <skill-dir>/scripts/check_claims.py labels claims.json report.md
-   python3 <skill-dir>/scripts/check_claims.py reproduce delivered.csv rerun.csv --key Year
+   python3 -B <skill-dir>/scripts/check_claims.py check claims.json report.md
+   python3 -B <skill-dir>/scripts/check_claims.py labels claims.json report.md
+   python3 -B <skill-dir>/scripts/check_claims.py reproduce delivered.csv rerun.csv --key Year
    ```
    `rerun.csv` comes from running the saved SQL file again, not from memory. If live
    data moved, rerun with `--rel-tol` and report the drift it lists.
@@ -122,7 +122,7 @@ If you're unsure which loop a data claim needs, use the full loop.
      rewritten absence still needs its claim. Treat strong words the check doesn't list
      ("only", "the main driver") the same way.
 5. **Get an independent verifier.** Before every verifier run, first, re-check and retry
-   alike, run `python3 <skill-dir>/scripts/check_claims.py round claims.json`. It numbers
+   alike, run `python3 -B <skill-dir>/scripts/check_claims.py round claims.json`. It numbers
    the round and names the report the verifier writes (never an existing one). The
    round number is for your own log: verification is silent to the person, so post
    nothing about a round. Keep one
@@ -177,7 +177,7 @@ If you're unsure which loop a data claim needs, use the full loop.
    exact replacement text, use it, or say in your note to the verifier why not; either
    way the next round checks it. A new sentence or number goes into the ledger first. Re-run step 4, then send the verifier what changed:
    ```
-   python3 <skill-dir>/scripts/check_claims.py changed old.md new.md --old-ledger old.json --new-ledger claims.json
+   python3 -B <skill-dir>/scripts/check_claims.py changed old.md new.md --old-ledger old.json --new-ledger claims.json
    ```
    Pass `--old-report verify-r<N>.md` if the prior report isn't named `verify-r<N>.md`
    beside `old.json`, or when multiple reports match `old.md` and `old.json`; `changed`
@@ -220,7 +220,7 @@ If you're unsure which loop a data claim needs, use the full loop.
    When `round` exits 2 (its log can't be read as it wrote it), post the figure-free
    "Not sent: blocked by" alert naming the error, and close the deliverable.
 7. **Deliver with a receipt and a one-line stamp.** Run
-   `check_claims.py receipt verify-r<N>.md claims.json <deliverable> [<notes>]` first,
+   `python3 -B <skill-dir>/scripts/check_claims.py receipt verify-r<N>.md claims.json <deliverable> [<notes>]` first,
    naming every verified file. PASS means
    the verifier's report covers these exact bytes — deliverable(s), ledger, and every
    declared `"code"` and `"diagnostics"` file — with a clean verdict; any later edit

@@ -28,7 +28,7 @@ function emitDeny(reason: string): never {
     process.exit(0);
 }
 
-function main(): void {
+export function main(): void {
     let verdict;
     try {
         const eventArg = process.argv[2];

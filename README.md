@@ -14,11 +14,11 @@ receives security, rollback, and verification depth.
 | Runtime | Plugin | Version | What it provides |
 |---|---|---:|---|
 | Claude Code | `bootstrap-workflow` | 5.66.0 | The seven `team-*` skills, the safety gates, and the always-on operating-model directive |
-| Codex / OpenCode / agy | `bootstrap-workflow-agents` | 2.70.0 | The same, runtime-neutral |
+| Codex / OpenCode / agy | `bootstrap-workflow-agents` | 2.70.1 | The same, runtime-neutral |
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
 | Claude Code / Codex / agy | `wwbd` | 1.7.0 | Boris Cherny-inspired engineering-judgment advisory skill, invoked by name or description |
 | Claude Code / Codex / agy | `wwed` | 1.3.0 | Musk's five-step algorithm as a subtraction and cycle-time advisory skill, invoked by name or description; pairs with `wwbd` |
-| Claude Code / Codex / agy | `analytics-verify` | 1.9.1 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
+| Claude Code / Codex / agy | `analytics-verify` | 1.9.2 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
 | Claude Code / Codex / agy | `test-audit` | 1.4.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-audit` (named `ci-speed` before 1.4.0), loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
 | Claude Code / Codex / OpenCode / agy | `comment-rule` | 2.1.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet. Also `comment-audit`, loaded on demand: a batched sweep that deletes, files, moves or enforces each comment in one scope per pull request |
 | Claude Code / Codex / agy / NanoClaw | `concise` | 1.1.0 | Session-only concise, grammatical chat mode |
@@ -308,6 +308,17 @@ artifact, environment and command, and invalidate it after relevant changes.
 ```
 
 ### Codex
+
+**One-time upgrade to workflow-agents 2.70.1 from an older local checkout.** Before pulling
+the release, delete the old `plugins/workflow-agents/hooks/node_modules/` directory and the
+old untracked `plugins/workflow-agents/hooks/bun.lock` from the marketplace checkout.
+Leave `plugins/workflow/hooks/node_modules/` in place for Claude Code and OpenCode.
+
+After pulling, keep the new tracked `plugins/workflow-agents/hooks/bun.lock`. If you already
+pulled, remove only the old dependency directory and verify the lockfile matches the release.
+Before the first Codex reinstall or NanoClaw container snapshot, run
+`git ls-files --others -- plugins/workflow-agents` from the checkout root. It must print nothing.
+Codex copies leftover files into the cache even though the bundled guard no longer loads them.
 
 ```bash
 codex plugin marketplace add davekim917/bootstrap --ref main
@@ -650,6 +661,11 @@ bootstrap/
 
 ## Development checks
 
+The Codex and agy wrappers run the committed `hooks/guards/workflow-guard.mjs`. No package install
+is needed to run the plugin. To regenerate the bundle, use Bun 1.4.2 in a development checkout,
+install the build dependencies as below, and run `bun scripts/build-workflow-guard.mjs` without
+`--check`. Keep build dependencies out of the marketplace checkout used for installation.
+
 ```bash
 node --test scripts/retire-bootstrap-agents.test.mjs
 node --test scripts/plugin-enablement.test.mjs
@@ -660,7 +676,9 @@ node scripts/check-parity.mjs
 node --test plugins/comment-rule/test/comment-rule.test.mjs
 
 cd plugins/workflow/hooks && bun test && bun run check
-cd plugins/workflow-agents/hooks && bun test && bun run check
+(cd plugins/workflow-agents/hooks && bun install --frozen-lockfile --ignore-scripts)
+bun scripts/build-workflow-guard.mjs --check
+(cd plugins/workflow-agents/hooks && bun test && bun run check)
 ```
 
 Use `node scripts/check-plugin-boundaries.mjs --strict-home` after retirement cleanup to fail on

@@ -5,7 +5,7 @@ import { tmpdir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { AGY_APPROVAL_HANDOFF, BUILT_IN_SUBAGENTS, UNKNOWN_TOOLS_FILE, decideAgyCall } from './agy-guard';
 
-const GUARD = join(import.meta.dir, 'agy-guard.ts');
+const GUARD = join(import.meta.dir, 'guards/workflow-guard.mjs');
 const roots: string[] = [];
 
 afterEach(() => {
@@ -424,7 +424,7 @@ describe('a subagent that does not inherit customizations would run without thes
     test('the installed guard reads the global agents of the HOME it runs with', async () => {
         const { home, root } = homeAndRoot();
         agentDef(join(home, '.gemini', 'config', 'agents'), 'writer.md', 'name: writer\ninheritCustomizations: false');
-        const proc = Bun.spawn(['bun', GUARD], {
+        const proc = Bun.spawn(['bun', GUARD, '--agy'], {
             stdin: new Blob([JSON.stringify(invoke(root, 'writer'))]),
             stdout: 'pipe', stderr: 'pipe', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: home },
         });
@@ -963,7 +963,7 @@ describe('under a customization directory, only the files agy never loads are wr
 
 describe('the adapter answers agy on stdout with an explicit decision', () => {
     async function run(stdin: string): Promise<{ status: number; stdout: string }> {
-        const proc = Bun.spawn(['bun', GUARD], { stdin: new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
+        const proc = Bun.spawn(['bun', GUARD, '--agy'], { stdin: new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
         const status = await proc.exited;
         return { status, stdout: await new Response(proc.stdout).text() };
     }
