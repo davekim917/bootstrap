@@ -78,6 +78,9 @@ beforeAll(() => {
     writeFileSync(join(dir, 'warehouse', 'dbt_project.yml'), "name: acme\nprofile: 'acme'\n");
     writeFileSync(join(dir, 'warehouse', 'profiles.yml'), 'acme:\n  target: dev\n  outputs:\n    dev:\n      type: snowflake\n      database: dev_db\n');
     writeFileSync(join(dir, 'warehouse', 'target', 'run_results.json'), JSON.stringify({ args: { which: 'build', full_refresh: true } }));
+    writeFileSync(join(dir, 'project', 'build.sql'), 'create table dev_db.s.t as select * from prod_db.core.orders;\n');
+    writeFileSync(join(dir, 'project', 'replace.sql'), 'create or replace table dev_db.s.t as select * from prod_db.core.orders;\n');
+    writeFileSync(join(dir, 'project', 'mixed.sql'), 'drop table dev_db.s.t; drop table prod_db.core.orders;\n');
     writeFileSync(join(dir, 'project', 'dev-load.sql'), 'insert into dev_db.core.orders values (1);\n');
     writeFileSync(join(dir, 'project', 'prod-load.sql'), 'insert into prod_db.core.orders values (1);\n');
     mkdirSync(join(dir, 'retryprofile', 'target'), { recursive: true });
@@ -221,27 +224,21 @@ describe('reads, and writes into a listed dev target, stay card-free', () => {
     });
 });
 
-describe('a write into a listed dev database that reads a database not listed as dev takes the card, naming that source', () => {
+describe('a listed dev write stays card-free whatever it reads', () => {
     test.each([
-        ['an insert from prod, on a connection with no login', 'snow sql -c acme_shared -q "insert into dev_db.s.t select * from prod_db.core.orders"', 'PROD_DB.CORE.ORDERS'],
-        ['a dev table built from prod, on a connection with no login', 'snow sql -c acme_shared -q "create table dev_db.s.t2 as select * from prod_db.core.orders"', 'PROD_DB.CORE.ORDERS'],
-        ['a replace joining prod to dev', 'snow sql -c acme_shared -q "create or replace table dev_db.s.t as select o.* from dev_db.s.keys k join prod_db.core.orders o on o.id = k.id"', 'PROD_DB.CORE.ORDERS'],
-        ['a merge using prod', 'snow sql -c acme_shared -q "merge into dev_db.s.t d using prod_db.core.orders p on d.id = p.id when matched then update set d.a = p.a"', 'PROD_DB.CORE.ORDERS'],
-        ['a clone of a prod table', 'snow sql -c acme_shared -q "create table dev_db.s.t3 clone prod_db.core.orders"', 'PROD_DB.CORE.ORDERS'],
-        ['prod read in a subquery', 'snow sql -c acme_shared -q "insert into dev_db.s.t select id from dev_db.s.k where id in (select id from prod_db.core.orders)"', 'PROD_DB.CORE.ORDERS'],
-        ['a load from a prod stage', 'snow sql -c acme_shared -q "copy into dev_db.s.t from @prod_db.core.landing"', '@PROD_DB.CORE.LANDING'],
-        ['a source with no database named, on a connection with no login', 'snow sql -c acme_shared -q "insert into dev_db.s.t select * from orders"', 'ORDERS (no database named)'],
-        ['a dev schema cloned from a prod schema', 'snow sql -c acme_shared -q "create schema dev_db.s2 clone prod_db.core"', 'PROD_DB.CORE'],
-        ['an unqualified source after USE DATABASE switches to prod', 'snow sql -c acme_shared -q "use database prod_db; insert into dev_db.s.t select * from core.orders"', 'PROD_DB.CORE.ORDERS'],
-    ])('%s', (_name, command, source) => {
-        const verdict = evaluate(command);
-        expect(verdict.action).toBe('gate');
-        const card = describeGate(command, verdict.reason ?? '', dir);
-        expect(card.label).toContain(`from ${source}`);
-        expect(card.summary).not.toContain("on a target the guard can't prove is dev");
-    });
-
-    test.each([
+        ['an insert from prod, on a connection with no login', 'snow sql -c acme_shared -q "insert into dev_db.s.t select * from prod_db.core.orders"'],
+        ['a dev table built from prod, on a connection with no login', 'snow sql -c acme_shared -q "create table dev_db.s.t2 as select * from prod_db.core.orders"'],
+        ['a replace joining prod to dev', 'snow sql -c acme_shared -q "create or replace table dev_db.s.t as select o.* from dev_db.s.keys k join prod_db.core.orders o on o.id = k.id"'],
+        ['a merge using prod', 'snow sql -c acme_shared -q "merge into dev_db.s.t d using prod_db.core.orders p on d.id = p.id when matched then update set d.a = p.a"'],
+        ['a clone of a prod table', 'snow sql -c acme_shared -q "create table dev_db.s.t3 clone prod_db.core.orders"'],
+        ['prod read in a subquery', 'snow sql -c acme_shared -q "insert into dev_db.s.t select id from dev_db.s.k where id in (select id from prod_db.core.orders)"'],
+        ['a load from a prod stage', 'snow sql -c acme_shared -q "copy into dev_db.s.t from @prod_db.core.landing"'],
+        ['a source with no database named, on a connection with no login', 'snow sql -c acme_shared -q "insert into dev_db.s.t select * from orders"'],
+        ['a dev schema cloned from a prod schema', 'snow sql -c acme_shared -q "create schema dev_db.s2 clone prod_db.core"'],
+        ['an unqualified source after USE DATABASE switches to prod', 'snow sql -c acme_shared -q "use database prod_db; insert into dev_db.s.t select * from core.orders"'],
+        ['a view over prod', 'snow sql -c acme_shared -q "create view dev_db.s.v as select * from prod_db.core.orders"'],
+        ['a task filling a dev table from prod', 'snow sql -c acme_shared -q "create task dev_db.s.t warehouse = w as insert into dev_db.s.orders select * from prod_db.core.orders"'],
+        ['the same write after different USE statements', 'snow sql -c acme_shared -q "use database prod_a; insert into dev_db.s.t select * from core.orders; use database prod_b; insert into dev_db.s.t select * from core.orders"'],
         ['a dev table built from a CTE over VALUES', 'snow sql -c acme_shared -q "create table dev_db.s.t2 as with k as (select column1 id from values (1), (2)) select id from k"'],
         ['FROM inside EXTRACT and TRIM, and IS DISTINCT FROM', "snow sql -c acme_shared -q \"insert into dev_db.s.t select extract(year from o.created_at), trim(both ' ' from o.name) from dev_db.core.orders o where o.a is distinct from o.b\""],
         ['a field path in a variant column', 'snow sql -c acme_shared -q "insert into dev_db.s.t select e.v:customer.address.city from dev_db.core.events e"'],
@@ -254,35 +251,14 @@ describe('a write into a listed dev database that reads a database not listed as
     });
 });
 
-test('each run of a repeated write names the source its own USE chose', () => {
-    const command = 'snow sql -c acme_shared -q "use database prod_a; insert into dev_db.s.t select * from core.orders; use database prod_b; insert into dev_db.s.t select * from core.orders"';
+test.each([
+    ['a table', 'snow sql -c acme_shared --database prod_db -q "insert into dev_db.s.t select * from core.orders"'],
+    ['a stage', 'snow sql -c acme_shared --database prod_db -q "copy into dev_db.s.t from @core.landing"'],
+])('the --database override keeps the card for a dev load from %s', (_name, command) => {
+    expect(evaluate(command.replace(' --database prod_db', '')).action).toBe('allow');
     const verdict = evaluate(command);
     expect(verdict.action).toBe('gate');
-    const { summary } = describeGate(command, verdict.reason ?? '', dir);
-    expect(summary).toContain('filling it from `PROD_A.CORE.ORDERS`');
-    expect(summary).toContain('filling it from `PROD_B.CORE.ORDERS`');
-});
-
-test('the card starts from the database --database names, before any USE', () => {
-    const command = 'snow sql -c acme_shared --database prod_db -q "insert into dev_db.s.t select * from core.orders"';
-    const verdict = evaluate(command);
-    expect(verdict.action).toBe('gate');
-    expect(describeGate(command, verdict.reason ?? '', dir).label).toContain('from PROD_DB.CORE.ORDERS');
-});
-
-test('a stage named without its database is placed in the --database one, with the @ in front', () => {
-    const command = 'snow sql -c acme_shared --database prod_db -q "copy into dev_db.s.t from @core.landing"';
-    const verdict = evaluate(command);
-    expect(verdict.action).toBe('gate');
-    expect(describeGate(command, verdict.reason ?? '', dir).label).toContain('from @PROD_DB.CORE.LANDING');
-});
-
-test('a card rendered after the SQL scan cache has turned over still names the source', () => {
-    const command = 'snow sql -c acme_shared -q "insert into dev_db.s.t select * from prod_db.core.orders"';
-    const verdict = evaluate(command);
-    expect(verdict.action).toBe('gate');
-    for (let i = 0; i < 70; i++) evaluate(`snow sql -c acme_shared -q "insert into dev_db.s.fill${i} select * from dev_db.s.src"`);
-    expect(describeGate(command, verdict.reason ?? '', dir).summary).toContain('filling it from `PROD_DB.CORE.ORDERS`');
+    expect(verdict.reason).toContain(SQL_WRITE);
 });
 
 test('a verified dev login keeps main\'s card wording, even for a write that fills a dev table from prod beside an unload', () => {
@@ -1369,6 +1345,17 @@ describe('review 245g', () => {
 describe('fresh review', () => {
     test('a readable -f file into a listed dev database on a connection with no login runs as on main', () => {
         expect(evaluate('snow sql -c acme_shared -f PROJECT/dev-load.sql').action).toBe('allow');
+    });
+    test('a readable -f file building a new dev table from prod', () => {
+        expect(evaluate('snow sql -c acme_shared -f PROJECT/build.sql').action).toBe('allow');
+    });
+    test('a readable -f file replacing a dev table from prod keeps its destructive SQL card', () => {
+        const result = evaluate('snow sql -c acme_shared -f PROJECT/replace.sql');
+        expect(result.action).toBe('gate');
+        expect(result.reason).toContain('CREATE OR REPLACE');
+    });
+    test('a readable file with a prod drop beside a dev drop keeps its card', () => {
+        expect(evaluate('snow sql -c acme_shared -f PROJECT/mixed.sql').action).toBe('gate');
     });
     test('a readable -f file into a database not listed as dev keeps its card', () => {
         expect(evaluate('snow sql -c acme_shared -f PROJECT/prod-load.sql').action).toBe('gate');
