@@ -1346,8 +1346,13 @@ describe('fresh review', () => {
     test('a readable -f file into a listed dev database on a connection with no login runs as on main', () => {
         expect(evaluate('snow sql -c acme_shared -f PROJECT/dev-load.sql').action).toBe('allow');
     });
-    test.each(['build.sql', 'replace.sql'])('a readable -f file building a dev table from prod (%s)', file => {
-        expect(evaluate(`snow sql -c acme_shared -f PROJECT/${file}`).action).toBe('allow');
+    test('a readable -f file building a new dev table from prod', () => {
+        expect(evaluate('snow sql -c acme_shared -f PROJECT/build.sql').action).toBe('allow');
+    });
+    test('a readable -f file replacing a dev table from prod keeps its destructive SQL card', () => {
+        const result = evaluate('snow sql -c acme_shared -f PROJECT/replace.sql');
+        expect(result.action).toBe('gate');
+        expect(result.reason).toContain('CREATE OR REPLACE');
     });
     test('a readable file with a prod drop beside a dev drop keeps its card', () => {
         expect(evaluate('snow sql -c acme_shared -f PROJECT/mixed.sql').action).toBe('gate');

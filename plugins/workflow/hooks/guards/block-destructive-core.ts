@@ -5855,10 +5855,12 @@ function snowTemplating(cmd: ResolvedCommand): string[] {
     return values;
 }
 
+const SNOW_OBJECT_NAME = String.raw`((?:"(?:[^"]|"")+"|[A-Za-z0-9_$]+)(?:\.(?:"(?:[^"]|"")+"|[A-Za-z0-9_$]+))*)`;
+
 /** The fully qualified object a destructive statement acts on, as Snowflake identifiers. */
 function statementTarget(pattern: string, statement: string): { kind: string; parts: string[] } | null {
     const s = oneLine(statement.slice(0, STATEMENT_MAX_CHARS));
-    const name = String.raw`((?:"(?:[^"]|"")+"|[A-Za-z0-9_$]+)(?:\.(?:"(?:[^"]|"")+"|[A-Za-z0-9_$]+))*)`;
+    const name = SNOW_OBJECT_NAME;
     const m =
         pattern === 'DROP' ? s.match(new RegExp(String.raw`^DROP\s+(MATERIALIZED\s+VIEW|\w+)\s+(?:IF\s+EXISTS\s+)?` + name + String.raw`\s*(?:CASCADE|RESTRICT)?\s*$`, 'i'))
         : pattern === 'TRUNCATE' ? s.match(new RegExp(String.raw`^TRUNCATE\s+(?:(TABLE)\s+)?(?:IF\s+EXISTS\s+)?` + name + String.raw`\s*$`, 'i'))
@@ -5870,9 +5872,8 @@ function statementTarget(pattern: string, statement: string): { kind: string; pa
         : pattern === 'UPDATE without WHERE' ? s.match(new RegExp(String.raw`^UPDATE()\s+` + name + String.raw`\s`, 'i'))
         : null;
     if (!m) return null;
-    const parts = m[2].match(/"(?:[^"]|"")+"|[^.]+/g)?.map(snowflakeIdentifier) ?? [];
-    if (parts.some(p => p === null)) return null;
-    return { kind: (m[1] || 'table').toLowerCase().replace(/\s+/g, ' '), parts: parts as string[] };
+    const parts = snowObjectParts(m[2]);
+    return parts && { kind: (m[1] || 'table').toLowerCase().replace(/\s+/g, ' '), parts };
 }
 
 // Options a trusted dev login may carry: they choose the SQL, its defaults and output, never the account, user,
@@ -6212,7 +6213,6 @@ export const DEV_ONLY_LOGIN = 'dev-only login';
 // TRANSACTION. A bare BEGIN can open a Snowflake Scripting block instead, so it is not one of them.
 // Read on the statement's skeleton, where a quoted name is blanked.
 const SNOW_TRANSACTION_BEGIN = /^BEGIN\s+(?:TRANSACTION|WORK)(?:\s+NAME\s*(?:[A-Za-z_][\w$]*|"[^"\n]*"))?$/i;
-const SNOW_ROLE_SWITCH = /^\s*USE\s+(?:SECONDARY\s+)?ROLES?\b/i;
 const SNOW_BLOCK_BEGIN = /\bBEGIN\b/i;
 const SNOW_INDIRECT_SQL = /[$&]|<%|\{#|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bDECLARE\b|\bCALL\b|^\s*DO\b|[!\\]\w/im;
 
@@ -6402,7 +6402,7 @@ function standingGrantOf(cmd: ResolvedCommand, commands: ResolvedCommand[], comm
             // The skeleton blanks a quoted name, so the role is read from the text: unquoted it folds to upper case, quoted it is exact.
             const role = /^\s*USE\s+ROLE\s+(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_$]*))\s*;?\s*$/i.exec(text);
             if (role && /^\s*USE\s+ROLE\b/i.test(skeleton) && own.has(role[1] ?? role[2].toUpperCase())) continue;
-            if (SNOW_ROLE_SWITCH.test(skeleton)) return null;
+            if (/^\s*USE\s+(?:SECONDARY\s+)?ROLES?\b/i.test(skeleton)) return null;
             if (!covers(text, skeleton, 0)) return null;
         }
     }
@@ -6432,8 +6432,7 @@ export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand
     const entry = plain && scope.snowflake.find(e => e.connection === plain.connection);
     if (!plain || !entry) return null;
     const fromFile = cmd.args.some(a => /^(?:-f|--filename)(?:=|$)/.test(a));
-    if (fromFile && plain.texts.some(t => findDestructiveSqlStatement(t))
-        && plain.texts.some(t => sqlStatements(t).some(st => SNOW_ROLE_SWITCH.test(st.skeleton)))) return null;
+    if (fromFile && plain.texts.some(t => findDestructiveSqlStatement(t))) return null;
 
     const allowed = new Set(entry.databases.map(d => d.toUpperCase()));
     let matched = false;
@@ -6443,9 +6442,7 @@ export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand
         if (!destructive.length && !writes.length && !findDestructiveSqlStatement(arg)) continue;
         for (const st of [...destructive, ...writes]) {
             const target = destructive.includes(st) ? statementTarget(st.pattern, st.statement) : writeTarget(st.text);
-            if (!target) return null;
-            const inDev = (t: { kind: string; parts: string[] }) => inDevDatabase(t, allowed);
-            if (!inDev(target)) return null;
+            if (!target || !devStatementTargets(st, target, allowed)) return null;
             // A load that purges deletes files from whatever stage it reads, which the table's name says nothing about.
             if (/\bPURGE\s*=\s*TRUE\b/i.test(st.skeleton) && !COPY_VALIDATION_ONLY.test(topLevelOf(st.skeleton))) return null;
             // A task, alert or pipe runs a statement of its own, which its name says nothing about. Creating one or changing
@@ -6464,7 +6461,7 @@ export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand
                     if (egressIn(body.text)) return null;
                     for (const w of [...destructiveStatements(body.text), ...writeStatements(body.text)]) {
                         const inner = bodyTarget(w.text);
-                        if (!inner || /^(?:task|alert|pipe)$/.test(inner.kind) || !inDev(inner)) return null;
+                        if (!inner || /^(?:task|alert|pipe)$/.test(inner.kind) || !devStatementTargets(w, inner, allowed)) return null;
                     }
                 }
             }
@@ -9823,7 +9820,7 @@ function snowCommandReason(args: string[]): string | null {
 /** The object a write statement names, as Snowflake identifiers, with its kind; null when it names none the guard reads. */
 function writeTarget(statement: string): { kind: string; parts: string[] } | null {
     const s = oneLine(statement.slice(0, STATEMENT_MAX_CHARS));
-    const name = String.raw`((?:"(?:[^"]|"")+"|[A-Za-z0-9_$]+)(?:\.(?:"(?:[^"]|"")+"|[A-Za-z0-9_$]+))*)`;
+    const name = SNOW_OBJECT_NAME;
     const kinds = String.raw`((?:(?:SECURE|TRANSIENT|EXTERNAL|MATERIALIZED|DYNAMIC|ICEBERG|HYBRID|RECURSIVE)\s+)*(?:FILE\s+FORMAT|\w+))`;
     const end = String.raw`(?:\s|\(|$)`;
     const m = s.match(new RegExp(String.raw`^INSERT\s+(?:OVERWRITE\s+)?INTO()\s+${name}${end}`, 'i'))
@@ -9833,16 +9830,39 @@ function writeTarget(statement: string): { kind: string; parts: string[] } | nul
         ?? s.match(new RegExp(String.raw`^(?:ALTER|DROP|UNDROP)\s+${kinds}\s+(?:IF\s+EXISTS\s+)?${name}${end}`, 'i'))
         ?? s.match(new RegExp(String.raw`^COMMENT\s+(?:IF\s+EXISTS\s+)?ON\s+${kinds}\s+${name}\s+IS\b`, 'i'));
     if (!m) return null;
-    const parts = m[2].match(/"(?:[^"]|"")+"|[^.]+/g)?.map(snowflakeIdentifier) ?? [];
-    if (parts.some(p => p === null)) return null;
+    const parts = snowObjectParts(m[2]);
+    if (!parts) return null;
     const kind = (m[1] || 'table').toLowerCase().replace(/\s+/g, ' ').replace(/^(?:(?:secure|transient|external|materialized|dynamic|iceberg|hybrid|recursive) )+/, '');
-    return { kind, parts: parts as string[] };
+    return { kind, parts };
+}
+
+function snowObjectParts(name: string): string[] | null {
+    const parts = name.match(/"(?:[^"]|"")+"|[^.]+/g)?.map(snowflakeIdentifier) ?? [];
+    if (parts.some(p => p === null)) return null;
+    return parts as string[];
 }
 
 /** True when a statement's target is a schema, or an object in a schema, named fully inside one of the `allowed` databases. */
 function inDevDatabase(target: { kind: string; parts: string[] }, allowed: Set<string>): boolean {
     const needed = target.kind === 'schema' ? 2 : target.kind === 'database' ? 0 : 3;
     return needed !== 0 && target.parts.length === needed && allowed.has(target.parts[0]);
+}
+
+const SNOW_SECOND_NAME = new RegExp(String.raw`^${SNOW_OBJECT_NAME}(?=\s|$)`);
+const STREAM_SOURCE = /\s(?:ON\s+(?:(?:(?:EXTERNAL|DYNAMIC|ICEBERG|EVENT)\s+)?TABLE|VIEW|STAGE)|CLONE)\s+/i;
+const ALTER_DESTINATION = /\b(?:SWAP\s+WITH|RENAME\s+TO)\b\s*/i;
+
+function devStatementTargets(st: FoundStatement, target: { kind: string; parts: string[] }, allowed: Set<string>): boolean {
+    if (!inDevDatabase(target, allowed)) return false;
+    // Creating the first stream can enable change tracking on its source.
+    const stream = target.kind === 'stream' && /^CREATE\b/i.test(st.skeleton);
+    const clause = stream ? STREAM_SOURCE.exec(st.skeleton) : /^ALTER\b/i.test(st.skeleton) && ALTER_DESTINATION.exec(st.skeleton);
+    if (!clause) return !stream;
+    const rest = st.text.slice(clause.index + clause[0].length);
+    const name = SNOW_SECOND_NAME.exec(rest)?.[1];
+    if (!name || (!stream && name.length !== rest.length)) return false;
+    const parts = snowObjectParts(name);
+    return parts !== null && inDevDatabase({ kind: target.kind, parts }, allowed);
 }
 
 const DBT_WRITE_SUBCOMMANDS = new Set(['run', 'build', 'seed', 'snapshot', 'clone', 'retry', 'run-operation']);
