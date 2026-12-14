@@ -204,7 +204,7 @@ describe('an approval releases only the request this hook staged', () => {
     });
 
     test('a refusal the caller throws leaves the poll, rather than reading as a broken table', async () => {
-        const sqlite = await import('bun:sqlite');
+        const sqlite = { ...await import('bun:sqlite') };
         mock.module('bun:sqlite', () => ({
             Database: class {
                 exec(): void {}
@@ -227,7 +227,7 @@ describe('an approval releases only the request this hook staged', () => {
     });
 
     test("a host refusal made before any card reaches the caller's refusal hook as written", async () => {
-        const sqlite = await import('bun:sqlite');
+        const sqlite = { ...await import('bun:sqlite') };
         const text = 'Email send refused before any card: this card could not show the send without its shell command. Send it again in the skill shape.';
         mock.module('bun:sqlite', () => ({
             Database: class {
