@@ -25,6 +25,7 @@ import {
     evaluateSelfApproval,
     evaluateSlackPost,
     evaluateSnowflakeConnector,
+    nameGateWait,
     runEmailGate,
     runNanoclawGate,
     runSendGate,
@@ -94,6 +95,9 @@ function emailReason(command: string, cwd?: string): { action: 'allow' } | {
 }
 
 function main(): void {
+    // run-hook.sh starts bun with --no-env-file, so a value here is the one the manifest sets beside its timeout.
+    const namedWait = process.env.NANOCLAW_GATE_WAIT_SECONDS;
+    if (namedWait !== undefined && /^[1-9][0-9]{0,8}$/.test(namedWait)) nameGateWait(Number(namedWait), performance.timeOrigin);
     try {
         const rawInput = readFileSync(0, 'utf-8');
         const input: GuardToolInput = JSON.parse(rawInput);
