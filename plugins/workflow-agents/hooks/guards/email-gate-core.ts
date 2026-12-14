@@ -677,12 +677,6 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
     if (reached?.leftOff.length) return { action: 'gate', label, summary, deny: leftOffRefusal(reached.leftOff, replyAll) };
     const attachmentsRead = readAttachments([...shape.options.get('-a') ?? [], ...shape.options.get('--attach') ?? []], env.cwd);
     if (attachmentsRead.refusal) return { action: 'gate', label, summary, deny: attachmentsRead.refusal };
-    if (!env.nativeApproval && !draft) {
-        if (!attachmentsRead.namesAsSent)
-            return { action: 'gate', label, summary, deny: refused('an attachment path is a link to a file with another name, and the recipient sees that other name. Attach the file by its own path.') };
-        const refusal = unverifiedHostAttachment(exact ? exactAttachments : viewRead.attachments, env.cwd, env.attachmentProof);
-        if (refusal) return { action: 'gate', label, summary, deny: refusal };
-    }
     if (draftTarget && draftRead && draft) {
         const binding = { draft: { ...draftTarget, messageId: draftRead.message.id }, ...recheck };
         const draftFrom = draft.envelope.from ? addressList(draft.envelope.from)[0] : undefined;
@@ -761,6 +755,10 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
     })();
     if (refusal !== null) {
         return env.nativeApproval ? { action: 'gate', label, summary, ...exactly, ...recheck } : { action: 'gate', label, summary, deny: refusal, ...recheck };
+    }
+    if (!env.nativeApproval) {
+        const unverified = unverifiedHostAttachment(exactAttachments, env.cwd, env.attachmentProof);
+        if (unverified) return { action: 'gate', label, summary, deny: unverified };
     }
     if (!bodyCut && summary === lines.join('\n')) return { action: 'gate', label, summary, pureSend: true, ...recheck };
     // Faithful from here, so the whole send stands for the command; a host with no room for it shows `summary` and `wholeEmail`.

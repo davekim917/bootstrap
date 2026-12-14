@@ -252,8 +252,8 @@ describe('evaluateEmailSend — a whole formatted email too long for the summary
     const sendLine = (tail = '') => `gws gmail +send --to "dana@example.org,ray@example.org" --cc "lee@example.com" --subject "Spring budget: comparisons to confirm" --body "$BODY" --html -a "${SHEET}"${tail} --format json 2>&1 | tail -8`;
     const longSend = (html = body(), line = sendLine()) => `${CREDS}\nBODY=$(cat <<'EOF'\n${html}\nEOF\n)\n${line}`;
 
-    test('the 11-18 shape carries the whole email for a card without the command: every field, the attachment and the full list', () => {
-        const v = evaluateEmailSend(longSend(), ENV);
+    test('standalone formatting carries the whole email: every field, the attachment and the full list', () => {
+        const v = evaluateEmailSend(longSend(), { ...ENV, nativeApproval: true });
         expect([v.action, v.deny, v.pureSend]).toEqual(['gate', undefined, undefined]);
         expect(v.summary!.length).toBeLessThanOrEqual(1300);
         const whole = ['Hi Dana, Ray,', '', LONG, '', `- ${ITEM}`, `- Anything else. ${ITEM}`, '', 'Partial answers help too.'].join('\n');
@@ -295,8 +295,8 @@ describe('evaluateEmailSend — a whole formatted email too long for the summary
         }
     });
 
-    test('more than any card holds still carries the whole send, for a host to show cut with the whole email beside it', () => {
-        const v = evaluateEmailSend(longSend(body(`<p>${LONG.repeat(3)}</p>`)), ENV);
+    test('standalone formatting still carries the whole send when the body exceeds the card', () => {
+        const v = evaluateEmailSend(longSend(body(`<p>${LONG.repeat(3)}</p>`)), { ...ENV, nativeApproval: true });
         expect([v.deny, v.pureSend]).toEqual([undefined, undefined]);
         expect(v.fullSummary!.length).toBeGreaterThan(2400);
         expect(v.fullSummary).toContain(LONG.repeat(3));
