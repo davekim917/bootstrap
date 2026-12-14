@@ -1,6 +1,2 @@
-interface:
-  display_name: "Sharpen"
-  short_description: "A deeper version of the task, then a rewritten prompt"
-  default_prompt: "Use $sharpen on this."
 policy:
   allow_implicit_invocation: false
