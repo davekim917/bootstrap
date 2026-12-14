@@ -522,12 +522,21 @@ if (reframeClaudeManifest?.version !== reframeCodexManifest?.version) {
     `reframe Claude and Codex manifests must share one version (${reframeClaudeManifest?.version} !== ${reframeCodexManifest?.version})`,
   );
 }
+const reframeSkillsDir = path.join(repoRoot, 'plugins/reframe/skills');
+const reframeSkills = fs.existsSync(reframeSkillsDir) ? fs.readdirSync(reframeSkillsDir).filter((name) => fs.statSync(path.join(reframeSkillsDir, name)).isDirectory()) : [];
 for (const skill of ['reframe', 'sharpen']) {
-  if (!exists(`plugins/reframe/skills/${skill}/SKILL.md`)) fail(`plugins/reframe must ship skills/${skill}/SKILL.md`);
-  const skillText = exists(`plugins/reframe/skills/${skill}/SKILL.md`) ? fs.readFileSync(path.join(repoRoot, `plugins/reframe/skills/${skill}/SKILL.md`), 'utf8') : '';
-  if (!/^disable-model-invocation: true$/m.test(skillText)) fail(`plugins/reframe/skills/${skill}/SKILL.md must keep disable-model-invocation: true`);
-  const policy = exists(`plugins/reframe/skills/${skill}/agents/openai.yaml`) ? fs.readFileSync(path.join(repoRoot, `plugins/reframe/skills/${skill}/agents/openai.yaml`), 'utf8') : '';
-  if (!/^\s+allow_implicit_invocation: false$/m.test(policy)) fail(`plugins/reframe/skills/${skill}/agents/openai.yaml must set allow_implicit_invocation: false`);
+  if (!reframeSkills.includes(skill)) fail(`plugins/reframe must ship skills/${skill}/SKILL.md`);
+}
+for (const skill of reframeSkills) {
+  const skillText = readText(`plugins/reframe/skills/${skill}/SKILL.md`) ?? '';
+  const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(skillText)?.[1] ?? '';
+  if (!/^disable-model-invocation: true$/m.test(frontmatter)) {
+    fail(`plugins/reframe/skills/${skill}/SKILL.md frontmatter must set disable-model-invocation: true`);
+  }
+  const policyBlock = /^policy:\n((?:[ \t]+.*\n?)*)/m.exec(readText(`plugins/reframe/skills/${skill}/agents/openai.yaml`) ?? '')?.[1] ?? '';
+  if (!/^[ \t]+allow_implicit_invocation: false[ \t]*$/m.test(policyBlock)) {
+    fail(`plugins/reframe/skills/${skill}/agents/openai.yaml must set policy.allow_implicit_invocation: false`);
+  }
 }
 // wwbd, wwed and reframe are advisory skills loaded by name or description, never a standing nudge.
 for (const [plugin, claudeM, codexM] of [
@@ -603,7 +612,7 @@ requireTextTokens(
 );
 // SHA-256 of pstack/LICENSE at the commit each NOTICE.md pins; the copies must be verbatim.
 const PSTACK_LICENSE_SHA256 = 'bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e';
-for (const plugin of ['test-audit', 'wwbd', 'workflow', 'workflow-agents']) {
+for (const plugin of ['test-audit', 'wwbd', 'workflow', 'workflow-agents', 'reframe']) {
   if (!exists(`plugins/${plugin}/NOTICE.md`)) fail(`plugins/${plugin} must ship NOTICE.md for its pstack-derived text`);
   const license = readText(`plugins/${plugin}/LICENSE-PSTACK`);
   if (license !== undefined && createHash('sha256').update(license).digest('hex') !== PSTACK_LICENSE_SHA256) {
