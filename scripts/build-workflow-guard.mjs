@@ -37,7 +37,8 @@ const result = await Bun.build({
 });
 if (result.outputs.length !== 1) throw new Error('Expected a single hook bundle');
 const license = read('node_modules/unbash/LICENSE');
-const bundle = `/* Generated with bun scripts/build-workflow-guard.mjs. Includes unbash ${pkg.version}.\n${license}*/\n` + await result.outputs[0].text();
+const bundle = `/* Generated with bun scripts/build-workflow-guard.mjs. Includes unbash ${pkg.version}.\n${license}*/\n` +
+  (await result.outputs[0].text()).replaceAll('` \t\n', '` \\t\n');
 if (bundle.includes('import.meta.resolve') || bundle.includes('import.meta.main')) throw new Error('Unresolved hook entry point or dependency');
 if (process.argv.includes('--check')) {
   if (readFileSync(target, 'utf8') !== bundle) throw new Error('Rebuild with bun scripts/build-workflow-guard.mjs');

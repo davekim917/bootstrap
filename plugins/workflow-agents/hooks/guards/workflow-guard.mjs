@@ -3784,7 +3784,7 @@ class ShellParseError extends Error {
 var EXPANSION_QUOTE = "a quote inside a parameter expansion";
 var DOLLAR_QUOTE = "a $' inside double quotes";
 var UNREAD_WORD = "a word the parser can end somewhere other than bash does";
-var SHELL_METACHARS = ` 	
+var SHELL_METACHARS = ` \t
 ;&|<>()`;
 var HEREDOC_REWRITES_MAX = 32;
 function bashHeredocDelimiter(src, i) {
@@ -4279,7 +4279,7 @@ function startsComment(src, i) {
   while (p >= 2 && src[p - 1] === `
 ` && src[p - 2] === "\\")
     p -= 2;
-  return p === 0 || ` 	
+  return p === 0 || ` \t
 ;&|`.includes(src[p - 1]);
 }
 var unreadSubstitution = false;
