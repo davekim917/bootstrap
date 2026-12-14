@@ -253,6 +253,8 @@ const wwbdClaudeManifest = readJson('plugins/wwbd/.claude-plugin/plugin.json');
 const wwbdCodexManifest = readJson('plugins/wwbd/.codex-plugin/plugin.json');
 const wwedClaudeManifest = readJson('plugins/wwed/.claude-plugin/plugin.json');
 const wwedCodexManifest = readJson('plugins/wwed/.codex-plugin/plugin.json');
+const reframeClaudeManifest = readJson('plugins/reframe/.claude-plugin/plugin.json');
+const reframeCodexManifest = readJson('plugins/reframe/.codex-plugin/plugin.json');
 const analyticsVerifyClaudeManifest = readJson('plugins/analytics-verify/.claude-plugin/plugin.json');
 const analyticsVerifyCodexManifest = readJson('plugins/analytics-verify/.codex-plugin/plugin.json');
 const testAuditClaudeManifest = readJson('plugins/test-audit/.claude-plugin/plugin.json');
@@ -294,6 +296,7 @@ const codexRoster = new Map([
   ['bootstrap-orchestrate', './plugins/orchestrate'],
   ['wwbd', './plugins/wwbd'],
   ['wwed', './plugins/wwed'],
+  ['reframe', './plugins/reframe'],
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
@@ -340,6 +343,15 @@ if (!codexWwedEntry) {
   );
 }
 
+const codexReframeEntry = codexEntries.find((entry) => entry.name === 'reframe');
+if (!codexReframeEntry) {
+  fail('.agents/plugins/marketplace.json must register reframe');
+} else if (codexReframeEntry.version !== reframeCodexManifest?.version) {
+  fail(
+    `reframe version must match between .agents marketplace and .codex-plugin manifest (${codexReframeEntry.version} !== ${reframeCodexManifest?.version})`,
+  );
+}
+
 const codexAnalyticsVerifyEntry = codexEntries.find((entry) => entry.name === 'analytics-verify');
 if (!codexAnalyticsVerifyEntry) {
   fail('.agents/plugins/marketplace.json must register analytics-verify');
@@ -383,6 +395,7 @@ const claudeRoster = new Map([
   ['bootstrap-orchestrate', './plugins/orchestrate'],
   ['wwbd', './plugins/wwbd'],
   ['wwed', './plugins/wwed'],
+  ['reframe', './plugins/reframe'],
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
@@ -427,6 +440,15 @@ if (!claudeWwedEntry) {
 } else if (claudeWwedEntry.version !== wwedClaudeManifest?.version) {
   fail(
     `wwed version must match between .claude-plugin marketplace and plugin manifest (${claudeWwedEntry.version} !== ${wwedClaudeManifest?.version})`,
+  );
+}
+
+const claudeReframeEntry = claudeEntries.find((entry) => entry.name === 'reframe');
+if (!claudeReframeEntry) {
+  fail('.claude-plugin/marketplace.json must register reframe');
+} else if (claudeReframeEntry.version !== reframeClaudeManifest?.version) {
+  fail(
+    `reframe version must match between .claude-plugin marketplace and plugin manifest (${claudeReframeEntry.version} !== ${reframeClaudeManifest?.version})`,
   );
 }
 
@@ -488,10 +510,30 @@ if (wwedClaudeManifest?.version !== wwedCodexManifest?.version) {
 if (!exists('plugins/wwed/skills/wwed/SKILL.md')) {
   fail('plugins/wwed must ship skills/wwed/SKILL.md');
 }
-// wwbd and wwed are advisory skills loaded by name or description, never a standing nudge.
+// reframe is the same shape, with two skills that run only when the user names them.
+if (reframeClaudeManifest?.name !== 'reframe') {
+  fail('plugins/reframe/.claude-plugin/plugin.json name must be reframe');
+}
+if (reframeCodexManifest?.name !== 'reframe') {
+  fail('plugins/reframe/.codex-plugin/plugin.json name must be reframe');
+}
+if (reframeClaudeManifest?.version !== reframeCodexManifest?.version) {
+  fail(
+    `reframe Claude and Codex manifests must share one version (${reframeClaudeManifest?.version} !== ${reframeCodexManifest?.version})`,
+  );
+}
+for (const skill of ['reframe', 'sharpen']) {
+  if (!exists(`plugins/reframe/skills/${skill}/SKILL.md`)) fail(`plugins/reframe must ship skills/${skill}/SKILL.md`);
+  const skillText = exists(`plugins/reframe/skills/${skill}/SKILL.md`) ? fs.readFileSync(path.join(repoRoot, `plugins/reframe/skills/${skill}/SKILL.md`), 'utf8') : '';
+  if (!/^disable-model-invocation: true$/m.test(skillText)) fail(`plugins/reframe/skills/${skill}/SKILL.md must keep disable-model-invocation: true`);
+  const policy = exists(`plugins/reframe/skills/${skill}/agents/openai.yaml`) ? fs.readFileSync(path.join(repoRoot, `plugins/reframe/skills/${skill}/agents/openai.yaml`), 'utf8') : '';
+  if (!/^\s+allow_implicit_invocation: false$/m.test(policy)) fail(`plugins/reframe/skills/${skill}/agents/openai.yaml must set allow_implicit_invocation: false`);
+}
+// wwbd, wwed and reframe are advisory skills loaded by name or description, never a standing nudge.
 for (const [plugin, claudeM, codexM] of [
   ['wwbd', wwbdClaudeManifest, wwbdCodexManifest],
   ['wwed', wwedClaudeManifest, wwedCodexManifest],
+  ['reframe', reframeClaudeManifest, reframeCodexManifest],
 ]) {
   for (const activationPath of [`plugins/${plugin}/hooks`, `plugins/${plugin}/always-on.md`, `plugins/${plugin}/.nanoclaw-always-on.md`]) {
     if (exists(activationPath)) fail(`${activationPath} must not exist; ${plugin} is invoke-only`);
@@ -1401,6 +1443,7 @@ checkSkillMarkdownLinks(codexSkillsRoot);
 checkSkillMarkdownLinks(orchestrateSkillsRoot);
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwbd/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwed/skills'));
+checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/reframe/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/concise/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/test-audit/skills'));
 checkSkillMarkdownLinks(claudeSkillsRoot);

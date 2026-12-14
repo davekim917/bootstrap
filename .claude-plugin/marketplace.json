@@ -36,6 +36,12 @@
       "version": "1.1.0"
     },
     {
+      "name": "reframe",
+      "source": "./plugins/reframe",
+      "description": "Two invoke-only skills from pstack: /reframe teaches the expert terms for what you are building and rewrites your description with them; /sharpen makes a task deeper, not bigger, then rewrites the prompt.",
+      "version": "1.0.0"
+    },
+    {
       "name": "wwed",
       "source": "./plugins/wwed",
       "description": "What Would Elon Do \u2014 execution and simplification judgment run through Musk's five-step algorithm (question the requirement, delete, simplify, accelerate, automate), fenced off from human gates and irreversible surfaces. Complements wwbd; invoked by name or description.",
