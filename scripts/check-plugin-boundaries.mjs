@@ -522,6 +522,23 @@ if (reframeClaudeManifest?.version !== reframeCodexManifest?.version) {
     `reframe Claude and Codex manifests must share one version (${reframeClaudeManifest?.version} !== ${reframeCodexManifest?.version})`,
   );
 }
+if (JSON.stringify(reframeClaudeManifest?.skills) !== JSON.stringify(['./skills'])) {
+  fail('plugins/reframe/.claude-plugin/plugin.json skills must be ["./skills"], the directory this check covers');
+}
+if (reframeCodexManifest?.skills !== './skills/') {
+  fail('plugins/reframe/.codex-plugin/plugin.json skills must be "./skills/", the directory this check covers');
+}
+// SHA-256 of pstack/skills/<name>/SKILL.md at the commit plugins/reframe/NOTICE.md pins; the copies must be verbatim.
+const PSTACK_SKILL_SHA256 = {
+  reframe: '1e2e8a11da838c9169dae6fb71257041cf4e91d58862d1629354648b9bd458f3',
+  sharpen: 'aac4f8e6a1ffd70e3763314db37d3c2eb0cfea08bc63e98907aca6dae0343031',
+};
+for (const [skill, digest] of Object.entries(PSTACK_SKILL_SHA256)) {
+  const text = readText(`plugins/reframe/skills/${skill}/SKILL.md`);
+  if (text !== undefined && createHash('sha256').update(text).digest('hex') !== digest) {
+    fail(`plugins/reframe/skills/${skill}/SKILL.md must be upstream pstack verbatim`);
+  }
+}
 const reframeSkillsDir = path.join(repoRoot, 'plugins/reframe/skills');
 const reframeSkills = fs.existsSync(reframeSkillsDir) ? fs.readdirSync(reframeSkillsDir).filter((name) => fs.statSync(path.join(reframeSkillsDir, name)).isDirectory()) : [];
 for (const skill of ['reframe', 'sharpen']) {
