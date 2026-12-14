@@ -42,9 +42,16 @@ const verdict = (command: string) => evaluateBashCommand(command, { cwd: '/tmp' 
 
 describe('destructive SQL inside a listed dev database skips approval', () => {
     test.each([
+        "cat > /tmp/dev-scope-f.sql <<'EOF'\ndrop table dev_db.a.b;\nEOF\nsnow sql -c acme_dev -f /tmp/dev-scope-f.sql",
+        'snow sql -c acme_dev -q "-- snapshot\ncreate or replace table dev_db.s.t as select 1"',
+        'snow sql -c acme_dev -q "-- call history\ninsert into dev_db.s.t select * from prod_db.s.src"',
+        'snow sql -c acme_dev -q "create schema dev_db.s" | tail -1; X=1 other_step',
+        'snow sql -c acme_dev -q "drop table dev_db.s.t"; for i in a b; do echo "$i"; done',
         'snow sql -c acme_dev -q "drop table dev_db.core.orders"',
         'snow sql --connection=acme_dev --format json -q "delete from DEV_DB.s.t where id = 1"',
         'snow sql -c acme_prod -q "drop table scratch_db.tmp.orders"',
+        'snow sql -c acme_prod -q \'create or replace table "SCRATCH_DB"."TMP"."T" clone prod_db.core.t\'',
+        'snow sql -c acme_prod -q "create or replace table scratch_db.tmp.t as select * from prod_db.core.t"',
         'snow sql -c acme_prod -q "drop schema scratch_db.tmp"',
         'snow sql -c acme_prod -q \'create or replace table "SCRATCH_DB"."TMP"."T" clone scratch_db.core.t\'',
         'snow sql -c acme_prod -q "drop table scratch_db.a.b; drop table scratch_db.a.c"',
@@ -59,11 +66,11 @@ describe('destructive SQL inside a listed dev database skips approval', () => {
 
 describe('everything else stays gated', () => {
     test.each([
+        ['a prod target after a line comment', 'snow sql -c acme_dev -q "-- dev_db.s.t\ncreate or replace table prod_db.s.t as select 1"'],
+        ['a real call after a line comment', 'snow sql -c acme_dev -q "-- call history\ninsert into dev_db.s.t select 1; call prod_db.s.refresh()"'],
         ['an unlisted connection', 'snow sql -c acme_other -q "drop table a.b.c"'],
         ['a prod table on a database-limited connection', 'snow sql -c acme_prod -q "drop table prod_db.core.orders"'],
         ['a table built from prod written into a prod schema', 'snow sql -c acme_prod -q "create or replace table prod_db.core.t2 as select * from prod_db.core.t"'],
-        ['a dev table cloned from prod', 'snow sql -c acme_prod -q \'create or replace table "SCRATCH_DB"."TMP"."T" clone prod_db.core.t\''],
-        ['a dev table built from prod', 'snow sql -c acme_prod -q "create or replace table scratch_db.tmp.t as select * from prod_db.core.t"'],
         ['one prod statement among dev ones', 'snow sql -c acme_prod -q "drop table scratch_db.a.b; drop table prod_db.a.b"'],
         ['a two-part table name', 'snow sql -c acme_prod -q "drop table scratch_db.orders"'],
         ['an unqualified table name', 'snow sql -c acme_prod -q "delete from orders"'],
@@ -122,7 +129,6 @@ describe('everything else stays gated', () => {
         ['Jinja templating', 'snow sql -c acme_dev --enable-templating JINJA -q "drop table dev_db.a.b"'],
         ['a template in a second -q', `snow sql -c acme_dev -q "drop table dev_db.a.b" -q '<% ctx.env.query %>'`],
         ['a bare template in a second -q', 'snow sql -c acme_dev -q "drop table dev_db.a.b" -q "&query"'],
-        ['SQL read from a file', "cat > /tmp/dev-scope-f.sql <<'EOF'\ndrop table dev_db.a.b;\nEOF\nsnow sql -c acme_dev -f /tmp/dev-scope-f.sql"],
         ['a role switch and dev drops read from a file', "cat > /tmp/dev-scope-ci.sql <<'EOF'\nUSE ROLE CI_ROLE;\nDROP SCHEMA IF EXISTS DEV_DB.CI_1_CORE CASCADE;\nEOF\ntimeout 300 snow sql -c acme_dev -f /tmp/dev-scope-ci.sql 2>&1 | tail -12"],
         ['a dev UPDATE written by echo and read from a file', 'cd /tmp; echo "UPDATE DEV_DB.A.B SET C = NULL; SELECT COUNT(C) FROM DEV_DB.A.B;" > /tmp/dev-scope-u.sql; snow sql -c acme_dev -f /tmp/dev-scope-u.sql 2>&1 | tail -4'],
         ['a temporary table beside a dev drop, named without its database', 'snow sql -c acme_dev -q "create or replace temporary table t as select 1; drop table dev_db.a.b"'],
@@ -305,6 +311,15 @@ describe('transaction control and plain path variables keep a dev step exempt', 
         expect(verdict(`snow sql -c acme_dev -q "INSERT INTO DEV_DB.S.T SELECT 'BEGIN'"`)).toBe('allow');
     });
 
+    test.each([
+        ['a dev table built from prod in a transaction', 'snow sql -c acme_prod -q "begin transaction name t; create or replace table scratch_db.tmp.t as select * from prod_db.core.t; commit"'],
+        ['a copy from the quoted database "dev_db", which is not DEV_DB', `snow sql -c acme_dev -q 'begin transaction; insert into DEV_DB.S.T select * from "dev_db".s.t; commit'`],
+        ['a copy from the quoted database "dev_db" outside a transaction', `snow sql -c acme_dev -q 'insert into DEV_DB.S.T select * from "dev_db".s.t'`],
+        ['a copy after USE DATABASE "dev_db"', `snow sql -c acme_dev -q 'use database "dev_db"; insert into DEV_DB.S.T select * from s.t'`],
+    ])('%s reads into dev', (_name, command) => {
+        expect(verdict(command)).toBe('allow');
+    });
+
     test('a copy from the quoted "DEV_DB", the listed database itself, is exempt', () => {
         expect(verdict(`snow sql -c acme_dev -q 'begin transaction; insert into DEV_DB.S.T select * from "DEV_DB".s.t; commit'`)).toBe('allow');
     });
@@ -326,14 +341,10 @@ describe('transaction control and plain path variables keep a dev step exempt', 
         ['a bare BEGIN behind a comment', 'snow sql -c acme_dev -q "begin -- x\n insert into dev_db.s.t select 1; end"'],
         ['a prod write in a transaction', 'snow sql -c acme_dev -q "begin transaction; insert into prod_db.s.t select 1; commit"'],
         ['a prod drop in a transaction', 'snow sql -c acme_prod -q "begin work; drop table scratch_db.a.b; drop table prod_db.a.b; commit"'],
-        ['a dev table built from prod in a transaction', 'snow sql -c acme_prod -q "begin transaction name t; create or replace table scratch_db.tmp.t as select * from prod_db.core.t; commit"'],
         ['an unqualified name in a transaction', 'snow sql -c acme_dev -q "begin transaction; drop table orders; commit"'],
         ['EXECUTE IMMEDIATE in a transaction', `snow sql -c acme_prod -q "begin transaction; execute immediate 'drop table prod_db.a.b'; commit"`],
         ['IDENTIFIER() in a transaction', `snow sql -c acme_prod -q "begin transaction; drop table identifier('scratch_db.a.b'); commit"`],
         ['a prod SWAP in a transaction', 'snow sql -c acme_prod -q "begin transaction; alter table prod_db.a.b swap with prod_db.a.c; commit"'],
-        ['a copy from the quoted database "dev_db", which is not DEV_DB', `snow sql -c acme_dev -q 'begin transaction; insert into DEV_DB.S.T select * from "dev_db".s.t; commit'`],
-        ['a copy from the quoted database "dev_db" outside a transaction', `snow sql -c acme_dev -q 'insert into DEV_DB.S.T select * from "dev_db".s.t'`],
-        ['a copy after USE DATABASE "dev_db"', `snow sql -c acme_dev -q 'use database "dev_db"; insert into DEV_DB.S.T select * from s.t'`],
     ])('%s still gates', (_name, command) => {
         expect(verdict(command)).toBe('gate');
     });
