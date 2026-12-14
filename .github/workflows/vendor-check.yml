@@ -52,7 +52,9 @@ jobs:
 
       - name: Install workflow-agents hook dependencies
         working-directory: plugins/workflow-agents/hooks
-        run: bun install --production
+        run: |
+          git ls-files --error-unmatch bun.lock
+          bun install --frozen-lockfile --production --ignore-scripts
 
       - name: Run guard test suite
         working-directory: plugins/workflow/hooks/guards
