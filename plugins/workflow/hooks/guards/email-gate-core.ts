@@ -1,8 +1,7 @@
 /**
  * Shared decision logic for the outbound-email approval gate.
  *
- * The verdict is pure: no bun:sqlite, no writeMessageOut / awaitDeliveryAck, no
- * process.exit, and nothing it reads can change allow vs gate. Its I/O is read-only:
+ * The verdict does not write mailbox rows or wait for approval. Its I/O is read-only:
  * display reads (a `$(cat /absolute/path)` body, the sender and signature on file, a
  * stored draft), and a stat of each attachment and of the gws config directory, which
  * turns a gate into a refusal when gws would refuse the file, or send from another
@@ -39,7 +38,7 @@
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import { BREAKS_CODE_BLOCK, CARD_SUMMARY_MAX_CHARS, HTML_MAX_CHARS, clip, code, defaultGwsConfigDir, defuse, evalWord, fitLines, freshDirProblem, gwsCachesFor, gwsCredentials, gwsProxySet, type GwsCredentials, htmlToText, inEmptyDir, inline, messageBlock, quoteBlock, readBodyFile, senderOnFile, signatureOnFile, soleVariable, viewShell, type ShellView, withoutStoredHeredocs } from './gate-card-core';
-import { readAttachments } from './gws-attachments-core';
+import { isHtmlArtifactAttachment, readAttachments, unverifiedArtifactAttachment, type AttachmentProofEnvironment } from './gws-attachments-core';
 
 // `gws gmail +send|+reply|+reply-all|+forward` (helper verbs) OR
 // `gws gmail users (messages|drafts) send` (raw API form).
@@ -114,6 +113,8 @@ export interface EnvSnapshot {
     isScheduledTask: boolean;
     /** Working directory of the tool call; a body file under it may be shown. */
     cwd?: string;
+    /** Protected mount and receipt reader inputs, overridden only by fixture-based tests. */
+    attachmentProof?: AttachmentProofEnvironment;
     /**
      * Where the host keeps, read-only, each account's `<account>.signature.html` and `identities.json` (the mailbox
      * each set of credential bytes belongs to); tests point it elsewhere.
@@ -237,6 +238,16 @@ function firstToolInputValue(
     return undefined;
 }
 
+function hasNativeArtifact(value: unknown, attachment = false, depth = 0): boolean {
+    if (depth > 8 || value === null) return false;
+    if (typeof value === 'string') {
+        return attachment && (isHtmlArtifactAttachment(value) || /^(?:text\/html|application\/(?:zip|x-zip-compressed))$/i.test(value));
+    }
+    if (typeof value !== 'object') return false;
+    return Object.entries(value).some(([key, child]) =>
+        hasNativeArtifact(child, attachment || /^(?:attachments?|attachment_paths?|files?)$/i.test(key), depth + 1));
+}
+
 /**
  * Gate native connector/MCP email actions that do not pass through Bash. Tool
  * names must contain an email/gmail token plus send/reply/forward. Draft-only
@@ -249,9 +260,13 @@ export function evaluateEmailToolCall(
     env: EnvSnapshot,
 ): EmailGateVerdict {
     const action = nativeEmailAction(toolName);
-    if (!action || env.isScheduledTask) return { action: 'allow' };
+    if (!action) return { action: 'allow' };
 
     const input = toolInput ?? {};
+    if (hasNativeArtifact(input)) {
+        return { action: 'gate', deny: refused('this connector cannot verify an HTML or ZIP attachment. Prepare it with send_file and attach the returned path using gws gmail +send.') };
+    }
+    if (env.isScheduledTask) return { action: 'allow' };
     const to = firstToolInputValue(
         input,
         new Set(['to', 'to_email', 'recipient', 'recipients', 'recipient_email', 'recipient_emails']),
@@ -388,10 +403,6 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
 
     if (sendsNothing(command) !== null) return { action: 'allow' };
 
-    // Scheduled tasks intentionally bypass — v1 also did this so
-    // automated email reports aren't prompted every run.
-    if (env.isScheduledTask) return { action: 'allow' };
-
     // The description comes from the parsed send when the shell parser finds
     // one and from regexes over the command otherwise: in a decoy chain the real
     // send may sit in a segment the parser reads differently, and the gate has
@@ -449,6 +460,23 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
         attachments: send ? [...argTexts(send, '-a'), ...argTexts(send, '--attach')].map(evaluated) : [],
         isHtml: send ? send.values.includes('--html') : /\s--html(?:\s|$)/.test(scanned),
     };
+    const artifactRefusal = draft?.hasArtifactAttachment
+        ? refused('a stored draft has an HTML or ZIP attachment whose bytes cannot be verified here. Prepare it again with send_file and use +send with the returned path.')
+        : unverifiedArtifactAttachment(exact ? exactAttachments : viewRead.attachments, env.cwd, env.attachmentProof);
+    if (artifactRefusal) return { action: 'gate', deny: artifactRefusal };
+    const opaqueSend = shape?.raw?.resource === 'messages' || calls.some(call => call.rawResource === 'messages') ? RAW_SEND
+        : shape?.verb === 'forward' || calls.some(call => call.verb === 'forward') ? FORWARD_SEND : null;
+    if (env.isScheduledTask) {
+        // The scheduled exemption removes the approval prompt, not the attachment check.
+        if (opaqueSend) return { action: 'gate', deny: opaqueSend };
+        if ((shape?.raw?.resource === 'drafts' || calls.some(call => call.rawResource === 'drafts')) && (!draft || draft.warnings.length)) {
+            return { action: 'gate', deny: refused('the attachment bytes cannot be verified. Use +send with prepared attachment paths.') };
+        }
+        if (!exact && !draft) {
+            return { action: 'gate', deny: refused('the attachment paths could not be verified. Use one Gmail send with plain attachment paths.') };
+        }
+        return { action: 'allow' };
+    }
     const flagTo = exact ? exactOption('--to') : viewRead.to;
     // A raw-API payload names its own envelope; for a helper call it would be text that merely looks like one.
     const envelope = draft ? draft.envelope : !flagTo && !exact ? envelopeFromJsonRaw(command) : {};
@@ -631,6 +659,7 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
         : {};
     if (!shape) return { action: 'gate', label, summary, deny: SEND_ALONE };
     if (refusedAccount) return { action: 'gate', label, summary, deny: refusedAccount };
+    if (opaqueSend && !env.nativeApproval) return { action: 'gate', label, summary, deny: opaqueSend };
     const recheck = account ? { account } : {};
     if (reached?.leftOff.length) return { action: 'gate', label, summary, deny: leftOffRefusal(reached.leftOff, replyAll) };
     const attachmentsRead = readAttachments([...shape.options.get('-a') ?? [], ...shape.options.get('--attach') ?? []], env.cwd);
@@ -1602,6 +1631,7 @@ interface DraftView {
     /** The shown part as the draft holds it, before any reading as text. */
     source: string;
     attachments: string[];
+    hasArtifactAttachment: boolean;
     /** What the card can't show faithfully, listed first on the card so a cut summary can't drop it. */
     warnings: string[];
 }
@@ -1652,6 +1682,9 @@ function draftContent(draft: StoredDraft): DraftView {
         return kids[0];
     };
     const top = children(root);
+    const hasArtifactAttachment = top?.some(part => isAttachment(part) && (
+        isHtmlArtifactAttachment(nameOf(part)) || /^(?:text\/html|application\/(?:zip|x-zip-compressed))$/.test(mimeOf(part))
+    )) ?? false;
     let body: DraftPart | null = null;
     if (isBody(root)) body = root;
     else if (mimeOf(root) === 'multipart/related') body = relatedBody(root);
@@ -1677,7 +1710,7 @@ function draftContent(draft: StoredDraft): DraftView {
     if (fields.some(v => FIELD_MARKUP.test(v) || CHAT_MENTION.test(v))) {
         warnings.push('⚠️ A header in this draft holds characters chat formatting may change, so it may not read here exactly as sent.');
     }
-    return { envelope, text, length, html, source: source ?? '', attachments, warnings: [...new Set(warnings)] };
+    return { envelope, text, length, html, source: source ?? '', attachments, hasArtifactAttachment, warnings: [...new Set(warnings)] };
 }
 
 /**
@@ -1708,6 +1741,7 @@ interface GwsGmailCall {
     /** Source text of the word after `gmail`. */
     verbText: string;
     helper: boolean;
+    rawResource: 'messages' | 'drafts' | null;
     /** Source text of each argument after the verb. */
     texts: string[];
     /** Quote-removed value of each argument, unexpanded. */
@@ -1725,9 +1759,9 @@ function gwsGmailCalls(view: ShellView): GwsGmailCall[] {
         if (at < 0 || values[at + 1] !== 'gmail') continue;
         const rest = values.slice(at + 2);
         const helper = rest[0]?.match(SEND_VERB)?.[1] as GwsGmailCall['verb'] | undefined;
-        const raw = rest[0] === 'users' && (rest[1] === 'messages' || rest[1] === 'drafts') && rest[2] === 'send';
-        const skip = at + 2 + (helper ? 1 : raw ? 3 : 0);
-        calls.push({ verb: helper ?? (raw ? 'send' : null), verbText: texts[at + 2] ?? '', helper: !!helper, texts: texts.slice(skip), values: values.slice(skip), pos: c.pos });
+        const rawResource = rest[0] === 'users' && (rest[1] === 'messages' || rest[1] === 'drafts') && rest[2] === 'send' ? rest[1] : null;
+        const skip = at + 2 + (helper ? 1 : rawResource ? 3 : 0);
+        calls.push({ verb: helper ?? (rawResource ? 'send' : null), verbText: texts[at + 2] ?? '', helper: !!helper, rawResource, texts: texts.slice(skip), values: values.slice(skip), pos: c.pos });
     }
     return calls;
 }

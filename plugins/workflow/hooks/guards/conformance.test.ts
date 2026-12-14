@@ -749,10 +749,12 @@ describe('parity contract — email gate', () => {
     it(`allows: ${cmd}`, () =>
       expect(evaluateEmailSend(cmd, { isScheduledTask: false }).action).toBe('allow'));
   }
-  // A real send bypasses (allow) when it originates from a scheduled task —
-  // faithful to evaluateEmailSend's v1-parity policy.
+  // A scheduled send can skip the approval card only after its attachment check can run.
   for (const cmd of EMAIL_GATE) {
-    it(`allows (scheduled bypass): ${cmd}`, () =>
-      expect(evaluateEmailSend(cmd, { isScheduledTask: true }).action).toBe('allow'));
+    it(`checks (scheduled bypass): ${cmd}`, () => {
+      const verdict = evaluateEmailSend(cmd, { isScheduledTask: true });
+      if (cmd.startsWith('gws gmail +')) expect(verdict.action).toBe('allow');
+      else expect(verdict.deny).toContain('Email send refused');
+    });
   }
 });

@@ -2,7 +2,8 @@
  * The attachments gws would refuse after an email send's approval, read before the card is asked for so no approval
  * is spent on a send that cannot run.
  */
-import { closeSync, openSync, readSync, realpathSync, statSync } from 'fs';
+import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'fs';
+import { createHash } from 'crypto';
 import { basename, dirname, isAbsolute, join } from 'path';
 import { code, inline } from './gate-card-core';
 
@@ -12,6 +13,72 @@ import { code, inline } from './gate-card-core';
 // non-empty regular file, or more than 25 MiB in all.
 const GWS_ATTACHMENT_MAX_TOTAL_BYTES = 25 * 1024 * 1024;
 const GWS_REFUSED_PATH_CHAR = /[\p{Cc}\u200B-\u200D\uFEFF\u202A-\u202E\u2028\u2029\u2066-\u2069]/u;
+const HOST_ROOT = '/workspace/.host';
+const PREPARED_DIRECTORY = /^email-attachment-([A-Za-z0-9_-]+)$/;
+
+export function isHtmlArtifactAttachment(name: string): boolean {
+    return /\.(?:html?|zip)$/i.test(name);
+}
+
+export interface AttachmentProofEnvironment {
+    hostRoot: string;
+    readMountInfo(): string;
+}
+
+const hostProof = { hostRoot: HOST_ROOT, readMountInfo: () => readFileSync('/proc/self/mountinfo', 'utf8') };
+
+function inReadOnlyHostMount(filename: string, proof: AttachmentProofEnvironment): boolean {
+    const mounts = proof.readMountInfo().split('\n').filter(Boolean).map(line => {
+        const fields = line.split(' ');
+        const target = (fields[4] ?? '').replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
+        return { target, readOnly: (fields[5] ?? '').split(',').includes('ro') };
+    });
+    const matching = mounts.filter(({ target }) => filename.startsWith(`${target}/`) || filename === target);
+    const hostMount = matching.filter(({ target }) => target === proof.hostRoot);
+    return hostMount.length === 1 && hostMount[0].readOnly &&
+        !matching.some(({ target }) => target.length > proof.hostRoot.length);
+}
+
+function hasVerifiedArtifact(pathname: string, proof: AttachmentProofEnvironment): boolean {
+    const id = PREPARED_DIRECTORY.exec(basename(dirname(pathname)))?.[1];
+    if (!id || dirname(dirname(pathname)) !== proof.hostRoot) return false;
+    try {
+        const inboundPath = join(proof.hostRoot, 'inbound.db');
+        if (!inReadOnlyHostMount(pathname, proof) || !inReadOnlyHostMount(inboundPath, proof) ||
+            realpathSync(inboundPath) !== inboundPath) return false;
+        const stat = statSync(pathname);
+        if (!stat.isFile() || stat.size === 0 || stat.size > GWS_ATTACHMENT_MAX_TOTAL_BYTES) return false;
+        const sha = createHash('sha256').update(readFileSync(pathname)).digest('hex');
+        const receipt = createHash('sha256').update(JSON.stringify([pathname, sha])).digest('hex');
+        // The protected directory also contains the host-owned receipt database.
+        const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
+        const db = new Database(inboundPath, { readonly: true });
+        try {
+            const row = db.query("SELECT gate_receipt FROM delivered WHERE message_out_id = ? AND status = 'delivered'")
+                .get(id) as { gate_receipt: string } | null;
+            return row?.gate_receipt === `email-attachment-v1:${receipt}`;
+        } finally {
+            db.close();
+        }
+    } catch {
+        return false;
+    }
+}
+
+export function unverifiedArtifactAttachment(
+    paths: string[],
+    cwd: string | undefined,
+    proof: AttachmentProofEnvironment = hostProof,
+): string | null {
+    for (const pathname of paths) {
+        const actual = isAbsolute(pathname) || (cwd && isAbsolute(cwd)) ? physicalPath(pathname, cwd ?? '/') : null;
+        if (!isHtmlArtifactAttachment(pathname) && !(actual && isHtmlArtifactAttachment(actual))) continue;
+        if (actual === pathname && hasVerifiedArtifact(pathname, proof)) continue;
+        return `Email send refused: ${code(inline(pathname))} needs a verified HTML or ZIP attachment. Use send_file with ` +
+            'prepare_for_email: true and pass the returned absolute path as-is from /workspace.';
+    }
+    return null;
+}
 
 /** What the card can say about a send's attachments, read when the card would be asked for. */
 export interface AttachmentsRead {

@@ -392,10 +392,17 @@ describe('a send of a stored draft by id', () => {
         expect(gws.calls()).toEqual([]);
     });
 
-    test('a scheduled task sends without reading the draft', () => {
+    test('a scheduled task checks draft attachments without asking for approval', () => {
         const gws = stubGws({ stdout: draftJson('18c00000000000a7') });
         expect(evaluateEmailSend(SEND, { isScheduledTask: true, gwsBin: gws.bin })).toEqual({ action: 'allow' });
-        expect(gws.calls()).toEqual([]);
+        expect(gws.calls()).toHaveLength(1);
+        const withHtml = JSON.parse(draftJson('18c00000000000a8'));
+        withHtml.message.payload.parts[1].mimeType = 'text/html';
+        const blocked = stubGws({ stdout: JSON.stringify(withHtml) });
+        for (const isScheduledTask of [true, false]) {
+            expect(evaluateEmailSend(SEND, { ...INTERACTIVE, isScheduledTask, gwsBin: blocked.bin }).deny)
+                .toContain('stored draft has an HTML or ZIP attachment');
+        }
     });
 });
 

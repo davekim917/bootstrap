@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { createHash } from 'crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -110,5 +111,44 @@ describe('evaluateEmailSend — an attachment gws would refuse is refused before
 
     test('a scheduled task, which sends without a card, is not refused here', () => {
         expect(evaluateEmailSend(send(join(shared, SHEET)), { ...ENV, isScheduledTask: true })).toEqual({ action: 'allow' });
+    });
+
+    test.each(['.html', '.htm', '.zip'])('requires an exact host-prepared %s before Gmail can send', suffix => {
+        const plain = join(agent, `ordinary${suffix}`);
+        writeFileSync(plain, 'unchecked attachment');
+        expect(refusal(plain)).toContain('needs a verified HTML or ZIP attachment');
+        expect(evaluateEmailSend(send(plain), { ...ENV, isScheduledTask: true }).deny).toContain('needs a verified');
+
+        const hostRoot = join(agent, `host-proof-${suffix.slice(1)}`);
+        const id = 'msg-example';
+        const preparedDir = join(hostRoot, `email-attachment-${id}`);
+        mkdirSync(preparedDir, { recursive: true });
+        const prepared = join(preparedDir, `report${suffix}`);
+        const bytes = 'approved attachment bytes';
+        writeFileSync(prepared, bytes);
+        const env = {
+            ...ENV,
+            attachmentProof: {
+                hostRoot,
+                readMountInfo: () => `30 20 0:44 / ${hostRoot} ro,relatime - ext4 /source rw`,
+            },
+        };
+        const db = new Database(join(hostRoot, 'inbound.db'));
+        try {
+            db.run('CREATE TABLE delivered (message_out_id TEXT PRIMARY KEY, status TEXT, gate_receipt TEXT)');
+            expect(evaluateEmailSend(send(prepared), env).deny).toContain('needs a verified');
+            const sha = createHash('sha256').update(bytes).digest('hex');
+            const binding = createHash('sha256').update(JSON.stringify([prepared, sha])).digest('hex');
+            db.query('INSERT INTO delivered VALUES (?, ?, ?)').run(id, 'delivered', `email-attachment-v1:${binding}`);
+            expect(evaluateEmailSend(send(prepared), env)).toMatchObject({ action: 'gate', pureSend: true });
+            expect(evaluateEmailSend(send(prepared), { ...env, isScheduledTask: true })).toEqual({ action: 'allow' });
+            expect(evaluateEmailSend(send(prepared), {
+                ...env, attachmentProof: { ...env.attachmentProof, readMountInfo: () => '' },
+            }).deny).toContain('needs a verified');
+            writeFileSync(prepared, 'changed after the host check');
+            expect(evaluateEmailSend(send(prepared), env).deny).toContain('needs a verified');
+        } finally {
+            db.close();
+        }
     });
 });

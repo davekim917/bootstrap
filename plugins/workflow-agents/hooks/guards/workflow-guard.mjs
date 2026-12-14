@@ -19,22 +19,22 @@ PERFORMANCE OF THIS SOFTWARE.
 var __require = import.meta.require;
 
 // plugins/workflow-agents/hooks/codex-guard.ts
-import { readFileSync as readFileSync4 } from "fs";
+import { readFileSync as readFileSync5 } from "fs";
 
 // plugins/workflow-agents/hooks/guard-policy.ts
 import { existsSync as existsSync3, readdirSync as readdirSync2, statSync as statSync4 } from "fs";
 import { dirname as dirname5, join as join5, resolve } from "path";
 
 // plugins/workflow-agents/hooks/guards/block-destructive-core.ts
-import { accessSync, closeSync as closeSync3, lstatSync as lstatSync2, constants as fsConstants, mkdirSync, openSync as openSync3, readFileSync as readFileSync3, readdirSync, readlinkSync as readlinkSync2, realpathSync as realpathSync4, existsSync as existsSync2, renameSync, statSync as statSync3, unlinkSync, writeFileSync } from "fs";
-import { createHash as createHash3, randomBytes } from "crypto";
+import { accessSync, closeSync as closeSync3, lstatSync as lstatSync2, constants as fsConstants, mkdirSync, openSync as openSync3, readFileSync as readFileSync4, readdirSync, readlinkSync as readlinkSync2, realpathSync as realpathSync4, existsSync as existsSync2, renameSync, statSync as statSync3, unlinkSync, writeFileSync } from "fs";
+import { createHash as createHash4, randomBytes } from "crypto";
 import { endianness, homedir as homedir3 } from "os";
 import { basename as basename2, dirname as dirname4, join as join4, normalize as pathNormalize, resolve as pathResolve2 } from "path";
 import { fileURLToPath as fileURLToPath2 } from "url";
 
 // plugins/workflow-agents/hooks/guards/email-gate-core.ts
 import { spawnSync } from "child_process";
-import { createHash as createHash2 } from "crypto";
+import { createHash as createHash3 } from "crypto";
 
 // plugins/workflow-agents/hooks/node_modules/unbash/dist/chars.js
 var CH_TAB = 9;
@@ -5226,10 +5226,64 @@ function fitLines(lines, max = CARD_SUMMARY_MAX_CHARS) {
 await readSubstitutionsPastHeredocBodies();
 
 // plugins/workflow-agents/hooks/guards/gws-attachments-core.ts
-import { closeSync as closeSync2, openSync as openSync2, readSync as readSync2, realpathSync as realpathSync2, statSync as statSync2 } from "fs";
+import { closeSync as closeSync2, openSync as openSync2, readFileSync as readFileSync2, readSync as readSync2, realpathSync as realpathSync2, statSync as statSync2 } from "fs";
+import { createHash as createHash2 } from "crypto";
 import { basename, dirname as dirname2, isAbsolute, join as join2 } from "path";
 var GWS_ATTACHMENT_MAX_TOTAL_BYTES = 25 * 1024 * 1024;
 var GWS_REFUSED_PATH_CHAR = /[\p{Cc}\u200B-\u200D\uFEFF\u202A-\u202E\u2028\u2029\u2066-\u2069]/u;
+var HOST_ROOT = "/workspace/.host";
+var PREPARED_DIRECTORY = /^email-attachment-([A-Za-z0-9_-]+)$/;
+function isHtmlArtifactAttachment(name) {
+  return /\.(?:html?|zip)$/i.test(name);
+}
+var hostProof = { hostRoot: HOST_ROOT, readMountInfo: () => readFileSync2("/proc/self/mountinfo", "utf8") };
+function inReadOnlyHostMount(filename, proof) {
+  const mounts = proof.readMountInfo().split(`
+`).filter(Boolean).map((line) => {
+    const fields = line.split(" ");
+    const target = (fields[4] ?? "").replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
+    return { target, readOnly: (fields[5] ?? "").split(",").includes("ro") };
+  });
+  const matching = mounts.filter(({ target }) => filename.startsWith(`${target}/`) || filename === target);
+  const hostMount = matching.filter(({ target }) => target === proof.hostRoot);
+  return hostMount.length === 1 && hostMount[0].readOnly && !matching.some(({ target }) => target.length > proof.hostRoot.length);
+}
+function hasVerifiedArtifact(pathname, proof) {
+  const id = PREPARED_DIRECTORY.exec(basename(dirname2(pathname)))?.[1];
+  if (!id || dirname2(dirname2(pathname)) !== proof.hostRoot)
+    return false;
+  try {
+    const inboundPath = join2(proof.hostRoot, "inbound.db");
+    if (!inReadOnlyHostMount(pathname, proof) || !inReadOnlyHostMount(inboundPath, proof) || realpathSync2(inboundPath) !== inboundPath)
+      return false;
+    const stat = statSync2(pathname);
+    if (!stat.isFile() || stat.size === 0 || stat.size > GWS_ATTACHMENT_MAX_TOTAL_BYTES)
+      return false;
+    const sha = createHash2("sha256").update(readFileSync2(pathname)).digest("hex");
+    const receipt = createHash2("sha256").update(JSON.stringify([pathname, sha])).digest("hex");
+    const { Database } = __require("bun:sqlite");
+    const db = new Database(inboundPath, { readonly: true });
+    try {
+      const row = db.query("SELECT gate_receipt FROM delivered WHERE message_out_id = ? AND status = 'delivered'").get(id);
+      return row?.gate_receipt === `email-attachment-v1:${receipt}`;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return false;
+  }
+}
+function unverifiedArtifactAttachment(paths, cwd, proof = hostProof) {
+  for (const pathname of paths) {
+    const actual = isAbsolute(pathname) || cwd && isAbsolute(cwd) ? physicalPath(pathname, cwd ?? "/") : null;
+    if (!isHtmlArtifactAttachment(pathname) && !(actual && isHtmlArtifactAttachment(actual)))
+      continue;
+    if (actual === pathname && hasVerifiedArtifact(pathname, proof))
+      continue;
+    return `Email send refused: ${code(inline(pathname))} needs a verified HTML or ZIP attachment. Use send_file with ` + "prepare_for_email: true and pass the returned absolute path as-is from /workspace.";
+  }
+  return null;
+}
 function readAttachments(paths, cwd) {
   let root = null;
   try {
@@ -5417,11 +5471,26 @@ function firstToolInputValue(value, wantedKeys, depth = 0) {
   }
   return;
 }
+function hasNativeArtifact(value, attachment = false, depth = 0) {
+  if (depth > 8 || value === null)
+    return false;
+  if (typeof value === "string") {
+    return attachment && (isHtmlArtifactAttachment(value) || /^(?:text\/html|application\/(?:zip|x-zip-compressed))$/i.test(value));
+  }
+  if (typeof value !== "object")
+    return false;
+  return Object.entries(value).some(([key, child]) => hasNativeArtifact(child, attachment || /^(?:attachments?|attachment_paths?|files?)$/i.test(key), depth + 1));
+}
 function evaluateEmailToolCall(toolName, toolInput, env) {
   const action = nativeEmailAction(toolName);
-  if (!action || env.isScheduledTask)
+  if (!action)
     return { action: "allow" };
   const input = toolInput ?? {};
+  if (hasNativeArtifact(input)) {
+    return { action: "gate", deny: refused("this connector cannot verify an HTML or ZIP attachment. Prepare it with send_file and attach the returned path using gws gmail +send.") };
+  }
+  if (env.isScheduledTask)
+    return { action: "allow" };
   const to = firstToolInputValue(input, new Set(["to", "to_email", "recipient", "recipients", "recipient_email", "recipient_emails"])) ?? "unknown recipient";
   const subject = firstToolInputValue(input, new Set(["subject", "email_subject"])) ?? "";
   const label = subject ? `Email ${action} to ${inline(to)}: "${inline(subject)}"` : `Email ${action} to ${inline(to)}`;
@@ -5514,8 +5583,6 @@ function gateEmailSend(command, env) {
     return { action: "allow" };
   if (sendsNothing(command) !== null)
     return { action: "allow" };
-  if (env.isScheduledTask)
-    return { action: "allow" };
   const view = viewShell(command);
   const calls = gwsGmailCalls(view);
   const send = calls.find((c) => c.verb && !c.values.some((v) => EMAIL_BYPASS_FLAGS.has(v))) ?? calls.find((c) => c.verb);
@@ -5564,6 +5631,21 @@ function gateEmailSend(command, env) {
     attachments: send ? [...argTexts(send, "-a"), ...argTexts(send, "--attach")].map(evaluated) : [],
     isHtml: send ? send.values.includes("--html") : /\s--html(?:\s|$)/.test(scanned)
   };
+  const artifactRefusal = draft?.hasArtifactAttachment ? refused("a stored draft has an HTML or ZIP attachment whose bytes cannot be verified here. Prepare it again with send_file and use +send with the returned path.") : unverifiedArtifactAttachment(exact ? exactAttachments : viewRead.attachments, env.cwd, env.attachmentProof);
+  if (artifactRefusal)
+    return { action: "gate", deny: artifactRefusal };
+  const opaqueSend = shape?.raw?.resource === "messages" || calls.some((call) => call.rawResource === "messages") ? RAW_SEND : shape?.verb === "forward" || calls.some((call) => call.verb === "forward") ? FORWARD_SEND : null;
+  if (env.isScheduledTask) {
+    if (opaqueSend)
+      return { action: "gate", deny: opaqueSend };
+    if ((shape?.raw?.resource === "drafts" || calls.some((call) => call.rawResource === "drafts")) && (!draft || draft.warnings.length)) {
+      return { action: "gate", deny: refused("the attachment bytes cannot be verified. Use +send with prepared attachment paths.") };
+    }
+    if (!exact && !draft) {
+      return { action: "gate", deny: refused("the attachment paths could not be verified. Use one Gmail send with plain attachment paths.") };
+    }
+    return { action: "allow" };
+  }
   const flagTo = exact ? exactOption("--to") : viewRead.to;
   const envelope = draft ? draft.envelope : !flagTo && !exact ? envelopeFromJsonRaw(command) : {};
   const subject = (exact ? exactOption("--subject") : viewRead.subject) ?? envelope.subject ?? "";
@@ -5703,6 +5785,8 @@ function gateEmailSend(command, env) {
     return { action: "gate", label, summary, deny: SEND_ALONE };
   if (refusedAccount)
     return { action: "gate", label, summary, deny: refusedAccount };
+  if (opaqueSend && !env.nativeApproval)
+    return { action: "gate", label, summary, deny: opaqueSend };
   const recheck = account ? { account } : {};
   if (reached?.leftOff.length)
     return { action: "gate", label, summary, deny: leftOffRefusal(reached.leftOff, replyAll) };
@@ -5835,7 +5919,7 @@ function asSent(part) {
 `).replace(/\n$/, "");
 }
 function exactBody(readAs, given) {
-  const mark = `-- ${createHash2("sha256").update(given).digest("hex").slice(0, 16)} --`;
+  const mark = `-- ${createHash3("sha256").update(given).digest("hex").slice(0, 16)} --`;
   const what = readAs === null ? "Message" : "Message source";
   return [
     ...readAs === null ? [] : ["Message, as the recipient reads it:", readAs, ""],
@@ -6548,6 +6632,7 @@ function draftContent(draft) {
     return kids[0];
   };
   const top = children(root);
+  const hasArtifactAttachment = top?.some((part) => isAttachment(part) && (isHtmlArtifactAttachment(nameOf(part)) || /^(?:text\/html|application\/(?:zip|x-zip-compressed))$/.test(mimeOf(part)))) ?? false;
   let body = null;
   if (isBody(root))
     body = root;
@@ -6575,7 +6660,7 @@ function draftContent(draft) {
   if (fields.some((v) => FIELD_MARKUP.test(v) || CHAT_MENTION.test(v))) {
     warnings.push("\u26A0\uFE0F A header in this draft holds characters chat formatting may change, so it may not read here exactly as sent.");
   }
-  return { envelope, text, length, html, source: source ?? "", attachments, warnings: [...new Set(warnings)] };
+  return { envelope, text, length, html, source: source ?? "", attachments, hasArtifactAttachment, warnings: [...new Set(warnings)] };
 }
 function draftChangedSince(binding, gwsBin = GWS_BIN) {
   const now = readDraft(binding, "minimal", gwsBin);
@@ -6598,9 +6683,9 @@ function gwsGmailCalls(view) {
       continue;
     const rest = values.slice(at + 2);
     const helper = rest[0]?.match(SEND_VERB)?.[1];
-    const raw = rest[0] === "users" && (rest[1] === "messages" || rest[1] === "drafts") && rest[2] === "send";
-    const skip = at + 2 + (helper ? 1 : raw ? 3 : 0);
-    calls.push({ verb: helper ?? (raw ? "send" : null), verbText: texts[at + 2] ?? "", helper: !!helper, texts: texts.slice(skip), values: values.slice(skip), pos: c.pos });
+    const rawResource = rest[0] === "users" && (rest[1] === "messages" || rest[1] === "drafts") && rest[2] === "send" ? rest[1] : null;
+    const skip = at + 2 + (helper ? 1 : rawResource ? 3 : 0);
+    calls.push({ verb: helper ?? (rawResource ? "send" : null), verbText: texts[at + 2] ?? "", helper: !!helper, rawResource, texts: texts.slice(skip), values: values.slice(skip), pos: c.pos });
   }
   return calls;
 }
@@ -6635,7 +6720,7 @@ function resolveBody(text, view, pos, cwd, evaluated) {
 }
 
 // plugins/workflow-agents/hooks/guards/file-protection-core.ts
-import { existsSync, readFileSync as readFileSync2, readlinkSync, realpathSync as realpathSync3 } from "fs";
+import { existsSync, readFileSync as readFileSync3, readlinkSync, realpathSync as realpathSync3 } from "fs";
 import { homedir as homedir2, userInfo } from "os";
 import { dirname as dirname3, join as join3, posix } from "path";
 import { fileURLToPath } from "url";
@@ -6740,7 +6825,7 @@ function marketplaceSource(here) {
       continue;
     let source;
     try {
-      source = read(readFileSync2(file, "utf8"));
+      source = read(readFileSync3(file, "utf8"));
     } catch {
       return { unread: `${file} can't be read` };
     }
@@ -8384,7 +8469,7 @@ function readSqlFiles(file, cmd) {
         out.push({ path, content: "not-a-file" });
         continue;
       }
-      out.push({ path, content: st.size > SQL_FILE_MAX_BYTES ? "too-large" : readFileSync3(path, "utf-8") });
+      out.push({ path, content: st.size > SQL_FILE_MAX_BYTES ? "too-large" : readFileSync4(path, "utf-8") });
     } catch {
       continue;
     }
@@ -10910,7 +10995,7 @@ function readDeploymentFile(file) {
   if (!file)
     return null;
   try {
-    return readFileSync3(file, "utf-8");
+    return readFileSync4(file, "utf-8");
   } catch (e) {
     return e?.code === "ENOENT" ? null : "unreadable";
   }
@@ -10928,7 +11013,7 @@ function currentLabScope() {
   let text = null;
   if (file) {
     try {
-      text = readFileSync3(file, "utf-8");
+      text = readFileSync4(file, "utf-8");
       key = `${file}\x00${text}`;
     } catch {
       key = `${file}\x00unreadable`;
@@ -12062,7 +12147,7 @@ function currentDevScope() {
   if (!file)
     return null;
   try {
-    return parseDevScope(readFileSync3(file, "utf-8"));
+    return parseDevScope(readFileSync4(file, "utf-8"));
   } catch {
     return null;
   }
@@ -12214,7 +12299,7 @@ function trustedDevLogin(name, login) {
   try {
     if (!toml || lstatSync2(dir).isSymbolicLink() || lstatSync2(file).isSymbolicLink() || !devLoginTestHooks.configLocked(file))
       return false;
-    const section = toml.parse(readFileSync3(file, "utf-8"))[name];
+    const section = toml.parse(readFileSync4(file, "utf-8"))[name];
     if (!section || typeof section !== "object" || Array.isArray(section))
       return false;
     const entries = Object.entries(section);
@@ -12734,7 +12819,7 @@ function readOr(read, gone) {
 var LIVE_LOCAL_PG_HOST = {
   platform: process.platform,
   env: process.env,
-  readFile: (p) => readOr(() => readFileSync3(p, "utf-8"), null),
+  readFile: (p) => readOr(() => readFileSync4(p, "utf-8"), null),
   readDir: (p) => readOr(() => readdirSync(p), []),
   readLink: (p) => readOr(() => readlinkSync2(p), "")
 };
@@ -14227,7 +14312,7 @@ function gitDirFor(start) {
       if (st.isDirectory())
         return dotGit;
       if (st.isFile()) {
-        const m = readFileSync3(dotGit, "utf-8").match(/^gitdir:\s*(.+?)\s*$/m);
+        const m = readFileSync4(dotGit, "utf-8").match(/^gitdir:\s*(.+?)\s*$/m);
         if (m)
           return pathResolve2(dir, m[1]);
       }
@@ -16181,7 +16266,7 @@ function dbtSavedRun(cmd, project) {
 function snowConnectionSection(name) {
   const toml = globalThis.Bun?.TOML;
   try {
-    const section = toml?.parse(readFileSync3(join4(process.env.HOME || homedir3(), ".snowflake", "connections.toml"), "utf-8"))?.[name];
+    const section = toml?.parse(readFileSync4(join4(process.env.HOME || homedir3(), ".snowflake", "connections.toml"), "utf-8"))?.[name];
     return section && typeof section === "object" && !Array.isArray(section) ? section : null;
   } catch {
     return null;
@@ -16994,7 +17079,7 @@ function dbtProjectMacros(cmd) {
       if (st.isDirectory())
         pending.push(...readdirSync(path).map((n) => join4(path, n)));
       else if (path.endsWith(".sql") && st.size <= SQL_FILE_MAX_BYTES)
-        macros.push(...readFileSync3(path, "utf-8").match(JINJA_MACRO) ?? []);
+        macros.push(...readFileSync4(path, "utf-8").match(JINJA_MACRO) ?? []);
     } catch {
       continue;
     }
@@ -18035,7 +18120,7 @@ var CLAIM_PUBLISH_TIMEOUT_MS = 15000;
 var CLAIM_POLL_INTERVAL_MS = 25;
 var CLAIM_MAX_AGE_MS = MAX_GATE_WAIT_SECONDS * 1000;
 function gateClaimKey(toolUseId, action) {
-  return createHash3("sha256").update(`${toolUseId}\x00${action}`).digest("hex").slice(0, 32);
+  return createHash4("sha256").update(`${toolUseId}\x00${action}`).digest("hex").slice(0, 32);
 }
 function sweepStaleClaims(nowMs) {
   let entries;
@@ -18090,7 +18175,7 @@ function claimGateRequest(key, nowMs = Date.now()) {
   const deadline = nowMs + CLAIM_PUBLISH_TIMEOUT_MS;
   while (Date.now() < deadline) {
     try {
-      const requestId = readFileSync3(claimPath, "utf-8").trim();
+      const requestId = readFileSync4(claimPath, "utf-8").trim();
       if (requestId)
         return { owner: false, requestId };
     } catch {}
@@ -18099,7 +18184,7 @@ function claimGateRequest(key, nowMs = Date.now()) {
     sleepSync(CLAIM_POLL_INTERVAL_MS);
   }
   try {
-    const requestId = readFileSync3(claimPath, "utf-8").trim();
+    const requestId = readFileSync4(claimPath, "utf-8").trim();
     if (requestId)
       return { owner: false, requestId };
   } catch {}
@@ -18170,7 +18255,7 @@ function writeGateRequest(label, summary, command, action = "request_destructive
   return requestId;
 }
 function gateReceiptOf(content) {
-  return "gate-v1:" + createHash3("sha256").update(JSON.stringify(JSON.parse(content)), "utf8").digest("hex");
+  return "gate-v1:" + createHash4("sha256").update(JSON.stringify(JSON.parse(content)), "utf8").digest("hex");
 }
 function deliveredDecision(row, receipt) {
   if (row?.status === "failed")
@@ -18395,14 +18480,14 @@ function gitDirsAt(dotGit) {
   const stat = statSync3(dotGit);
   let gitDir = dotGit;
   if (stat.isFile()) {
-    const pointer = /^gitdir:\s*(.+)$/m.exec(readFileSync3(dotGit, "utf-8"));
+    const pointer = /^gitdir:\s*(.+)$/m.exec(readFileSync4(dotGit, "utf-8"));
     if (!pointer)
       return null;
     gitDir = pathResolve2(dirname4(dotGit), pointer[1].trim());
   }
   let commonDir = gitDir;
   try {
-    commonDir = pathResolve2(gitDir, readFileSync3(join4(gitDir, "commondir"), "utf-8").trim());
+    commonDir = pathResolve2(gitDir, readFileSync4(join4(gitDir, "commondir"), "utf-8").trim());
   } catch {
     commonDir = gitDir;
   }
@@ -18414,7 +18499,7 @@ function checkoutRemoteRepo(dir, remote = "origin") {
     return null;
   let config;
   try {
-    config = readFileSync3(join4(dirs.commonDir, "config"), "utf-8");
+    config = readFileSync4(join4(dirs.commonDir, "config"), "utf-8");
   } catch {
     return null;
   }
@@ -18428,7 +18513,7 @@ function checkoutRemoteRepos(dir) {
     return [null];
   let config;
   try {
-    config = readFileSync3(join4(dirs.commonDir, "config"), "utf-8");
+    config = readFileSync4(join4(dirs.commonDir, "config"), "utf-8");
   } catch {
     return [null];
   }
@@ -18450,7 +18535,7 @@ function pushedSubmoduleRepos(args, dir) {
     return mode === "on-demand" || mode === "only" ? [null] : [];
   if (mode === undefined) {
     try {
-      mode = /^\[push\]([^[]*)/m.exec(readFileSync3(join4(dirs.commonDir, "config"), "utf-8"))?.[1].match(/^\s*recurseSubmodules\s*=\s*(\S+)/im)?.[1].toLowerCase();
+      mode = /^\[push\]([^[]*)/m.exec(readFileSync4(join4(dirs.commonDir, "config"), "utf-8"))?.[1].match(/^\s*recurseSubmodules\s*=\s*(\S+)/im)?.[1].toLowerCase();
     } catch {
       mode = undefined;
     }
@@ -18462,7 +18547,7 @@ function pushedSubmoduleRepos(args, dir) {
     top = dirname4(top);
   let modules;
   try {
-    modules = readFileSync3(join4(top, ".gitmodules"), "utf-8");
+    modules = readFileSync4(join4(top, ".gitmodules"), "utf-8");
   } catch {
     return [];
   }
@@ -18480,7 +18565,7 @@ function checkoutBranch(dir) {
   if (!dirs)
     return null;
   try {
-    return /^ref:\s*refs\/heads\/(.+)$/m.exec(readFileSync3(join4(dirs.gitDir, "HEAD"), "utf-8"))?.[1].trim() ?? null;
+    return /^ref:\s*refs\/heads\/(.+)$/m.exec(readFileSync4(join4(dirs.gitDir, "HEAD"), "utf-8"))?.[1].trim() ?? null;
   } catch {
     return null;
   }
@@ -19934,7 +20019,7 @@ function payloadChangedSince(binding) {
   try {
     if (binding.written && !mayExistAsLink(binding.path))
       return null;
-    same = realpathSync4(binding.path) === binding.real && createHash3("sha256").update(readFileSync3(binding.real, "utf-8")).digest("hex") === binding.sha256;
+    same = realpathSync4(binding.path) === binding.real && createHash4("sha256").update(readFileSync4(binding.real, "utf-8")).digest("hex") === binding.sha256;
   } catch {
     same = false;
   }
@@ -20264,7 +20349,7 @@ function postMessage(command, method, opts) {
     const message = payloadMessage(written.text);
     if (message === null)
       return notShown(`the text the line writes to ${code(named)} has blocks or attachments the guard can't show, or isn't JSON`);
-    return { ...message, alone, body: written.text, from: named, written: true, payload: { path, real: canonical, sha256: createHash3("sha256").update(written.text).digest("hex"), written: true } };
+    return { ...message, alone, body: written.text, from: named, written: true, payload: { path, real: canonical, sha256: createHash4("sha256").update(written.text).digest("hex"), written: true } };
   }
   const raw = readBodyFile(path, dir, PAYLOAD_EXTENSIONS);
   if (raw === null)
@@ -20272,7 +20357,7 @@ function postMessage(command, method, opts) {
   const message = payloadMessage(raw);
   if (message === null)
     return notShown(`${code(named)} holds blocks or attachments the guard can't show as text`);
-  return { ...message, alone, body: raw, from: named, payload: { path, real: realpathSync4(path), sha256: createHash3("sha256").update(raw).digest("hex") } };
+  return { ...message, alone, body: raw, from: named, payload: { path, real: realpathSync4(path), sha256: createHash4("sha256").update(raw).digest("hex") } };
 }
 function postsAsAnotherPerson(agent, nanoclaw, workgroupId) {
   const scope = currentSendScope();
@@ -20510,7 +20595,7 @@ function slackCallFields(command, method, cwd) {
         } else {
           putBody(raw);
           out.from = file;
-          out.payload = { path, real: realpathSync4(path), sha256: createHash3("sha256").update(raw).digest("hex") };
+          out.payload = { path, real: realpathSync4(path), sha256: createHash4("sha256").update(raw).digest("hex") };
         }
       } else if (name === "data-urlencode") {
         const eq = value.indexOf("=");
@@ -20979,7 +21064,7 @@ function main() {
   let verdict;
   try {
     const eventArg = process.argv[2];
-    const raw = readFileSync4(0, "utf-8");
+    const raw = readFileSync5(0, "utf-8");
     const input = raw.trim() ? JSON.parse(raw) : {};
     if (input === null)
       throw new Error("the hook input is null, not an object.");
@@ -21000,7 +21085,7 @@ if (false)
 
 // plugins/workflow-agents/hooks/agy-guard.ts
 import { spawnSync as spawnSync2 } from "child_process";
-import { closeSync as closeSync4, constants, fstatSync, lstatSync as lstatSync3, mkdirSync as mkdirSync2, openSync as openSync4, readdirSync as readdirSync3, readFileSync as readFileSync5, readlinkSync as readlinkSync3, readSync as readSync3, realpathSync as realpathSync5, statSync as statSync5, writeSync } from "fs";
+import { closeSync as closeSync4, constants, fstatSync, lstatSync as lstatSync3, mkdirSync as mkdirSync2, openSync as openSync4, readdirSync as readdirSync3, readFileSync as readFileSync6, readlinkSync as readlinkSync3, readSync as readSync3, realpathSync as realpathSync5, statSync as statSync5, writeSync } from "fs";
 import { homedir as homedir4, userInfo as userInfo2 } from "os";
 import { basename as basename3, dirname as dirname6, isAbsolute as isAbsolute2, join as join6, resolve as resolve2, sep as sep2 } from "path";
 // plugins/workflow-agents/hooks/agy-builtins.json
@@ -21440,7 +21525,7 @@ function parseJsonc(text) {
 function personalCustomizationRoot(top) {
   let text;
   try {
-    text = readFileSync5(join6(top, ".gemini", "config.json"), "utf-8");
+    text = readFileSync6(join6(top, ".gemini", "config.json"), "utf-8");
   } catch (error) {
     return ["ENOENT", "ENOTDIR"].includes(errorCode(error)) ? null : "unreadable";
   }
@@ -21643,7 +21728,7 @@ function agentFilesIn(dir) {
 function readAgentFile(file) {
   let text;
   try {
-    text = readFileSync5(file, "utf-8");
+    text = readFileSync6(file, "utf-8");
   } catch (error) {
     throw new Error(`${file} in the agents directory cannot be read (${errorCode(error)})`);
   }
@@ -22876,7 +22961,7 @@ function inspectStructuralArgs(value, key, proseFields, runsIn, roots, scope, ho
 }
 function readSwarmMembersFile(filePath) {
   try {
-    const parsed = JSON.parse(readFileSync5(filePath, "utf-8"));
+    const parsed = JSON.parse(readFileSync6(filePath, "utf-8"));
     if (!parsed || typeof parsed !== "object" || !parsed.members || typeof parsed.members !== "object" || Array.isArray(parsed.members)) {
       return null;
     }
@@ -23084,7 +23169,7 @@ function readSmallRegularFile(path, cwd, home) {
     const info = statSync5(target);
     if (!info.isFile() || info.size > WORKFLOW_SCRIPT_MAX_BYTES)
       return null;
-    return readFileSync5(target, "utf-8");
+    return readFileSync6(target, "utf-8");
   } catch {
     return null;
   }
@@ -23301,7 +23386,7 @@ function decideAgyCall(payload, options = {}) {
 function main2() {
   let reply;
   try {
-    const raw = readFileSync5(0, "utf-8");
+    const raw = readFileSync6(0, "utf-8");
     reply = decideAgyCall(raw.trim() ? JSON.parse(raw) : null);
   } catch (error) {
     reply = denied(`the guard failed closed: ${error instanceof Error ? error.message : String(error)}`);
