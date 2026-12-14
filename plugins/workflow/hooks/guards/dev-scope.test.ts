@@ -43,6 +43,7 @@ const verdict = (command: string) => evaluateBashCommand(command, { cwd: '/tmp' 
 describe('destructive SQL inside a listed dev database skips approval', () => {
     test.each([
         "cat > /tmp/dev-scope-f.sql <<'EOF'\ndrop table dev_db.a.b;\nEOF\nsnow sql -c acme_dev -f /tmp/dev-scope-f.sql",
+        `snow sql -c acme_dev -q '-- <% ctx.env.Q %>\ncreate or replace table "DEV_DB"."S"."T" as select 1'`,
         'snow sql -c acme_dev -q "-- snapshot\ncreate or replace table dev_db.s.t as select 1"',
         'snow sql -c acme_dev -q "-- call history\ninsert into dev_db.s.t select * from prod_db.s.src"',
         'snow sql -c acme_dev -q "create schema dev_db.s" | tail -1; X=1 other_step',
@@ -66,6 +67,8 @@ describe('destructive SQL inside a listed dev database skips approval', () => {
 
 describe('everything else stays gated', () => {
     test.each([
+        ['a template inside a literal after a comment', `snow sql -c acme_dev -q "-- snapshot\ninsert into dev_db.s.t select '<% ctx.env.Q %>'"`],
+        ['a case-sensitive non-dev target after a comment', `snow sql -c acme_dev -q '-- snapshot\ncreate or replace table "dev_db"."S"."T" as select 1'`],
         ['a prod target after a line comment', 'snow sql -c acme_dev -q "-- dev_db.s.t\ncreate or replace table prod_db.s.t as select 1"'],
         ['a real call after a line comment', 'snow sql -c acme_dev -q "-- call history\ninsert into dev_db.s.t select 1; call prod_db.s.refresh()"'],
         ['an unlisted connection', 'snow sql -c acme_other -q "drop table a.b.c"'],

@@ -254,7 +254,8 @@ describe('a listed dev write stays card-free whatever it reads', () => {
 test.each([
     ['a table', 'snow sql -c acme_shared --database prod_db -q "insert into dev_db.s.t select * from core.orders"'],
     ['a stage', 'snow sql -c acme_shared --database prod_db -q "copy into dev_db.s.t from @core.landing"'],
-])('a database override reading %s still needs approval', (_name, command) => {
+])('the --database override keeps the card for a dev load from %s', (_name, command) => {
+    expect(evaluate(command.replace(' --database prod_db', '')).action).toBe('allow');
     const verdict = evaluate(command);
     expect(verdict.action).toBe('gate');
     expect(verdict.reason).toContain(SQL_WRITE);
