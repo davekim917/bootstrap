@@ -78,6 +78,16 @@ test('an openai.yaml that is not exactly the policy block is refused', () => {
   assert.match(r.stdout + r.stderr, /reframe\/agents\/openai\.yaml must set policy\.allow_implicit_invocation: false/);
 });
 
+test('a body-only edit of the vendored reframe skill is refused by its digest', () => {
+  const r = withCopy((dir) => {
+    const f = path.join(dir, 'plugins/reframe/skills/reframe/SKILL.md');
+    fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('No padding.', 'No padding at all.'));
+  });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stdout + r.stderr, /reframe\/SKILL\.md must be upstream pstack verbatim/);
+  assert.doesNotMatch(r.stdout + r.stderr, /frontmatter must set/);
+});
+
 test('an edited vendored skill is refused', () => {
   const r = withCopy((dir) => {
     fs.appendFileSync(path.join(dir, 'plugins/reframe/skills/sharpen/SKILL.md'), 'Also do more.\n');
