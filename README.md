@@ -309,6 +309,17 @@ artifact, environment and command, and invalidate it after relevant changes.
 
 ### Codex
 
+**One-time upgrade to workflow-agents 2.70.1 from an older local checkout.** Before pulling
+the release, delete the old `plugins/workflow-agents/hooks/node_modules/` directory and the
+old untracked `plugins/workflow-agents/hooks/bun.lock` from the marketplace checkout.
+Leave `plugins/workflow/hooks/node_modules/` in place for Claude Code and OpenCode.
+
+After pulling, keep the new tracked `plugins/workflow-agents/hooks/bun.lock`. If you already
+pulled, remove only the old dependency directory and verify the lockfile matches the release.
+Before the first Codex reinstall or NanoClaw container snapshot, run
+`git ls-files --others -- plugins/workflow-agents` from the checkout root. It must print nothing.
+Codex copies leftover files into the cache even though the bundled guard no longer loads them.
+
 ```bash
 codex plugin marketplace add davekim917/bootstrap --ref main
 codex plugin add bootstrap-workflow-agents@davekim917-bootstrap
