@@ -123,7 +123,7 @@ function main(): void {
         }
         const env = { ...process.env };
         for (const name of SHELL_STARTUP_VARIABLES) delete env[name];
-        const child = spawn(process.execPath, ['--no-env-file', '--config=/dev/null', join(import.meta.dir, 'agy-guard.ts'), ...process.argv.slice(2)], {
+        const child = spawn(process.execPath, ['--no-env-file', '--config=/dev/null', join(import.meta.dir, 'guards/workflow-guard.mjs'), '--agy', ...process.argv.slice(2)], {
             detached: true,
             stdio: ['pipe', 'pipe', 'pipe'],
             env,

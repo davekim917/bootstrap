@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { LOCAL_APPROVAL_HANDOFF } from './codex-guard';
 import { findFreshTeamAutoSentinel } from './guard-policy';
 
-const GUARD = join(import.meta.dir, 'codex-guard.ts');
+const GUARD = join(import.meta.dir, 'guards/workflow-guard.mjs');
 const temporaryRoots: string[] = [];
 
 afterEach(() => {

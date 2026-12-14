@@ -650,6 +650,11 @@ bootstrap/
 
 ## Development checks
 
+The Codex and agy wrappers run the committed `hooks/guards/workflow-guard.mjs`. No package install
+is needed to run the plugin. To regenerate the bundle, use Bun 1.4.2 in a development checkout,
+install the build dependencies as below, and run `bun scripts/build-workflow-guard.mjs` without
+`--check`. Keep build dependencies out of the marketplace checkout used for installation.
+
 ```bash
 node --test scripts/retire-bootstrap-agents.test.mjs
 node --test scripts/plugin-enablement.test.mjs
@@ -660,7 +665,9 @@ node scripts/check-parity.mjs
 node --test plugins/comment-rule/test/comment-rule.test.mjs
 
 cd plugins/workflow/hooks && bun test && bun run check
-cd plugins/workflow-agents/hooks && bun test && bun run check
+(cd plugins/workflow-agents/hooks && bun install --frozen-lockfile --ignore-scripts)
+bun scripts/build-workflow-guard.mjs --check
+(cd plugins/workflow-agents/hooks && bun test && bun run check)
 ```
 
 Use `node scripts/check-plugin-boundaries.mjs --strict-home` after retirement cleanup to fail on

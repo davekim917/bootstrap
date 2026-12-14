@@ -8,10 +8,8 @@
         "check": "bun run --bun tsc --noEmit",
         "test": "bun test"
     },
-    "dependencies": {
-        "unbash": "2.2.0"
-    },
     "devDependencies": {
+        "unbash": "2.2.0",
         "@types/bun": "latest"
     }
 }

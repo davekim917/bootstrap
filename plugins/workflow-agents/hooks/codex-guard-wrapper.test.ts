@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, symlinkSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, symlinkSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { environmentReads, guardSources } from './test-support/environment-inventory';
@@ -35,7 +35,8 @@ function withStandIn(guard: string, seconds = 30): string {
     const shortened = source.replace(/^WATCHDOG_SECONDS=\d+$/m, `WATCHDOG_SECONDS=${seconds}`);
     expect(shortened).not.toBe(source);
     writeFileSync(join(root, 'codex-guard.sh'), shortened);
-    writeFileSync(join(root, 'codex-guard.ts'), guard);
+    mkdirSync(join(root, 'guards'));
+    writeFileSync(join(root, 'guards/workflow-guard.mjs'), guard);
     return join(root, 'codex-guard.sh');
 }
 
@@ -106,6 +107,21 @@ describe("the guard's own decision passes through", () => {
     ])('the shipped guard: %s', async (command, expected) => {
         const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'exec_command', tool_input: { command } });
         expect(JSON.parse((await run(WRAPPER, input)).stdout)).toEqual(expected);
+    });
+
+    test('the committed bundle runs both adapters alone without package resolution', () => {
+        const root = scratch('standalone-guard-');
+        const bundle = join(root, 'workflow-guard.mjs');
+        writeFileSync(bundle, readFileSync(join(import.meta.dir, 'guards/workflow-guard.mjs')));
+        const check = (args: string[], input: object) => {
+            const result = Bun.spawnSync([process.execPath, '--no-install', bundle, ...args], {
+                cwd: root, env: { HOME: root, PATH: process.env.PATH }, stdin: Buffer.from(JSON.stringify(input)),
+            });
+            expect(result.exitCode).toBe(0);
+            return JSON.parse(result.stdout.toString());
+        };
+        expect(check(['PreToolUse'], {tool_name: 'exec_command', tool_input: {command: 'git status'}})).toEqual({continue: true});
+        expect(check(['--agy'], {hookEventName: 'PreToolUse', toolCall: {name: 'run_command', args: {CommandLine: 'git status'}}})).toEqual({decision: 'allow'});
     });
 
     test('the shipped guard: a destructive command is denied by the guard, not the wrapper', async () => {

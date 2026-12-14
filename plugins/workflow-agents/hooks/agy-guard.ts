@@ -2223,7 +2223,7 @@ export function decideAgyCall(payload: unknown, options: { home?: string; stateD
     return { action: 'allow' };
 }
 
-function main(): void {
+export function main(): void {
     let reply: Verdict;
     try {
         const raw = readFileSync(0, 'utf-8');

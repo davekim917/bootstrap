@@ -27,7 +27,7 @@ major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]})) patch=$((10#${
 
 # A background job in a non-interactive shell reads /dev/null unless given stdin explicitly.
 exec 3<&0
-bun --no-env-file --config=/dev/null "$here/codex-guard.ts" "$@" <&3 >"$out" &
+bun --no-env-file --config=/dev/null "$here/guards/workflow-guard.mjs" "$@" <&3 >"$out" &
 guard=$!
 exec 3<&-
 (

@@ -34,7 +34,7 @@ jobs:
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.4.2
 
       - name: Every changed plugin bumps its version
         if: github.event_name == 'pull_request'
@@ -50,11 +50,11 @@ jobs:
         working-directory: plugins/workflow/hooks
         run: bun install --production
 
-      - name: Install workflow-agents hook dependencies
-        working-directory: plugins/workflow-agents/hooks
+      - name: Rebuild the workflow-agents hook and verify identical bytes
         run: |
-          git ls-files --error-unmatch bun.lock
-          bun install --frozen-lockfile --production --ignore-scripts
+          git ls-files --error-unmatch plugins/workflow-agents/hooks/bun.lock
+          bun install --cwd plugins/workflow-agents/hooks --frozen-lockfile --ignore-scripts
+          bun scripts/build-workflow-guard.mjs --check
 
       - name: Run guard test suite
         working-directory: plugins/workflow/hooks/guards
