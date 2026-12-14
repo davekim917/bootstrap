@@ -253,8 +253,6 @@ const wwbdClaudeManifest = readJson('plugins/wwbd/.claude-plugin/plugin.json');
 const wwbdCodexManifest = readJson('plugins/wwbd/.codex-plugin/plugin.json');
 const wwedClaudeManifest = readJson('plugins/wwed/.claude-plugin/plugin.json');
 const wwedCodexManifest = readJson('plugins/wwed/.codex-plugin/plugin.json');
-const audaciousClaudeManifest = readJson('plugins/audacious/.claude-plugin/plugin.json');
-const audaciousCodexManifest = readJson('plugins/audacious/.codex-plugin/plugin.json');
 const analyticsVerifyClaudeManifest = readJson('plugins/analytics-verify/.claude-plugin/plugin.json');
 const analyticsVerifyCodexManifest = readJson('plugins/analytics-verify/.codex-plugin/plugin.json');
 const testAuditClaudeManifest = readJson('plugins/test-audit/.claude-plugin/plugin.json');
@@ -296,7 +294,6 @@ const codexRoster = new Map([
   ['bootstrap-orchestrate', './plugins/orchestrate'],
   ['wwbd', './plugins/wwbd'],
   ['wwed', './plugins/wwed'],
-  ['audacious', './plugins/audacious'],
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
@@ -343,15 +340,6 @@ if (!codexWwedEntry) {
   );
 }
 
-const codexAudaciousEntry = codexEntries.find((entry) => entry.name === 'audacious');
-if (!codexAudaciousEntry) {
-  fail('.agents/plugins/marketplace.json must register audacious');
-} else if (codexAudaciousEntry.version !== audaciousCodexManifest?.version) {
-  fail(
-    `audacious version must match between .agents marketplace and .codex-plugin manifest (${codexAudaciousEntry.version} !== ${audaciousCodexManifest?.version})`,
-  );
-}
-
 const codexAnalyticsVerifyEntry = codexEntries.find((entry) => entry.name === 'analytics-verify');
 if (!codexAnalyticsVerifyEntry) {
   fail('.agents/plugins/marketplace.json must register analytics-verify');
@@ -395,7 +383,6 @@ const claudeRoster = new Map([
   ['bootstrap-orchestrate', './plugins/orchestrate'],
   ['wwbd', './plugins/wwbd'],
   ['wwed', './plugins/wwed'],
-  ['audacious', './plugins/audacious'],
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
@@ -440,15 +427,6 @@ if (!claudeWwedEntry) {
 } else if (claudeWwedEntry.version !== wwedClaudeManifest?.version) {
   fail(
     `wwed version must match between .claude-plugin marketplace and plugin manifest (${claudeWwedEntry.version} !== ${wwedClaudeManifest?.version})`,
-  );
-}
-
-const claudeAudaciousEntry = claudeEntries.find((entry) => entry.name === 'audacious');
-if (!claudeAudaciousEntry) {
-  fail('.claude-plugin/marketplace.json must register audacious');
-} else if (claudeAudaciousEntry.version !== audaciousClaudeManifest?.version) {
-  fail(
-    `audacious version must match between .claude-plugin marketplace and plugin manifest (${claudeAudaciousEntry.version} !== ${audaciousClaudeManifest?.version})`,
   );
 }
 
@@ -510,44 +488,10 @@ if (wwedClaudeManifest?.version !== wwedCodexManifest?.version) {
 if (!exists('plugins/wwed/skills/wwed/SKILL.md')) {
   fail('plugins/wwed must ship skills/wwed/SKILL.md');
 }
-if (audaciousClaudeManifest?.name !== 'audacious') {
-  fail('plugins/audacious/.claude-plugin/plugin.json name must be audacious');
-}
-if (audaciousCodexManifest?.name !== 'audacious') {
-  fail('plugins/audacious/.codex-plugin/plugin.json name must be audacious');
-}
-if (audaciousClaudeManifest?.version !== audaciousCodexManifest?.version) {
-  fail(
-    `audacious Claude and Codex manifests must share one version (${audaciousClaudeManifest?.version} !== ${audaciousCodexManifest?.version})`,
-  );
-}
-for (const [label, manifest] of [
-  ['Claude', audaciousClaudeManifest],
-  ['Codex', audaciousCodexManifest],
-]) {
-  if (normalizeSource(manifest?.skills) !== './skills') {
-    fail(`plugins/audacious ${label} manifest skills must point at ./skills/`);
-  }
-}
-for (const file of [
-  'skills/delulu/SKILL.md',
-  'skills/delulu/NOTICE.md',
-  'skills/delulu/LICENSE-MCATEER',
-]) {
-  if (!exists(`plugins/audacious/${file}`)) {
-    fail(`plugins/audacious must ship ${file}`);
-  }
-}
-const MCATEER_LICENSE_SHA256 = 'd9f4854c51a32298db4da8b686983d004e8542bfabbb2e434b23bb1f5a5e2e21';
-const mcAteerLicense = readText('plugins/audacious/skills/delulu/LICENSE-MCATEER');
-if (mcAteerLicense !== undefined && createHash('sha256').update(mcAteerLicense).digest('hex') !== MCATEER_LICENSE_SHA256) {
-  fail('plugins/audacious/skills/delulu/LICENSE-MCATEER must be upstream DannyMac180/skills LICENSE verbatim');
-}
-// wwbd, wwed and audacious are advisory skills loaded by name or description, never a standing nudge.
+// wwbd and wwed are advisory skills loaded by name or description, never a standing nudge.
 for (const [plugin, claudeM, codexM] of [
   ['wwbd', wwbdClaudeManifest, wwbdCodexManifest],
   ['wwed', wwedClaudeManifest, wwedCodexManifest],
-  ['audacious', audaciousClaudeManifest, audaciousCodexManifest],
 ]) {
   for (const activationPath of [`plugins/${plugin}/hooks`, `plugins/${plugin}/always-on.md`, `plugins/${plugin}/.nanoclaw-always-on.md`]) {
     if (exists(activationPath)) fail(`${activationPath} must not exist; ${plugin} is invoke-only`);
@@ -1445,7 +1389,6 @@ checkSkillMarkdownLinks(codexSkillsRoot);
 checkSkillMarkdownLinks(orchestrateSkillsRoot);
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwbd/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwed/skills'));
-checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/audacious/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/concise/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/test-audit/skills'));
 checkSkillMarkdownLinks(claudeSkillsRoot);

@@ -18,7 +18,6 @@ receives security, rollback, and verification depth.
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
 | Claude Code / Codex / agy | `wwbd` | 1.7.0 | Boris Cherny-inspired engineering-judgment advisory skill, invoked by name or description |
 | Claude Code / Codex / agy | `wwed` | 1.3.0 | Musk's five-step algorithm as a subtraction and cycle-time advisory skill, invoked by name or description; pairs with `wwbd` |
-| Claude Code / Codex / agy | `audacious` | 1.1.0 | Bold framing skills (starting with `delulu`) for order-of-magnitude escalation and practitioner depth locked to hard invariants and external verification, invoked by name or description |
 | Claude Code / Codex / agy | `analytics-verify` | 1.9.1 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
 | Claude Code / Codex / agy | `test-audit` | 1.4.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-audit` (named `ci-speed` before 1.4.0), loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
 | Claude Code / Codex / OpenCode / agy | `comment-rule` | 2.1.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet. Also `comment-audit`, loaded on demand: a batched sweep that deletes, files, moves or enforces each comment in one scope per pull request |
@@ -302,7 +301,6 @@ artifact, environment and command, and invalidate it after relevant changes.
 /plugin install bootstrap-orchestrate@davekim917-bootstrap
 /plugin install wwbd@davekim917-bootstrap
 /plugin install wwed@davekim917-bootstrap
-/plugin install audacious@davekim917-bootstrap
 /plugin install analytics-verify@davekim917-bootstrap
 /plugin install test-audit@davekim917-bootstrap
 /plugin install comment-rule@davekim917-bootstrap
@@ -317,7 +315,6 @@ codex plugin add bootstrap-workflow-agents@davekim917-bootstrap
 codex plugin add bootstrap-orchestrate@davekim917-bootstrap
 codex plugin add wwbd@davekim917-bootstrap
 codex plugin add wwed@davekim917-bootstrap
-codex plugin add audacious@davekim917-bootstrap
 codex plugin add analytics-verify@davekim917-bootstrap
 codex plugin add test-audit@davekim917-bootstrap
 codex plugin add comment-rule@davekim917-bootstrap
@@ -332,7 +329,6 @@ codex plugin add bootstrap-workflow-agents@davekim917-bootstrap
 codex plugin add bootstrap-orchestrate@davekim917-bootstrap
 codex plugin add wwbd@davekim917-bootstrap
 codex plugin add wwed@davekim917-bootstrap
-codex plugin add audacious@davekim917-bootstrap
 codex plugin add analytics-verify@davekim917-bootstrap
 codex plugin add test-audit@davekim917-bootstrap
 codex plugin add comment-rule@davekim917-bootstrap
@@ -405,7 +401,7 @@ Neither plugin ships a `nanoclaw-plugin.json`, and neither should: that file's
 built-in gates, and `bash-email` is the only value anything consumes. `check-plugin-boundaries`
 fails if one appears in the orchestrate plugin.
 
-WWBD, WWED, and `audacious` are installed separately from the workflow plugin and ship no hooks: each is an
+WWBD and WWED are installed separately from the workflow plugin and ship no hooks: each is an
 advisory skill a session loads by name or by its description, with no standing directive. After
 installing one, start a new Codex session so its skill is available. Verify installation with
 `codex plugin list`.

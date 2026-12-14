@@ -58,12 +58,6 @@
       "source": "./plugins/comment-rule",
       "description": "One comment checker for every repo: blocks file:line citations and PR/issue/ticket history in comments, lists every new comment line for a reviewer to judge, and ratchets chosen paths so their comment count only falls. CLI for CI and merge gates, write-time feedback after each edit, and the comment-audit skill for batched comment sweeps.",
       "version": "2.1.0"
-    },
-    {
-      "name": "audacious",
-      "source": "./plugins/audacious",
-      "description": "Audacious — bold framing skills (starting with delulu) that raise the bar on a task before settling for an incremental tweak, combining order-of-magnitude escalation with practitioner depth from raw primary sources, locked to hard invariants and an external proof bar. Invoked by name or description.",
-      "version": "1.1.0"
     }
   ]
 }
