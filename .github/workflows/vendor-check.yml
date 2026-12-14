@@ -43,6 +43,9 @@ jobs:
       - name: Run the version-bump gate tests
         run: node --test scripts/check-version-bump.test.mjs
 
+      - name: Run the reframe plugin pin tests
+        run: node --test scripts/reframe-pins.test.mjs
+
       - name: Run the dev-login verifier tests
         run: node --test scripts/verify-dev-logins.test.mjs
 
