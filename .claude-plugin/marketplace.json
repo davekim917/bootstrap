@@ -4,6 +4,9 @@
   "owner": {
     "name": "David Kim"
   },
+  "renames": {
+    "concise": null
+  },
   "plugins": [
     {
       "name": "bootstrap-workflow",
