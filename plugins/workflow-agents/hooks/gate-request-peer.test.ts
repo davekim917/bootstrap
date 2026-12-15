@@ -10,15 +10,19 @@ import * as realEmail from './guards/email-gate-core';
 // card this adapter staged only when peerRequestMatches says the stored request is the one it would file itself. The
 // two functions below are ported from that repo; the in-tree hook's request is built from the same core verdict.
 
-function peerRequestMatches(peer: Record<string, unknown>, requestId: string, own: Record<string, unknown>): boolean {
+function peerRequestMatches(peer: Record<string, unknown>, requestId: string, own: Record<string, unknown>, nowMs = Date.now()): boolean {
     if (peer.requestId !== requestId) return false;
     if (typeof own.toolUseId !== 'string' || !own.toolUseId) return false;
     const keys = new Set([...Object.keys(own), ...Object.keys(peer)]);
     keys.delete('requestId');
+    keys.delete('waitMs');
     for (const key of keys) {
         if (JSON.stringify(peer[key]) !== JSON.stringify(own[key])) return false;
     }
-    return true;
+    if (peer.waitMs === own.waitMs) return true;
+    const filedAtMs = Number(/^gate-(\d+)-/.exec(requestId)?.[1]);
+    const waitOf = (w: unknown) => (typeof w === 'number' && Number.isFinite(w) && w >= 1 ? Math.floor(w) : 60 * 60 * 1000);
+    return Number.isSafeInteger(filedAtMs) && filedAtMs + waitOf(peer.waitMs) <= nowMs + waitOf(own.waitMs) + 5_000;
 }
 
 interface Verdict {
