@@ -1361,6 +1361,9 @@ function snowStatementLines(text: string): string[] {
     return exact ? [out] : [out, text.replace(/;/g, ';\n')];
 }
 const SNOW_TEMPLATE = /&\{\s*([\w.]+)\s*\}|<%\s*([\w.]+)\s*%>|&([A-Za-z_]\w*)/g;
+const SNOW_TEMPLATE_UNCHECKED = 'Snowflake SQL with a template can\'t be checked: snow fills it in before it runs. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), run it with --enable-templating NONE as its only templating option, and snow runs it as written.';
+// snow fills an unset name from SnowSQL [variables] in its config, which the line doesn't show, even inside a string literal.
+const SNOW_TEMPLATE_FIX = `${SNOW_TEMPLATE_UNCHECKED} If it does use them, write each value into the SQL in place of its template and run it that way, or give a plain name its value with -D name=value. Either way the guard then reads the SQL snow runs, and a read-only query needs no approval.`;
 
 export interface SqlInput {
     texts: string[];            // every SQL text the client could run, as far as the command line shows
@@ -8279,7 +8282,7 @@ export function checkGatedCommand(cmd: ResolvedCommand): string | null {
             // A shell expansion such as `${#SQL}` reads as a Jinja comment, but the line is refused for it first.
             const unread = unreadSqlExpansion(cmd);
             if (unread) return unreadSqlReason(sqlDialect, unread);
-            return 'Snowflake SQL with a template can\'t be checked: snow fills it in before it runs. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), run it with --enable-templating NONE as its only templating option, and snow runs it as written.';
+            return SNOW_TEMPLATE_UNCHECKED;
         }
         if (name === 'snow' && input.texts.some(t => /!(?:source|load)\s+\w+:\/\//i.test(t))) {
             return 'Snowflake SQL that snow fetches from a URL (!source/!load) can\'t be checked before it runs.';
@@ -11563,6 +11566,10 @@ function* gatedSteps(
             const snowConnection = cmd === outer ? unresolvedSnowConnectionFix(cmd, reason) : null;
             if (snowConnection !== null) {
                 yield { cmd, reason, outer, moves, fix: snowConnection };
+                continue;
+            }
+            if (reason === SNOW_TEMPLATE_UNCHECKED) {
+                yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX };
                 continue;
             }
             if (cmd.name === 'snow' && reason.includes(SQL_PATH_UNPROVEN)) {

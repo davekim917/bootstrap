@@ -8,7 +8,7 @@ import { evaluateBashCommand as vendoredEvaluate } from '../../../workflow-agent
 
 /**
  * SNOW TEMPLATES. snow sql fills `&name`, `&{ }` (LEGACY) and `<% %>` (STANDARD) before the SQL runs, so SQL holding one
- * the line doesn't fill takes a card. By default the connector drops comments first, so a template in a comment is text
+ * the line doesn't fill is refused with the fix to run it as written, never a card: the agent can always make it readable. By default the connector drops comments first, so a template in a comment is text
  * and the SQL is checked as written; a mode that doesn't fill a syntax leaves it as text too.
  */
 
@@ -67,7 +67,7 @@ describe('a template snow never fills is not a template', () => {
     });
 });
 
-describe('a template snow may fill keeps its card', () => {
+describe('a template snow may fill is refused with the fix, not a card', () => {
     test.each([
         ['an & in a string', `snow sql -c example -q "select 'P&L'"`],
         ['a bare template in code', 'snow sql -c example -q "select 1; &q"'],
@@ -89,7 +89,7 @@ describe('a template snow may fill keeps its card', () => {
         ['a comment template on an include line, which snow renders whole', 'snow sql -c example -q "!source other.sql -- P&L"'],
     ])('%s', (_name, command) => {
         const result = run(command);
-        expect(result.action).toBe('gate');
+        expect(result.action).toBe('block');
         expect(result.reason).toContain(TEMPLATE_REASON);
         expect(result.reason).toContain('--enable-templating NONE as its only templating option');
     });
@@ -100,7 +100,7 @@ describe('a template snow may fill keeps its card', () => {
         ['LEGACY only', 'snow sql -c example --enable-templating LEGACY -q "DR{# x #}OP TABLE prod_db.a.b"'],
     ])('a Jinja comment snow strips from a keyword, under %s', (_name, command) => {
         const result = run(command);
-        expect(result.action).toBe('gate');
+        expect(result.action).toBe('block');
         expect(result.reason).toContain(TEMPLATE_REASON);
     });
 });
@@ -122,8 +122,11 @@ describe('a Jinja comment voids a standing grant', () => {
         expect(run('snow sql -c acme_ops -q "create database scratch_tools"').action).toBe('allow');
     });
 
-    test('a drop behind a Jinja comment beside a granted class keeps its card', () => {
-        expect(run('snow sql -c acme_ops -q "create database scratch_tools; {# select 1 #} drop database prod_db"').action).toBe('gate');
+    test('a drop behind a Jinja comment beside a granted class is refused with the fix', () => {
+        const result = run('snow sql -c acme_ops -q "create database scratch_tools; {# select 1 #} drop database prod_db"');
+        expect(result.action).toBe('block');
+        expect(result.reason).toContain(TEMPLATE_REASON);
+        expect(run('snow sql -c acme_ops --enable-templating NONE -q "create database scratch_tools; {# select 1 #} drop database prod_db"').action).toBe('gate');
     });
 });
 
@@ -171,5 +174,38 @@ describe('an include snow follows once it drops comments and splits statements i
     test('JINJA keeps its card, though snow holds comments out of its render', () => {
         const result = run('snow sql -c example --enable-templating JINJA -q "-- P&L {{ x }}\nselect 1"');
         expect(result.action).not.toBe('allow');
+    });
+});
+
+/**
+ * Read-only SELECTs whose only template is an & in a string literal, shaped as an agent wrote them: the guard refuses
+ * each with the fix, never a card, and the same SQL run with templating off is allowed.
+ */
+describe('a read-only SELECT with an & in a literal takes no card', () => {
+    const MULTI_STEP = `set -o pipefail
+snow sql -c acme_dev --format CSV -q "WITH a AS (SELECT TRY_TO_NUMBER(LEFT(TRIM(postcode),5)) AS zip, MIN(region_name) AS region FROM analytics.sources.postcode_region_map GROUP BY 1 HAVING COUNT(DISTINCT region_name)=1), b AS (SELECT order_id, TRY_TO_NUMBER(LEFT(TRIM(postcode),5)) AS zip,net_revenue FROM analytics.core.web_orders WHERE channel='Web' AND country_code='US' AND order_status='Shipped' AND order_date >= '2025-12-15' AND order_date<'2026-12-14') SELECT COUNT(*) AS rows_seen, COUNT(DISTINCT order_id) AS orders_seen,COUNT_IF(b.zip IS NOT NULL) AS zip_order_rows,COUNT_IF(a.region IS NOT NULL) AS mapped_order_rows,SUM(b.net_revenue) AS recorded_net_revenue,SUM(IFF(a.region IS NOT NULL,b.net_revenue,0)) AS mapped_recorded_net_revenue FROM b LEFT JOIN a USING(zip); SELECT 'CORE' AS source,COUNT(*) AS rows_in_feed,MAX(week_ending_date) AS data_through,COUNT_IF(week_ending_date BETWEEN '2025-12-15' AND '2026-12-13') AS in_window FROM analytics.core.partner_activity UNION ALL SELECT 'North',COUNT(*),MAX(week_ending_date),COUNT_IF(week_ending_date BETWEEN '2025-12-15' AND '2026-12-13') FROM analytics.sources.partner_north_activity UNION ALL SELECT 'Q&Z',COUNT(*),MAX(week_ending_date),COUNT_IF(week_ending_date BETWEEN '2025-12-15' AND '2026-12-13') FROM analytics.sources.partner_qz_activity;"`;
+    const QUOTED_ACROSS_LINES = `snow sql -c acme_dev --format CSV -q 'WITH zipped AS (SELECT TRY_TO_NUMBER(LEFT(TRIM(postcode),5)) AS zip, MIN(region_name) AS region FROM analytics.sources.postcode_region_map GROUP BY 1 HAVING COUNT(DISTINCT region_name)=1), base AS (SELECT order_id, TRY_TO_NUMBER(LEFT(TRIM(postcode),5)) AS zip, net_revenue FROM analytics.core.web_orders WHERE channel='\\''Web'\\'' AND country_code='\\''US'\\'' AND order_status='\\''Shipped'\\'' AND order_date >= '\\''2025-12-15'\\'' AND order_date < '\\''2026-12-14'\\'') SELECT COUNT(*) AS order_rows, COUNT(DISTINCT order_id) AS unique_orders, COUNT_IF(zipped.region IS NOT NULL) AS mapped, SUM(net_revenue), SUM(IFF(zipped.region IS NOT NULL,net_revenue,0)) AS mapped_net FROM base LEFT JOIN zipped USING (zip);
+SELECT '\\''CORE'\\'' AS source_name,MAX(week_ending_date) AS last_week,COUNT_IF(week_ending_date BETWEEN '\\''2025-12-15'\\'' AND '\\''2026-12-13'\\'') AS in_window FROM analytics.core.partner_activity UNION ALL SELECT '\\''North'\\'',MAX(week_ending_date),COUNT_IF(week_ending_date BETWEEN '\\''2025-12-15'\\'' AND '\\''2026-12-13'\\'') FROM analytics.sources.partner_north_activity UNION ALL SELECT '\\''Q&Z'\\'',MAX(week_ending_date),COUNT_IF(week_ending_date BETWEEN '\\''2025-12-15'\\'' AND '\\''2026-12-13'\\'') FROM analytics.sources.partner_qz_activity;'`;
+    const templatingOff = (command: string) => command.replace('--format CSV', '--format CSV --enable-templating NONE');
+
+    test.each([
+        ['after set -o pipefail, two statements in -q', MULTI_STEP],
+        ["in a single-quoted -q with '\\'' escapes and a newline", QUOTED_ACROSS_LINES],
+    ])('%s', (_name, command) => {
+        const refused = run(command);
+        expect(refused.action).toBe('block');
+        expect(refused.reason).toContain('--enable-templating NONE as its only templating option');
+        expect(run(templatingOff(command)).action).toBe('allow');
+    });
+
+    test('a plain name filled with -D is read and runs', () => {
+        expect(run(`snow sql -c example -q "select 'Q&Z'" -D Z=Z`).action).toBe('allow');
+    });
+
+    test('a destructive statement beside the literal still gates once templating is off', () => {
+        expect(run(`snow sql -c example -q "select 'Q&Z'; drop table prod_db.a.b"`).action).toBe('block');
+        const result = run(`snow sql -c example --enable-templating NONE -q "select 'Q&Z'; drop table prod_db.a.b"`);
+        expect(result.action).toBe('gate');
+        expect(result.reason).toContain('Destructive Snowflake SQL detected (DROP)');
     });
 });

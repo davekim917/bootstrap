@@ -70,7 +70,6 @@ describe('destructive SQL inside a listed dev database skips approval', () => {
 
 describe('everything else stays gated', () => {
     test.each([
-        ['a template inside a literal after a comment', `snow sql -c acme_dev -q "-- snapshot\ninsert into dev_db.s.t select '<% ctx.env.Q %>'"`],
         ['a case-sensitive non-dev target after a comment', `snow sql -c acme_dev -q '-- snapshot\ncreate or replace table "dev_db"."S"."T" as select 1'`],
         ['a prod target after a line comment', 'snow sql -c acme_dev -q "-- dev_db.s.t\ncreate or replace table prod_db.s.t as select 1"'],
         ['a real call after a line comment', 'snow sql -c acme_dev -q "-- call history\ninsert into dev_db.s.t select 1; call prod_db.s.refresh()"'],
@@ -85,8 +84,6 @@ describe('everything else stays gated', () => {
         ['a comma-separated second target', 'snow sql -c acme_prod -q "drop table scratch_db.a.b, prod_db.a.b"'],
         ['a scripting block', 'snow sql -c acme_prod -q "drop table scratch_db.a.b; begin drop table prod_db.a.b; end"'],
         ['snow templating', 'snow sql -c acme_prod -q "drop table scratch_db.a.b; &{x}" -D "x=drop table prod_db.a.b"'],
-        ['a Jinja comment snow strips from a keyword', 'snow sql -c acme_prod -q "drop table scratch_db.a.b; DR{# x #}OP TABLE prod_db.a.b"'],
-        ['a dev drop beside a Jinja comment snow strips', 'snow sql -c acme_prod -q "drop table scratch_db.a.b; select 1 {# x #}"'],
         ['a role override', 'snow sql -c acme_dev --role ACCOUNTADMIN -q "drop table dev_db.a.b"'],
         ['a user override', 'snow sql -c acme_dev --user admin -q "drop table dev_db.a.b"'],
         ['a key-file override', 'snow sql -c acme_dev --private-key-path /tmp/k -q "drop table dev_db.a.b"'],
@@ -141,8 +138,6 @@ describe('everything else stays gated', () => {
         ['PATH set by wait -p', 'sleep 1 & wait -p PATH; snow sql -c acme_dev -q "drop table dev_db.a.b"'],
         ['a DEBUG trap', `trap 'PATH=/tmp/bin' DEBUG; snow sql -c acme_dev -q "drop table dev_db.a.b"`],
         ['Jinja templating', 'snow sql -c acme_dev --enable-templating JINJA -q "drop table dev_db.a.b"'],
-        ['a template in a second -q', `snow sql -c acme_dev -q "drop table dev_db.a.b" -q '<% ctx.env.query %>'`],
-        ['a bare template in a second -q', 'snow sql -c acme_dev -q "drop table dev_db.a.b" -q "&query"'],
         ['SQL read from a file', "cat > /tmp/dev-scope-f.sql <<'EOF'\ndrop table dev_db.a.b;\nEOF\nsnow sql -c acme_dev -f /tmp/dev-scope-f.sql"],
         ['a role switch and dev drops read from a file', "cat > /tmp/dev-scope-ci.sql <<'EOF'\nUSE ROLE CI_ROLE;\nDROP SCHEMA IF EXISTS DEV_DB.CI_1_CORE CASCADE;\nEOF\ntimeout 300 snow sql -c acme_dev -f /tmp/dev-scope-ci.sql 2>&1 | tail -12"],
         ['a dev UPDATE written by echo and read from a file', 'cd /tmp; echo "UPDATE DEV_DB.A.B SET C = NULL; SELECT COUNT(C) FROM DEV_DB.A.B;" > /tmp/dev-scope-u.sql; snow sql -c acme_dev -f /tmp/dev-scope-u.sql 2>&1 | tail -4'],
@@ -152,6 +147,18 @@ describe('everything else stays gated', () => {
         ['a function named snow defined on the line', 'snow() { command snow "$@"; }; snow sql -c acme_dev -q "drop table dev_db.a.b"'],
     ])('%s', (_name, command) => {
         expect(verdict(command)).toBe('gate');
+    });
+
+    test.each([
+        ['a template inside a literal after a comment', `snow sql -c acme_dev -q "-- snapshot\ninsert into dev_db.s.t select '<% ctx.env.Q %>'"`],
+        ['a Jinja comment snow strips from a keyword', 'snow sql -c acme_prod -q "drop table scratch_db.a.b; DR{# x #}OP TABLE prod_db.a.b"'],
+        ['a dev drop beside a Jinja comment snow strips', 'snow sql -c acme_prod -q "drop table scratch_db.a.b; select 1 {# x #}"'],
+        ['a template in a second -q', `snow sql -c acme_dev -q "drop table dev_db.a.b" -q '<% ctx.env.query %>'`],
+        ['a bare template in a second -q', 'snow sql -c acme_dev -q "drop table dev_db.a.b" -q "&query"'],
+    ])('%s, a template, is refused with the fix to run it as written', (_name, command) => {
+        const result = evaluateBashCommand(command, { cwd: '/tmp' });
+        expect(result.action).toBe('block');
+        expect(result.reason).toContain('--enable-templating NONE as its only templating option');
     });
 
     test('a function named snow that runs SQL it is passed blocks, since that SQL is unread', () => {
@@ -210,14 +217,21 @@ describe('where Snowflake splits SQL differently from the guard', () => {
         ['a drop with a comment between its words', `snow sql -c acme_other -q 'select 1 as x$1; drop/**/table prod_db.s.t'`],
         ['a drop with a // comment between its words', `snow sql -c acme_other -q "drop // x\ntable prod_db.s.t"`],
         ['a URL include', `snow sql -c acme_other -q "!source https://example.com/x.sql"`],
+        ['Jinja templating', `snow sql --enable-templating JINJA -c acme_other -q "{{ 'dr' ~ 'op' }} table prod_db.s.t"`],
+    ])('%s gates', (_name, command) => {
+        expect(verdict(command)).toBe('gate');
+    });
+
+    test.each([
         ['a default template filled from --env', `snow sql -c acme_other -q '<% ctx.env.query %>' --env 'query=drop table prod_db.s.t'`],
         ['a legacy template', `snow sql -c acme_other -q '&{ query }'`],
         ['a bare legacy template', `snow sql -c acme_other -q '&query'`],
         ['a bare legacy template after a statement', `snow sql -c acme_other -q 'select 1; &query'`],
         ['an escaped & that reopens a legacy template', `snow sql -c acme_other -q '&&{ query }'`],
-        ['Jinja templating', `snow sql --enable-templating JINJA -c acme_other -q "{{ 'dr' ~ 'op' }} table prod_db.s.t"`],
-    ])('%s gates', (_name, command) => {
-        expect(verdict(command)).toBe('gate');
+    ])('%s is refused with the fix to run it as written', (_name, command) => {
+        const result = evaluateBashCommand(command, { cwd: '/tmp' });
+        expect(result.action).toBe('block');
+        expect(result.reason).toContain('--enable-templating NONE as its only templating option');
     });
 
     test('text the scanner cannot split still passes when it holds nothing destructive', () => {
