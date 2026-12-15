@@ -644,6 +644,10 @@ agent runner imports the committed `hooks/guards/guard-core.mjs`, which bundles 
 email-gate and file-protection cores. No package install is needed to run the plugin. To regenerate the bundle, use Bun 1.4.2 in a development checkout,
 install the build dependencies as below, and run `bun scripts/build-workflow-guard.mjs` without
 `--check`; it rewrites both bundles. Keep build dependencies out of the marketplace checkout used for installation.
+The bundle also exports what a NanoClaw hook needs to file the same approval request these adapters stage: the gate
+action names, `shellCwdOf`, `emailGateRequestContent` and `peerReceipt`. Running NanoClaw containers load them from
+the live checkout, so renaming or removing one breaks them until every container has restarted on a runner that no
+longer reads it.
 
 ```bash
 node --test scripts/retire-bootstrap-agents.test.mjs
