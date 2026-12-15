@@ -218,17 +218,11 @@ SELECT '\\''CORE'\\'' AS source_name,MAX(week_end) AS last_week,COUNT_IF(week_en
         expect(result.reason).toContain('--enable-templating NONE as its only templating option');
     });
 
-    test('with templating on, the include snow reads is the one -D fills in', () => {
-        expect(run('snow sql -c example -D p=safe -f literal-include.sql').action).toBe('allow');
-        expect(run(`snow sql -c example -D p=safe -q '!source part_&p.sql'`).action).toBe('allow');
-    });
-
-    test('an include written with &&, which LEGACY reads as one &, is not allowed', () => {
-        expect(run(`snow sql -c example -D p=safe -q '!source part_&&p.sql'`).action).not.toBe('allow');
-    });
-
-    test('under NONE, -D fills nothing, so the include snow reads is the path as written', () => {
-        const result = run('snow sql -c example --enable-templating NONE -D p=safe -f literal-include.sql');
+    test.each([
+        ['NONE', 'snow sql -c example --enable-templating NONE -D p=safe -f literal-include.sql'],
+        ['NONE after a cluster of short flags', 'snow sql -c example -D p=safe -vv --enable-templating NONE -f literal-include.sql'],
+    ])('under %s, -D fills nothing, so the include snow reads is the path as written', (_name, command) => {
+        const result = run(command);
         expect(result.action).toBe('gate');
         expect(result.reason).toContain('Destructive Snowflake SQL detected (DROP)');
     });

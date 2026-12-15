@@ -1538,17 +1538,13 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
         }
     }
     const render = (t: string) => (vars.size ? t.replace(SNOW_TEMPLATE, (m, a, b, c) => vars.get(a ?? b ?? c) ?? m) : t);
-    const writtenEnd = texts.length;
     if (vars.size) texts.push(...texts.map(render), ...vars.values());
-    const renderedEnd = texts.length;
-    const { legacy, standard } = client === 'snow' ? snowTemplateSyntaxes(cmd) : { legacy: false, standard: false };
-    // The text snow follows includes from under this command's templating: LEGACY first turns `&&` into `&` and `&name`
-    // into `&{ name }`. A template no -D fills stays, and the step is refused for it, so the text as written counts too.
+    // Every path snow may open: the text as written (NONE), the guard's rendering, and LEGACY's, which first turns `&&`
+    // into `&` and `&name` into `&{ name }`. Which one snow reads turns on a mode the guard can misread, so all are followed.
     const includeTexts = (t: string): string[] => {
-        let out = legacy ? t.replace(/&&|&([A-Za-z_]\w*)/g, (_m, name) => (name === undefined ? '&' : `&{ ${name} }`)) : t;
-        if (legacy) out = out.replace(/&\{\s*([\w.]+)\s*\}/g, (m, name) => vars.get(name) ?? m);
-        if (standard) out = out.replace(/<%\s*([\w.]+)\s*%>/g, (m, name) => vars.get(name) ?? m);
-        return out === t ? [t] : (legacy && /&\{/.test(out)) || (standard && out.includes('<%')) ? [out, t] : [out];
+        const legacy = t.replace(/&&|&([A-Za-z_]\w*)/g, (_m, name) => (name === undefined ? '&' : `&{ ${name} }`))
+            .replace(/&\{\s*([\w.]+)\s*\}/g, (m, name) => vars.get(name) ?? m);
+        return [...new Set([t, render(t), legacy])];
     };
     if (client === 'snow' && snowReadsStdin(args)) readsStdin = true;
     if (client === 'psql' || client === 'mysql' || client === 'snow' || (client === 'duckdb' && sqlInArgs)) {
@@ -1582,8 +1578,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
     let unreadable: string | null = traceOver ? 'its piped input' : null;
     const commandFiles = new Set(files);
     const pending = [...preludes, ...files];
-    // The -D renderings and values pushed above are not text snow reads; includeTexts renders each written text itself.
-    for (const t of new Set([...texts.slice(0, writtenEnd), ...texts.slice(renderedEnd)].flatMap(includeTexts))) pending.push(...sqlIncludes(t, null, client === 'snow'));
+    for (const t of new Set(texts.flatMap(includeTexts))) pending.push(...sqlIncludes(t, null, client === 'snow'));
     const seen = new Set<string>();
     while (pending.length && seen.size < SQL_FILES_MAX) {
         const f = pending.shift()!;
@@ -1613,7 +1608,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
                 break;
             }
             for (const t of written.texts) {
-                // Templates render before snow follows an include, so the include is the one the rendered text names.
+                // Templates render before snow follows an include, so a rendered `!source` names a file too.
                 const r = render(t);
                 texts.push(...(r === t ? [t] : [t, r]));
                 for (const i of includeTexts(t)) pending.push(...sqlIncludes(i, null, client === 'snow'));
