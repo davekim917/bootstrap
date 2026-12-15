@@ -400,13 +400,25 @@ describe('a SQL file path held in a variable set on the line gets the verdict of
     });
 });
 
+test('a snow file holding a template is refused with the fix, whatever -D holds', () => {
+    for (const command of [
+        `snow sql -c example -f template.sql -D action=DROP`,
+        `snow sql -c example -f template.sql -D action=SELECT`,
+        `snow sql -c example -f include-template.sql -D path=bad.sql`,
+        `snow sql -c example -f include-template.sql -D path=ok.sql`,
+    ]) {
+        const result = evaluateBashCommand(command, { cwd: dir });
+        expect(result.action).toBe('block');
+        expect(result.code).toBe('snow-template');
+    }
+});
+
 test('SQL reaching a client through a substitution pipe, -init, a template file, env -C, a flag cluster or pushd', () => {
     for (const command of [
         `result=$(printf 'DROP TABLE users;' | psql -h db.example)`,
         `echo "$(cat bad.sql | psql -h db.example)"`,
         `printf 'DROP TABLE users;' | sqlite3 -init ok.sql db.sqlite`,
         `printf 'DROP TABLE users;' | duckdb -init ok.sql`,
-        `snow sql -c example -f template.sql -D action=DROP`,
         `env -C source cat only-here.sql | psql -h db.example`,
         `psql -h db.example -Xc'DROP TABLE users'`,
         `psql -h db.example -Xqc 'DROP TABLE users'`,
@@ -415,7 +427,6 @@ test('SQL reaching a client through a substitution pipe, -init, a template file,
         `x=$(if true; then printf 'DROP TABLE users' | psql -h db.example; fi)`,
         `x=$(for t in a; do cat bad.sql | psql -h db.example; done)`,
         `B='DROP TABLE users'; x=$(echo "$B" | psql -h db.example)`,
-        `snow sql -c example -f include-template.sql -D path=bad.sql`,
         `printf 'DROP TABLE users' | sqlite3 -lookaside 100 50 db.sqlite`,
         `printf 'DROP TABLE users' | sqlite3 -nonce token db.sqlite`,
         `printf 'DROP TABLE users' | sqlite3 -unknown-option x db.sqlite`,
@@ -434,7 +445,6 @@ test('SQL reaching a client through a substitution pipe, -init, a template file,
     for (const command of [
         `result=$(printf 'SELECT 1;' | psql)`,
         `printf 'select 1;' | sqlite3 -init ok.sql db.sqlite`,
-        `snow sql -c example -f template.sql -D action=SELECT`,
         `psql -Xc'SELECT 1'`,
         `pushd job && psql -f ok.sql`,
         `pushd +1 && psql -c 'select 1'`,
@@ -446,7 +456,6 @@ test('SQL reaching a client through a substitution pipe, -init, a template file,
         `B='DROP TABLE users'; x=$(B='SELECT 1'; echo "$B" | psql)`,
         `printf 'DROP TABLE users' | psql -Xc'SELECT 1'`,
         `printf 'DROP TABLE users' | duckdb -init ok.sql -c 'SELECT 1'`,
-        `snow sql -c example -f include-template.sql -D path=ok.sql`,
     ]) {
         expect(verdict(command)).toBe('allow');
     }

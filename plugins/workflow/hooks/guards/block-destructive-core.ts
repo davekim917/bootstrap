@@ -287,10 +287,15 @@ export interface DestructiveMatch {
 
 export type GateDecision = 'approved' | 'denied' | 'timeout';
 
+/** A hold the agent can clear itself by rewriting the command, so it is refused with the fix and never takes a card. */
+export type AgentFixableCode = 'snow-template' | 'snow-template-include';
+
 /** Outcome of evaluating a bash command against all guard tiers. */
 export interface GateEvaluation {
     action: 'allow' | 'block' | 'gate';
     reason?: string;
+    /** Set on a block whose reason is the fix for an agent-fixable hold. */
+    code?: AgentFixableCode;
 }
 
 // ── git-clone destination guard (ADVISORY workflow nudge — NOT a security boundary) ──
@@ -1265,6 +1270,20 @@ const SQL_PRELUDE_OPTIONS: Record<string, string[]> = { duckdb: ['-init'], sqlit
 const SQL_SHORT_VALUE_OPTIONS: Record<string, string> = { psql: 'cdfFhLopPRTUv', mysql: 'DehPSup', snow: 'cDfopq' };
 
 /** The value-taking short option a cluster such as `-Xc…` ends at (`-dprod` ends at `d`), or null. */
+/**
+ * Whether snow sql reads SQL from stdin: --stdin, or -i alone or in a cluster of short flags before one that takes a
+ * value, or no -q, -f or stdin option at all, since snow then reads a piped stdin as its query.
+ */
+function snowReadsStdin(args: string[]): boolean {
+    const stdinFlag = args.some(a => {
+        if (a === '--stdin') return true;
+        if (!/^-[A-Za-z]+$/.test(a)) return false;
+        const value = clusterValueOption('snow', a);
+        return a.slice(1, value ? a.indexOf(value, 1) : a.length).includes('i');
+    });
+    return stdinFlag || optionValuesAt('snow', args, ['-q', '--query', '-f', '--filename']).length === 0;
+}
+
 function clusterValueOption(client: string, word: string): string | null {
     const spec = SQL_SHORT_VALUE_OPTIONS[client];
     if (!spec || !/^-[A-Za-z0-9?]/.test(word)) return null;
@@ -1351,21 +1370,30 @@ function snowStatementLines(text: string): string[] {
             while (end < spliced.length && spliced[end] !== quote) end += spliced[end] === '\\' && [quote, '\\'].includes(spliced[end + 1]) ? 2 : 1;
             to = Math.min(end + 1, spliced.length);
         }
-        if (to < 0) {
+        if (to < 0 && spliced.startsWith(';>', i)) {
+            // `;>` ends a statement snow runs asynchronously; the next one starts after it.
+            out += ';>\n';
+            i++;
+        } else if (to < 0) {
             out += spliced[i] === ';' ? ';\n' : spliced[i];
         } else {
             out += spliced.slice(i, to);
             i = to - 1;
         }
     }
-    return exact ? [out] : [out, text.replace(/;/g, ';\n')];
+    return exact ? [out] : [out, text.replace(/;>?/g, end => `${end}\n`)];
 }
-const SNOW_TEMPLATE = /&\{\s*([\w.]+)\s*\}|<%\s*([\w.]+)\s*%>|&([A-Za-z_]\w*)/g;
+const SNOW_TEMPLATE_UNCHECKED = 'Snowflake SQL with a template can\'t be checked: snow fills it in before it runs, from -D or its config, and the guard does not fill it in. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), run it with --enable-templating NONE as its only templating option, and snow runs it as written.';
+// snow fills an unset name from SnowSQL [variables] in its config, which the line doesn't show, even inside a string literal.
+const SNOW_TEMPLATE_MARK = /&|<%|\{\{|\{#/;
+const SNOW_TEMPLATE_INCLUDE_FIX = 'Snowflake SQL with a template in an include path (!source, !load) or where a statement starts can\'t be checked: which file or command snow runs depends on how it fills the template. Write the include path and the start of each statement without variables, or run it with --enable-templating NONE as its only templating option, and the guard reads the file as written.';
+const SNOW_TEMPLATE_FIX = `${SNOW_TEMPLATE_UNCHECKED} If it uses snow variables or a {# #} comment, write the SQL as Snowflake should receive it, with each value in place of its template, and run that the same way; -D does not make a template checkable. The guard then reads the SQL snow runs, and a read-only query needs no approval. Never write a secret value into the SQL; if it needs one, or you don't know a value, stop and ask.`;
 
 export interface SqlInput {
     texts: string[];            // every SQL text the client could run, as far as the command line shows
     unreadable: string | null;  // a SQL file too large to check, past the include limit, or input past the trace budget
     argCounts?: Map<string, number>; // how many entries of `texts` arrived as the client's own arguments
+    templatedInclude?: string | null; // a snow include path, or a statement's first word, holding a template outside NONE
 }
 
 /** The value `option` gives in `args[i]`: `-q X`, `--query=X`, or glued `-qX`. */
@@ -1471,7 +1499,6 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
     let traceOver = expanded === null;
     for (const e of expanded ?? []) texts.push(...withOptionValue(e));
     const files: string[] = [...(cmd.stdinFiles ?? [])];
-    const vars = new Map<string, string>();
     let sqlInArgs = false;
     // Expanded argument text is not stdin: only a heredoc, here-string or `<` file is.
     let readsStdin = Boolean(cmd.stdinTexts?.length) || files.length > 0;
@@ -1503,17 +1530,25 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
             // `-XcSQL`: a single-letter text option clustered after flags still takes the SQL.
             if (/^-[a-z]$/i.test(o) && clusterValueOption(client, a) === o[1]) sqlInArgs = true;
         }
-        if (client === 'snow') {
-            for (const o of ['-D', '--variable']) {
-                const v = optionValueAt(args, i, o);
-                const m = v?.match(/^([\w.]+)=([\s\S]*)$/);
-                if (m) vars.set(m[1], m[2]);
-            }
-            if (a === '--stdin' || a === '-i') readsStdin = true;
-        }
     }
-    const render = (t: string) => (vars.size ? t.replace(SNOW_TEMPLATE, (m, a, b, c) => vars.get(a ?? b ?? c) ?? m) : t);
-    if (vars.size) texts.push(...texts.map(render), ...vars.values());
+    // An include path is followed only as written: under NONE it is the file snow opens; under any other mode a template in
+    // it, or where a statement starts, decides which file or command snow runs, and that is refused rather than guessed.
+    const templating = client === 'snow' ? snowTemplating(cmd) : [];
+    const snowNone = client === 'snow' && !templating.some(t => t === 'JINJA' || t === 'ALL')
+        && (({ legacy, standard }) => !legacy && !standard)(snowTemplateSyntaxes(cmd));
+    let templatedInclude: string | null = null;
+    const follow = (text: string, includingFile: string | null) => {
+        if (client === 'snow' && !snowNone) {
+            const start = [text, ...snowStatementLines(text)].flatMap(form => form.split('\n'))
+                .map(line => line.trim().split(/\s+/)[0]).find(word => SNOW_TEMPLATE_MARK.test(word));
+            if (start !== undefined) templatedInclude ??= start;
+        }
+        for (const path of sqlIncludes(text, includingFile, client === 'snow')) {
+            if (client === 'snow' && !snowNone && SNOW_TEMPLATE_MARK.test(path)) templatedInclude ??= path;
+            else pending.push(path);
+        }
+    };
+    if (client === 'snow' && snowReadsStdin(args)) readsStdin = true;
     if (client === 'psql' || client === 'mysql' || client === 'snow' || (client === 'duckdb' && sqlInArgs)) {
         if (!sqlInArgs && files.length === 0) readsStdin = true;
     } else if (!((client === 'sqlite3' || client === 'sqlite') && sqlitePositionals(args) >= 2)) {
@@ -1545,7 +1580,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
     let unreadable: string | null = traceOver ? 'its piped input' : null;
     const commandFiles = new Set(files);
     const pending = [...preludes, ...files];
-    for (const t of texts) pending.push(...sqlIncludes(t, null, client === 'snow'));
+    for (const t of [...texts]) follow(t, null);
     const seen = new Set<string>();
     while (pending.length && seen.size < SQL_FILES_MAX) {
         const f = pending.shift()!;
@@ -1575,10 +1610,8 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
                 break;
             }
             for (const t of written.texts) {
-                // Templates render before snow follows an include, so a rendered `!source` names a file too.
-                const r = render(t);
-                texts.push(...(r === t ? [t] : [t, r]));
-                pending.push(...sqlIncludes(r, null, client === 'snow'));
+                texts.push(t);
+                follow(t, null);
             }
             pending.push(...written.catFiles);
         }
@@ -1595,13 +1628,8 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
                 unreadable ??= f;
                 continue;
             }
-            const rendered = render(content);
-            if (rendered !== content && !spendTrace(cmd.script, rendered.length)) {
-                unreadable ??= f;
-                continue;
-            }
-            texts.push(...(rendered === content ? [content] : [content, rendered]));
-            pending.push(...sqlIncludes(rendered, path, client === 'snow'));
+            texts.push(content);
+            follow(content, path);
         }
     }
     const movedDir = cmd.name === 'psql' ? texts.some(t => PSQL_CD.test(t))
@@ -1614,7 +1642,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
     const unclearInclude = client === 'snow' ? texts.map(t => snowIncludes(t).unclear).find(u => u !== null) : undefined;
     if (unclearInclude) unreadable ??= `${unclearInclude}, an include path the guard can't read as snow does`;
     if (pending.length) unreadable ??= pending[0];
-    return { texts, unreadable, argCounts };
+    return { texts, unreadable, argCounts, templatedInclude };
 }
 const sqlInputs = new WeakMap<ResolvedCommand, SqlInput>();
 
@@ -3775,7 +3803,7 @@ const EXEC_NESTING_MAX = 4;
 /** Every command xargs or find -exec runs that needs approval, with why; each gets its own exemption check. */
 // `runtime`: xargs input or a find match decides the step or where it acts, so no static exemption can apply to it.
 // `moves`: the directory changes the script makes before the step, which decide where it runs.
-type InnerGate = { step: ResolvedCommand; reason: string; runtime?: boolean; moves?: ResolvedCommand[] };
+type InnerGate = { step: ResolvedCommand; reason: string; code?: AgentFixableCode; runtime?: boolean; moves?: ResolvedCommand[] };
 
 function innerGatedSteps(cmd: ResolvedCommand, depth = 0): InnerGate[] {
     const gated: InnerGate[] = [];
@@ -3801,9 +3829,9 @@ function innerGatedSteps(cmd: ResolvedCommand, depth = 0): InnerGate[] {
                 }
                 gated.push(...innerGatedSteps(step, depth + 1).map(g => ({ ...g, reason: `${via} runs ${g.reason}`, moves: [...moves, ...(g.moves ?? [])] })));
             }
-            const reason = checkGatedCommand(step);
+            const hold = gatedHold(step);
             // The step's offset, if any, is into the inner script, not the command line the card reads from.
-            if (reason) gated.push({ step: { ...step, pos: undefined }, reason: `${via} runs a command that needs approval. ${reason}`, moves: at, runtime: holdsFilled(step) || at?.some(holdsFilled) });
+            if (hold) gated.push({ step: { ...step, pos: undefined }, reason: `${via} runs a command that needs approval. ${hold.reason}`, code: hold.code, moves: at, runtime: holdsFilled(step) || at?.some(holdsFilled) });
         }
     }
     return gated;
@@ -5785,7 +5813,7 @@ function snowflakeIdentifier(part: string): string | null {
 }
 
 /**
- * True when the SQL snow renders holds a template no -D/--variable on the command fills: under LEGACY `&{ }` or a bare
+ * True when the SQL snow renders holds a template, which the guard never fills in, -D or not: under LEGACY `&{ }` or a bare
  * `&name` (`&&` escapes, but `&&{` reopens as `&{`), under STANDARD `<% %>`, and under either a Jinja comment `{# #}`,
  * which both strip. `read` rewrites each reading before it is matched.
  */
@@ -5794,18 +5822,12 @@ function unfilledSnowTemplate(text: string, cmd: ResolvedCommand, read: (sql: st
     if (snowTemplating(cmd).some(t => t === 'JINJA' || t === 'ALL')) return true;
     const { legacy, standard } = snowTemplateSyntaxes(cmd);
     if (!legacy && !standard) return false;
-    const given = new Set<string>();
-    for (let i = 0; i < cmd.args.length; i++) {
-        for (const o of ['-D', '--variable']) {
-            const m = optionValueAt(cmd.args, i, o)?.match(/^([\w.]+)=/);
-            if (m) given.add(m[1]);
-        }
-    }
-    return snowTemplateReadings(text, cmd).some(reading => {
+    // A block comment right after `&`, `<` or `{` can join a template once snow drops it, wherever the guard's lexer
+    // would place that comment, so it counts as one.
+    if (/[&<{]\/\*/.test(text)) return true;
+    return [...snowTemplateReadings(text, cmd), text].some(reading => {
         const sql = read(reading);
-        // The guard substitutes -D values into the text as written, so a template only dropping a comment forms is unread.
-        const filled = (m: string, name: string) => given.has(name) && text.includes(m);
-        const rest = (legacy ? sql.replace(/&&/g, '') : sql).replace(SNOW_TEMPLATE, (m, a, b, c) => (filled(m, a ?? b ?? c) ? '' : m));
+        const rest = legacy ? sql.replace(/&&/g, '') : sql;
         return sql.includes('{#') || (legacy && (/&&\{/.test(sql) || /&\{|&[A-Za-z_]/.test(rest))) || (standard && rest.includes('<%'));
     });
 }
@@ -8249,6 +8271,18 @@ function diskDeviceWrite(cmd: ResolvedCommand): string | null {
 }
 
 export function checkGatedCommand(cmd: ResolvedCommand): string | null {
+    return gatedHold(cmd)?.reason ?? null;
+}
+
+/** checkGatedCommand's reason, with the code of an agent-fixable hold. */
+const AGENT_FIXES: Record<AgentFixableCode, string> = { 'snow-template': SNOW_TEMPLATE_FIX, 'snow-template-include': SNOW_TEMPLATE_INCLUDE_FIX };
+
+function gatedHold(cmd: ResolvedCommand): { reason: string; code?: AgentFixableCode } | null {
+    const hold = gatedCommandReason(cmd);
+    return hold === null || typeof hold !== 'string' ? hold : { reason: hold };
+}
+
+function gatedCommandReason(cmd: ResolvedCommand): string | { reason: string; code: AgentFixableCode } | null {
     const { name, args } = cmd;
 
     // SQL the shell fills into -c or -q is refused, whatever else the step would be held for.
@@ -8279,8 +8313,9 @@ export function checkGatedCommand(cmd: ResolvedCommand): string | null {
             // A shell expansion such as `${#SQL}` reads as a Jinja comment, but the line is refused for it first.
             const unread = unreadSqlExpansion(cmd);
             if (unread) return unreadSqlReason(sqlDialect, unread);
-            return 'Snowflake SQL with a template can\'t be checked: snow fills it in before it runs. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), run it with --enable-templating NONE as its only templating option, and snow runs it as written.';
+            return { reason: SNOW_TEMPLATE_UNCHECKED, code: 'snow-template' };
         }
+        if (name === 'snow' && input.templatedInclude) return { reason: SNOW_TEMPLATE_INCLUDE_FIX, code: 'snow-template-include' };
         if (name === 'snow' && input.texts.some(t => /!(?:source|load)\s+\w+:\/\//i.test(t))) {
             return 'Snowflake SQL that snow fetches from a URL (!source/!load) can\'t be checked before it runs.';
         }
@@ -8740,12 +8775,17 @@ function snowLexed(sql: string, spliced = false, verbatim = false): { text: stri
         const c = sql[i];
         const c2 = sql.slice(i, i + 2);
         let end: number;
+        if (c2 === '//' && sql[i - 1] === ':') {
+            // The connector reads a `//` after `:` (a URL) as text and goes on reading the line, comments included.
+            exact = false;
+            out += c2;
+            i += 2;
+            continue;
+        }
         if (c2 === '--' || c2 === '//') {
-            const kept = c2 === '//' && sql[i - 1] === ':';
-            if (kept) exact = false;
             const nl = sql.indexOf('\n', i);
             const to = nl < 0 ? sql.length : nl;
-            out += verbatim && kept ? sql.slice(i, to) : spliced ? '' : ' ';
+            out += spliced ? '' : ' ';
             i = to;
             continue;
         }
@@ -9505,26 +9545,13 @@ function sqlEgressOf(cmd: ResolvedCommand): SqlEgress | null {
             if (cmd.name === 'snow') {
                 const templating = snowTemplating(cmd);
                 if (templating.some(t => t === 'JINJA' || t === 'ALL')) hidden = true;
-                // A `<% %>` or `&{ }` template the line doesn't fill takes its value from config or the environment; a bare
-                // `&name` is left alone, since it is mostly text such as `P&L`.
-                const envNames = new Set(cmd.args.filter((_, i) => cmd.args[i - 1] === '--env').map(v => v.split('=')[0]));
-                const read = (t: string) => t.replace(/&(?!\{)/g, ' ').replace(/<%\s*ctx\.env\.(\w+)\s*%>/g, (m, n) => (envNames.has(n) ? ' ' : m));
+                // A `<% %>` or `&{ }` template takes its value from -D, config or the environment; a bare `&name` is left
+                // alone, since it is mostly text such as `P&L`.
+                const read = (t: string) => t.replace(/&(?!\{)/g, ' ');
                 if (input.texts.some(t => unfilledSnowTemplate(t, cmd, read))) hidden = true;
                 if (input.texts.some(t => /!(?:source|load)\s+\w+:\/\//i.test(t))) hidden = true;
-                // A -D or --env value is text snow may put into the SQL: it is read on its own, and in place of its template.
-                const values = cmd.args.flatMap((a, i) => {
-                    const m = /^(?:-D|--variable|--env)$/.test(cmd.args[i - 1] ?? '') ? /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(a) : null;
-                    return m ? [{ env: cmd.args[i - 1] === '--env', name: m[1], value: m[2] }] : [];
-                });
-                filled.push(...values.map(v => `${v.name}=${v.value}`));
-                for (const t of input.texts) {
-                    let out = t;
-                    for (const { env, name, value } of values) {
-                        const key = env ? String.raw`ctx\.env\.${name}` : name;
-                        out = out.replace(new RegExp(String.raw`<%\s*${key}\s*%>|&\{\s*${key}\s*\}` + (env ? '' : String.raw`|&${name}\b`), 'g'), () => value);
-                    }
-                    if (out !== t) filled.push(out);
-                }
+                // A -D or --env value is text snow may put into the SQL, so it is read on its own, as written.
+                filled.push(...cmd.args.flatMap((a, i) => /^(?:-D|--variable|--env)$/.test(cmd.args[i - 1] ?? '') && a.includes('=') ? [a.slice(a.indexOf('=') + 1)] : []));
             }
             texts = [...input.texts, ...filled];
         }
@@ -9651,7 +9678,7 @@ function unreadSqlWord(cmd: ResolvedCommand, script: ScriptContext, view: Return
     // What echo or printf feeds the client through a pipe, and the output of any other program, which isn't traced.
     const readsStdin = cmd.name === 'psql'
         ? !cmd.args.some((a, i) => /^(?:-[A-Za-z]*[cf]|--command|--file)(?:=|$)/.test(a) && !(/^(?:-f|--file)$/.test(a) && cmd.args[i + 1] === '-'))
-        : cmd.args.some(a => a === '-i' || a === '--stdin');
+        : snowReadsStdin(cmd.args.slice(1));
     const printed: string[][] = [];
     const stack = [script.pipedInto.get(cmd.pos!) ?? cmd.pipedInput].filter((p): p is PipedInput => !!p);
     const seen = new Set<PipedInput>();
@@ -11432,12 +11459,18 @@ function* gatedSteps(
     lab: boolean,
     log: boolean,
     localPg: LocalPgHost = LIVE_LOCAL_PG_HOST,
-): Generator<{ cmd: ResolvedCommand; reason: string; outer: ResolvedCommand; moves?: ResolvedCommand[]; fix?: string }> {
+): Generator<{ cmd: ResolvedCommand; reason: string; outer: ResolvedCommand; moves?: ResolvedCommand[]; fix?: string; code?: AgentFixableCode }> {
     let dirs: string[] | null = [cwd];
     for (const outer of commands) {
         if (DIRECTORY_CHANGERS.has(outer.name)) dirs = directoriesAfter(dirs, outer);
-        const outerReason = checkGatedCommand(outer);
-        for (const { step: cmd, reason, runtime, moves } of outerReason ? [{ step: outer, reason: outerReason }] as InnerGate[] : innerGatedSteps(outer)) {
+        const outerHold = gatedHold(outer);
+        for (const { step: cmd, reason, code, runtime, moves } of outerHold ? [{ step: outer, ...outerHold }] as InnerGate[] : innerGatedSteps(outer)) {
+            // A hold the agent can clear by rewriting the step is refused with its fix before any exemption: nothing runs a
+            // template the guard can't read, dev login included.
+            if (code) {
+                yield { cmd, reason, outer, moves, fix: AGENT_FIXES[code], code };
+                continue;
+            }
             if (runtime) {
                 yield { cmd, reason, outer, moves };
                 continue;
@@ -12169,7 +12202,7 @@ function evaluateBashLine(
         // name) is refused wherever it sits in the line: an earlier gated step must not turn it into an approvable card.
         let first: string | undefined;
         for (const step of gatedSteps(commands, command, cwd, lab, true, opts.localPg)) {
-            if (step.fix) return { action: 'block', reason: step.fix };
+            if (step.fix) return step.code ? { action: 'block', reason: step.fix, code: step.code } : { action: 'block', reason: step.fix };
             first ??= placedReason(step.cmd, step.reason);
         }
         if (first !== undefined) return { action: 'gate', reason: first };

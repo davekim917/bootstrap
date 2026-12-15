@@ -217,7 +217,6 @@ describe('reads, and writes into a listed dev target, stay card-free', () => {
         ['dbt after a cd that may fail, from a start directory with no project', 'cd PROJECT; dbt build --select orders'],
         ['pg_restore listing a dump', 'pg_restore -l dump.pgdump'],
         ['a share named in a read', 'snow sql -c acme_prod -q "show grants to share s"'],
-        ['an ampersand in a literal on a dev login', "snow sql -c acme_dev -q \"select 'P&L' as x\""],
         ['listing a stage', 'snow stage list-files @dev_db.s.out'],
     ])('%s', (_name, command) => {
         expect(evaluate(command).action).toBe('allow');
@@ -351,10 +350,19 @@ describe('database code run by an interpreter goes through the same readers', ()
     });
 });
 
+test.each([
+    ['an ampersand in a literal', "snow sql -c acme_dev -q \"select 'P&L' as x\""],
+    ['a template that config fills', "snow sql -c acme_dev -q 'select <% ctx.env.x %>'"],
+    ['an unload whose stage --env fills', "snow sql -c acme_dev --env stage=@dev_db.raw.out -q \"copy into <% ctx.env.stage %> from dev_db.core.orders\""],
+])('on a verified dev login, a template is refused with the fix too: %s', (_name, command) => {
+    const result = evaluate(command);
+    expect(result.action).toBe('block');
+    expect(result.code).toBe('snow-template');
+});
+
 describe('SQL a verified dev login runs where the guard cannot read it runs as it does on main', () => {
     test.each([
         ['the output of a program piped into snow', 'some-program | snow sql -c acme_dev -i'],
-        ['a template that config fills', "snow sql -c acme_dev -q 'select <% ctx.env.x %>'"],
         ['a URL snow fetches', 'snow sql -c acme_dev -q "!source https://example.test/x.sql"'],
     ])('%s', (_name, command) => {
         expect(evaluate(command).action).toBe('allow');
@@ -367,10 +375,20 @@ describe('SQL the guard cannot read is not a silent allow', () => {
         ['a here-string from such a variable', PG + ' <<<"$SQL"'],
         ['the output of a program piped into psql', 'python3 gen.py | ' + PG],
         ['the output of a program piped into snow off dev', 'some-program | snow sql -c acme_prod -i'],
+        ['such output read through -i clustered after another flag', 'some-program | snow sql -c acme_prod -vi'],
+        ['such output read through -i clustered before another flag', 'some-program | snow sql -c acme_prod -iv'],
+        ['such output, which snow reads with no -q, -f or -i', 'some-program | snow sql -c acme_prod'],
+        ['such output, with the connection glued to -c', 'some-program | snow sql -cacme_prod'],
         ['a $ inside a name that hides a statement from the scanner', "snow sql -c acme_prod -q 'select a$$b; insert into prod_db.core.orders values (1)'"],
     ])('%s', (_name, command) => {
         expect(evaluate(command).action).toBe('gate');
     });
+});
+
+test('a destructive statement piped into a clustered -i is read and gates as destructive', () => {
+    const result = evaluate("printf 'drop table prod_db.core.orders;' | snow sql -c acme_prod -vi");
+    expect(result.action).toBe('gate');
+    expect(result.reason).toContain('Destructive Snowflake SQL detected (DROP)');
 });
 
 describe('snow SQL the shell fills in in -q', () => {
@@ -1127,10 +1145,6 @@ describe('one option table per CLI: snow global options, dbt repeated flags', ()
 describe('known egress is never discarded', () => {
     test('a readable unload beside a file too large to read, on the dev login', () => {
         expect(evaluate('snow sql -c acme_dev -f PROJECT/unload.sql -f PROJECT/huge.sql').reason).toStartWith(SQL_EGRESS);
-    });
-    test('an unload whose stage --env fills', () => {
-        const command = "snow sql -c acme_dev --env stage=@dev_db.raw.out -q \"copy into <% ctx.env.stage %> from dev_db.core.orders\"";
-        expect(evaluate(command).reason).toStartWith(SQL_EGRESS);
     });
     test('a load that purges its stage keeps its card on a listed connection', () => {
         expect(evaluate('snow sql -c acme_shared -q "copy into dev_db.core.t from @prod_db.core.s purge = true"').action).toBe('gate');
