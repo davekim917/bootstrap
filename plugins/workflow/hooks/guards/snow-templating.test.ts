@@ -30,6 +30,9 @@ beforeAll(() => {
     writeFileSync(join(dir, 'ledger`fix.sql'), 'drop table prod_db.finance.ledger;\n');
     writeFileSync(join(dir, 'ledger fix.sql'), 'select 1;\n');
     writeFileSync(join(dir, 'include-backtick.sql'), '/* note */ !source ledger`fix.sql\n');
+    writeFileSync(join(dir, 'part_&p.sql'), 'drop table prod_db.finance.ledger;\n');
+    writeFileSync(join(dir, 'part_safe.sql'), 'select 1;\n');
+    writeFileSync(join(dir, 'literal-include.sql'), '!source part_&p.sql\n');
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -213,6 +216,19 @@ SELECT '\\''CORE'\\'' AS source_name,MAX(week_end) AS last_week,COUNT_IF(week_en
         expect(result.action).toBe('block');
         expect(result.code).toBe('snow-template');
         expect(result.reason).toContain('--enable-templating NONE as its only templating option');
+    });
+
+    test('under NONE, -D fills nothing, so the include snow reads is the path as written', () => {
+        const result = run('snow sql -c example --enable-templating NONE -D p=safe -f literal-include.sql');
+        expect(result.action).toBe('gate');
+        expect(result.reason).toContain('Destructive Snowflake SQL detected (DROP)');
+    });
+
+    test('with no connection named, the template fix still comes first, with its code', () => {
+        const result = run(`snow sql -q "select 'Q&Z'"`);
+        expect(result.action).toBe('block');
+        expect(result.code).toBe('snow-template');
+        expect(result.reason).toContain('Never write a secret value into the SQL');
     });
 
     test('a plain name filled with -D is read and runs', () => {

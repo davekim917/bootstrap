@@ -1274,6 +1274,20 @@ const SQL_PRELUDE_OPTIONS: Record<string, string[]> = { duckdb: ['-init'], sqlit
 const SQL_SHORT_VALUE_OPTIONS: Record<string, string> = { psql: 'cdfFhLopPRTUv', mysql: 'DehPSup', snow: 'cDfopq' };
 
 /** The value-taking short option a cluster such as `-Xc…` ends at (`-dprod` ends at `d`), or null. */
+/**
+ * Whether snow sql reads SQL from stdin: --stdin, or -i alone or in a cluster of short flags before one that takes a
+ * value, or no -q, -f or stdin option at all, since snow then reads a piped stdin as its query.
+ */
+function snowReadsStdin(args: string[]): boolean {
+    const stdinFlag = args.some(a => {
+        if (a === '--stdin') return true;
+        if (!/^-[A-Za-z]+$/.test(a)) return false;
+        const value = clusterValueOption('snow', a);
+        return a.slice(1, value ? a.indexOf(value, 1) : a.length).includes('i');
+    });
+    return stdinFlag || optionValuesAt('snow', args, ['-q', '--query', '-f', '--filename']).length === 0;
+}
+
 function clusterValueOption(client: string, word: string): string | null {
     const spec = SQL_SHORT_VALUE_OPTIONS[client];
     if (!spec || !/^-[A-Za-z0-9?]/.test(word)) return null;
@@ -1372,7 +1386,7 @@ function snowStatementLines(text: string): string[] {
 const SNOW_TEMPLATE = /&\{\s*([\w.]+)\s*\}|<%\s*([\w.]+)\s*%>|&([A-Za-z_]\w*)/g;
 const SNOW_TEMPLATE_UNCHECKED = 'Snowflake SQL with a template can\'t be checked: snow fills it in before it runs. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), run it with --enable-templating NONE as its only templating option, and snow runs it as written.';
 // snow fills an unset name from SnowSQL [variables] in its config, which the line doesn't show, even inside a string literal.
-const SNOW_TEMPLATE_FIX = `${SNOW_TEMPLATE_UNCHECKED} If it uses snow variables or a {# #} comment, write the SQL as Snowflake should receive it, with each value in place of its template, and run that the same way. The guard then reads the SQL snow runs, and a read-only query needs no approval.`;
+const SNOW_TEMPLATE_FIX = `${SNOW_TEMPLATE_UNCHECKED} If it uses snow variables or a {# #} comment, write the SQL as Snowflake should receive it, with each value in place of its template, and run that the same way. The guard then reads the SQL snow runs, and a read-only query needs no approval. Never write a secret value into the SQL; if it needs one, or you don't know a value, stop and ask.`;
 
 export interface SqlInput {
     texts: string[];            // every SQL text the client could run, as far as the command line shows
@@ -1521,11 +1535,11 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
                 const m = v?.match(/^([\w.]+)=([\s\S]*)$/);
                 if (m) vars.set(m[1], m[2]);
             }
-            if (a === '--stdin' || a === '-i') readsStdin = true;
         }
     }
     const render = (t: string) => (vars.size ? t.replace(SNOW_TEMPLATE, (m, a, b, c) => vars.get(a ?? b ?? c) ?? m) : t);
     if (vars.size) texts.push(...texts.map(render), ...vars.values());
+    if (client === 'snow' && snowReadsStdin(args)) readsStdin = true;
     if (client === 'psql' || client === 'mysql' || client === 'snow' || (client === 'duckdb' && sqlInArgs)) {
         if (!sqlInArgs && files.length === 0) readsStdin = true;
     } else if (!((client === 'sqlite3' || client === 'sqlite') && sqlitePositionals(args) >= 2)) {
@@ -1587,10 +1601,11 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
                 break;
             }
             for (const t of written.texts) {
-                // Templates render before snow follows an include, so a rendered `!source` names a file too.
+                // Templates render before snow follows an include, so a rendered `!source` names a file too; under NONE
+                // snow renders nothing and follows the path as written.
                 const r = render(t);
                 texts.push(...(r === t ? [t] : [t, r]));
-                pending.push(...sqlIncludes(r, null, client === 'snow'));
+                pending.push(...sqlIncludes(t, null, client === 'snow'), ...(r === t ? [] : sqlIncludes(r, null, client === 'snow')));
             }
             pending.push(...written.catFiles);
         }
@@ -1613,7 +1628,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
                 continue;
             }
             texts.push(...(rendered === content ? [content] : [content, rendered]));
-            pending.push(...sqlIncludes(rendered, path, client === 'snow'));
+            pending.push(...sqlIncludes(content, path, client === 'snow'), ...(rendered === content ? [] : sqlIncludes(rendered, path, client === 'snow')));
         }
     }
     const movedDir = cmd.name === 'psql' ? texts.some(t => PSQL_CD.test(t))
@@ -9673,7 +9688,7 @@ function unreadSqlWord(cmd: ResolvedCommand, script: ScriptContext, view: Return
     // What echo or printf feeds the client through a pipe, and the output of any other program, which isn't traced.
     const readsStdin = cmd.name === 'psql'
         ? !cmd.args.some((a, i) => /^(?:-[A-Za-z]*[cf]|--command|--file)(?:=|$)/.test(a) && !(/^(?:-f|--file)$/.test(a) && cmd.args[i + 1] === '-'))
-        : cmd.args.some(a => a === '-i' || a === '--stdin');
+        : snowReadsStdin(cmd.args.slice(1));
     const printed: string[][] = [];
     const stack = [script.pipedInto.get(cmd.pos!) ?? cmd.pipedInput].filter((p): p is PipedInput => !!p);
     const seen = new Set<PipedInput>();
@@ -11586,13 +11601,13 @@ function* gatedSteps(
                 yield { cmd, reason, outer, moves, fix: `${reason} ${restore}` };
                 continue;
             }
+            if (code === 'snow-template') {
+                yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX, code };
+                continue;
+            }
             const snowConnection = cmd === outer ? unresolvedSnowConnectionFix(cmd, reason) : null;
             if (snowConnection !== null) {
                 yield { cmd, reason, outer, moves, fix: snowConnection };
-                continue;
-            }
-            if (code === 'snow-template') {
-                yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX, code };
                 continue;
             }
             if (cmd.name === 'snow' && reason.includes(SQL_PATH_UNPROVEN)) {

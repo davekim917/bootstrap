@@ -367,10 +367,20 @@ describe('SQL the guard cannot read is not a silent allow', () => {
         ['a here-string from such a variable', PG + ' <<<"$SQL"'],
         ['the output of a program piped into psql', 'python3 gen.py | ' + PG],
         ['the output of a program piped into snow off dev', 'some-program | snow sql -c acme_prod -i'],
+        ['such output read through -i clustered after another flag', 'some-program | snow sql -c acme_prod -xi'],
+        ['such output read through -i clustered before another flag', 'some-program | snow sql -c acme_prod -ix'],
+        ['such output, which snow reads with no -q, -f or -i', 'some-program | snow sql -c acme_prod'],
+        ['such output, with the connection glued to -c', 'some-program | snow sql -cacme_prod'],
         ['a $ inside a name that hides a statement from the scanner', "snow sql -c acme_prod -q 'select a$$b; insert into prod_db.core.orders values (1)'"],
     ])('%s', (_name, command) => {
         expect(evaluate(command).action).toBe('gate');
     });
+});
+
+test('a destructive statement piped into a clustered -i is read and gates as destructive', () => {
+    const result = evaluate("printf 'drop table prod_db.core.orders;' | snow sql -c acme_prod -xi");
+    expect(result.action).toBe('gate');
+    expect(result.reason).toContain('Destructive Snowflake SQL detected (DROP)');
 });
 
 describe('snow SQL the shell fills in in -q', () => {

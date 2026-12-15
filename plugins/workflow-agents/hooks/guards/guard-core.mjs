@@ -7781,6 +7781,17 @@ var SQL_FILE_OPTIONS = {
 };
 var SQL_PRELUDE_OPTIONS = { duckdb: ["-init"], sqlite3: ["-init"], sqlite: ["-init"] };
 var SQL_SHORT_VALUE_OPTIONS = { psql: "cdfFhLopPRTUv", mysql: "DehPSup", snow: "cDfopq" };
+function snowReadsStdin(args) {
+  const stdinFlag = args.some((a) => {
+    if (a === "--stdin")
+      return true;
+    if (!/^-[A-Za-z]+$/.test(a))
+      return false;
+    const value = clusterValueOption("snow", a);
+    return a.slice(1, value ? a.indexOf(value, 1) : a.length).includes("i");
+  });
+  return stdinFlag || optionValuesAt("snow", args, ["-q", "--query", "-f", "--filename"]).length === 0;
+}
 function clusterValueOption(client, word) {
   const spec = SQL_SHORT_VALUE_OPTIONS[client];
   if (!spec || !/^-[A-Za-z0-9?]/.test(word))
@@ -7866,7 +7877,7 @@ function snowStatementLines(text) {
 }
 var SNOW_TEMPLATE = /&\{\s*([\w.]+)\s*\}|<%\s*([\w.]+)\s*%>|&([A-Za-z_]\w*)/g;
 var SNOW_TEMPLATE_UNCHECKED = "Snowflake SQL with a template can't be checked: snow fills it in before it runs. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), run it with --enable-templating NONE as its only templating option, and snow runs it as written.";
-var SNOW_TEMPLATE_FIX = `${SNOW_TEMPLATE_UNCHECKED} If it uses snow variables or a {# #} comment, write the SQL as Snowflake should receive it, with each value in place of its template, and run that the same way. The guard then reads the SQL snow runs, and a read-only query needs no approval.`;
+var SNOW_TEMPLATE_FIX = `${SNOW_TEMPLATE_UNCHECKED} If it uses snow variables or a {# #} comment, write the SQL as Snowflake should receive it, with each value in place of its template, and run that the same way. The guard then reads the SQL snow runs, and a read-only query needs no approval. Never write a secret value into the SQL; if it needs one, or you don't know a value, stop and ask.`;
 function optionValueAt(args, i, option, attached = true) {
   const a = args[i];
   if (a === option)
@@ -8000,13 +8011,13 @@ function sqlInputOf(cmd) {
         if (m)
           vars.set(m[1], m[2]);
       }
-      if (a === "--stdin" || a === "-i")
-        readsStdin = true;
     }
   }
   const render = (t) => vars.size ? t.replace(SNOW_TEMPLATE, (m, a, b, c) => vars.get(a ?? b ?? c) ?? m) : t;
   if (vars.size)
     texts.push(...texts.map(render), ...vars.values());
+  if (client === "snow" && snowReadsStdin(args))
+    readsStdin = true;
   if (client === "psql" || client === "mysql" || client === "snow" || client === "duckdb" && sqlInArgs) {
     if (!sqlInArgs && files.length === 0)
       readsStdin = true;
@@ -8067,7 +8078,7 @@ function sqlInputOf(cmd) {
       for (const t of written.texts) {
         const r = render(t);
         texts.push(...r === t ? [t] : [t, r]);
-        pending.push(...sqlIncludes(r, null, client === "snow"));
+        pending.push(...sqlIncludes(t, null, client === "snow"), ...r === t ? [] : sqlIncludes(r, null, client === "snow"));
       }
       pending.push(...written.catFiles);
     }
@@ -8090,7 +8101,7 @@ function sqlInputOf(cmd) {
         continue;
       }
       texts.push(...rendered === content ? [content] : [content, rendered]);
-      pending.push(...sqlIncludes(rendered, path, client === "snow"));
+      pending.push(...sqlIncludes(content, path, client === "snow"), ...rendered === content ? [] : sqlIncludes(rendered, path, client === "snow"));
     }
   }
   const movedDir = cmd.name === "psql" ? texts.some((t) => PSQL_CD.test(t)) : client === "sqlite3" || client === "sqlite" || client === "duckdb" ? texts.some((t) => SQLITE_CD.test(t)) : false;
@@ -15726,7 +15737,7 @@ function unreadSqlWord(cmd, script, view, begins, optionsOnly) {
     if (found)
       return found;
   }
-  const readsStdin = cmd.name === "psql" ? !cmd.args.some((a, i) => /^(?:-[A-Za-z]*[cf]|--command|--file)(?:=|$)/.test(a) && !(/^(?:-f|--file)$/.test(a) && cmd.args[i + 1] === "-")) : cmd.args.some((a) => a === "-i" || a === "--stdin");
+  const readsStdin = cmd.name === "psql" ? !cmd.args.some((a, i) => /^(?:-[A-Za-z]*[cf]|--command|--file)(?:=|$)/.test(a) && !(/^(?:-f|--file)$/.test(a) && cmd.args[i + 1] === "-")) : snowReadsStdin(cmd.args.slice(1));
   const printed = [];
   const stack = [script.pipedInto.get(cmd.pos) ?? cmd.pipedInput].filter((p) => !!p);
   const seen = new Set;
@@ -17562,13 +17573,13 @@ ${rewrite.line}${password}`
         yield { cmd, reason, outer, moves, fix: `${reason} ${restore}` };
         continue;
       }
+      if (code === "snow-template") {
+        yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX, code };
+        continue;
+      }
       const snowConnection = cmd === outer ? unresolvedSnowConnectionFix(cmd, reason) : null;
       if (snowConnection !== null) {
         yield { cmd, reason, outer, moves, fix: snowConnection };
-        continue;
-      }
-      if (code === "snow-template") {
-        yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX, code };
         continue;
       }
       if (cmd.name === "snow" && reason.includes(SQL_PATH_UNPROVEN)) {
