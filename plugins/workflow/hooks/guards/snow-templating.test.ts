@@ -34,6 +34,8 @@ beforeAll(() => {
     writeFileSync(join(dir, 'part_safe.sql'), 'select 1;\n');
     writeFileSync(join(dir, 'literal-include.sql'), '!source part_&p.sql\n');
     writeFileSync(join(dir, 'standard-include.sql'), '!source part_<% p %>.sql\n');
+    writeFileSync(join(dir, 'async-include.sql'), 'select 1;>!source included-drop.sql\n');
+    writeFileSync(join(dir, 'async-templated.sql'), 'select 1;> &{x} included-drop.sql\n');
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -249,6 +251,40 @@ SELECT '\\''CORE'\\'' AS source_name,MAX(week_end) AS last_week,COUNT_IF(week_en
         expect(result.action).toBe('block');
         expect(result.code).toBe('snow-template');
         expect(result.reason).toContain('Never write a secret value into the SQL');
+    });
+
+    test.each([
+        ['-q', `snow sql -c example -q 'select 1;>!source included-drop.sql'`],
+        ['-q, after a space', `snow sql -c example -q 'select 1;> !source included-drop.sql'`],
+        ['-q, !load', `snow sql -c example -q 'select 1;> !load included-drop.sql'`],
+        ['-f', 'snow sql -c example -f async-include.sql'],
+        ['-f under NONE', 'snow sql -c example --enable-templating NONE -f async-include.sql'],
+        ['stdin', `printf 'select 1;>!source included-drop.sql' | snow sql -c example -i`],
+    ])('an include after ;> (an async statement end) is read, from %s', (_name, command) => {
+        const result = run(command);
+        expect(result.action).toBe('gate');
+        expect(result.reason).toContain('Destructive Snowflake SQL detected (DROP)');
+    });
+
+    test.each([
+        ['-q', `snow sql -c example -q 'select 1;> &{x} included-drop.sql' -D 'x=!source'`],
+        ['-f', `snow sql -c example -f async-templated.sql -D 'x=!source'`],
+    ])('a templated statement start after ;> is refused with the fix, from %s', (_name, command) => {
+        const result = run(command);
+        expect(result.action).toBe('block');
+        expect(result.code).toBe('snow-template-include');
+    });
+
+    test('-D names and values are trimmed as snow trims them, so a value of spaces fills in nothing', () => {
+        const result = run(`snow sql -c example -q 'select 1 &{y} dr&{x}op table prod_db.finance.ledger' -D 'y=;' -D 'x= '`);
+        expect(result.action).toBe('gate');
+        expect(result.reason).toContain('Destructive Snowflake SQL detected (DROP)');
+    });
+
+    test('a dotted -D name does not fill ctx.env, which snow reads from --env, the environment or snowflake.yml', () => {
+        const result = run(`snow sql -c example -q 'select <% ctx.env.c %> table prod_db.finance.ledger' -D ctx.env.c=1`);
+        expect(result.action).toBe('block');
+        expect(result.code).toBe('snow-template');
     });
 
     test('a plain name filled with -D is read and runs', () => {

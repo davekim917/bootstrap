@@ -1370,14 +1370,18 @@ function snowStatementLines(text: string): string[] {
             while (end < spliced.length && spliced[end] !== quote) end += spliced[end] === '\\' && [quote, '\\'].includes(spliced[end + 1]) ? 2 : 1;
             to = Math.min(end + 1, spliced.length);
         }
-        if (to < 0) {
+        if (to < 0 && spliced.startsWith(';>', i)) {
+            // `;>` ends a statement snow runs asynchronously; the next one starts after it.
+            out += ';>\n';
+            i++;
+        } else if (to < 0) {
             out += spliced[i] === ';' ? ';\n' : spliced[i];
         } else {
             out += spliced.slice(i, to);
             i = to - 1;
         }
     }
-    return exact ? [out] : [out, text.replace(/;/g, ';\n')];
+    return exact ? [out] : [out, text.replace(/;>?/g, end => `${end}\n`)];
 }
 const SNOW_TEMPLATE = /&\{\s*([\w.]+)\s*\}|<%\s*([\w.]+)\s*%>|&([A-Za-z_]\w*)/g;
 const SNOW_TEMPLATE_UNCHECKED = 'Snowflake SQL with a template can\'t be checked: snow fills it in before it runs. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), run it with --enable-templating NONE as its only templating option, and snow runs it as written.';
@@ -1531,8 +1535,8 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
         if (client === 'snow') {
             for (const o of ['-D', '--variable']) {
                 const v = optionValueAt(args, i, o);
-                const m = v?.match(/^([\w.]+)=([\s\S]*)$/);
-                if (m) vars.set(m[1], m[2]);
+                const m = snowVariable(v);
+                if (m) vars.set(m.name, m.value);
             }
         }
     }
@@ -5832,6 +5836,17 @@ function snowflakeIdentifier(part: string): string | null {
  * `&name` (`&&` escapes, but `&&{` reopens as `&{`), under STANDARD `<% %>`, and under either a Jinja comment `{# #}`,
  * which both strip. `read` rewrites each reading before it is matched.
  */
+/**
+ * A -D/--variable value as snow reads it: name and value trimmed. A dotted name is left out: snow keeps it as a flat key
+ * no template reads, and `ctx.env.*` comes from --env, the environment or snowflake.yml instead.
+ */
+function snowVariable(option: string | undefined): { name: string; value: string } | null {
+    const at = option?.indexOf('=') ?? -1;
+    if (option === undefined || at < 0) return null;
+    const name = option.slice(0, at).trim();
+    return /^\w+$/.test(name) ? { name, value: option.slice(at + 1).trim() } : null;
+}
+
 function unfilledSnowTemplate(text: string, cmd: ResolvedCommand, read: (sql: string) => string = sql => sql): boolean {
     // JINJA and ALL render the whole input before the split, which none of the readings below follows.
     if (snowTemplating(cmd).some(t => t === 'JINJA' || t === 'ALL')) return true;
@@ -5840,8 +5855,8 @@ function unfilledSnowTemplate(text: string, cmd: ResolvedCommand, read: (sql: st
     const given = new Set<string>();
     for (let i = 0; i < cmd.args.length; i++) {
         for (const o of ['-D', '--variable']) {
-            const m = optionValueAt(cmd.args, i, o)?.match(/^([\w.]+)=/);
-            if (m) given.add(m[1]);
+            const m = snowVariable(optionValueAt(cmd.args, i, o));
+            if (m) given.add(m.name);
         }
     }
     return snowTemplateReadings(text, cmd).some(reading => {

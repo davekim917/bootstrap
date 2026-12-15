@@ -7867,7 +7867,11 @@ function snowStatementLines(text) {
         end += spliced[end] === "\\" && [quote, "\\"].includes(spliced[end + 1]) ? 2 : 1;
       to = Math.min(end + 1, spliced.length);
     }
-    if (to < 0) {
+    if (to < 0 && spliced.startsWith(";>", i)) {
+      out += `;>
+`;
+      i++;
+    } else if (to < 0) {
       out += spliced[i] === ";" ? `;
 ` : spliced[i];
     } else {
@@ -7875,7 +7879,7 @@ function snowStatementLines(text) {
       i = to - 1;
     }
   }
-  return exact ? [out] : [out, text.replace(/;/g, `;
+  return exact ? [out] : [out, text.replace(/;>?/g, (end) => `${end}
 `)];
 }
 var SNOW_TEMPLATE = /&\{\s*([\w.]+)\s*\}|<%\s*([\w.]+)\s*%>|&([A-Za-z_]\w*)/g;
@@ -8012,9 +8016,9 @@ function sqlInputOf(cmd) {
     if (client === "snow") {
       for (const o of ["-D", "--variable"]) {
         const v = optionValueAt(args, i, o);
-        const m = v?.match(/^([\w.]+)=([\s\S]*)$/);
+        const m = snowVariable(v);
         if (m)
-          vars.set(m[1], m[2]);
+          vars.set(m.name, m.value);
       }
     }
   }
@@ -12154,6 +12158,13 @@ function snowflakeIdentifier(part) {
     return quoted[1].replace(/""/g, '"');
   return /^[A-Za-z_][A-Za-z0-9_$]*$/.test(part) ? part.toUpperCase() : null;
 }
+function snowVariable(option) {
+  const at = option?.indexOf("=") ?? -1;
+  if (option === undefined || at < 0)
+    return null;
+  const name = option.slice(0, at).trim();
+  return /^\w+$/.test(name) ? { name, value: option.slice(at + 1).trim() } : null;
+}
 function unfilledSnowTemplate(text, cmd, read = (sql) => sql) {
   if (snowTemplating(cmd).some((t) => t === "JINJA" || t === "ALL"))
     return true;
@@ -12163,9 +12174,9 @@ function unfilledSnowTemplate(text, cmd, read = (sql) => sql) {
   const given = new Set;
   for (let i = 0;i < cmd.args.length; i++) {
     for (const o of ["-D", "--variable"]) {
-      const m = optionValueAt(cmd.args, i, o)?.match(/^([\w.]+)=/);
+      const m = snowVariable(optionValueAt(cmd.args, i, o));
       if (m)
-        given.add(m[1]);
+        given.add(m.name);
     }
   }
   return snowTemplateReadings(text, cmd).some((reading) => {
