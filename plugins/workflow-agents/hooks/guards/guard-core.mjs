@@ -7866,7 +7866,7 @@ function snowStatementLines(text) {
 }
 var SNOW_TEMPLATE = /&\{\s*([\w.]+)\s*\}|<%\s*([\w.]+)\s*%>|&([A-Za-z_]\w*)/g;
 var SNOW_TEMPLATE_UNCHECKED = "Snowflake SQL with a template can't be checked: snow fills it in before it runs. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), run it with --enable-templating NONE as its only templating option, and snow runs it as written.";
-var SNOW_TEMPLATE_FIX = `${SNOW_TEMPLATE_UNCHECKED} If it does use them, write each value into the SQL in place of its template and run it that way, or give a plain name its value with -D name=value. Either way the guard then reads the SQL snow runs, and a read-only query needs no approval.`;
+var SNOW_TEMPLATE_FIX = `${SNOW_TEMPLATE_UNCHECKED} If it uses snow variables or a {# #} comment, write the SQL as Snowflake should receive it, with each value in place of its template, and run that the same way. The guard then reads the SQL snow runs, and a read-only query needs no approval.`;
 function optionValueAt(args, i, option, attached = true) {
   const a = args[i];
   if (a === option)
@@ -10383,7 +10383,7 @@ function innerGatedSteps(cmd, depth = 0) {
       }
       const reason = checkGatedCommand(step);
       if (reason)
-        gated.push({ step: { ...step, pos: undefined }, reason: `${via} runs a command that needs approval. ${reason}`, moves: at, runtime: holdsFilled(step) || at?.some(holdsFilled) });
+        gated.push({ step: { ...step, pos: undefined }, reason: `${via} runs a command that needs approval. ${reason}`, base: reason, moves: at, runtime: holdsFilled(step) || at?.some(holdsFilled) });
     }
   }
   return gated;
@@ -17427,7 +17427,11 @@ function* gatedSteps(commands, command, cwd, lab, log, localPg = LIVE_LOCAL_PG_H
     if (DIRECTORY_CHANGERS.has(outer.name))
       dirs = directoriesAfter(dirs, outer);
     const outerReason = checkGatedCommand(outer);
-    for (const { step: cmd, reason, runtime, moves } of outerReason ? [{ step: outer, reason: outerReason }] : innerGatedSteps(outer)) {
+    for (const { step: cmd, reason, base, runtime, moves } of outerReason ? [{ step: outer, reason: outerReason, base: outerReason }] : innerGatedSteps(outer)) {
+      if (runtime && base === SNOW_TEMPLATE_UNCHECKED) {
+        yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX };
+        continue;
+      }
       if (runtime) {
         yield { cmd, reason, outer, moves };
         continue;
@@ -17556,7 +17560,7 @@ ${rewrite.line}${password}`
         yield { cmd, reason, outer, moves, fix: snowConnection };
         continue;
       }
-      if (reason === SNOW_TEMPLATE_UNCHECKED) {
+      if (base === SNOW_TEMPLATE_UNCHECKED) {
         yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX };
         continue;
       }

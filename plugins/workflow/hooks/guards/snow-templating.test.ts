@@ -8,7 +8,7 @@ import { evaluateBashCommand as vendoredEvaluate } from '../../../workflow-agent
 
 /**
  * SNOW TEMPLATES. snow sql fills `&name`, `&{ }` (LEGACY) and `<% %>` (STANDARD) before the SQL runs, so SQL holding one
- * the line doesn't fill is refused with the fix to run it as written, never a card: the agent can always make it readable. By default the connector drops comments first, so a template in a comment is text
+ * the line doesn't fill is refused with the fix to rerun it in a form the guard reads, never a card. By default the connector drops comments first, so a template in a comment is text
  * and the SQL is checked as written; a mode that doesn't fill a syntax leaves it as text too.
  */
 
@@ -126,7 +126,9 @@ describe('a Jinja comment voids a standing grant', () => {
         const result = run('snow sql -c acme_ops -q "create database scratch_tools; {# select 1 #} drop database prod_db"');
         expect(result.action).toBe('block');
         expect(result.reason).toContain(TEMPLATE_REASON);
-        expect(run('snow sql -c acme_ops --enable-templating NONE -q "create database scratch_tools; {# select 1 #} drop database prod_db"').action).toBe('gate');
+        const rerun = run('snow sql -c acme_ops --enable-templating NONE -q "create database scratch_tools; drop database prod_db"');
+        expect(rerun.action).toBe('gate');
+        expect(rerun.reason).toContain('Destructive Snowflake SQL detected (DROP)');
     });
 });
 
@@ -196,6 +198,16 @@ SELECT '\\''CORE'\\'' AS source_name,MAX(week_ending_date) AS last_week,COUNT_IF
         expect(refused.action).toBe('block');
         expect(refused.reason).toContain('--enable-templating NONE as its only templating option');
         expect(run(templatingOff(command)).action).toBe('allow');
+    });
+
+    test.each([
+        ['xargs', `echo x | xargs snow sql -c example -q "select 'Q&Z'"`],
+        ['xargs running a shell', `echo x | xargs bash -c "snow sql -c example -q \\"select 'Q&Z'\\""`],
+        ['find -exec', `find . -maxdepth 0 -exec snow sql -c example -q "select 'Q&Z'" \\;`],
+    ])('run through %s, it is refused with the fix too', (_name, command) => {
+        const result = run(command);
+        expect(result.action).toBe('block');
+        expect(result.reason).toContain('--enable-templating NONE as its only templating option');
     });
 
     test('a plain name filled with -D is read and runs', () => {

@@ -1363,7 +1363,7 @@ function snowStatementLines(text: string): string[] {
 const SNOW_TEMPLATE = /&\{\s*([\w.]+)\s*\}|<%\s*([\w.]+)\s*%>|&([A-Za-z_]\w*)/g;
 const SNOW_TEMPLATE_UNCHECKED = 'Snowflake SQL with a template can\'t be checked: snow fills it in before it runs. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), run it with --enable-templating NONE as its only templating option, and snow runs it as written.';
 // snow fills an unset name from SnowSQL [variables] in its config, which the line doesn't show, even inside a string literal.
-const SNOW_TEMPLATE_FIX = `${SNOW_TEMPLATE_UNCHECKED} If it does use them, write each value into the SQL in place of its template and run it that way, or give a plain name its value with -D name=value. Either way the guard then reads the SQL snow runs, and a read-only query needs no approval.`;
+const SNOW_TEMPLATE_FIX = `${SNOW_TEMPLATE_UNCHECKED} If it uses snow variables or a {# #} comment, write the SQL as Snowflake should receive it, with each value in place of its template, and run that the same way. The guard then reads the SQL snow runs, and a read-only query needs no approval.`;
 
 export interface SqlInput {
     texts: string[];            // every SQL text the client could run, as far as the command line shows
@@ -3778,7 +3778,8 @@ const EXEC_NESTING_MAX = 4;
 /** Every command xargs or find -exec runs that needs approval, with why; each gets its own exemption check. */
 // `runtime`: xargs input or a find match decides the step or where it acts, so no static exemption can apply to it.
 // `moves`: the directory changes the script makes before the step, which decide where it runs.
-type InnerGate = { step: ResolvedCommand; reason: string; runtime?: boolean; moves?: ResolvedCommand[] };
+// `base`: checkGatedCommand's own reason for the step, before the wording that names what runs it.
+type InnerGate = { step: ResolvedCommand; reason: string; base?: string; runtime?: boolean; moves?: ResolvedCommand[] };
 
 function innerGatedSteps(cmd: ResolvedCommand, depth = 0): InnerGate[] {
     const gated: InnerGate[] = [];
@@ -3806,7 +3807,7 @@ function innerGatedSteps(cmd: ResolvedCommand, depth = 0): InnerGate[] {
             }
             const reason = checkGatedCommand(step);
             // The step's offset, if any, is into the inner script, not the command line the card reads from.
-            if (reason) gated.push({ step: { ...step, pos: undefined }, reason: `${via} runs a command that needs approval. ${reason}`, moves: at, runtime: holdsFilled(step) || at?.some(holdsFilled) });
+            if (reason) gated.push({ step: { ...step, pos: undefined }, reason: `${via} runs a command that needs approval. ${reason}`, base: reason, moves: at, runtime: holdsFilled(step) || at?.some(holdsFilled) });
         }
     }
     return gated;
@@ -11440,7 +11441,11 @@ function* gatedSteps(
     for (const outer of commands) {
         if (DIRECTORY_CHANGERS.has(outer.name)) dirs = directoriesAfter(dirs, outer);
         const outerReason = checkGatedCommand(outer);
-        for (const { step: cmd, reason, runtime, moves } of outerReason ? [{ step: outer, reason: outerReason }] as InnerGate[] : innerGatedSteps(outer)) {
+        for (const { step: cmd, reason, base, runtime, moves } of outerReason ? [{ step: outer, reason: outerReason, base: outerReason }] as InnerGate[] : innerGatedSteps(outer)) {
+            if (runtime && base === SNOW_TEMPLATE_UNCHECKED) {
+                yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX };
+                continue;
+            }
             if (runtime) {
                 yield { cmd, reason, outer, moves };
                 continue;
@@ -11568,7 +11573,7 @@ function* gatedSteps(
                 yield { cmd, reason, outer, moves, fix: snowConnection };
                 continue;
             }
-            if (reason === SNOW_TEMPLATE_UNCHECKED) {
+            if (base === SNOW_TEMPLATE_UNCHECKED) {
                 yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX };
                 continue;
             }
