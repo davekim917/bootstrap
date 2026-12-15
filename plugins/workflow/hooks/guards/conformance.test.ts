@@ -35,6 +35,8 @@ const evaluateBashCommand: typeof evaluateBash = (command, opts) => evaluateBash
 // Hard-block (never allowed): file-deletion primitives, shell-wrapper bypass,
 // protected-path rm.
 const BASH_BLOCK = [
+  // A statement whose start a -D template fills is refused with the fix to write it out.
+  'snow sql -c prod -q "&{x}" -D "x=drop table prod.orders"',
   // A step refused outright stays refused behind an earlier gated step; the gate must not make it approvable.
   "trash-rm key.p8; psql -c 'drop database prod'",
   "git clean -f; psql -c 'drop database prod'",
@@ -341,7 +343,6 @@ const BASH_GATE = [
   'psql -h db.example <<< "drop table users"',
   'echo "drop table users" > x.sql; psql -h db.example -f x.sql',
   "cat > x.sql <<'EOF'\ndrop table users;\nEOF\nsnow sql -c prod -f x.sql",
-  'snow sql -c prod -q "&{x}" -D "x=drop table prod.orders"',
   'snow sql -c prod -q "drop &{k} prod.orders" -D k=table',
   'snow sql -c prod -q "begin drop table prod.orders; end"',
   'psql -h db.example -c "DO $$ BEGIN DROP TABLE users; END $$"',

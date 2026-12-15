@@ -83,7 +83,6 @@ describe('everything else stays gated', () => {
         ['a quoted lower-case database, which Snowflake treats as a different one', 'snow sql -c acme_prod -q \'drop table "scratch_db".a.b\''],
         ['a comma-separated second target', 'snow sql -c acme_prod -q "drop table scratch_db.a.b, prod_db.a.b"'],
         ['a scripting block', 'snow sql -c acme_prod -q "drop table scratch_db.a.b; begin drop table prod_db.a.b; end"'],
-        ['snow templating', 'snow sql -c acme_prod -q "drop table scratch_db.a.b; &{x}" -D "x=drop table prod_db.a.b"'],
         ['a role override', 'snow sql -c acme_dev --role ACCOUNTADMIN -q "drop table dev_db.a.b"'],
         ['a user override', 'snow sql -c acme_dev --user admin -q "drop table dev_db.a.b"'],
         ['a key-file override', 'snow sql -c acme_dev --private-key-path /tmp/k -q "drop table dev_db.a.b"'],
@@ -160,6 +159,12 @@ describe('everything else stays gated', () => {
         expect(result.action).toBe('block');
         expect(result.code).toBe('snow-template');
         expect(result.reason).toContain('--enable-templating NONE as its only templating option');
+    });
+
+    test('a statement snow templating fills from -D is refused with the fix', () => {
+        const result = evaluateBashCommand('snow sql -c acme_prod -q "drop table scratch_db.a.b; &{x}" -D "x=drop table prod_db.a.b"', { cwd: '/tmp' });
+        expect(result.action).toBe('block');
+        expect(result.code).toBe('snow-template-include');
     });
 
     test('a function named snow that runs SQL it is passed blocks, since that SQL is unread', () => {

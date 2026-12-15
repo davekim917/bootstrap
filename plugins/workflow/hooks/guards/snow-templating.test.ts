@@ -33,6 +33,7 @@ beforeAll(() => {
     writeFileSync(join(dir, 'part_&p.sql'), 'drop table prod_db.finance.ledger;\n');
     writeFileSync(join(dir, 'part_safe.sql'), 'select 1;\n');
     writeFileSync(join(dir, 'literal-include.sql'), '!source part_&p.sql\n');
+    writeFileSync(join(dir, 'standard-include.sql'), '!source part_<% p %>.sql\n');
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -218,13 +219,29 @@ SELECT '\\''CORE'\\'' AS source_name,MAX(week_end) AS last_week,COUNT_IF(week_en
         expect(result.reason).toContain('--enable-templating NONE as its only templating option');
     });
 
-    test.each([
-        ['NONE', 'snow sql -c example --enable-templating NONE -D p=safe -f literal-include.sql'],
-        ['NONE after a cluster of short flags', 'snow sql -c example -D p=safe -vv --enable-templating NONE -f literal-include.sql'],
-    ])('under %s, -D fills nothing, so the include snow reads is the path as written', (_name, command) => {
-        const result = run(command);
+    test('under NONE, -D fills nothing, so the include path with an & in it is read as written', () => {
+        const result = run('snow sql -c example --enable-templating NONE -D p=safe -f literal-include.sql');
         expect(result.action).toBe('gate');
         expect(result.reason).toContain('Destructive Snowflake SQL detected (DROP)');
+    });
+
+    test('a literal include path is read, and its DROP gates', () => {
+        const result = run('snow sql -c example -q "!source included-drop.sql"');
+        expect(result.action).toBe('gate');
+        expect(result.reason).toContain('Destructive Snowflake SQL detected (DROP)');
+    });
+
+    test.each([
+        ['default templating', 'snow sql -c example -D p=safe -f literal-include.sql'],
+        ['LEGACY', 'snow sql -c example --enable-templating LEGACY -D p=safe -f literal-include.sql'],
+        ['STANDARD', 'snow sql -c example --enable-templating STANDARD -D p=safe -f standard-include.sql'],
+        ['NONE the guard cannot place, after a cluster of short flags', 'snow sql -c example -D p=safe -vv --enable-templating NONE -f literal-include.sql'],
+        ['a statement -D turns into an include', `snow sql -c example -q '&{ q }' -D 'q=!source included-drop.sql'`],
+    ])('a templated include path or statement start under %s is refused with the fix, though -D binds it', (_name, command) => {
+        const result = run(command);
+        expect(result.action).toBe('block');
+        expect(result.code).toBe('snow-template-include');
+        expect(result.reason).toContain('--enable-templating NONE as its only templating option');
     });
 
     test('with no connection named, the template fix still comes first, with its code', () => {

@@ -7877,6 +7877,8 @@ function snowStatementLines(text) {
 }
 var SNOW_TEMPLATE = /&\{\s*([\w.]+)\s*\}|<%\s*([\w.]+)\s*%>|&([A-Za-z_]\w*)/g;
 var SNOW_TEMPLATE_UNCHECKED = "Snowflake SQL with a template can't be checked: snow fills it in before it runs. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), run it with --enable-templating NONE as its only templating option, and snow runs it as written.";
+var SNOW_TEMPLATE_MARK = /&|<%|\{\{|\{#/;
+var SNOW_TEMPLATE_INCLUDE_FIX = "Snowflake SQL with a template in an include path (!source, !load) or where a statement starts can't be checked: which file or command snow runs depends on how it fills the template. Write the include path and the start of each statement without variables, or run it with --enable-templating NONE as its only templating option, and the guard reads the file as written.";
 var SNOW_TEMPLATE_FIX = `${SNOW_TEMPLATE_UNCHECKED} If it uses snow variables or a {# #} comment, write the SQL as Snowflake should receive it, with each value in place of its template, and run that the same way. The guard then reads the SQL snow runs, and a read-only query needs no approval. Never write a secret value into the SQL; if it needs one, or you don't know a value, stop and ask.`;
 function optionValueAt(args, i, option, attached = true) {
   const a = args[i];
@@ -8014,11 +8016,26 @@ function sqlInputOf(cmd) {
     }
   }
   const render = (t) => vars.size ? t.replace(SNOW_TEMPLATE, (m, a, b, c) => vars.get(a ?? b ?? c) ?? m) : t;
+  const writtenEnd = texts.length;
   if (vars.size)
     texts.push(...texts.map(render), ...vars.values());
-  const includeTexts = (t) => {
-    const legacy = t.replace(/&&|&([A-Za-z_]\w*)/g, (_m, name) => name === undefined ? "&" : `&{ ${name} }`).replace(/&\{\s*([\w.]+)\s*\}/g, (m, name) => vars.get(name) ?? m);
-    return [...new Set([t, render(t), legacy])];
+  const renderedEnd = texts.length;
+  const templating = client === "snow" ? snowTemplating(cmd) : [];
+  const snowNone = client === "snow" && !templating.some((t) => t === "JINJA" || t === "ALL") && (({ legacy, standard }) => !legacy && !standard)(snowTemplateSyntaxes(cmd));
+  let templatedInclude = null;
+  const follow = (text, includingFile) => {
+    if (client === "snow" && !snowNone) {
+      const start = [text, ...snowStatementLines(text)].flatMap((form) => form.split(`
+`)).map((line) => line.trim().split(/\s+/)[0]).find((word) => SNOW_TEMPLATE_MARK.test(word));
+      if (start !== undefined)
+        templatedInclude ??= start;
+    }
+    for (const path of sqlIncludes(text, includingFile, client === "snow")) {
+      if (client === "snow" && !snowNone && SNOW_TEMPLATE_MARK.test(path))
+        templatedInclude ??= path;
+      else
+        pending.push(path);
+    }
   };
   if (client === "snow" && snowReadsStdin(args))
     readsStdin = true;
@@ -8049,8 +8066,8 @@ function sqlInputOf(cmd) {
   let unreadable = traceOver ? "its piped input" : null;
   const commandFiles = new Set(files);
   const pending = [...preludes, ...files];
-  for (const t of new Set(texts.flatMap(includeTexts)))
-    pending.push(...sqlIncludes(t, null, client === "snow"));
+  for (const t of [...texts.slice(0, writtenEnd), ...texts.slice(renderedEnd)])
+    follow(t, null);
   const seen = new Set;
   while (pending.length && seen.size < SQL_FILES_MAX) {
     const f = pending.shift();
@@ -8082,8 +8099,7 @@ function sqlInputOf(cmd) {
       for (const t of written.texts) {
         const r = render(t);
         texts.push(...r === t ? [t] : [t, r]);
-        for (const i of includeTexts(t))
-          pending.push(...sqlIncludes(i, null, client === "snow"));
+        follow(t, null);
       }
       pending.push(...written.catFiles);
     }
@@ -8106,8 +8122,7 @@ function sqlInputOf(cmd) {
         continue;
       }
       texts.push(...rendered === content ? [content] : [content, rendered]);
-      for (const i of includeTexts(content))
-        pending.push(...sqlIncludes(i, path, client === "snow"));
+      follow(content, path);
     }
   }
   const movedDir = cmd.name === "psql" ? texts.some((t) => PSQL_CD.test(t)) : client === "sqlite3" || client === "sqlite" || client === "duckdb" ? texts.some((t) => SQLITE_CD.test(t)) : false;
@@ -8119,7 +8134,7 @@ function sqlInputOf(cmd) {
     unreadable ??= `${unclearInclude}, an include path the guard can't read as snow does`;
   if (pending.length)
     unreadable ??= pending[0];
-  return { texts, unreadable, argCounts };
+  return { texts, unreadable, argCounts, templatedInclude };
 }
 var sqlInputs = new WeakMap;
 function sqlInputFor(cmd) {
@@ -14431,6 +14446,7 @@ function diskDeviceWrite(cmd) {
 function checkGatedCommand(cmd) {
   return gatedHold(cmd)?.reason ?? null;
 }
+var AGENT_FIXES = { "snow-template": SNOW_TEMPLATE_FIX, "snow-template-include": SNOW_TEMPLATE_INCLUDE_FIX };
 function gatedHold(cmd) {
   const hold = gatedCommandReason(cmd);
   return hold === null || typeof hold !== "string" ? hold : { reason: hold };
@@ -14463,6 +14479,8 @@ function gatedCommandReason(cmd) {
         return unreadSqlReason(sqlDialect, unread);
       return { reason: SNOW_TEMPLATE_UNCHECKED, code: "snow-template" };
     }
+    if (name === "snow" && input.templatedInclude)
+      return { reason: SNOW_TEMPLATE_INCLUDE_FIX, code: "snow-template-include" };
     if (name === "snow" && input.texts.some((t) => /!(?:source|load)\s+\w+:\/\//i.test(t))) {
       return "Snowflake SQL that snow fetches from a URL (!source/!load) can't be checked before it runs.";
     }
@@ -17452,8 +17470,8 @@ function* gatedSteps(commands, command, cwd, lab, log, localPg = LIVE_LOCAL_PG_H
       dirs = directoriesAfter(dirs, outer);
     const outerHold = gatedHold(outer);
     for (const { step: cmd, reason, code, runtime, moves } of outerHold ? [{ step: outer, ...outerHold }] : innerGatedSteps(outer)) {
-      if (runtime && code === "snow-template") {
-        yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX, code };
+      if (runtime && code) {
+        yield { cmd, reason, outer, moves, fix: AGENT_FIXES[code], code };
         continue;
       }
       if (runtime) {
@@ -17579,8 +17597,8 @@ ${rewrite.line}${password}`
         yield { cmd, reason, outer, moves, fix: `${reason} ${restore}` };
         continue;
       }
-      if (code === "snow-template") {
-        yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX, code };
+      if (code) {
+        yield { cmd, reason, outer, moves, fix: AGENT_FIXES[code], code };
         continue;
       }
       const snowConnection = cmd === outer ? unresolvedSnowConnectionFix(cmd, reason) : null;

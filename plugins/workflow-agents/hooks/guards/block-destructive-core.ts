@@ -292,7 +292,7 @@ export interface DestructiveMatch {
 export type GateDecision = 'approved' | 'denied' | 'timeout';
 
 /** A hold the agent can clear itself by rewriting the command, so it is refused with the fix and never takes a card. */
-export type AgentFixableCode = 'snow-template';
+export type AgentFixableCode = 'snow-template' | 'snow-template-include';
 
 /** Outcome of evaluating a bash command against all guard tiers. */
 export interface GateEvaluation {
@@ -1386,12 +1386,15 @@ function snowStatementLines(text: string): string[] {
 const SNOW_TEMPLATE = /&\{\s*([\w.]+)\s*\}|<%\s*([\w.]+)\s*%>|&([A-Za-z_]\w*)/g;
 const SNOW_TEMPLATE_UNCHECKED = 'Snowflake SQL with a template can\'t be checked: snow fills it in before it runs. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), run it with --enable-templating NONE as its only templating option, and snow runs it as written.';
 // snow fills an unset name from SnowSQL [variables] in its config, which the line doesn't show, even inside a string literal.
+const SNOW_TEMPLATE_MARK = /&|<%|\{\{|\{#/;
+const SNOW_TEMPLATE_INCLUDE_FIX = 'Snowflake SQL with a template in an include path (!source, !load) or where a statement starts can\'t be checked: which file or command snow runs depends on how it fills the template. Write the include path and the start of each statement without variables, or run it with --enable-templating NONE as its only templating option, and the guard reads the file as written.';
 const SNOW_TEMPLATE_FIX = `${SNOW_TEMPLATE_UNCHECKED} If it uses snow variables or a {# #} comment, write the SQL as Snowflake should receive it, with each value in place of its template, and run that the same way. The guard then reads the SQL snow runs, and a read-only query needs no approval. Never write a secret value into the SQL; if it needs one, or you don't know a value, stop and ask.`;
 
 export interface SqlInput {
     texts: string[];            // every SQL text the client could run, as far as the command line shows
     unreadable: string | null;  // a SQL file too large to check, past the include limit, or input past the trace budget
     argCounts?: Map<string, number>; // how many entries of `texts` arrived as the client's own arguments
+    templatedInclude?: string | null; // a snow include path, or a statement's first word, holding a template outside NONE
 }
 
 /** The value `option` gives in `args[i]`: `-q X`, `--query=X`, or glued `-qX`. */
@@ -1538,13 +1541,25 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
         }
     }
     const render = (t: string) => (vars.size ? t.replace(SNOW_TEMPLATE, (m, a, b, c) => vars.get(a ?? b ?? c) ?? m) : t);
+    const writtenEnd = texts.length;
     if (vars.size) texts.push(...texts.map(render), ...vars.values());
-    // Every path snow may open: the text as written (NONE), the guard's rendering, and LEGACY's, which first turns `&&`
-    // into `&` and `&name` into `&{ name }`. Which one snow reads turns on a mode the guard can misread, so all are followed.
-    const includeTexts = (t: string): string[] => {
-        const legacy = t.replace(/&&|&([A-Za-z_]\w*)/g, (_m, name) => (name === undefined ? '&' : `&{ ${name} }`))
-            .replace(/&\{\s*([\w.]+)\s*\}/g, (m, name) => vars.get(name) ?? m);
-        return [...new Set([t, render(t), legacy])];
+    const renderedEnd = texts.length;
+    // An include path is followed only as written: under NONE it is the file snow opens; under any other mode a template in
+    // it, or where a statement starts, decides which file or command snow runs, and that is refused rather than guessed.
+    const templating = client === 'snow' ? snowTemplating(cmd) : [];
+    const snowNone = client === 'snow' && !templating.some(t => t === 'JINJA' || t === 'ALL')
+        && (({ legacy, standard }) => !legacy && !standard)(snowTemplateSyntaxes(cmd));
+    let templatedInclude: string | null = null;
+    const follow = (text: string, includingFile: string | null) => {
+        if (client === 'snow' && !snowNone) {
+            const start = [text, ...snowStatementLines(text)].flatMap(form => form.split('\n'))
+                .map(line => line.trim().split(/\s+/)[0]).find(word => SNOW_TEMPLATE_MARK.test(word));
+            if (start !== undefined) templatedInclude ??= start;
+        }
+        for (const path of sqlIncludes(text, includingFile, client === 'snow')) {
+            if (client === 'snow' && !snowNone && SNOW_TEMPLATE_MARK.test(path)) templatedInclude ??= path;
+            else pending.push(path);
+        }
     };
     if (client === 'snow' && snowReadsStdin(args)) readsStdin = true;
     if (client === 'psql' || client === 'mysql' || client === 'snow' || (client === 'duckdb' && sqlInArgs)) {
@@ -1578,7 +1593,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
     let unreadable: string | null = traceOver ? 'its piped input' : null;
     const commandFiles = new Set(files);
     const pending = [...preludes, ...files];
-    for (const t of new Set(texts.flatMap(includeTexts))) pending.push(...sqlIncludes(t, null, client === 'snow'));
+    for (const t of [...texts.slice(0, writtenEnd), ...texts.slice(renderedEnd)]) follow(t, null);
     const seen = new Set<string>();
     while (pending.length && seen.size < SQL_FILES_MAX) {
         const f = pending.shift()!;
@@ -1608,10 +1623,9 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
                 break;
             }
             for (const t of written.texts) {
-                // Templates render before snow follows an include, so a rendered `!source` names a file too.
                 const r = render(t);
                 texts.push(...(r === t ? [t] : [t, r]));
-                for (const i of includeTexts(t)) pending.push(...sqlIncludes(i, null, client === 'snow'));
+                follow(t, null);
             }
             pending.push(...written.catFiles);
         }
@@ -1634,7 +1648,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
                 continue;
             }
             texts.push(...(rendered === content ? [content] : [content, rendered]));
-            for (const i of includeTexts(content)) pending.push(...sqlIncludes(i, path, client === 'snow'));
+            follow(content, path);
         }
     }
     const movedDir = cmd.name === 'psql' ? texts.some(t => PSQL_CD.test(t))
@@ -1647,7 +1661,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
     const unclearInclude = client === 'snow' ? texts.map(t => snowIncludes(t).unclear).find(u => u !== null) : undefined;
     if (unclearInclude) unreadable ??= `${unclearInclude}, an include path the guard can't read as snow does`;
     if (pending.length) unreadable ??= pending[0];
-    return { texts, unreadable, argCounts };
+    return { texts, unreadable, argCounts, templatedInclude };
 }
 const sqlInputs = new WeakMap<ResolvedCommand, SqlInput>();
 
@@ -8286,6 +8300,8 @@ export function checkGatedCommand(cmd: ResolvedCommand): string | null {
 }
 
 /** checkGatedCommand's reason, with the code of an agent-fixable hold. */
+const AGENT_FIXES: Record<AgentFixableCode, string> = { 'snow-template': SNOW_TEMPLATE_FIX, 'snow-template-include': SNOW_TEMPLATE_INCLUDE_FIX };
+
 function gatedHold(cmd: ResolvedCommand): { reason: string; code?: AgentFixableCode } | null {
     const hold = gatedCommandReason(cmd);
     return hold === null || typeof hold !== 'string' ? hold : { reason: hold };
@@ -8324,6 +8340,7 @@ function gatedCommandReason(cmd: ResolvedCommand): string | { reason: string; co
             if (unread) return unreadSqlReason(sqlDialect, unread);
             return { reason: SNOW_TEMPLATE_UNCHECKED, code: 'snow-template' };
         }
+        if (name === 'snow' && input.templatedInclude) return { reason: SNOW_TEMPLATE_INCLUDE_FIX, code: 'snow-template-include' };
         if (name === 'snow' && input.texts.some(t => /!(?:source|load)\s+\w+:\/\//i.test(t))) {
             return 'Snowflake SQL that snow fetches from a URL (!source/!load) can\'t be checked before it runs.';
         }
@@ -11481,8 +11498,8 @@ function* gatedSteps(
         if (DIRECTORY_CHANGERS.has(outer.name)) dirs = directoriesAfter(dirs, outer);
         const outerHold = gatedHold(outer);
         for (const { step: cmd, reason, code, runtime, moves } of outerHold ? [{ step: outer, ...outerHold }] as InnerGate[] : innerGatedSteps(outer)) {
-            if (runtime && code === 'snow-template') {
-                yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX, code };
+            if (runtime && code) {
+                yield { cmd, reason, outer, moves, fix: AGENT_FIXES[code], code };
                 continue;
             }
             if (runtime) {
@@ -11607,8 +11624,8 @@ function* gatedSteps(
                 yield { cmd, reason, outer, moves, fix: `${reason} ${restore}` };
                 continue;
             }
-            if (code === 'snow-template') {
-                yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX, code };
+            if (code) {
+                yield { cmd, reason, outer, moves, fix: AGENT_FIXES[code], code };
                 continue;
             }
             const snowConnection = cmd === outer ? unresolvedSnowConnectionFix(cmd, reason) : null;
