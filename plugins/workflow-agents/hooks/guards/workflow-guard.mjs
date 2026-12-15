@@ -5352,6 +5352,14 @@ function sendsNothing(fullCommand) {
   }
   return null;
 }
+function emailGateFields(verdict) {
+  const label = verdict.label ?? verdict.reason ?? "Outbound email send requires approval.";
+  return {
+    label,
+    summary: verdict.summary ?? label,
+    card: { pureSend: verdict.pureSend, fullSummary: verdict.fullSummary, wholeEmail: verdict.wholeEmail }
+  };
+}
 function normalizedToolName(toolName) {
   return toolName.toLowerCase().replace(/[^a-z0-9]+/g, "_");
 }
@@ -18134,6 +18142,15 @@ var SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 function sleepSync(ms) {
   Atomics.wait(SLEEP_BUFFER, 0, 0, ms);
 }
+var DESTRUCTIVE_GATE_ACTION = "request_destructive_gate";
+var PROD_GATE_ACTION = "request_prod_gate";
+var EMAIL_GATE_ACTION = "request_bash_gate";
+var SEND_GATE_ACTION = "request_send_gate";
+function shellCwdOf(call) {
+  const hookCwd = typeof call.cwd === "string" ? call.cwd : process.cwd();
+  const workdir = call.tool_input?.workdir;
+  return typeof workdir === "string" && workdir ? pathResolve2(hookCwd, workdir) : hookCwd;
+}
 function gateRequestContent(requestId, label, summary, command, action, card = {}, toolUseId, waitMs) {
   return JSON.stringify({
     action,
@@ -18195,12 +18212,14 @@ function deliveredDecision(row, receipt) {
 function hostRefusal(row) {
   return row?.status === "failed" && typeof row.error === "string" && /^Email send refused before any card:/.test(row.error) ? row.error : null;
 }
-function peerReceipt(stored, own) {
+function peerReceipt(stored, requestId, own) {
   if (stored === null)
     return null;
   try {
-    const { requestId: _theirs, ...peer } = JSON.parse(stored);
+    const { requestId: theirs, ...peer } = JSON.parse(stored);
     const { requestId: _ours, ...mine } = JSON.parse(own);
+    if (theirs !== requestId || typeof mine.toolUseId !== "string" || !mine.toolUseId)
+      return null;
     const keys = new Set([...Object.keys(peer), ...Object.keys(mine)]);
     for (const key of keys)
       if (JSON.stringify(peer[key]) !== JSON.stringify(mine[key]))
@@ -18271,7 +18290,7 @@ function runGateRequest(command, reason, opts) {
     const claim = claimGateRequest(key);
     if (!claim.owner && claim.requestId && !gateRequestAlreadyDecided(claim.requestId)) {
       const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
-      const receipt = peerReceipt(stagedRequest(claim.requestId), own);
+      const receipt = peerReceipt(stagedRequest(claim.requestId), claim.requestId, own);
       if (receipt)
         return pollDeliveredTable(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
     }
@@ -18291,7 +18310,7 @@ function runGateRequest(command, reason, opts) {
   return pollDeliveredTable(requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
 }
 function runNanoclawGate(command, reason, onStageError, toolUseId, cwd, onRefused) {
-  const action = changesProduction(command, cwd) ? "request_prod_gate" : "request_destructive_gate";
+  const action = changesProduction(command, cwd) ? PROD_GATE_ACTION : DESTRUCTIVE_GATE_ACTION;
   return runGateRequest(command, reason, { action, onStageError, toolUseId, ...describeGate(command, reason, cwd), onRefused });
 }
 var heldOnDev = (step) => step.cmd === step.outer && renderDevHeld(step.cmd) !== null;
@@ -18308,7 +18327,7 @@ function changesProduction(command, cwd = currentWorkingDir()) {
   }
 }
 function runEmailGate(command, reason, onStageError, summary, toolUseId, card, draft) {
-  const decision = runGateRequest(command, reason, { action: "request_bash_gate", onStageError, summary, toolUseId, card, onRefused: draft?.onChanged });
+  const decision = runGateRequest(command, reason, { action: EMAIL_GATE_ACTION, onStageError, summary, toolUseId, card, onRefused: draft?.onChanged });
   if (decision !== "approved" || !draft)
     return decision;
   const refusal = (draft.account ? accountChangedSince(draft.account) : null) ?? (draft.binding ? draftChangedSince(draft.binding, draft.gwsBin) : null);
@@ -18326,7 +18345,7 @@ function runSendGate(command, reason, onStageError, summary, toolUseId, send = {
     ...send.textInFile ? { textInFile: true } : {},
     ...send.postFields ? { postFields: send.postFields } : {}
   };
-  const decision = runGateRequest(command, reason, { action: "request_send_gate", onStageError, summary, toolUseId, card, onRefused: payload?.onChanged });
+  const decision = runGateRequest(command, reason, { action: SEND_GATE_ACTION, onStageError, summary, toolUseId, card, onRefused: payload?.onChanged });
   if (decision !== "approved" || !payload?.binding)
     return decision;
   const refusal = payloadChangedSince(payload.binding);
@@ -20773,11 +20792,6 @@ function findFreshTeamAutoSentinel(startDir, nowMs = Date.now()) {
     projectDir = parent;
   }
 }
-function shellCwd(input) {
-  const hookCwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
-  const workdir = input.tool_input?.workdir;
-  return typeof workdir === "string" && workdir ? resolve(hookCwd, workdir) : hookCwd;
-}
 function prefixed(reason, fallback) {
   const value = reason ?? fallback;
   return value.startsWith("BLOCKED:") || value.startsWith("GATED:") ? value : `BLOCKED: ${value}`;
@@ -20797,15 +20811,8 @@ function emailReason(command, cwd) {
   });
   if (verdict.action === "allow")
     return { action: "allow" };
-  return {
-    action: "gate",
-    reason: verdict.label ?? verdict.reason ?? "Outbound email send requires approval.",
-    summary: verdict.summary,
-    deny: verdict.deny,
-    card: { pureSend: verdict.pureSend, fullSummary: verdict.fullSummary, wholeEmail: verdict.wholeEmail },
-    draft: verdict.draft,
-    account: verdict.account
-  };
+  const { label, summary, card } = emailGateFields(verdict);
+  return { action: "gate", reason: label, summary, deny: verdict.deny, card, draft: verdict.draft, account: verdict.account };
 }
 function decideToolCall(input, handoff) {
   const verdict = decide(input, handoff);
@@ -20874,7 +20881,7 @@ ${nativeEmail.summary}` : ""}`);
     if (snapshot.action !== "allow") {
       return deny(snapshot.reason, "Git mutations inside read-only repo snapshots are not allowed.");
     }
-    const cwd = shellCwd(input);
+    const cwd = shellCwdOf(input);
     const destructive = evaluateBashCommand(command, { cwd });
     if (destructive.action === "block") {
       return deny(destructive.reason, "Destructive command blocked.");

@@ -5345,6 +5345,14 @@ function sendsNothing(fullCommand) {
   }
   return null;
 }
+function emailGateFields(verdict) {
+  const label = verdict.label ?? verdict.reason ?? "Outbound email send requires approval.";
+  return {
+    label,
+    summary: verdict.summary ?? label,
+    card: { pureSend: verdict.pureSend, fullSummary: verdict.fullSummary, wholeEmail: verdict.wholeEmail }
+  };
+}
 function normalizedToolName(toolName) {
   return toolName.toLowerCase().replace(/[^a-z0-9]+/g, "_");
 }
@@ -18143,6 +18151,15 @@ var SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 function sleepSync(ms) {
   Atomics.wait(SLEEP_BUFFER, 0, 0, ms);
 }
+var DESTRUCTIVE_GATE_ACTION = "request_destructive_gate";
+var PROD_GATE_ACTION = "request_prod_gate";
+var EMAIL_GATE_ACTION = "request_bash_gate";
+var SEND_GATE_ACTION = "request_send_gate";
+function shellCwdOf(call) {
+  const hookCwd = typeof call.cwd === "string" ? call.cwd : process.cwd();
+  const workdir = call.tool_input?.workdir;
+  return typeof workdir === "string" && workdir ? pathResolve2(hookCwd, workdir) : hookCwd;
+}
 function gateRequestContent(requestId, label, summary, command, action, card = {}, toolUseId, waitMs) {
   return JSON.stringify({
     action,
@@ -18160,6 +18177,10 @@ function gateRequestContent(requestId, label, summary, command, action, card = {
     ...toolUseId ? { toolUseId } : {},
     ...waitMs !== undefined ? { waitMs } : {}
   });
+}
+function emailGateRequestContent(requestId, verdict, command, toolUseId, waitMs) {
+  const { label, summary, card } = emailGateFields(verdict);
+  return gateRequestContent(requestId, label, summary, command, EMAIL_GATE_ACTION, card, toolUseId, waitMs);
 }
 function writeGateRequest(label, summary, command, action = "request_destructive_gate", card = {}, toolUseId, waitMs) {
   const { Database } = __require("bun:sqlite");
@@ -18204,12 +18225,14 @@ function deliveredDecision(row, receipt) {
 function hostRefusal(row) {
   return row?.status === "failed" && typeof row.error === "string" && /^Email send refused before any card:/.test(row.error) ? row.error : null;
 }
-function peerReceipt(stored, own) {
+function peerReceipt(stored, requestId, own) {
   if (stored === null)
     return null;
   try {
-    const { requestId: _theirs, ...peer } = JSON.parse(stored);
+    const { requestId: theirs, ...peer } = JSON.parse(stored);
     const { requestId: _ours, ...mine } = JSON.parse(own);
+    if (theirs !== requestId || typeof mine.toolUseId !== "string" || !mine.toolUseId)
+      return null;
     const keys = new Set([...Object.keys(peer), ...Object.keys(mine)]);
     for (const key of keys)
       if (JSON.stringify(peer[key]) !== JSON.stringify(mine[key]))
@@ -18280,7 +18303,7 @@ function runGateRequest(command, reason, opts) {
     const claim = claimGateRequest(key);
     if (!claim.owner && claim.requestId && !gateRequestAlreadyDecided(claim.requestId)) {
       const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
-      const receipt = peerReceipt(stagedRequest(claim.requestId), own);
+      const receipt = peerReceipt(stagedRequest(claim.requestId), claim.requestId, own);
       if (receipt)
         return pollDeliveredTable(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
     }
@@ -18300,7 +18323,7 @@ function runGateRequest(command, reason, opts) {
   return pollDeliveredTable(requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
 }
 function runNanoclawGate(command, reason, onStageError, toolUseId, cwd, onRefused) {
-  const action = changesProduction(command, cwd) ? "request_prod_gate" : "request_destructive_gate";
+  const action = changesProduction(command, cwd) ? PROD_GATE_ACTION : DESTRUCTIVE_GATE_ACTION;
   return runGateRequest(command, reason, { action, onStageError, toolUseId, ...describeGate(command, reason, cwd), onRefused });
 }
 var heldOnDev = (step) => step.cmd === step.outer && renderDevHeld(step.cmd) !== null;
@@ -18317,7 +18340,7 @@ function changesProduction(command, cwd = currentWorkingDir()) {
   }
 }
 function runEmailGate(command, reason, onStageError, summary, toolUseId, card, draft) {
-  const decision = runGateRequest(command, reason, { action: "request_bash_gate", onStageError, summary, toolUseId, card, onRefused: draft?.onChanged });
+  const decision = runGateRequest(command, reason, { action: EMAIL_GATE_ACTION, onStageError, summary, toolUseId, card, onRefused: draft?.onChanged });
   if (decision !== "approved" || !draft)
     return decision;
   const refusal = (draft.account ? accountChangedSince(draft.account) : null) ?? (draft.binding ? draftChangedSince(draft.binding, draft.gwsBin) : null);
@@ -18335,7 +18358,7 @@ function runSendGate(command, reason, onStageError, summary, toolUseId, send = {
     ...send.textInFile ? { textInFile: true } : {},
     ...send.postFields ? { postFields: send.postFields } : {}
   };
-  const decision = runGateRequest(command, reason, { action: "request_send_gate", onStageError, summary, toolUseId, card, onRefused: payload?.onChanged });
+  const decision = runGateRequest(command, reason, { action: SEND_GATE_ACTION, onStageError, summary, toolUseId, card, onRefused: payload?.onChanged });
   if (decision !== "approved" || !payload?.binding)
     return decision;
   const refusal = payloadChangedSince(payload.binding);
@@ -20751,12 +20774,14 @@ function onecliTokenInScripts(commands, line, depth = 0, underRun = false) {
 export {
   ALLOWED_FILES,
   DBT_WRITE,
+  DESTRUCTIVE_GATE_ACTION,
   DESTRUCTIVE_MONGO,
   DESTRUCTIVE_SQL_PATTERNS,
   DEV_ONLY_LOGIN,
   DEV_SCOPE_FILE_ENV,
   EDIT_TOOLS,
   EMAIL_BYPASS_FLAGS,
+  EMAIL_GATE_ACTION,
   FORMATTED_WRAPPER,
   GATE_CLAIM_DIR,
   GATE_DIR,
@@ -20778,6 +20803,7 @@ export {
   OPERATOR_OVERRIDE_FLAGS,
   PG_PRIVILEGE_SQL_PATTERNS,
   PLATFORM_DESTRUCTIVE,
+  PROD_GATE_ACTION,
   PROTECTED_GLOBS,
   PROTECTED_HOME_DIRS,
   PROTECTED_SEGMENTS,
@@ -20790,6 +20816,7 @@ export {
   SELF_APPROVAL_BLOCK_REASON,
   SELF_APPROVAL_RE,
   SEND_ALONE,
+  SEND_GATE_ACTION,
   SEND_SCOPE_FILE_ENV,
   SHELLS,
   SNAPSHOT_GIT_MUTATION_BLOCK_REASON,
@@ -20830,6 +20857,8 @@ export {
   draftChangedSince,
   editPathsFromToolInput,
   editRefusal,
+  emailGateFields,
+  emailGateRequestContent,
   envelopeFromJsonRaw,
   evaluateBashCommand,
   evaluateEmailSend,
@@ -20901,6 +20930,7 @@ export {
   runSendGate,
   selfMatchingKillReason,
   sendsNothing,
+  shellCwdOf,
   shellScript,
   sleepSync,
   soleCommand,
