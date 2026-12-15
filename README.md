@@ -21,7 +21,6 @@ receives security, rollback, and verification depth.
 | Claude Code / Codex / agy | `analytics-verify` | 1.9.2 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
 | Claude Code / Codex / agy | `test-audit` | 1.4.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-audit` (named `ci-speed` before 1.4.0), loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
 | Claude Code / Codex / OpenCode / agy | `comment-rule` | 2.1.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet. Also `comment-audit`, loaded on demand: a batched sweep that deletes, files, moves or enforces each comment in one scope per pull request |
-| Claude Code / Codex / agy / NanoClaw | `concise` | 1.1.0 | Session-only concise, grammatical chat mode |
 
 ### Delegation is the agent's choice; how it delegates is not
 
@@ -304,7 +303,6 @@ artifact, environment and command, and invalidate it after relevant changes.
 /plugin install analytics-verify@davekim917-bootstrap
 /plugin install test-audit@davekim917-bootstrap
 /plugin install comment-rule@davekim917-bootstrap
-/plugin install concise@davekim917-bootstrap
 ```
 
 ### Codex
@@ -329,7 +327,6 @@ codex plugin add wwed@davekim917-bootstrap
 codex plugin add analytics-verify@davekim917-bootstrap
 codex plugin add test-audit@davekim917-bootstrap
 codex plugin add comment-rule@davekim917-bootstrap
-codex plugin add concise@davekim917-bootstrap
 ```
 
 For a local checkout at `~/plugins/bootstrap`:
@@ -572,24 +569,6 @@ records in the same diff is not lost; a rule the code could check still needs en
 assert or lint rule that replaces it and where that goes, or `none` with the reason code can't
 check it. The comment stays until that enforcement exists in the change or on the base branch.
 
-### Concise
-
-`concise` is opt-in and applies only to the current conversation. In Claude Code, Codex, or
-NanoClaw, ask to "use the concise skill". Ask to "turn concise mode off" to restore the session's
-usual response style. It never becomes a persistent preference, shared instruction, or always-on
-mode. Start a fresh host session after installing the plugin so its skill catalog includes it.
-
-The canonical skill for every runtime is
-`~/plugins/bootstrap/plugins/concise/skills/concise/SKILL.md`. From the NanoClaw checkout, run the enabler to mirror its
-skill to OpenCode; Claude and Codex read the declared plugin directly from the container mount:
-
-```bash
-pnpm exec tsx scripts/enable-agent-plugin.ts bootstrap
-```
-
-Respawn the target agent after an update. Do not copy this skill into `container/skills/` or create
-a NanoClaw always-on ruleset.
-
 ## Upgrading from pre-4.0 / pre-1.0
 
 Older Bootstrap releases leaked permanent Codex agent definitions into active runtime homes: six
@@ -652,8 +631,7 @@ bootstrap/
 │   ├── workflow-agents/
 │   ├── orchestrate/
 │   ├── wwbd/
-│   ├── comment-rule/
-│   └── concise/
+│   └── comment-rule/
 ├── evals/
 ├── scripts/
 └── deprecated/

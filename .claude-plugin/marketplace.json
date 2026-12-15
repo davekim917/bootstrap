@@ -24,12 +24,6 @@
       "version": "1.7.0"
     },
     {
-      "name": "concise",
-      "source": "./plugins/concise",
-      "description": "Session-only concise chat with proper grammar and complete technical artifacts.",
-      "version": "1.1.0"
-    },
-    {
       "name": "instruction-audit",
       "source": "./plugins/instruction-audit",
       "description": "Read-only audit of the always-on instruction surface \u2014 host and container \u2014 for context waste, dead rules, cross-layer contradictions, and unclear authority.",
