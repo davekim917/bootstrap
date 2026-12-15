@@ -1,8 +1,9 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import { join } from 'node:path';
 
 const hooks = join(import.meta.dir, '../plugins/workflow-agents/hooks');
-const target = join(hooks, 'guards/workflow-guard.mjs');
+const bundles = ['workflow-guard', 'guard-core'];
 const read = file => readFileSync(join(hooks, file), 'utf8');
 const pkg = JSON.parse(read('node_modules/unbash/package.json'));
 if (Bun.version !== '1.4.2' || pkg.version !== '2.2.0') throw new Error('Build with Bun 1.4.2 and unbash 2.2.0');
@@ -18,9 +19,10 @@ const loader = `    let lexer: any;
     } catch {
         return;
     }`;
-const result = await Bun.build({
+// One build per entry: building both together changes what each bundle keeps.
+const build = name => Bun.build({
   root: hooks,
-  entrypoints: [join(hooks, 'workflow-guard.ts')],
+  entrypoints: [join(hooks, `${name}.ts`)],
   target: 'bun',
   define: { 'import.meta.main': 'false' },
   plugins: [{
@@ -35,11 +37,18 @@ const result = await Bun.build({
     },
   }],
 });
-if (result.outputs.length !== 1) throw new Error('Expected a single hook bundle');
 const license = read('node_modules/unbash/LICENSE');
-const bundle = `/* Generated with bun scripts/build-workflow-guard.mjs. Includes unbash ${pkg.version}.\n${license}*/\n` +
-  (await result.outputs[0].text()).replaceAll('` \t\n', '` \\t\n');
-if (bundle.includes('import.meta.resolve') || bundle.includes('import.meta.main')) throw new Error('Unresolved hook entry point or dependency');
-if (process.argv.includes('--check')) {
-  if (readFileSync(target, 'utf8') !== bundle) throw new Error('Rebuild with bun scripts/build-workflow-guard.mjs');
-} else writeFileSync(target, bundle);
+for (const name of bundles) {
+  const { outputs } = await build(name);
+  if (outputs.length !== 1) throw new Error(`Expected a single bundle for ${name}.ts`);
+  const output = outputs[0];
+  const bundle = `/* Generated with bun scripts/build-workflow-guard.mjs. Includes unbash ${pkg.version}.\n${license}*/\n` +
+    (await output.text()).replaceAll('` \t\n', '` \\t\n');
+  if (bundle.includes('import.meta.resolve') || bundle.includes('import.meta.main')) throw new Error('Unresolved hook entry point or dependency');
+  const imports = [...bundle.matchAll(/^import\b[^'"]*['"]([^'"]+)['"]/gm)].map(m => m[1]).filter(s => !isBuiltin(s) && s !== 'bun');
+  if (imports.length) throw new Error(`${name} bundle imports packages: ${imports.join(', ')}`);
+  const target = join(hooks, `guards/${name}.mjs`);
+  if (process.argv.includes('--check')) {
+    if (readFileSync(target, 'utf8') !== bundle) throw new Error('Rebuild with bun scripts/build-workflow-guard.mjs');
+  } else writeFileSync(target, bundle);
+}
