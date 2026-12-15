@@ -255,6 +255,24 @@ describe('an approval releases only the request this hook staged', () => {
         }
     });
 
+    test("the host's answer to a deferred filing ends the poll as a wait, never as a cancel", async () => {
+        const sqlite = await import('bun:sqlite');
+        mock.module('bun:sqlite', () => ({
+            Database: class {
+                exec(): void {}
+                prepare() {
+                    return { get: () => ({ status: 'failed', error: 'Deferred: approved for one retry; run the command again to run it.' }) };
+                }
+                close(): void {}
+            },
+        }));
+        try {
+            expect(pollDeliveredTable('gate-1', 1000, gateReceiptOf(staged))).toBe('timeout');
+        } finally {
+            mock.module('bun:sqlite', () => sqlite);
+        }
+    });
+
     test("a host refusal made before any card reaches the caller's refusal hook as written", async () => {
         const sqlite = await import('bun:sqlite');
         const text = 'Email send refused before any card: this card could not show the send without its shell command. Send it again in the skill shape.';
