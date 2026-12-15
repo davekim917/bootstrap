@@ -656,17 +656,25 @@ const claudeGateWait = claudeNamedWait === undefined ? GATE_WAIT_SECONDS : Math.
 if (!(claudeGateHook?.timeout > claudeGateWait) || claudeGateHook?.onFailure !== 'block') {
   fail(`the Claude block-destructive hook needs a timeout above its ${claudeGateWait}s approval wait and onFailure: block`);
 }
-// codex-guard.sh denies when its guard times out or crashes, since this manifest sets no onFailure. Its watchdog must
-// fire after the guard's approval wait (the core's CODEX_GUARD_WAIT_SECONDS) and before Codex's own timeout.
+// codex-guard.sh denies when its guard times out or crashes, since this manifest sets no onFailure. The manifest hands
+// the wrapper its own timeout, from which the wrapper derives its watchdog and the guard's wait, so the two must agree,
+// and must leave the four-hour wait plus the margins. Without the argument the wrapper keeps the hour under 3660 s.
 const codexGateHook = codexHookManifest?.hooks?.PreToolUse?.flatMap((entry) => entry.hooks ?? [])
   .find((hook) => hook.command?.includes('codex-guard.sh'));
-const codexWatchdog = Number(/^WATCHDOG_SECONDS=(\d+)$/m.exec(readText('plugins/workflow-agents/hooks/codex-guard.sh') ?? '')?.[1]);
-if (!/^export const CODEX_GUARD_WAIT_SECONDS = MAX_GATE_WAIT_SECONDS;$/m.test(readText('plugins/workflow/hooks/guards/block-destructive-core.ts') ?? '')) {
-  fail('block-destructive-core.ts must set CODEX_GUARD_WAIT_SECONDS to MAX_GATE_WAIT_SECONDS, which the Codex watchdog below is checked against');
+const codexWrapper = readText('plugins/workflow-agents/hooks/codex-guard.sh') ?? '';
+const codexPassedTimeout = Number(/ --hook-timeout (\d+)$/.exec(codexGateHook?.command ?? '')?.[1]);
+if (!(codexPassedTimeout === codexGateHook?.timeout && codexPassedTimeout >= MAX_NAMED_GATE_WAIT_SECONDS + 60)) {
+  fail(`the Codex guard hook must pass its own timeout as --hook-timeout, at least ${MAX_NAMED_GATE_WAIT_SECONDS + 60}s`);
 }
-// Margins: the watchdog counts whole seconds from after the wrapper's setup, and the deny must reach Codex in time.
-if (!(codexWatchdog >= MAX_NAMED_GATE_WAIT_SECONDS + 30 && codexGateHook?.timeout >= codexWatchdog + 30)) {
-  fail(`the Codex guard hook needs codex-guard.sh's watchdog at least 30 s above its ${MAX_NAMED_GATE_WAIT_SECONDS}s approval wait and the hook timeout at least 30 s above the watchdog`);
+if (Number(/^MAX_GATE_WAIT_SECONDS=(\d+)$/m.exec(codexWrapper)?.[1]) !== MAX_NAMED_GATE_WAIT_SECONDS) {
+  fail(`codex-guard.sh MAX_GATE_WAIT_SECONDS must equal the core's ${MAX_NAMED_GATE_WAIT_SECONDS}`);
+}
+const codexFallbackWatchdog = Number(/^WATCHDOG_SECONDS=(\d+)$/m.exec(codexWrapper)?.[1]);
+if (!(codexFallbackWatchdog > GATE_WAIT_SECONDS && codexFallbackWatchdog < 3660)) {
+  fail(`codex-guard.sh needs a fallback WATCHDOG_SECONDS above the ${GATE_WAIT_SECONDS}s unnamed wait and below the 3660 s older manifests set`);
+}
+if (!/^export const CODEX_GUARD_WAIT_SECONDS = MAX_GATE_WAIT_SECONDS;$/m.test(readText('plugins/workflow/hooks/guards/block-destructive-core.ts') ?? '')) {
+  fail('block-destructive-core.ts must set CODEX_GUARD_WAIT_SECONDS to MAX_GATE_WAIT_SECONDS');
 }
 // agy's registration lives in NanoClaw; agy-supervisor.ts reads its timeout and keeps the watchdog and the wait under
 // it. It imports no module, so its copy of the cap must equal the core's.

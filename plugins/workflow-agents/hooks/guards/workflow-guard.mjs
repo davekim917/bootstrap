@@ -18081,11 +18081,12 @@ function registeredHookTimeoutSeconds(file, marker, blocking) {
   }
   return null;
 }
-function nameCodexGateWait(startedAtMs, systemHooksPath = CODEX_SYSTEM_HOOKS_PATH, peerManifests = []) {
+function nameCodexGateWait(startedAtMs, opts = {}) {
   const full = CODEX_GUARD_WAIT_SECONDS + GATE_KILL_MARGIN_SECONDS;
-  const system = registeredHookTimeoutSeconds(systemHooksPath, CODEX_SYSTEM_GUARD_MARKER, true);
-  const peers = peerManifests.filter((file) => existsSync2(file)).map((file) => registeredHookTimeoutSeconds(file, "codex-guard.sh", false));
-  const holds = system !== null && system >= full && peers.every((timeout) => timeout !== null && timeout >= full);
+  const system = registeredHookTimeoutSeconds(opts.systemHooksPath ?? CODEX_SYSTEM_HOOKS_PATH, CODEX_SYSTEM_GUARD_MARKER, true);
+  const peers = (opts.peerManifests ?? []).filter((file) => existsSync2(file)).map((file) => registeredHookTimeoutSeconds(file, "codex-guard.sh", false));
+  const own = opts.ownLimitSeconds === undefined || opts.ownLimitSeconds >= CODEX_GUARD_WAIT_SECONDS;
+  const holds = own && system !== null && system >= full && peers.every((timeout) => timeout !== null && timeout >= full);
   nameGateWait(holds ? CODEX_GUARD_WAIT_SECONDS : 0, startedAtMs);
 }
 var CLAIM_PUBLISH_TIMEOUT_MS = 15000;
@@ -21055,7 +21056,10 @@ function emitDeny(reason) {
   process.exit(0);
 }
 function main() {
-  nameCodexGateWait(performance.timeOrigin);
+  const ownWait = process.env.NANOCLAW_GATE_WAIT_SECONDS;
+  nameCodexGateWait(performance.timeOrigin, {
+    ownLimitSeconds: ownWait !== undefined && /^[1-9][0-9]{0,8}$/.test(ownWait) ? Number(ownWait) : 0
+  });
   let verdict;
   try {
     const eventArg = process.argv[2];

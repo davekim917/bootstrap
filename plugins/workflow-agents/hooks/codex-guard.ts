@@ -30,7 +30,11 @@ function emitDeny(reason: string): never {
 }
 
 export function main(): void {
-    nameCodexGateWait(performance.timeOrigin);
+    // codex-guard.sh sets this from the timeout the manifest Codex loaded gives this hook; nothing else may set it.
+    const ownWait = process.env.NANOCLAW_GATE_WAIT_SECONDS;
+    nameCodexGateWait(performance.timeOrigin, {
+        ownLimitSeconds: ownWait !== undefined && /^[1-9][0-9]{0,8}$/.test(ownWait) ? Number(ownWait) : 0,
+    });
     let verdict;
     try {
         const eventArg = process.argv[2];

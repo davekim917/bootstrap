@@ -18054,7 +18054,7 @@ function namedGateWaitMs() {
   return gateDeadlineMs === undefined ? undefined : Math.floor(gateDeadlineMs - Date.now());
 }
 function gateWaitLeftMs() {
-  return namedGateWaitMs() ?? UNNAMED_GATE_WAIT_MS;
+  return namedGateWaitMs();
 }
 var GATE_KILL_MARGIN_SECONDS = 60;
 var CODEX_SYSTEM_HOOKS_PATH = "/etc/codex/hooks.json";
@@ -18090,11 +18090,12 @@ function registeredHookTimeoutSeconds(file, marker, blocking) {
   }
   return null;
 }
-function nameCodexGateWait(startedAtMs, systemHooksPath = CODEX_SYSTEM_HOOKS_PATH, peerManifests = []) {
+function nameCodexGateWait(startedAtMs, opts = {}) {
   const full = CODEX_GUARD_WAIT_SECONDS + GATE_KILL_MARGIN_SECONDS;
-  const system = registeredHookTimeoutSeconds(systemHooksPath, CODEX_SYSTEM_GUARD_MARKER, true);
-  const peers = peerManifests.filter((file) => existsSync2(file)).map((file) => registeredHookTimeoutSeconds(file, "codex-guard.sh", false));
-  const holds = system !== null && system >= full && peers.every((timeout) => timeout !== null && timeout >= full);
+  const system = registeredHookTimeoutSeconds(opts.systemHooksPath ?? CODEX_SYSTEM_HOOKS_PATH, CODEX_SYSTEM_GUARD_MARKER, true);
+  const peers = (opts.peerManifests ?? []).filter((file) => existsSync2(file)).map((file) => registeredHookTimeoutSeconds(file, "codex-guard.sh", false));
+  const own = opts.ownLimitSeconds === undefined || opts.ownLimitSeconds >= CODEX_GUARD_WAIT_SECONDS;
+  const holds = own && system !== null && system >= full && peers.every((timeout) => timeout !== null && timeout >= full);
   nameGateWait(holds ? CODEX_GUARD_WAIT_SECONDS : 0, startedAtMs);
 }
 var CLAIM_PUBLISH_TIMEOUT_MS = 15000;

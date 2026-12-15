@@ -2,10 +2,12 @@
 # Codex runs the tool when a PreToolUse hook times out, crashes or prints nothing, unless the registration sets
 # onFailure: block, which this manifest leaves off so NanoClaw's trust rows for it keep matching. This wrapper turns
 # each of those into a deny: the guard's own decision passes through only when the guard exits 0 with output, and a
-# guard still running at the watchdog is killed and denied, before Codex's hook timeout would fire. The watchdog sits
-# above the guard's approval wait (CODEX_GUARD_WAIT_SECONDS) and below the manifest's timeout, and counts wall-clock
-# seconds, since a loop of sleeps drifts past its count over four hours.
-WATCHDOG_SECONDS=14430
+# guard still running at the watchdog is killed and denied, before Codex's hook timeout would fire. The manifest passes
+# its own timeout as --hook-timeout, so the watchdog and the guard's approval wait follow whichever manifest Codex
+# loaded; without one, the watchdog sits under the 3660 s timeout older manifests set and the guard waits the hour.
+# The watchdog counts wall-clock seconds, since a loop of sleeps drifts past its count over hours.
+WATCHDOG_SECONDS=3630
+MAX_GATE_WAIT_SECONDS=14400
 
 # An inherited SHELLOPTS can turn these on, and errexit would end the wrapper before it prints a deny.
 set +o errexit +o pipefail +o nounset
@@ -27,9 +29,16 @@ version="$(bun --version 2>/dev/null)" || deny "$too_old"
 major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[2]})) patch=$((10#${BASH_REMATCH[3]}))
 (( major > 1 || (major == 1 && (minor > 3 || (minor == 3 && patch >= 3))) )) || deny "$too_old"
 
+unset NANOCLAW_GATE_WAIT_SECONDS
+if [ "${2:-}" = "--hook-timeout" ] && [[ "${3:-}" =~ ^[1-9][0-9]{0,8}$ ]]; then
+    WATCHDOG_SECONDS=$(( $3 > 31 ? $3 - 30 : 1 ))
+    wait_seconds=$(( $3 > 61 ? $3 - 60 : 1 ))
+    export NANOCLAW_GATE_WAIT_SECONDS=$(( wait_seconds < MAX_GATE_WAIT_SECONDS ? wait_seconds : MAX_GATE_WAIT_SECONDS ))
+fi
+
 # A background job in a non-interactive shell reads /dev/null unless given stdin explicitly.
 exec 3<&0
-bun --no-env-file --config=/dev/null "$here/guards/workflow-guard.mjs" "$@" <&3 >"$out" &
+bun --no-env-file --config=/dev/null "$here/guards/workflow-guard.mjs" "$1" <&3 >"$out" &
 guard=$!
 exec 3<&-
 (

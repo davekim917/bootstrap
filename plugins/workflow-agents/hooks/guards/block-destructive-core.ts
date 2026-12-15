@@ -12303,9 +12303,9 @@ function namedGateWaitMs(): number | undefined {
     return gateDeadlineMs === undefined ? undefined : Math.floor(gateDeadlineMs - Date.now());
 }
 
-/** The whole milliseconds the next gate this process raises may wait: the time left of a named wait, else the hour. */
-export function gateWaitLeftMs(): number {
-    return namedGateWaitMs() ?? UNNAMED_GATE_WAIT_MS;
+/** The whole milliseconds left of this process's named wait; undefined when none was named, which is the hour. */
+export function gateWaitLeftMs(): number | undefined {
+    return namedGateWaitMs();
 }
 
 /** Seconds a hook keeps between the end of its wait and its runtime's kill, so it still answers the deny itself. */
@@ -12313,7 +12313,7 @@ export const GATE_KILL_MARGIN_SECONDS = 60;
 /** NanoClaw's own Codex guard chain, in the system layer every Codex home in its image reads; root-owned there. */
 export const CODEX_SYSTEM_HOOKS_PATH = '/etc/codex/hooks.json';
 const CODEX_SYSTEM_GUARD_MARKER = '/codex-hooks/cli.ts PreToolUse';
-/** How long codex-guard.sh lets this guard run before its watchdog denies, less the kill margin. */
+/** The wait the Codex hooks name when every registration holds it; codex-guard.sh caps the guard's own wait here too. */
 export const CODEX_GUARD_WAIT_SECONDS = MAX_GATE_WAIT_SECONDS;
 
 /**
@@ -12349,23 +12349,23 @@ export function registeredHookTimeoutSeconds(file: string, marker: string, block
 
 /**
  * Names this process's wait for a Codex tool call. NanoClaw's guard chain and this plugin's codex-guard both gate every
- * Codex call and share one card, so the card may last only as long as every one of them waits: this plugin's watchdog
- * allows `CODEX_GUARD_WAIT_SECONDS`, the system registration's timeout bounds the chain, and `peerManifests` are the
- * plugin manifests Codex may have loaded the other hook from (the chain passes them; a copy installed before this
- * release waits the hour). Codex runs the tool when a hook times out unless the registration blocks. Unless every bound
- * holds the full wait, this names nothing, so every hook waits the hour and files the same unnamed card it always has.
+ * Codex call and share one card, so the card may last only as long as every one of them can wait: `ownLimitSeconds`
+ * (what this process's own registration leaves it), the system registration's timeout for the chain, which must also
+ * block (Codex runs the tool when a hook times out unless it does), and the timeout of each plugin manifest in
+ * `peerManifests` that Codex may have loaded codex-guard from. Unless every bound holds the full wait this names
+ * nothing, so every hook waits the hour and files the same unnamed card it always has.
  */
 export function nameCodexGateWait(
     startedAtMs: number,
-    systemHooksPath: string = CODEX_SYSTEM_HOOKS_PATH,
-    peerManifests: string[] = [],
+    opts: { systemHooksPath?: string; peerManifests?: string[]; ownLimitSeconds?: number } = {},
 ): void {
     const full = CODEX_GUARD_WAIT_SECONDS + GATE_KILL_MARGIN_SECONDS;
-    const system = registeredHookTimeoutSeconds(systemHooksPath, CODEX_SYSTEM_GUARD_MARKER, true);
-    const peers = peerManifests
+    const system = registeredHookTimeoutSeconds(opts.systemHooksPath ?? CODEX_SYSTEM_HOOKS_PATH, CODEX_SYSTEM_GUARD_MARKER, true);
+    const peers = (opts.peerManifests ?? [])
         .filter((file) => existsSync(file))
         .map((file) => registeredHookTimeoutSeconds(file, 'codex-guard.sh', false));
-    const holds = system !== null && system >= full && peers.every((timeout) => timeout !== null && timeout >= full);
+    const own = opts.ownLimitSeconds === undefined || opts.ownLimitSeconds >= CODEX_GUARD_WAIT_SECONDS;
+    const holds = own && system !== null && system >= full && peers.every((timeout) => timeout !== null && timeout >= full);
     nameGateWait(holds ? CODEX_GUARD_WAIT_SECONDS : 0, startedAtMs);
 }
 

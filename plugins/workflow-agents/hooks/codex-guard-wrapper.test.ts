@@ -11,11 +11,11 @@ afterEach(() => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-type RunOptions = { cwd?: string; env?: Record<string, string | undefined> };
+type RunOptions = { cwd?: string; env?: Record<string, string | undefined>; args?: string[] };
 
 async function run(wrapper: string, stdin: string, options: RunOptions = {}): Promise<{ status: number; stdout: string; ms: number }> {
     const started = performance.now();
-    const proc = Bun.spawn(['bash', wrapper, 'PreToolUse'], {
+    const proc = Bun.spawn(['bash', wrapper, 'PreToolUse', ...(options.args ?? [])], {
         stdin: new Blob([stdin]), stdout: 'pipe', stderr: 'pipe', cwd: options.cwd, env: options.env ?? process.env,
     });
     const status = await proc.exited;
@@ -47,7 +47,8 @@ function denyReason(stdout: string): string {
     return output.hookSpecificOutput.permissionDecisionReason;
 }
 
-const GUARD_VARIABLES = environmentReads(guardSources());
+/** Every variable the guard reads, but the wait: the wrapper sets that one from the manifest's timeout, never the caller. */
+const GUARD_VARIABLES = environmentReads(guardSources()).filter((name) => name !== 'NANOCLAW_GATE_WAIT_SECONDS');
 
 /** The environment without `names`, so a row sees only the value it sets. */
 function without(...names: string[]): Record<string, string | undefined> {
@@ -223,5 +224,24 @@ describe('a bun that cannot honour --no-env-file is refused', () => {
 
     test.each([['1.3.3\n'], ['1.3.10\n'], ['1.10.0\n'], ['2.0.0\n'], ['1.4.2']])('%j runs the guard', async (version) => {
         expect(JSON.parse((await run(withStandIn(allowed), '{}', { env: bunReporting(version) })).stdout)).toEqual({ continue: true });
+    });
+});
+
+describe("the guard's approval wait follows the timeout the manifest Codex loaded gives this hook", () => {
+    const echoWait = "process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: String(process.env.NANOCLAW_GATE_WAIT_SECONDS) } }));";
+    test.each([
+        ['the four-hour manifest', ['--hook-timeout', '14460'], '14400'],
+        ['a day, capped at four hours', ['--hook-timeout', '86400'], '14400'],
+        ['a manifest from before it named one', [], 'undefined'],
+        ['a malformed timeout', ['--hook-timeout', '4h'], 'undefined'],
+    ])('%s', async (_what, args, wait) => {
+        const { stdout } = await run(withStandIn(echoWait), '{}', { args, env: { ...process.env, NANOCLAW_GATE_WAIT_SECONDS: '99999' } });
+        expect(denyReason(stdout)).toBe(wait);
+    });
+
+    test('the watchdog fires inside the timeout the manifest names', async () => {
+        const { stdout, ms } = await run(withStandIn('await Bun.sleep(60_000);', 3000), '{}', { args: ['--hook-timeout', '33'] });
+        expect(denyReason(stdout)).toMatch(/did not finish/);
+        expect(ms).toBeLessThan(10_000);
     });
 });

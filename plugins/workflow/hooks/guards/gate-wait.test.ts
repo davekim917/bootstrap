@@ -96,8 +96,8 @@ describe("a Codex gate's wait comes from the registrations that kill it", () => 
         ['a chain that blocks but names no timeout', { onFailure: 'block' }, HOUR],
         ['no system registration at all', null, HOUR],
     ] as Array<[string, Record<string, unknown> | null, number]>)('%s', (_what, handler, most) => {
-        REAL.nameCodexGateWait(Date.now(), systemHooks(handler), []);
-        const left = REAL.gateWaitLeftMs();
+        REAL.nameCodexGateWait(Date.now(), { systemHooksPath: systemHooks(handler) });
+        const left = REAL.gateWaitLeftMs() ?? HOUR;
         expect(left).toBeLessThanOrEqual(most);
         expect(left).toBeGreaterThan(most - 5_000);
     });
@@ -109,8 +109,21 @@ describe("a Codex gate's wait comes from the registrations that kill it", () => 
         const peer = join(mkdtempSync(join(tmpdir(), 'codex-peer-manifest-')), 'workflow-hooks.json');
         dirs.push(join(peer, '..'));
         writeFileSync(peer, JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'bash "${PLUGIN_ROOT}/hooks/codex-guard.sh" PreToolUse', timeout: peerTimeout }] }] } }));
-        REAL.nameCodexGateWait(Date.now(), systemHooks({ timeout: 14460, onFailure: 'block' }), [peer, join(peer, '..', 'absent.json')]);
-        const left = REAL.gateWaitLeftMs();
+        REAL.nameCodexGateWait(Date.now(), {
+            systemHooksPath: systemHooks({ timeout: 14460, onFailure: 'block' }),
+            peerManifests: [peer, join(peer, '..', 'absent.json')],
+        });
+        const left = REAL.gateWaitLeftMs() ?? HOUR;
+        expect(left).toBeLessThanOrEqual(most);
+        expect(left).toBeGreaterThan(most - 5_000);
+    });
+
+    test.each([
+        ['its own manifest leaves it the four hours', 14400, 4 * HOUR],
+        ['its own manifest leaves it less', 3600, HOUR],
+    ])('this hook process: %s', (_what, ownLimitSeconds, most) => {
+        REAL.nameCodexGateWait(Date.now(), { systemHooksPath: systemHooks({ timeout: 14460, onFailure: 'block' }), ownLimitSeconds });
+        const left = REAL.gateWaitLeftMs() ?? HOUR;
         expect(left).toBeLessThanOrEqual(most);
         expect(left).toBeGreaterThan(most - 5_000);
     });
@@ -120,7 +133,7 @@ describe("a Codex gate's wait comes from the registrations that kill it", () => 
         dirs.push(dir);
         const file = join(dir, 'hooks.json');
         writeFileSync(file, JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'bash other.sh', timeout: 14460, onFailure: 'block' }] }] } }));
-        REAL.nameCodexGateWait(Date.now(), file);
-        expect(REAL.gateWaitLeftMs()).toBe(HOUR);
+        REAL.nameCodexGateWait(Date.now(), { systemHooksPath: file });
+        expect(REAL.gateWaitLeftMs()).toBeUndefined();
     });
 });
