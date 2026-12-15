@@ -18090,9 +18090,12 @@ function registeredHookTimeoutSeconds(file, marker, blocking) {
   }
   return null;
 }
-function nameCodexGateWait(startedAtMs, systemHooksPath = CODEX_SYSTEM_HOOKS_PATH) {
-  const timeout = registeredHookTimeoutSeconds(systemHooksPath, CODEX_SYSTEM_GUARD_MARKER, true);
-  nameGateWait(timeout === null ? 0 : Math.min(CODEX_GUARD_WAIT_SECONDS, timeout - GATE_KILL_MARGIN_SECONDS), startedAtMs);
+function nameCodexGateWait(startedAtMs, systemHooksPath = CODEX_SYSTEM_HOOKS_PATH, peerManifests = []) {
+  const full = CODEX_GUARD_WAIT_SECONDS + GATE_KILL_MARGIN_SECONDS;
+  const system = registeredHookTimeoutSeconds(systemHooksPath, CODEX_SYSTEM_GUARD_MARKER, true);
+  const peers = peerManifests.filter((file) => existsSync2(file)).map((file) => registeredHookTimeoutSeconds(file, "codex-guard.sh", false));
+  const holds = system !== null && system >= full && peers.every((timeout) => timeout !== null && timeout >= full);
+  nameGateWait(holds ? CODEX_GUARD_WAIT_SECONDS : 0, startedAtMs);
 }
 var CLAIM_PUBLISH_TIMEOUT_MS = 15000;
 var CLAIM_POLL_INTERVAL_MS = 25;
@@ -18262,12 +18265,24 @@ function peerReceipt(stored, own, nowMs = Date.now()) {
 }
 var PEER_WAIT_SKEW_MS = 5000;
 function peerCardEndsInTime(requestId, theirWait, ourWait, nowMs) {
+  const cardEndMs = gateCardEndMs(requestId, theirWait);
+  const oursMs = typeof ourWait === "number" && Number.isFinite(ourWait) && ourWait >= 1 ? ourWait : UNNAMED_GATE_WAIT_MS;
+  return cardEndMs !== null && cardEndMs <= nowMs + oursMs + PEER_WAIT_SKEW_MS;
+}
+function gateCardEndMs(requestId, waitMs) {
   const filedAtMs = typeof requestId === "string" ? Number(/^gate-(\d+)-/.exec(requestId)?.[1]) : NaN;
   if (!Number.isSafeInteger(filedAtMs))
-    return false;
-  const cardMs = typeof theirWait === "number" && Number.isFinite(theirWait) && theirWait >= 1 ? Math.floor(theirWait) : UNNAMED_GATE_WAIT_MS;
-  const oursMs = typeof ourWait === "number" && Number.isFinite(ourWait) && ourWait >= 1 ? ourWait : UNNAMED_GATE_WAIT_MS;
-  return filedAtMs + cardMs <= nowMs + oursMs + PEER_WAIT_SKEW_MS;
+    return null;
+  return filedAtMs + (typeof waitMs === "number" && Number.isFinite(waitMs) && waitMs >= 1 ? Math.floor(waitMs) : UNNAMED_GATE_WAIT_MS);
+}
+function joinedPollMs(stored, ownWaitMs, nowMs = Date.now()) {
+  try {
+    const { requestId, waitMs } = JSON.parse(stored);
+    const endMs = gateCardEndMs(requestId, waitMs);
+    return endMs === null ? ownWaitMs : Math.max(ownWaitMs, endMs - nowMs);
+  } catch {
+    return ownWaitMs;
+  }
 }
 function stagedRequest(requestId) {
   const { Database } = __require("bun:sqlite");
@@ -18330,9 +18345,10 @@ function runGateRequest(command, reason, opts) {
     const claim = claimGateRequest(key);
     if (!claim.owner && claim.requestId && !gateRequestAlreadyDecided(claim.requestId)) {
       const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
-      const receipt = peerReceipt(stagedRequest(claim.requestId), own);
-      if (receipt)
-        return pollDeliveredTable(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
+      const stored = stagedRequest(claim.requestId);
+      const receipt = peerReceipt(stored, own);
+      if (receipt && stored)
+        return pollDeliveredTable(claim.requestId, joinedPollMs(stored, waitMs ?? UNNAMED_GATE_WAIT_MS), receipt, opts.onRefused);
     }
   }
   let requestId;
@@ -20923,6 +20939,7 @@ export {
   isProtectedPath,
   isSafePath,
   isSnapshotRepoPath,
+  joinedPollMs,
   labRepoRefName,
   labTargetOf,
   leftOffRefusal,

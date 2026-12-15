@@ -664,8 +664,9 @@ const codexWatchdog = Number(/^WATCHDOG_SECONDS=(\d+)$/m.exec(readText('plugins/
 if (!/^export const CODEX_GUARD_WAIT_SECONDS = MAX_GATE_WAIT_SECONDS;$/m.test(readText('plugins/workflow/hooks/guards/block-destructive-core.ts') ?? '')) {
   fail('block-destructive-core.ts must set CODEX_GUARD_WAIT_SECONDS to MAX_GATE_WAIT_SECONDS, which the Codex watchdog below is checked against');
 }
-if (!(codexWatchdog > MAX_NAMED_GATE_WAIT_SECONDS && codexGateHook?.timeout > codexWatchdog)) {
-  fail(`the Codex guard hook needs codex-guard.sh's watchdog above its ${MAX_NAMED_GATE_WAIT_SECONDS}s approval wait and the hook timeout above the watchdog`);
+// Margins: the watchdog counts whole seconds from after the wrapper's setup, and the deny must reach Codex in time.
+if (!(codexWatchdog >= MAX_NAMED_GATE_WAIT_SECONDS + 30 && codexGateHook?.timeout >= codexWatchdog + 30)) {
+  fail(`the Codex guard hook needs codex-guard.sh's watchdog at least 30 s above its ${MAX_NAMED_GATE_WAIT_SECONDS}s approval wait and the hook timeout at least 30 s above the watchdog`);
 }
 // agy's registration lives in NanoClaw; agy-supervisor.ts reads its timeout and keeps the watchdog and the wait under
 // it. It imports no module, so its copy of the cap must equal the core's.

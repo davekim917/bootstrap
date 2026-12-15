@@ -47,10 +47,11 @@ export function registeredTimeoutSeconds(file: string = AGY_HOOKS_PATH): number 
  * run the tool when a hook times out. Without a readable registration the guard names no wait and waits the hour.
  */
 export function guardDeadlines(timeout: number | null): { watchdogSeconds: number; waitSeconds?: number } {
-    if (timeout === null || timeout <= 2 * WATCHDOG_MARGIN_SECONDS + 60) return { watchdogSeconds: WATCHDOG_SECONDS };
+    if (timeout === null) return { watchdogSeconds: WATCHDOG_SECONDS };
+    // A registration too short for both margins still gets a watchdog inside it, and a wait too short for any card.
     return {
-        watchdogSeconds: timeout - WATCHDOG_MARGIN_SECONDS,
-        waitSeconds: Math.min(MAX_GATE_WAIT_SECONDS, timeout - 2 * WATCHDOG_MARGIN_SECONDS),
+        watchdogSeconds: Math.max(1, timeout - WATCHDOG_MARGIN_SECONDS),
+        waitSeconds: Math.max(1, Math.min(MAX_GATE_WAIT_SECONDS, timeout - 2 * WATCHDOG_MARGIN_SECONDS)),
     };
 }
 const MINIMUM_BUN = [1, 3, 3];

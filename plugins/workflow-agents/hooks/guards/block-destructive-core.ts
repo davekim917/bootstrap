@@ -12349,13 +12349,24 @@ export function registeredHookTimeoutSeconds(file: string, marker: string, block
 
 /**
  * Names this process's wait for a Codex tool call. NanoClaw's guard chain and this plugin's codex-guard both gate every
- * Codex call and share one card, so the card may last only as long as both wait: this plugin's watchdog allows
- * `CODEX_GUARD_WAIT_SECONDS`, and the system registration's timeout bounds the chain. Codex runs the tool when a hook
- * times out unless the registration blocks, so a system registration that doesn't names nothing, and both wait the hour.
+ * Codex call and share one card, so the card may last only as long as every one of them waits: this plugin's watchdog
+ * allows `CODEX_GUARD_WAIT_SECONDS`, the system registration's timeout bounds the chain, and `peerManifests` are the
+ * plugin manifests Codex may have loaded the other hook from (the chain passes them; a copy installed before this
+ * release waits the hour). Codex runs the tool when a hook times out unless the registration blocks. Unless every bound
+ * holds the full wait, this names nothing, so every hook waits the hour and files the same unnamed card it always has.
  */
-export function nameCodexGateWait(startedAtMs: number, systemHooksPath: string = CODEX_SYSTEM_HOOKS_PATH): void {
-    const timeout = registeredHookTimeoutSeconds(systemHooksPath, CODEX_SYSTEM_GUARD_MARKER, true);
-    nameGateWait(timeout === null ? 0 : Math.min(CODEX_GUARD_WAIT_SECONDS, timeout - GATE_KILL_MARGIN_SECONDS), startedAtMs);
+export function nameCodexGateWait(
+    startedAtMs: number,
+    systemHooksPath: string = CODEX_SYSTEM_HOOKS_PATH,
+    peerManifests: string[] = [],
+): void {
+    const full = CODEX_GUARD_WAIT_SECONDS + GATE_KILL_MARGIN_SECONDS;
+    const system = registeredHookTimeoutSeconds(systemHooksPath, CODEX_SYSTEM_GUARD_MARKER, true);
+    const peers = peerManifests
+        .filter((file) => existsSync(file))
+        .map((file) => registeredHookTimeoutSeconds(file, 'codex-guard.sh', false));
+    const holds = system !== null && system >= full && peers.every((timeout) => timeout !== null && timeout >= full);
+    nameGateWait(holds ? CODEX_GUARD_WAIT_SECONDS : 0, startedAtMs);
 }
 
 /** How long a loser waits for the owner to publish its requestId. */
@@ -12734,11 +12745,30 @@ export const PEER_WAIT_SKEW_MS = 5_000;
  * waiter would say a window it doesn't have, so this hook files its own card instead.
  */
 function peerCardEndsInTime(requestId: unknown, theirWait: unknown, ourWait: unknown, nowMs: number): boolean {
-    const filedAtMs = typeof requestId === 'string' ? Number(/^gate-(\d+)-/.exec(requestId)?.[1]) : NaN;
-    if (!Number.isSafeInteger(filedAtMs)) return false;
-    const cardMs = typeof theirWait === 'number' && Number.isFinite(theirWait) && theirWait >= 1 ? Math.floor(theirWait) : UNNAMED_GATE_WAIT_MS;
+    const cardEndMs = gateCardEndMs(requestId, theirWait);
     const oursMs = typeof ourWait === 'number' && Number.isFinite(ourWait) && ourWait >= 1 ? ourWait : UNNAMED_GATE_WAIT_MS;
-    return filedAtMs + cardMs <= nowMs + oursMs + PEER_WAIT_SKEW_MS;
+    return cardEndMs !== null && cardEndMs <= nowMs + oursMs + PEER_WAIT_SKEW_MS;
+}
+
+/** When the host closes the card for a request: its filing time (in its id) plus the wait it names, else the hour. */
+function gateCardEndMs(requestId: unknown, waitMs: unknown): number | null {
+    const filedAtMs = typeof requestId === 'string' ? Number(/^gate-(\d+)-/.exec(requestId)?.[1]) : NaN;
+    if (!Number.isSafeInteger(filedAtMs)) return null;
+    return filedAtMs + (typeof waitMs === 'number' && Number.isFinite(waitMs) && waitMs >= 1 ? Math.floor(waitMs) : UNNAMED_GATE_WAIT_MS);
+}
+
+/**
+ * How long to poll a peer's card this hook joined: its own wait, or until the card closes when that is later (by at
+ * most the skew), so an approval in the card's last seconds reaches every hook it stands for.
+ */
+export function joinedPollMs(stored: string, ownWaitMs: number, nowMs: number = Date.now()): number {
+    try {
+        const { requestId, waitMs } = JSON.parse(stored) as Record<string, unknown>;
+        const endMs = gateCardEndMs(requestId, waitMs);
+        return endMs === null ? ownWaitMs : Math.max(ownWaitMs, endMs - nowMs);
+    } catch {
+        return ownWaitMs;
+    }
 }
 
 /** The request a peer staged under `requestId`, as outbound.db holds it; null when it can't be read. */
@@ -12867,8 +12897,9 @@ export function runGateRequest(
             // A peer guard already staged this exact card. Wait on ITS decision
             // so the human answers once and both guards honour that one answer.
             const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
-            const receipt = peerReceipt(stagedRequest(claim.requestId), own);
-            if (receipt) return pollDeliveredTable(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
+            const stored = stagedRequest(claim.requestId);
+            const receipt = peerReceipt(stored, own);
+            if (receipt && stored) return pollDeliveredTable(claim.requestId, joinedPollMs(stored, waitMs ?? UNNAMED_GATE_WAIT_MS), receipt, opts.onRefused);
         }
         // Either we own the claim, or nobody published in time. Both stage
         // below; the second case is the fail-closed fallback (two cards beats

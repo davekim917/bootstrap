@@ -14,6 +14,7 @@ import {
     gateRequestContent,
     hostRefusal,
     peerReceipt,
+    joinedPollMs,
     pollDeliveredTable,
 } from './block-destructive-core';
 
@@ -208,11 +209,20 @@ describe('an approval releases only the request this hook staged', () => {
         ['four hours while this hook waits one: its card would outlive the wait', 4 * 60 * 60 * 1000, 60 * 60 * 1000, false],
         ['naming none (the hour) while this hook waits four', undefined, 4 * 60 * 60 * 1000, true],
         ['four hours while this hook names none', 4 * 60 * 60 * 1000, undefined, false],
+        ['closing four seconds after this hook would stop', 4 * 60 * 60 * 1000 + 4_000, 4 * 60 * 60 * 1000, true],
+        ['closing six seconds after this hook would stop', 4 * 60 * 60 * 1000 + 6_000, 4 * 60 * 60 * 1000, false],
     ] as Array<[string, number | undefined, number | undefined, boolean]>)("a peer's card filed now and %s", (_label, theirs, ours, waits) => {
         const now = 1_800_000_000_000;
         const request = (id: string, waitMs?: number) => gateRequestContent(id, 'Destructive command', 's', 'rm -rf build', 'request_destructive_gate', {}, 'call-1', waitMs);
         const stored = request(`gate-${now}-peer`, theirs);
         expect(peerReceipt(stored, request(`gate-${now}-peer`, ours), now)).toBe(waits ? hostReceipt(JSON.parse(stored)) : null);
+    });
+
+    test('a joined card is polled until it closes, when that is after this hook would stop', () => {
+        const now = 1_800_000_000_000;
+        const stored = (waitMs: number) => gateRequestContent(`gate-${now}-peer`, 'l', 's', 'rm -rf build', 'request_destructive_gate', {}, 'call-1', waitMs);
+        expect(joinedPollMs(stored(4 * 60 * 60 * 1000 + 4_000), 4 * 60 * 60 * 1000, now)).toBe(4 * 60 * 60 * 1000 + 4_000);
+        expect(joinedPollMs(stored(60 * 60 * 1000), 4 * 60 * 60 * 1000, now)).toBe(4 * 60 * 60 * 1000);
     });
 
     test('a refusal the caller throws leaves the poll, rather than reading as a broken table', async () => {

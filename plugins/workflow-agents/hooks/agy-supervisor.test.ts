@@ -270,7 +270,8 @@ describe("the guard's deadlines come from agy's registration of it", () => {
         ['the hour registration agy had before', 3660, { watchdogSeconds: 3630, waitSeconds: 3600 }],
         ['a day, the wait capped at four hours', 86400, { watchdogSeconds: 86370, waitSeconds: 14400 }],
         ['no registration to read', null, { watchdogSeconds: 3630 }],
-        ['a timeout too short to leave both margins', 120, { watchdogSeconds: 3630 }],
+        ['a timeout too short for an approval card', 120, { watchdogSeconds: 90, waitSeconds: 60 }],
+        ['a timeout shorter than the margins', 20, { watchdogSeconds: 1, waitSeconds: 1 }],
     ] as Array<[string, number | null, ReturnType<typeof guardDeadlines>]>)('%s', (_what, timeout, deadlines) => {
         expect(guardDeadlines(timeout)).toEqual(deadlines);
     });

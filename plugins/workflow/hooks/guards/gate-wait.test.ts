@@ -91,12 +91,25 @@ describe("a Codex gate's wait comes from the registrations that kill it", () => 
 
     test.each([
         ['an image whose chain blocks on timeout at four hours and a minute', { timeout: 14460, onFailure: 'block' }, 4 * HOUR],
-        ['a chain that blocks at two hours and a minute', { timeout: 7260, onFailure: 'block' }, 2 * HOUR],
+        ['a chain that blocks, but before the four hours are up', { timeout: 7260, onFailure: 'block' }, HOUR],
         ['an image whose chain lets the tool run when it times out', { timeout: 3600 }, HOUR],
         ['a chain that blocks but names no timeout', { onFailure: 'block' }, HOUR],
         ['no system registration at all', null, HOUR],
     ] as Array<[string, Record<string, unknown> | null, number]>)('%s', (_what, handler, most) => {
-        REAL.nameCodexGateWait(Date.now(), systemHooks(handler));
+        REAL.nameCodexGateWait(Date.now(), systemHooks(handler), []);
+        const left = REAL.gateWaitLeftMs();
+        expect(left).toBeLessThanOrEqual(most);
+        expect(left).toBeGreaterThan(most - 5_000);
+    });
+
+    test.each([
+        ['an installed plugin copy from before this release (the hour)', 3660, HOUR],
+        ['an installed plugin copy that holds four hours', 14460, 4 * HOUR],
+    ])('the peer hook Codex runs is %s', (_what, peerTimeout, most) => {
+        const peer = join(mkdtempSync(join(tmpdir(), 'codex-peer-manifest-')), 'workflow-hooks.json');
+        dirs.push(join(peer, '..'));
+        writeFileSync(peer, JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'bash "${PLUGIN_ROOT}/hooks/codex-guard.sh" PreToolUse', timeout: peerTimeout }] }] } }));
+        REAL.nameCodexGateWait(Date.now(), systemHooks({ timeout: 14460, onFailure: 'block' }), [peer, join(peer, '..', 'absent.json')]);
         const left = REAL.gateWaitLeftMs();
         expect(left).toBeLessThanOrEqual(most);
         expect(left).toBeGreaterThan(most - 5_000);

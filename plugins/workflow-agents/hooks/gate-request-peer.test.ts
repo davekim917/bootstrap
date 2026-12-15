@@ -22,8 +22,7 @@ function peerRequestMatches(peer: Record<string, unknown>, requestId: string, ow
     if (peer.waitMs === own.waitMs) return true;
     const filedAtMs = Number(/^gate-(\d+)-/.exec(requestId)?.[1]);
     const waitOf = (w: unknown) => (typeof w === 'number' && Number.isFinite(w) && w >= 1 ? Math.floor(w) : 60 * 60 * 1000);
-    return Number.isSafeInteger(filedAtMs) && filedAtMs + waitOf(peer.waitMs) <= nowMs + waitOf(own.waitMs) + 5_000;
-}
+    return Number.isSafeInteger(filedAtMs) && filedAtMs + waitOf(peer.waitMs) <= nowMs + waitOf(own.waitMs) + 5_000;}
 
 interface Verdict {
     action: string;
