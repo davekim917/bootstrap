@@ -7,6 +7,7 @@
 import { existsSync, readdirSync, statSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import {
+    DEFERRED_GATE_DETAIL,
     IS_NANOCLAW,
     approvalText,
     commandLineOf,
@@ -102,7 +103,8 @@ function deny(reason: string | undefined, fallback: string): Verdict {
     return { action: 'deny', reason: prefixed(reason, fallback) };
 }
 
-function deniedDetail(decision: 'denied' | 'timeout'): string {
+function deniedDetail(decision: 'denied' | 'timeout' | 'deferred'): string {
+    if (decision === 'deferred') return DEFERRED_GATE_DETAIL;
     return decision === 'denied'
         ? 'Cancelled by user. Do not retry; acknowledge the cancellation briefly.'
         : 'Timed out waiting for user approval. Do not retry.';

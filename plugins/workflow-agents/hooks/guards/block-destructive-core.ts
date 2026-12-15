@@ -289,7 +289,12 @@ export interface DestructiveMatch {
     statement: string;
 }
 
-export type GateDecision = 'approved' | 'denied' | 'timeout';
+/** `deferred`: the card was posted and the hook did not wait for it; the agent is told the answer and retries. */
+export type GateDecision = 'approved' | 'denied' | 'timeout' | 'deferred';
+
+/** What an agent is told when its gate was filed in deferred mode. */
+export const DEFERRED_GATE_DETAIL =
+    'An owner was asked on a card. Do not retry now: you will be told when they answer. If they approve, run exactly this command again, in the same directory, and it runs once.';
 
 /** A hold the agent can clear itself by rewriting the command, so it is refused with the fix and never takes a card. */
 export type AgentFixableCode = 'snow-template' | 'snow-template-include';
@@ -12303,6 +12308,20 @@ function namedGateWaitMs(): number | undefined {
     return gateDeadlineMs === undefined ? undefined : Math.floor(gateDeadlineMs - Date.now());
 }
 
+let gateMode: 'held' | 'deferred' = 'held';
+/** How long a deferred filing waits for an answer the host gives at once: a grant for this retry, or a joined card. */
+const DEFERRED_POLL_MS = 8_000;
+
+/**
+ * Named once by an adapter whose runtime cannot hold a tool call open for the approval window: Codex cancels a pending
+ * tool call and kills its hooks, and OpenCode's hook runs on its server's only thread. Its gates that name a working
+ * directory then file in deferred mode: the card is posted, the hook returns `deferred` within seconds, and an
+ * approval becomes a grant the agent's identical retry uses.
+ */
+export function nameGateMode(mode: 'held' | 'deferred'): void {
+    gateMode = mode;
+}
+
 /** The whole milliseconds left of this process's named wait; undefined when none was named, which is the hour. */
 export function gateWaitLeftMs(): number | undefined {
     return namedGateWaitMs();
@@ -12614,12 +12633,15 @@ export function gateRequestContent(
     card: GateRequestCard = {},
     toolUseId?: string,
     waitMs?: number,
+    filing: { cwd?: string; mode?: 'deferred' } = {},
 ): string {
     return JSON.stringify({
         action,
         requestId,
         label,
         summary,
+        ...(filing.cwd ? { cwd: filing.cwd } : {}),
+        ...(filing.mode ? { mode: filing.mode } : {}),
         // The host renders a bounded head+tail preview and retains the full
         // command in its approval record. Truncating here would discard final
         // arguments before the approver or audit trail could inspect them.
@@ -12645,6 +12667,7 @@ export function writeGateRequest(
     card: GateRequestCard = {},
     toolUseId?: string,
     waitMs?: number,
+    filing: { cwd?: string; mode?: 'deferred' } = {},
 ): string {
     // Dynamic import so non-NanoClaw environments (plain Claude Code) never
     // touch bun:sqlite — the module is only present under bun runtime.
@@ -12652,7 +12675,7 @@ export function writeGateRequest(
     const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
 
     const requestId = `gate-${Date.now()}-${randomBytes(4).toString('hex')}`;
-    const content = gateRequestContent(requestId, label, summary, command, action, card, toolUseId, waitMs);
+    const content = gateRequestContent(requestId, label, summary, command, action, card, toolUseId, waitMs, filing);
 
     const outbound = new Database(NANOCLAW_OUTBOUND_DB);
     outbound.exec('PRAGMA busy_timeout = 5000');
@@ -12884,22 +12907,34 @@ export function runGateRequest(
         card?: GateRequestCard;
         // Hears why an approval that names another request, or none, released nothing.
         onRefused?: (refusal: string) => void;
+        // Where the command runs. A request that names it can be approved for a retry (deferred mode) or be that retry.
+        cwd?: string;
     },
 ): GateDecision {
     const label = opts.label ?? reason;
     const summary = opts.summary ?? reason;
     const waitMs = namedGateWaitMs();
-    if (waitMs !== undefined && waitMs < MIN_GATE_WAIT_MS) return 'timeout';
+    const deferred = gateMode === 'deferred' && typeof opts.cwd === 'string' && opts.cwd !== '';
+    const filing: { cwd?: string; mode?: 'deferred' } = {
+        ...(opts.cwd ? { cwd: opts.cwd } : {}),
+        ...(deferred ? { mode: 'deferred' as const } : {}),
+    };
+    if (!deferred && waitMs !== undefined && waitMs < MIN_GATE_WAIT_MS) return 'timeout';
+    // A deferred filing waits only for what the host answers at once; anything later reaches the agent as a message.
+    const settle = (decision: GateDecision): GateDecision => (deferred && decision === 'timeout' ? 'deferred' : decision);
     const key = opts.toolUseId ? gateClaimKey(opts.toolUseId, opts.action) : null;
     if (key) {
         const claim = claimGateRequest(key);
         if (!claim.owner && claim.requestId && !gateRequestAlreadyDecided(claim.requestId)) {
             // A peer guard already staged this exact card. Wait on ITS decision
             // so the human answers once and both guards honour that one answer.
-            const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
+            const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs, filing);
             const stored = stagedRequest(claim.requestId);
             const receipt = peerReceipt(stored, own);
-            if (receipt && stored) return pollDeliveredTable(claim.requestId, joinedPollMs(stored, waitMs ?? UNNAMED_GATE_WAIT_MS), receipt, opts.onRefused);
+            if (receipt && stored) {
+                const pollMs = deferred ? DEFERRED_POLL_MS : joinedPollMs(stored, waitMs ?? UNNAMED_GATE_WAIT_MS);
+                return settle(pollDeliveredTable(claim.requestId, pollMs, receipt, opts.onRefused));
+            }
         }
         // Either we own the claim, or nobody published in time. Both stage
         // below; the second case is the fail-closed fallback (two cards beats
@@ -12908,7 +12943,7 @@ export function runGateRequest(
 
     let requestId: string;
     try {
-        requestId = writeGateRequest(label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs);
+        requestId = writeGateRequest(label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs, filing);
     } catch (err) {
         // If we can't even stage the request, the session DBs are in a broken
         // state. Deny rather than silently allowing — the gate is fail-closed.
@@ -12918,8 +12953,8 @@ export function runGateRequest(
     }
     if (key) publishGateClaim(key, requestId);
 
-    const receipt = gateReceiptOf(gateRequestContent(requestId, label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs));
-    return pollDeliveredTable(requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
+    const receipt = gateReceiptOf(gateRequestContent(requestId, label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs, filing));
+    return settle(pollDeliveredTable(requestId, deferred ? DEFERRED_POLL_MS : (waitMs ?? UNNAMED_GATE_WAIT_MS), receipt, opts.onRefused));
 }
 
 /**
@@ -12947,7 +12982,7 @@ export function runNanoclawGate(
     onRefused?: (refusal: string) => void,
 ): GateDecision {
     const action = changesProduction(command, cwd) ? 'request_prod_gate' : 'request_destructive_gate';
-    return runGateRequest(command, reason, { action, onStageError, toolUseId, ...describeGate(command, reason, cwd), onRefused });
+    return runGateRequest(command, reason, { action, onStageError, toolUseId, cwd, ...describeGate(command, reason, cwd), onRefused });
 }
 
 const heldOnDev = (step: GatedStep): boolean => step.cmd === step.outer && renderDevHeld(step.cmd) !== null;

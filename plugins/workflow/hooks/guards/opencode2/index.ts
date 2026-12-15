@@ -1,3 +1,4 @@
+import { nameGateMode } from '../block-destructive-core';
 import { firstProtectedPath, UNREADABLE_EDIT_TARGET } from '../file-protection-core';
 import {
   assertCoreExports,
@@ -149,6 +150,8 @@ export default {
   id: 'nanoclaw-guard',
   async setup(ctx: Context) {
     assertCoreExports();
+    // The hook runs on the server's only thread, so a gate must not hold it for the approval window.
+    nameGateMode('deferred');
     const { directory } = ctx.location;
     if (!directory) throw new Error('OpenCode guard needs a location directory');
     const policy = await registerAdmission(ctx);

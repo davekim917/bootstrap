@@ -6994,6 +6994,7 @@ function textSize(texts) {
     n += t.length;
   return n;
 }
+var DEFERRED_GATE_DETAIL = "An owner was asked on a card. Do not retry now: you will be told when they answer. If they approve, run exactly this command again, in the same directory, and it runs once.";
 var GIT_CLONE_RE = /\bgit\s+clone\b/;
 var GIT_CLONE_MANAGED_DIR_RE = /\/workspace\/(?:agent|worktrees|workgroup|global|extra|thread|plugins)\b/;
 var GIT_CLONE_BLOCK_REASON = "Ad-hoc `git clone` into a managed dir (/workspace/{agent,worktrees,workgroup,...}) is blocked. Use the `create_worktree` MCP tool for an existing repo, or `clone_repo` to add a new one. If the clone is ephemeral, keep the entire command within /tmp.";
@@ -18053,6 +18054,11 @@ function nameGateWait(seconds, startedAtMs) {
 function namedGateWaitMs() {
   return gateDeadlineMs === undefined ? undefined : Math.floor(gateDeadlineMs - Date.now());
 }
+var gateMode = "held";
+var DEFERRED_POLL_MS = 8000;
+function nameGateMode(mode) {
+  gateMode = mode;
+}
 function gateWaitLeftMs() {
   return namedGateWaitMs();
 }
@@ -18188,12 +18194,14 @@ var SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 function sleepSync(ms) {
   Atomics.wait(SLEEP_BUFFER, 0, 0, ms);
 }
-function gateRequestContent(requestId, label, summary, command, action, card = {}, toolUseId, waitMs) {
+function gateRequestContent(requestId, label, summary, command, action, card = {}, toolUseId, waitMs, filing = {}) {
   return JSON.stringify({
     action,
     requestId,
     label,
     summary,
+    ...filing.cwd ? { cwd: filing.cwd } : {},
+    ...filing.mode ? { mode: filing.mode } : {},
     command,
     ...card.pureSend ? { pureSend: true } : {},
     ...card.fullSummary !== undefined ? { fullSummary: card.fullSummary } : {},
@@ -18206,10 +18214,10 @@ function gateRequestContent(requestId, label, summary, command, action, card = {
     ...waitMs !== undefined ? { waitMs } : {}
   });
 }
-function writeGateRequest(label, summary, command, action = "request_destructive_gate", card = {}, toolUseId, waitMs) {
+function writeGateRequest(label, summary, command, action = "request_destructive_gate", card = {}, toolUseId, waitMs, filing = {}) {
   const { Database } = __require("bun:sqlite");
   const requestId = `gate-${Date.now()}-${randomBytes(4).toString("hex")}`;
-  const content = gateRequestContent(requestId, label, summary, command, action, card, toolUseId, waitMs);
+  const content = gateRequestContent(requestId, label, summary, command, action, card, toolUseId, waitMs, filing);
   const outbound = new Database(NANOCLAW_OUTBOUND_DB);
   outbound.exec("PRAGMA busy_timeout = 5000");
   const inbound = new Database(NANOCLAW_INBOUND_DB, { readonly: true });
@@ -18339,22 +18347,30 @@ function runGateRequest(command, reason, opts) {
   const label = opts.label ?? reason;
   const summary = opts.summary ?? reason;
   const waitMs = namedGateWaitMs();
-  if (waitMs !== undefined && waitMs < MIN_GATE_WAIT_MS)
+  const deferred = gateMode === "deferred" && typeof opts.cwd === "string" && opts.cwd !== "";
+  const filing = {
+    ...opts.cwd ? { cwd: opts.cwd } : {},
+    ...deferred ? { mode: "deferred" } : {}
+  };
+  if (!deferred && waitMs !== undefined && waitMs < MIN_GATE_WAIT_MS)
     return "timeout";
+  const settle = (decision) => deferred && decision === "timeout" ? "deferred" : decision;
   const key = opts.toolUseId ? gateClaimKey(opts.toolUseId, opts.action) : null;
   if (key) {
     const claim = claimGateRequest(key);
     if (!claim.owner && claim.requestId && !gateRequestAlreadyDecided(claim.requestId)) {
-      const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
+      const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs, filing);
       const stored = stagedRequest(claim.requestId);
       const receipt = peerReceipt(stored, own);
-      if (receipt && stored)
-        return pollDeliveredTable(claim.requestId, joinedPollMs(stored, waitMs ?? UNNAMED_GATE_WAIT_MS), receipt, opts.onRefused);
+      if (receipt && stored) {
+        const pollMs = deferred ? DEFERRED_POLL_MS : joinedPollMs(stored, waitMs ?? UNNAMED_GATE_WAIT_MS);
+        return settle(pollDeliveredTable(claim.requestId, pollMs, receipt, opts.onRefused));
+      }
     }
   }
   let requestId;
   try {
-    requestId = writeGateRequest(label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs);
+    requestId = writeGateRequest(label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs, filing);
   } catch (err) {
     if (key)
       abandonGateClaim(key);
@@ -18363,12 +18379,12 @@ function runGateRequest(command, reason, opts) {
   }
   if (key)
     publishGateClaim(key, requestId);
-  const receipt = gateReceiptOf(gateRequestContent(requestId, label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs));
-  return pollDeliveredTable(requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
+  const receipt = gateReceiptOf(gateRequestContent(requestId, label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs, filing));
+  return settle(pollDeliveredTable(requestId, deferred ? DEFERRED_POLL_MS : waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused));
 }
 function runNanoclawGate(command, reason, onStageError, toolUseId, cwd, onRefused) {
   const action = changesProduction(command, cwd) ? "request_prod_gate" : "request_destructive_gate";
-  return runGateRequest(command, reason, { action, onStageError, toolUseId, ...describeGate(command, reason, cwd), onRefused });
+  return runGateRequest(command, reason, { action, onStageError, toolUseId, cwd, ...describeGate(command, reason, cwd), onRefused });
 }
 var heldOnDev = (step) => step.cmd === step.outer && renderDevHeld(step.cmd) !== null;
 var heldRead = (step) => step.cmd.name === "render" && step.reason.includes(RENDER_READ_HOLD);
@@ -20820,6 +20836,7 @@ export {
   CODEX_GUARD_WAIT_SECONDS,
   CODEX_SYSTEM_HOOKS_PATH,
   DBT_WRITE,
+  DEFERRED_GATE_DETAIL,
   DESTRUCTIVE_MONGO,
   DESTRUCTIVE_SQL_PATTERNS,
   DEV_ONLY_LOGIN,
@@ -20949,6 +20966,7 @@ export {
   localPgTargetOf,
   localRedisTargetOf,
   nameCodexGateWait,
+  nameGateMode,
   nameGateWait,
   normalizeCommandFallback,
   normalizeEditPath,

@@ -96,6 +96,7 @@ const REQUIRED_CORE_FNS = [
   'runNanoclawGate',
   'runGateRequest',
   'pollDeliveredTable',
+  'nameGateMode',
 ] as const;
 
 export function assertCoreExports(
@@ -202,9 +203,11 @@ export function gateBashOrThrow(command: string, cwd?: string): void {
         // Fall through to the email gate below.
       } else {
         const detail =
-          decision === 'denied'
-            ? 'Cancelled by user. Do not retry or explain why it was blocked — just acknowledge the cancellation briefly.'
-            : 'Timed out waiting for user approval. Do not retry.';
+          decision === 'deferred'
+            ? core.DEFERRED_GATE_DETAIL
+            : decision === 'denied'
+              ? 'Cancelled by user. Do not retry or explain why it was blocked — just acknowledge the cancellation briefly.'
+              : 'Timed out waiting for user approval. Do not retry.';
         throw new Error(`BLOCKED: ${reason} — ${detail}`);
       }
     } else {
@@ -315,6 +318,8 @@ export const NanoclawGuard = async (ctx?: GuardContext) => {
   // Fail-closed: refuse to operate against a malformed core (B3). Throws here so
   // the guard never silently fails-open on a missing evaluator or gate primitive.
   assertCoreExports();
+  // The hook runs on the server's only thread, so a gate must not hold it for the approval window.
+  core.nameGateMode('deferred');
   writeLoadReceipt();
   let mcpPrefixes: string[] = [];
   let localTools: ReadonlySet<string> | null = null;

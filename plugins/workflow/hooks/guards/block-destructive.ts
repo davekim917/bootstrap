@@ -29,6 +29,7 @@ import {
     runEmailGate,
     runNanoclawGate,
     runSendGate,
+    DEFERRED_GATE_DETAIL,
 } from './block-destructive-core';
 import { evaluateEmailSend, evaluateEmailToolCall, type AccountBinding, type DraftBinding, type EmailCard } from './email-gate-core';
 
@@ -62,7 +63,8 @@ function ask(reason: string): never {
     process.exit(0);
 }
 
-function deniedDetail(decision: 'denied' | 'timeout'): string {
+function deniedDetail(decision: 'denied' | 'timeout' | 'deferred'): string {
+    if (decision === 'deferred') return DEFERRED_GATE_DETAIL;
     return decision === 'denied'
         ? 'Cancelled by user. Do not retry; acknowledge the cancellation briefly.'
         : 'Timed out waiting for user approval. Do not retry.';

@@ -10,7 +10,7 @@ const HOUR = 60 * 60 * 1000;
 /** The real exports, taken before any case replaces the module, so each case can put them back. */
 const REAL = { ...realCore };
 
-async function gate(named?: { seconds: number; startedAtMs: number }) {
+async function gate(named?: { seconds: number; startedAtMs: number }, opts: { mode?: 'held' | 'deferred'; cwd?: string; answer?: 'approved' | 'timeout' } = {}) {
     const staged: Record<string, unknown>[] = [];
     const waited: number[] = [];
     mock.module(CORE, () => ({
@@ -19,21 +19,35 @@ async function gate(named?: { seconds: number; startedAtMs: number }) {
             staged.push(JSON.parse((REAL.gateRequestContent as (...a: unknown[]) => string)('gate-1', ...args)));
             return 'gate-1';
         },
-        pollDeliveredTable: (_requestId: string, timeoutMs: number): 'approved' => {
+        pollDeliveredTable: (_requestId: string, timeoutMs: number): 'approved' | 'timeout' => {
             waited.push(timeoutMs);
-            return 'approved';
+            return opts.answer ?? 'approved';
         },
     }));
     const core = await import(CORE);
     if (named) core.nameGateWait(named.seconds, named.startedAtMs);
-    const decision = core.runGateRequest('rm -rf build', 'Destructive command', { action: 'request_destructive_gate' });
+    if (opts.mode) core.nameGateMode(opts.mode);
+    const decision = core.runGateRequest('rm -rf build', 'Destructive command', { action: 'request_destructive_gate', cwd: opts.cwd });
     return { decision, staged, waited };
 }
 
 describe('the wait a gate files and holds', () => {
     afterEach(() => {
         REAL.nameGateWait(0, 0);
+        REAL.nameGateMode('held');
         mock.module(CORE, () => REAL);
+    });
+
+    test.each([
+        ['deferred, unanswered at once: the card stays, the hook returns', 'deferred', '/w/app', 'timeout', 'deferred', { cwd: '/w/app', mode: 'deferred' }, 8_000],
+        ['deferred, a grant answers at once', 'deferred', '/w/app', 'approved', 'approved', { cwd: '/w/app', mode: 'deferred' }, 8_000],
+        ['deferred but naming no directory: held, since no grant could bind it', 'deferred', undefined, 'timeout', 'timeout', {}, HOUR],
+        ['held, naming a directory: a retry another hook was approved for', 'held', '/w/app', 'approved', 'approved', { cwd: '/w/app' }, HOUR],
+    ] as const)('%s', async (_what, mode, cwd, answer, decision, filed, waitedMs) => {
+        const result = await gate(undefined, { mode, cwd, answer });
+        expect(result.decision).toBe(decision);
+        expect({ cwd: result.staged[0].cwd, mode: result.staged[0].mode }).toEqual({ cwd: undefined, mode: undefined, ...filed });
+        expect(result.waited).toEqual([waitedMs]);
     });
 
     test('an adapter that names no wait files none and waits the hour', async () => {

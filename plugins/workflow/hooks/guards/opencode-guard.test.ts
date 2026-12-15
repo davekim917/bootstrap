@@ -228,6 +228,7 @@ describe('B3 export validation (present ≠ correct)', () => {
     runSendGate: () => 'approved',
     runNanoclawGate: () => 'approved',
     runGateRequest: () => 'approved',
+    nameGateMode: () => {},
     pollDeliveredTable: () => 'approved',
   });
   const completeEmail = (): Record<string, unknown> => ({
