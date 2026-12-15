@@ -5826,10 +5826,10 @@ function unfilledSnowTemplate(text: string, cmd: ResolvedCommand, read: (sql: st
     if (snowTemplating(cmd).some(t => t === 'JINJA' || t === 'ALL')) return true;
     const { legacy, standard } = snowTemplateSyntaxes(cmd);
     if (!legacy && !standard) return false;
-    // Also the text as written and with every block comment cut out, whatever quotes or comments surround it, so a lexer
-    // that splits comments other than as the connector does can't hide a template a dropped comment joins.
-    const unlexed = [text, text.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '')];
-    return [...snowTemplateReadings(text, cmd), ...unlexed].some(reading => {
+    // A block comment right after `&`, `<` or `{` can join a template once snow drops it, wherever the guard's lexer
+    // would place that comment, so it counts as one.
+    if (/[&<{]\/\*/.test(text)) return true;
+    return [...snowTemplateReadings(text, cmd), text].some(reading => {
         const sql = read(reading);
         const rest = legacy ? sql.replace(/&&/g, '') : sql;
         return sql.includes('{#') || (legacy && (/&&\{/.test(sql) || /&\{|&[A-Za-z_]/.test(rest))) || (standard && rest.includes('<%'));

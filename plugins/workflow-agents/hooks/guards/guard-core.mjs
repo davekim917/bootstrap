@@ -12143,8 +12143,9 @@ function unfilledSnowTemplate(text, cmd, read = (sql) => sql) {
   const { legacy, standard } = snowTemplateSyntaxes(cmd);
   if (!legacy && !standard)
     return false;
-  const unlexed = [text, text.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "")];
-  return [...snowTemplateReadings(text, cmd), ...unlexed].some((reading) => {
+  if (/[&<{]\/\*/.test(text))
+    return true;
+  return [...snowTemplateReadings(text, cmd), text].some((reading) => {
     const sql = read(reading);
     const rest = legacy ? sql.replace(/&&/g, "") : sql;
     return sql.includes("{#") || legacy && (/&&\{/.test(sql) || /&\{|&[A-Za-z_]/.test(rest)) || standard && rest.includes("<%");

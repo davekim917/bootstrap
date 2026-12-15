@@ -37,6 +37,8 @@ beforeAll(() => {
     writeFileSync(join(dir, 'async-include.sql'), 'select 1;>!source included-drop.sql\n');
     writeFileSync(join(dir, 'split-template.sql'), "select {'a':// &/*c*/{y}op table prod_db.finance.ledger\n");
     writeFileSync(join(dir, 'split-template-include.sql'), '!source split-template.sql\n');
+    writeFileSync(join(dir, 'split-word-template.sql'), "select {'a'://b/* &/*c*/{y}op table prod_db.finance.ledger\n");
+    writeFileSync(join(dir, 'split-word-template-include.sql'), '!source split-word-template.sql\n');
     writeFileSync(join(dir, 'async-templated.sql'), 'select 1;> &{x} included-drop.sql\n');
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -325,6 +327,35 @@ SELECT '\\''CORE'\\'' AS source_name,MAX(week_end) AS last_week,COUNT_IF(week_en
         const result = run(command);
         expect(result.action).toBe('block');
         expect(result.code).toBe('snow-template');
+    });
+
+    test.each([
+        ['-q', `snow sql -c example -q "select {'a'://b/* &/*c*/{y}op table prod_db.finance.ledger" -D y=x`],
+        ['-f', 'snow sql -c example -f split-word-template.sql -D y=x'],
+        ['stdin', 'cat split-word-template.sql | snow sql -c example -i -D y=x'],
+        ['!source', 'snow sql -c example -f split-word-template-include.sql -D y=x'],
+        ['STANDARD', `snow sql -c example --enable-templating STANDARD -q "select {'a'://b/* </*c*/% y %>op table prod_db.finance.ledger" -D y=x`],
+        ['a bare name', `snow sql -c example -q "select {'a'://b/* &/*c*/y" -D y=x`],
+    ])('a template a block comment splits later in a :// word is refused with the fix, from %s', (_name, command) => {
+        const result = run(command);
+        expect(result.action).toBe('block');
+        expect(result.code).toBe('snow-template');
+    });
+
+    test.each([
+        ['a block comment after a space', `snow sql -c example -q "select {'a'://b /* c */ {y}op from t"`, 'allow'],
+        ['a block comment at the end', 'snow sql -c example -q "select 1 /* c */"', 'allow'],
+        ['a DROP with no template', 'snow sql -c example -q "drop table prod_db.finance.ledger /* c */"', 'gate'],
+        ['a split template under NONE', `snow sql -c example --enable-templating NONE -q "select {'a'://b/* &/*c*/{y}op from t"`, 'allow'],
+    ])('a block comment that joins no template is read as before: %s', (_name, command, action) => {
+        expect(run(command).action).toBe(action as 'allow' | 'gate');
+    });
+
+    test.each([
+        ['a comment right after { in an object constant', `snow sql -c example -q "select {/* note */ 'a': 1}"`],
+        ['a comment right after & that snow would drop whole', `snow sql -c example -q "select {'a'://b /* &/*c*/{y}op from t"`],
+    ])('accepted over-blocking: %s', (_name, command) => {
+        expect(run(command).code).toBe('snow-template');
     });
 
     test('a plain name -D binds is still refused with the fix', () => {
