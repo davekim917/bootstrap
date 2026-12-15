@@ -257,8 +257,6 @@ const analyticsVerifyClaudeManifest = readJson('plugins/analytics-verify/.claude
 const analyticsVerifyCodexManifest = readJson('plugins/analytics-verify/.codex-plugin/plugin.json');
 const testAuditClaudeManifest = readJson('plugins/test-audit/.claude-plugin/plugin.json');
 const testAuditCodexManifest = readJson('plugins/test-audit/.codex-plugin/plugin.json');
-const conciseClaudeManifest = readJson('plugins/concise/.claude-plugin/plugin.json');
-const conciseCodexManifest = readJson('plugins/concise/.codex-plugin/plugin.json');
 const codexCopyPasteEntry = readJson('plugins/workflow-agents/marketplace-entry.json');
 const codexHookManifest = readJson('plugins/workflow-agents/hooks/workflow-hooks.json');
 
@@ -283,7 +281,7 @@ if (!codexWorkflowEntry) {
 }
 
 // Supported roster: the workflow distribution plus the standalone single-source
-// advisory and session-mode plugins. Anything else creeping into a marketplace is drift.
+// advisory plugins. Anything else creeping into a marketplace is drift.
 //
 // `bootstrap-orchestrate` sources the SAME directory on both sides now. It was a
 // Claude/Codex pair (plugins/orchestrate + plugins/orchestrate-agents) while it
@@ -297,7 +295,6 @@ const codexRoster = new Map([
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
-  ['concise', './plugins/concise'],
   ['instruction-audit', './plugins/instruction-audit'],
 ]);
 for (const entry of codexEntries) {
@@ -358,15 +355,6 @@ if (!codexTestAuditEntry) {
   );
 }
 
-const codexConciseEntry = codexEntries.find((entry) => entry.name === 'concise');
-if (!codexConciseEntry) {
-  fail('.agents/plugins/marketplace.json must register concise');
-} else if (codexConciseEntry.version !== conciseCodexManifest?.version) {
-  fail(
-    `concise version must match between .agents marketplace and .codex-plugin manifest (${codexConciseEntry.version} !== ${conciseCodexManifest?.version})`,
-  );
-}
-
 const claudeWorkflowEntry = claudeEntries.find((entry) => entry.name === 'bootstrap-workflow');
 if (!claudeWorkflowEntry) {
   fail('.claude-plugin/marketplace.json must register bootstrap-workflow');
@@ -386,7 +374,6 @@ const claudeRoster = new Map([
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
-  ['concise', './plugins/concise'],
   ['instruction-audit', './plugins/instruction-audit'],
 ]);
 for (const entry of claudeEntries) {
@@ -445,15 +432,6 @@ if (!claudeTestAuditEntry) {
 } else if (claudeTestAuditEntry.version !== testAuditClaudeManifest?.version) {
   fail(
     `test-audit version must match between .claude-plugin marketplace and plugin manifest (${claudeTestAuditEntry.version} !== ${testAuditClaudeManifest?.version})`,
-  );
-}
-
-const claudeConciseEntry = claudeEntries.find((entry) => entry.name === 'concise');
-if (!claudeConciseEntry) {
-  fail('.claude-plugin/marketplace.json must register concise');
-} else if (claudeConciseEntry.version !== conciseClaudeManifest?.version) {
-  fail(
-    `concise version must match between .claude-plugin marketplace and .claude-plugin manifest (${claudeConciseEntry.version} !== ${conciseClaudeManifest?.version})`,
   );
 }
 
@@ -623,51 +601,6 @@ if (readText('plugins/comment-rule/hooks/comment-rule-codex-hooks.json')?.includ
 // not expand ${CLAUDE_PLUGIN_ROOT}). checkAlwaysOnDelivery enforces that, and
 // enforces that no host-specific delivery file exists anywhere in the repo.
 checkAlwaysOnDelivery();
-
-// concise is one skills-only plugin directory for Claude and Codex/OpenCode.
-// It intentionally has no activation hook or always-on file: invocation turns
-// the current conversation mode on, and the skill itself turns it off again.
-if (conciseClaudeManifest?.name !== 'concise') {
-  fail('plugins/concise/.claude-plugin/plugin.json name must be concise');
-}
-if (conciseCodexManifest?.name !== 'concise') {
-  fail('plugins/concise/.codex-plugin/plugin.json name must be concise');
-}
-if (conciseClaudeManifest?.version !== conciseCodexManifest?.version) {
-  fail(
-    `concise Claude and Codex manifests must share one version (${conciseClaudeManifest?.version} !== ${conciseCodexManifest?.version})`,
-  );
-}
-for (const [label, manifest] of [
-  ['Claude', conciseClaudeManifest],
-  ['Codex', conciseCodexManifest],
-]) {
-  if (normalizeSource(manifest?.skills) !== './skills') {
-    fail(`plugins/concise ${label} manifest skills must point at ./skills/`);
-  }
-  if (manifest?.hooks !== undefined) {
-    fail(`plugins/concise ${label} manifest must not declare hooks; concise is session-invoked only`);
-  }
-}
-if (!exists('plugins/concise/skills/concise/SKILL.md')) {
-  fail('plugins/concise must ship the shared skills/concise/SKILL.md');
-}
-const conciseAgentDefinition = readText('plugins/concise/skills/concise/agents/openai.yaml');
-if (
-  conciseAgentDefinition !== undefined
-  && !/^\s*allow_implicit_invocation:\s*false\s*$/m.test(conciseAgentDefinition)
-) {
-  fail('plugins/concise/skills/concise/agents/openai.yaml must set allow_implicit_invocation: false');
-}
-for (const activationPath of [
-  'plugins/concise/hooks',
-  'plugins/concise/always-on.md',
-  'plugins/concise/.nanoclaw-always-on.md',
-]) {
-  if (exists(activationPath)) {
-    fail(`${activationPath} must not exist; concise is session-invoked only`);
-  }
-}
 
 if (codexManifest?.name !== 'bootstrap-workflow-agents') {
   fail('plugins/workflow-agents/.codex-plugin/plugin.json name must be bootstrap-workflow-agents');
@@ -1136,8 +1069,7 @@ for (const filePath of activeContractFiles) {
 // `dispatch-first` PreToolUse guard that BLOCKED a coordinator from reading
 // source or running a check before dispatching.
 //
-// So the plugin is the same shape as `concise` — content and nothing that
-// activates on its own. That shape is the assertion: a hooks file, an
+// So the plugin is content and nothing that activates on its own. That shape is the assertion: a hooks file, an
 // always-on.md, or a manifest `hooks` field reappearing here would silently
 // restore the pressure, and reading the skill would not reveal it. Checked in
 // both directions: the skill present here and absent from the workflow pair, the
@@ -1160,7 +1092,7 @@ for (const filePath of activeContractFiles) {
     }
   }
 
-  // 2. NO ACTIVATION SURFACE — the concise-shaped rule. No standing directive
+  // 2. NO ACTIVATION SURFACE. No standing directive
   //    tells a session to load the skill and nothing gates a session that does
   //    not. Any of these reappearing restores the automatic
   //    pressure the operator turned off, so name each one explicitly rather than
@@ -1401,7 +1333,6 @@ checkSkillMarkdownLinks(codexSkillsRoot);
 checkSkillMarkdownLinks(orchestrateSkillsRoot);
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwbd/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwed/skills'));
-checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/concise/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/test-audit/skills'));
 checkSkillMarkdownLinks(claudeSkillsRoot);
 

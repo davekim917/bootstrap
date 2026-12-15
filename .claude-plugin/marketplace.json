@@ -4,6 +4,9 @@
   "owner": {
     "name": "David Kim"
   },
+  "renames": {
+    "concise": null
+  },
   "plugins": [
     {
       "name": "bootstrap-workflow",
@@ -22,12 +25,6 @@
       "source": "./plugins/wwbd",
       "description": "What Would Boris Do \u2014 engineering-judgment advisory skill channeling Boris Cherny's published guidance, invoked by name or description.",
       "version": "1.7.0"
-    },
-    {
-      "name": "concise",
-      "source": "./plugins/concise",
-      "description": "Session-only concise chat with proper grammar and complete technical artifacts.",
-      "version": "1.1.0"
     },
     {
       "name": "instruction-audit",
