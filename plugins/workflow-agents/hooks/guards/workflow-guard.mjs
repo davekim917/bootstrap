@@ -8017,8 +8017,19 @@ function sqlInputOf(cmd) {
     }
   }
   const render = (t) => vars.size ? t.replace(SNOW_TEMPLATE, (m, a, b, c) => vars.get(a ?? b ?? c) ?? m) : t;
+  const writtenEnd = texts.length;
   if (vars.size)
     texts.push(...texts.map(render), ...vars.values());
+  const renderedEnd = texts.length;
+  const { legacy, standard } = client === "snow" ? snowTemplateSyntaxes(cmd) : { legacy: false, standard: false };
+  const includeTexts = (t) => {
+    let out = legacy ? t.replace(/&&|&([A-Za-z_]\w*)/g, (_m, name) => name === undefined ? "&" : `&{ ${name} }`) : t;
+    if (legacy)
+      out = out.replace(/&\{\s*([\w.]+)\s*\}/g, (m, name) => vars.get(name) ?? m);
+    if (standard)
+      out = out.replace(/<%\s*([\w.]+)\s*%>/g, (m, name) => vars.get(name) ?? m);
+    return out === t ? [t] : legacy && /&\{/.test(out) || standard && out.includes("<%") ? [out, t] : [out];
+  };
   if (client === "snow" && snowReadsStdin(args))
     readsStdin = true;
   if (client === "psql" || client === "mysql" || client === "snow" || client === "duckdb" && sqlInArgs) {
@@ -8048,7 +8059,7 @@ function sqlInputOf(cmd) {
   let unreadable = traceOver ? "its piped input" : null;
   const commandFiles = new Set(files);
   const pending = [...preludes, ...files];
-  for (const t of texts)
+  for (const t of new Set([...texts.slice(0, writtenEnd), ...texts.slice(renderedEnd)].flatMap(includeTexts)))
     pending.push(...sqlIncludes(t, null, client === "snow"));
   const seen = new Set;
   while (pending.length && seen.size < SQL_FILES_MAX) {
@@ -8081,7 +8092,8 @@ function sqlInputOf(cmd) {
       for (const t of written.texts) {
         const r = render(t);
         texts.push(...r === t ? [t] : [t, r]);
-        pending.push(...sqlIncludes(t, null, client === "snow"), ...r === t ? [] : sqlIncludes(r, null, client === "snow"));
+        for (const i of includeTexts(t))
+          pending.push(...sqlIncludes(i, null, client === "snow"));
       }
       pending.push(...written.catFiles);
     }
@@ -8104,7 +8116,8 @@ function sqlInputOf(cmd) {
         continue;
       }
       texts.push(...rendered === content ? [content] : [content, rendered]);
-      pending.push(...sqlIncludes(content, path, client === "snow"), ...rendered === content ? [] : sqlIncludes(rendered, path, client === "snow"));
+      for (const i of includeTexts(content))
+        pending.push(...sqlIncludes(i, path, client === "snow"));
     }
   }
   const movedDir = cmd.name === "psql" ? texts.some((t) => PSQL_CD.test(t)) : client === "sqlite3" || client === "sqlite" || client === "duckdb" ? texts.some((t) => SQLITE_CD.test(t)) : false;
