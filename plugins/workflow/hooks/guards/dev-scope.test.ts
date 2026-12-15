@@ -42,7 +42,6 @@ const verdict = (command: string) => evaluateBashCommand(command, { cwd: '/tmp' 
 
 describe('destructive SQL inside a listed dev database skips approval', () => {
     test.each([
-        `snow sql -c acme_dev -q '-- <% ctx.env.Q %>\ncreate or replace table "DEV_DB"."S"."T" as select 1'`,
         'snow sql -c acme_dev -q "-- snapshot\ncreate or replace table dev_db.s.t as select 1"',
         'snow sql -c acme_dev -q "-- call history\ninsert into dev_db.s.t select * from prod_db.s.src"',
         'snow sql -c acme_dev -q "create schema dev_db.s" | tail -1; X=1 other_step',
@@ -159,6 +158,12 @@ describe('everything else stays gated', () => {
         expect(result.action).toBe('block');
         expect(result.code).toBe('snow-template');
         expect(result.reason).toContain('--enable-templating NONE as its only templating option');
+    });
+
+    test('a template in a comment is refused with the fix on a listed dev target too', () => {
+        const result = evaluateBashCommand(`snow sql -c acme_dev -q '-- <% ctx.env.Q %>\ncreate or replace table "DEV_DB"."S"."T" as select 1'`, { cwd: '/tmp' });
+        expect(result.action).toBe('block');
+        expect(result.code).toBe('snow-template');
     });
 
     test('a statement snow templating fills from -D is refused with the fix', () => {

@@ -35,6 +35,8 @@ beforeAll(() => {
     writeFileSync(join(dir, 'literal-include.sql'), '!source part_&p.sql\n');
     writeFileSync(join(dir, 'standard-include.sql'), '!source part_<% p %>.sql\n');
     writeFileSync(join(dir, 'async-include.sql'), 'select 1;>!source included-drop.sql\n');
+    writeFileSync(join(dir, 'split-template.sql'), "select {'a':// &/*c*/{y}op table prod_db.finance.ledger\n");
+    writeFileSync(join(dir, 'split-template-include.sql'), '!source split-template.sql\n');
     writeFileSync(join(dir, 'async-templated.sql'), 'select 1;> &{x} included-drop.sql\n');
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -48,10 +50,14 @@ const run = (command: string) => {
     return source;
 };
 
-describe('a template snow never fills is not a template', () => {
-    test.each(COMMENTS.map((sql, i) => [i, sql]))('comment shape %i, from a file and from -q', (i, sql) => {
-        expect(run(`snow sql -c example -f shape-${i}.sql`).action).toBe('allow');
-        expect(run(`snow sql -c example -q "${sql}"`).action).toBe('allow');
+describe('a template in a comment is refused with the fix too, since markers are read whatever the comments', () => {
+    test.each(COMMENTS.map((sql, i) => [i, sql]))('comment shape %i, from a file and from -q, and runs under NONE', (i, sql) => {
+        for (const command of [`snow sql -c example -f shape-${i}.sql`, `snow sql -c example -q "${sql}"`]) {
+            const result = run(command);
+            expect(result.action).toBe('block');
+            expect(result.code).toBe('snow-template');
+            expect(run(command.replace('-c example', '-c example --enable-templating NONE')).action).toBe('allow');
+        }
     });
 
     test.each([
@@ -59,6 +65,15 @@ describe('a template snow never fills is not a template', () => {
         ['a // comment', 'snow sql -c example -q "select 1 // P&L\n"'],
         ['a block comment', 'snow sql -c example -q "/* R&D <% owner %> */ select 1"'],
         ['a Jinja comment opener in a comment', 'snow sql -c example -q "-- {# draft\nselect 1"'],
+    ])('%s', (_name, command) => {
+        const result = run(command);
+        expect(result.action).toBe('block');
+        expect(result.code).toBe('snow-template');
+    });
+});
+
+describe('a template snow never fills is not a template', () => {
+    test.each([
         ['templating off', `snow sql -c example --enable-templating NONE -q "select 'P&L', '<% x %>'"`],
         ['templating off, lower case and inline', `snow sql -c example --enable-templating=none -q "select 'P&L'"`],
         ['an & under STANDARD only', `snow sql -c example --enable-templating STANDARD -q "select 'P&L', '&{ x }'"`],
@@ -67,8 +82,9 @@ describe('a template snow never fills is not a template', () => {
         expect(run(command).action).toBe('allow');
     });
 
-    test('SQL whose only template is in a comment is checked as written', () => {
-        const result = run('snow sql -c example -f scratch-drop.sql');
+    test('SQL whose only template is in a comment is refused with the fix, and under NONE is checked as written', () => {
+        expect(run('snow sql -c example -f scratch-drop.sql').code).toBe('snow-template');
+        const result = run('snow sql -c example --enable-templating NONE -f scratch-drop.sql');
         expect(result.action).toBe('gate');
         expect(result.code).toBeUndefined();
         expect(result.reason).toContain('Destructive Snowflake SQL detected (DROP)');
@@ -293,6 +309,20 @@ SELECT '\\''CORE'\\'' AS source_name,MAX(week_end) AS last_week,COUNT_IF(week_en
 
     test('a dotted -D name does not fill ctx.env, which snow reads from --env, the environment or snowflake.yml', () => {
         const result = run(`snow sql -c example -q 'select <% ctx.env.c %> table prod_db.finance.ledger' -D ctx.env.c=1`);
+        expect(result.action).toBe('block');
+        expect(result.code).toBe('snow-template');
+    });
+
+    test.each([
+        ['-q', `snow sql -c example -q "select {'a':// &/*c*/{y}op table prod_db.finance.ledger" -D y=x`],
+        ['-q with no -D', `snow sql -c example -q "select {'a':// &/*c*/{y}op table prod_db.finance.ledger"`],
+        ['-f', 'snow sql -c example -f split-template.sql -D y=x'],
+        ['stdin', `printf '%s' "select {'a':// &/*c*/{y}op table prod_db.finance.ledger" | snow sql -c example -i -D y=x`],
+        ['!source', 'snow sql -c example -f split-template-include.sql -D y=x'],
+        ['STANDARD', `snow sql -c example --enable-templating STANDARD -q "select {'a':// </*c*/% y %>op table prod_db.finance.ledger" -D y=x`],
+        ['a bare name', `snow sql -c example -q "select {'a':// &/*c*/y" -D y=x`],
+    ])('a template a block comment splits after :// is refused with the fix, from %s', (_name, command) => {
+        const result = run(command);
         expect(result.action).toBe('block');
         expect(result.code).toBe('snow-template');
     });

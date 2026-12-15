@@ -5822,7 +5822,10 @@ function unfilledSnowTemplate(text: string, cmd: ResolvedCommand, read: (sql: st
     if (snowTemplating(cmd).some(t => t === 'JINJA' || t === 'ALL')) return true;
     const { legacy, standard } = snowTemplateSyntaxes(cmd);
     if (!legacy && !standard) return false;
-    return snowTemplateReadings(text, cmd).some(reading => {
+    // Also the text as written and with every block comment cut out, whatever quotes or comments surround it, so a lexer
+    // that splits comments other than as the connector does can't hide a template a dropped comment joins.
+    const unlexed = [text, text.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '')];
+    return [...snowTemplateReadings(text, cmd), ...unlexed].some(reading => {
         const sql = read(reading);
         const rest = legacy ? sql.replace(/&&/g, '') : sql;
         return sql.includes('{#') || (legacy && (/&&\{/.test(sql) || /&\{|&[A-Za-z_]/.test(rest))) || (standard && rest.includes('<%'));
@@ -8772,12 +8775,17 @@ function snowLexed(sql: string, spliced = false, verbatim = false): { text: stri
         const c = sql[i];
         const c2 = sql.slice(i, i + 2);
         let end: number;
+        if (c2 === '//' && sql[i - 1] === ':') {
+            // The connector reads a `//` after `:` (a URL) as text and goes on reading the line, comments included.
+            exact = false;
+            out += c2;
+            i += 2;
+            continue;
+        }
         if (c2 === '--' || c2 === '//') {
-            const kept = c2 === '//' && sql[i - 1] === ':';
-            if (kept) exact = false;
             const nl = sql.indexOf('\n', i);
             const to = nl < 0 ? sql.length : nl;
-            out += verbatim && kept ? sql.slice(i, to) : spliced ? '' : ' ';
+            out += spliced ? '' : ' ';
             i = to;
             continue;
         }

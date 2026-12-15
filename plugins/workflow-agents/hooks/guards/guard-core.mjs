@@ -12143,7 +12143,8 @@ function unfilledSnowTemplate(text, cmd, read = (sql) => sql) {
   const { legacy, standard } = snowTemplateSyntaxes(cmd);
   if (!legacy && !standard)
     return false;
-  return snowTemplateReadings(text, cmd).some((reading) => {
+  const unlexed = [text, text.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "")];
+  return [...snowTemplateReadings(text, cmd), ...unlexed].some((reading) => {
     const sql = read(reading);
     const rest = legacy ? sql.replace(/&&/g, "") : sql;
     return sql.includes("{#") || legacy && (/&&\{/.test(sql) || /&\{|&[A-Za-z_]/.test(rest)) || standard && rest.includes("<%");
@@ -14784,14 +14785,17 @@ function snowLexed(sql, spliced = false, verbatim = false) {
     const c = sql[i];
     const c2 = sql.slice(i, i + 2);
     let end;
+    if (c2 === "//" && sql[i - 1] === ":") {
+      exact = false;
+      out += c2;
+      i += 2;
+      continue;
+    }
     if (c2 === "--" || c2 === "//") {
-      const kept = c2 === "//" && sql[i - 1] === ":";
-      if (kept)
-        exact = false;
       const nl = sql.indexOf(`
 `, i);
       const to = nl < 0 ? sql.length : nl;
-      out += verbatim && kept ? sql.slice(i, to) : spliced ? "" : " ";
+      out += spliced ? "" : " ";
       i = to;
       continue;
     }
