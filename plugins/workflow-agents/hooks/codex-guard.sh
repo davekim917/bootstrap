@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Codex runs the tool when a PreToolUse hook times out, crashes or prints nothing, and it has no setting to block
-# instead. This wrapper turns each of those into a deny: the guard's own decision passes through only when the guard
-# exits 0 with output, and a guard still running at the watchdog is killed and denied, before Codex's hook timeout
-# would fire. The watchdog sits above the guard's one-hour approval wait and below the manifest's timeout.
-WATCHDOG_SECONDS=3630
+# Codex runs the tool when a PreToolUse hook times out, crashes or prints nothing, unless the registration sets
+# onFailure: block, which this manifest leaves off so NanoClaw's trust rows for it keep matching. This wrapper turns
+# each of those into a deny: the guard's own decision passes through only when the guard exits 0 with output, and a
+# guard still running at the watchdog is killed and denied, before Codex's hook timeout would fire. The watchdog sits
+# above the guard's approval wait (CODEX_GUARD_WAIT_SECONDS) and below the manifest's timeout, and counts wall-clock
+# seconds, since a loop of sleeps drifts past its count over four hours.
+WATCHDOG_SECONDS=14430
 
 # An inherited SHELLOPTS can turn these on, and errexit would end the wrapper before it prints a deny.
 set +o errexit +o pipefail +o nounset
@@ -31,14 +33,13 @@ bun --no-env-file --config=/dev/null "$here/guards/workflow-guard.mjs" "$@" <&3 
 guard=$!
 exec 3<&-
 (
-    waited=0
+    started=$SECONDS
     while kill -0 "$guard" 2>/dev/null; do
-        if [ "$waited" -ge "$WATCHDOG_SECONDS" ]; then
+        if [ $((SECONDS - started)) -ge "$WATCHDOG_SECONDS" ]; then
             kill -9 "$guard" 2>/dev/null
             exit 0
         fi
         sleep 1
-        waited=$((waited + 1))
     done
 ) &
 watchdog=$!

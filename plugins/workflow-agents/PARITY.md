@@ -74,18 +74,21 @@ Hand-maintained, because the Claude plugin has no counterpart to generate them f
 
 - `hooks/workflow-hooks.json` and `hooks/codex-guard.ts` — Codex's hook manifest resolves
   `${PLUGIN_ROOT}`, not `${CLAUDE_PLUGIN_ROOT}`, so the two manifests cannot be one file.
-- `hooks/codex-guard.sh` — Codex runs the tool when a hook times out or crashes and has no
-  `onFailure: block`, so the manifest runs the guard through this wrapper, which denies on both.
+- `hooks/codex-guard.sh` — Codex runs the tool when a hook times out or crashes unless the
+  registration sets `onFailure: block`, which this manifest leaves off, so the manifest runs the guard
+  through this wrapper, which denies on both. Its wall-clock watchdog sits above the guard's approval
+  wait and below the manifest's timeout. The guard names that wait as four hours only when NanoClaw's
+  own Codex guard chain, which shares its card, blocks on timeout and waits as long (`nameCodexGateWait`).
 - `hooks/guard-policy.ts` — the policy both adapters apply to a tool call, in the cores' vocabulary.
   Every deny reason it returns is made well-formed UTF-16, since a lone surrogate would make the
   host's JSON parser reject the whole reply.
 - `hooks/agy-guard.ts`, `hooks/agy-guard.sh` and `hooks/agy-supervisor.ts` — the adapter for agy
   (Antigravity CLI). It is not wired in `workflow-hooks.json`, nor in a `hooks.json` at this plugin's root, which agy would
   load and drop again when the plugin is disabled: agy reads hooks from its own
-  `hooks.json`, and the host install registers `agy-guard.sh` there with `timeout: 3660`. The shell
+  `hooks.json`, and NanoClaw registers `agy-guard.sh` there and mounts that file read-only. The shell
   file only clears shell startup variables and execs bun with `--no-env-file --config=/dev/null` on
   the supervisor, printing a fixed deny if that exec fails. The supervisor refuses a bun that is not a
-  plain release of 1.3.3 or newer, runs the guard in its own process group under a 3630 s deadline,
+  plain release of 1.3.3 or newer, runs the guard in its own process group under a deadline 30 s inside that registration's timeout (3630 s without one), names the guard's approval wait another 30 s inside it, capped at four hours,
   kills that group on the deadline or a SIGTERM/SIGINT/SIGHUP, and prints exactly one reply: the
   guard's, only when it parses as agy's decision shape, else a deny.
 - `hooks/agy-builtins.json` — agy's built-in subagents, which the agy adapter admits with no definition

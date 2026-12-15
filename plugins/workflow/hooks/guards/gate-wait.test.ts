@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import * as realCore from './block-destructive-core';
 
@@ -68,5 +71,43 @@ describe('the wait a gate files and holds', () => {
         expect(core.writeGateRequest).toBe(REAL.writeGateRequest);
         const { decision, staged } = await gate();
         expect([decision, 'waitMs' in staged[0]]).toEqual(['approved', false]);
+    });
+});
+
+describe("a Codex gate's wait comes from the registrations that kill it", () => {
+    const dirs: string[] = [];
+    afterEach(() => {
+        REAL.nameGateWait(0, 0);
+        for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    });
+    function systemHooks(handler: Record<string, unknown> | null): string {
+        const dir = mkdtempSync(join(tmpdir(), 'codex-system-hooks-'));
+        dirs.push(dir);
+        const file = join(dir, 'hooks.json');
+        const command = '/usr/local/bin/bun --config=/etc/codex/hook-bunfig.toml /app/src/codex-hooks/cli.ts PreToolUse';
+        if (handler) writeFileSync(file, JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command, ...handler }] }] } }));
+        return file;
+    }
+
+    test.each([
+        ['an image whose chain blocks on timeout at four hours and a minute', { timeout: 14460, onFailure: 'block' }, 4 * HOUR],
+        ['a chain that blocks at two hours and a minute', { timeout: 7260, onFailure: 'block' }, 2 * HOUR],
+        ['an image whose chain lets the tool run when it times out', { timeout: 3600 }, HOUR],
+        ['a chain that blocks but names no timeout', { onFailure: 'block' }, HOUR],
+        ['no system registration at all', null, HOUR],
+    ] as Array<[string, Record<string, unknown> | null, number]>)('%s', (_what, handler, most) => {
+        REAL.nameCodexGateWait(Date.now(), systemHooks(handler));
+        const left = REAL.gateWaitLeftMs();
+        expect(left).toBeLessThanOrEqual(most);
+        expect(left).toBeGreaterThan(most - 5_000);
+    });
+
+    test('a handler for another command does not stand in for the chain', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'codex-system-hooks-'));
+        dirs.push(dir);
+        const file = join(dir, 'hooks.json');
+        writeFileSync(file, JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'bash other.sh', timeout: 14460, onFailure: 'block' }] }] } }));
+        REAL.nameCodexGateWait(Date.now(), file);
+        expect(REAL.gateWaitLeftMs()).toBe(HOUR);
     });
 });

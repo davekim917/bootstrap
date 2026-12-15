@@ -15,7 +15,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdi
 import { homedir, userInfo } from 'os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'path';
 import { decideToolCall, type ToolCall, type Verdict } from './guard-policy';
-import { extractCommands, lineRedirectWrites, resolveCommand, type ResolvedCommand } from './guards/block-destructive-core';
+import { extractCommands, lineRedirectWrites, nameGateWait, resolveCommand, type ResolvedCommand } from './guards/block-destructive-core';
 import { evaluateEmailToolCall } from './guards/email-gate-core';
 import builtIns from './agy-builtins.json' with { type: 'json' };
 
@@ -2224,6 +2224,9 @@ export function decideAgyCall(payload: unknown, options: { home?: string; stateD
 }
 
 export function main(): void {
+    // agy-supervisor.ts names the wait from agy's registration of this hook; nothing else may set it.
+    const namedWait = process.env.NANOCLAW_GATE_WAIT_SECONDS;
+    if (namedWait !== undefined && /^[1-9][0-9]{0,8}$/.test(namedWait)) nameGateWait(Number(namedWait), performance.timeOrigin);
     let reply: Verdict;
     try {
         const raw = readFileSync(0, 'utf-8');

@@ -18053,6 +18053,47 @@ function nameGateWait(seconds, startedAtMs) {
 function namedGateWaitMs() {
   return gateDeadlineMs === undefined ? undefined : Math.floor(gateDeadlineMs - Date.now());
 }
+function gateWaitLeftMs() {
+  return namedGateWaitMs() ?? UNNAMED_GATE_WAIT_MS;
+}
+var GATE_KILL_MARGIN_SECONDS = 60;
+var CODEX_SYSTEM_HOOKS_PATH = "/etc/codex/hooks.json";
+var CODEX_SYSTEM_GUARD_MARKER = "/codex-hooks/cli.ts PreToolUse";
+var CODEX_GUARD_WAIT_SECONDS = MAX_GATE_WAIT_SECONDS;
+function registeredHookTimeoutSeconds(file, marker, blocking) {
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync3(file, "utf-8"));
+  } catch {
+    return null;
+  }
+  const layers = [parsed, ...parsed && typeof parsed === "object" ? Object.values(parsed) : []];
+  for (const layer of layers) {
+    const groups = layer?.PreToolUse;
+    if (!Array.isArray(groups))
+      continue;
+    for (const group of groups) {
+      const handlers = group?.hooks;
+      if (!Array.isArray(handlers))
+        continue;
+      for (const handler of handlers) {
+        const h = handler;
+        if (typeof h?.command !== "string" || !h.command.includes(marker))
+          continue;
+        if (!Number.isSafeInteger(h.timeout) || h.timeout <= 0)
+          return null;
+        if (blocking && h.onFailure !== "block")
+          return null;
+        return h.timeout;
+      }
+    }
+  }
+  return null;
+}
+function nameCodexGateWait(startedAtMs, systemHooksPath = CODEX_SYSTEM_HOOKS_PATH) {
+  const timeout = registeredHookTimeoutSeconds(systemHooksPath, CODEX_SYSTEM_GUARD_MARKER, true);
+  nameGateWait(timeout === null ? 0 : Math.min(CODEX_GUARD_WAIT_SECONDS, timeout - GATE_KILL_MARGIN_SECONDS), startedAtMs);
+}
 var CLAIM_PUBLISH_TIMEOUT_MS = 15000;
 var CLAIM_POLL_INTERVAL_MS = 25;
 var CLAIM_MAX_AGE_MS = MAX_GATE_WAIT_SECONDS * 1000;
@@ -18204,20 +18245,29 @@ function deliveredDecision(row, receipt) {
 function hostRefusal(row) {
   return row?.status === "failed" && typeof row.error === "string" && /^Email send refused before any card:/.test(row.error) ? row.error : null;
 }
-function peerReceipt(stored, own) {
+function peerReceipt(stored, own, nowMs = Date.now()) {
   if (stored === null)
     return null;
   try {
-    const { requestId: _theirs, ...peer } = JSON.parse(stored);
-    const { requestId: _ours, ...mine } = JSON.parse(own);
+    const { requestId: theirs, waitMs: theirWait, ...peer } = JSON.parse(stored);
+    const { requestId: _ours, waitMs: ourWait, ...mine } = JSON.parse(own);
     const keys = new Set([...Object.keys(peer), ...Object.keys(mine)]);
     for (const key of keys)
       if (JSON.stringify(peer[key]) !== JSON.stringify(mine[key]))
         return null;
-    return gateReceiptOf(stored);
+    return theirWait === ourWait || peerCardEndsInTime(theirs, theirWait, ourWait, nowMs) ? gateReceiptOf(stored) : null;
   } catch {
     return null;
   }
+}
+var PEER_WAIT_SKEW_MS = 5000;
+function peerCardEndsInTime(requestId, theirWait, ourWait, nowMs) {
+  const filedAtMs = typeof requestId === "string" ? Number(/^gate-(\d+)-/.exec(requestId)?.[1]) : NaN;
+  if (!Number.isSafeInteger(filedAtMs))
+    return false;
+  const cardMs = typeof theirWait === "number" && Number.isFinite(theirWait) && theirWait >= 1 ? Math.floor(theirWait) : UNNAMED_GATE_WAIT_MS;
+  const oursMs = typeof ourWait === "number" && Number.isFinite(ourWait) && ourWait >= 1 ? ourWait : UNNAMED_GATE_WAIT_MS;
+  return filedAtMs + cardMs <= nowMs + oursMs + PEER_WAIT_SKEW_MS;
 }
 function stagedRequest(requestId) {
   const { Database } = __require("bun:sqlite");
@@ -20750,6 +20800,8 @@ function onecliTokenInScripts(commands, line, depth = 0, underRun = false) {
 }
 export {
   ALLOWED_FILES,
+  CODEX_GUARD_WAIT_SECONDS,
+  CODEX_SYSTEM_HOOKS_PATH,
   DBT_WRITE,
   DESTRUCTIVE_MONGO,
   DESTRUCTIVE_SQL_PATTERNS,
@@ -20760,6 +20812,7 @@ export {
   FORMATTED_WRAPPER,
   GATE_CLAIM_DIR,
   GATE_DIR,
+  GATE_KILL_MARGIN_SECONDS,
   GATE_SETTING_FILES,
   GIT_CLONE_BLOCK_REASON,
   GIT_CLONE_MANAGED_DIR_RE,
@@ -20776,6 +20829,7 @@ export {
   NANOCLAW_INBOUND_DB,
   NANOCLAW_OUTBOUND_DB,
   OPERATOR_OVERRIDE_FLAGS,
+  PEER_WAIT_SKEW_MS,
   PG_PRIVILEGE_SQL_PATTERNS,
   PLATFORM_DESTRUCTIVE,
   PROTECTED_GLOBS,
@@ -20852,6 +20906,7 @@ export {
   gateReceiptOf,
   gateRequestAlreadyDecided,
   gateRequestContent,
+  gateWaitLeftMs,
   gatedSlackPosts,
   gitHookBypassReason,
   guardRoots,
@@ -20875,6 +20930,7 @@ export {
   localPgRewriteOf,
   localPgTargetOf,
   localRedisTargetOf,
+  nameCodexGateWait,
   nameGateWait,
   normalizeCommandFallback,
   normalizeEditPath,
@@ -20890,6 +20946,7 @@ export {
   publishGateClaim,
   readFormatted,
   realTarget,
+  registeredHookTimeoutSeconds,
   renderApiDeleteReason,
   renderChangeReason,
   renderUnknownCommand,

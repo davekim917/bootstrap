@@ -18041,8 +18041,49 @@ var MAX_GATE_WAIT_SECONDS = 4 * 60 * 60;
 var UNNAMED_GATE_WAIT_MS = 60 * 60 * 1000;
 var MIN_GATE_WAIT_MS = 60 * 1000;
 var gateDeadlineMs;
+function nameGateWait(seconds, startedAtMs) {
+  gateDeadlineMs = Number.isSafeInteger(seconds) && seconds > 0 && Number.isFinite(startedAtMs) ? startedAtMs + Math.min(seconds, MAX_GATE_WAIT_SECONDS) * 1000 : undefined;
+}
 function namedGateWaitMs() {
   return gateDeadlineMs === undefined ? undefined : Math.floor(gateDeadlineMs - Date.now());
+}
+var GATE_KILL_MARGIN_SECONDS = 60;
+var CODEX_SYSTEM_HOOKS_PATH = "/etc/codex/hooks.json";
+var CODEX_SYSTEM_GUARD_MARKER = "/codex-hooks/cli.ts PreToolUse";
+var CODEX_GUARD_WAIT_SECONDS = MAX_GATE_WAIT_SECONDS;
+function registeredHookTimeoutSeconds(file, marker, blocking) {
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync3(file, "utf-8"));
+  } catch {
+    return null;
+  }
+  const layers = [parsed, ...parsed && typeof parsed === "object" ? Object.values(parsed) : []];
+  for (const layer of layers) {
+    const groups = layer?.PreToolUse;
+    if (!Array.isArray(groups))
+      continue;
+    for (const group of groups) {
+      const handlers = group?.hooks;
+      if (!Array.isArray(handlers))
+        continue;
+      for (const handler of handlers) {
+        const h = handler;
+        if (typeof h?.command !== "string" || !h.command.includes(marker))
+          continue;
+        if (!Number.isSafeInteger(h.timeout) || h.timeout <= 0)
+          return null;
+        if (blocking && h.onFailure !== "block")
+          return null;
+        return h.timeout;
+      }
+    }
+  }
+  return null;
+}
+function nameCodexGateWait(startedAtMs, systemHooksPath = CODEX_SYSTEM_HOOKS_PATH) {
+  const timeout = registeredHookTimeoutSeconds(systemHooksPath, CODEX_SYSTEM_GUARD_MARKER, true);
+  nameGateWait(timeout === null ? 0 : Math.min(CODEX_GUARD_WAIT_SECONDS, timeout - GATE_KILL_MARGIN_SECONDS), startedAtMs);
 }
 var CLAIM_PUBLISH_TIMEOUT_MS = 15000;
 var CLAIM_POLL_INTERVAL_MS = 25;
@@ -18195,20 +18236,29 @@ function deliveredDecision(row, receipt) {
 function hostRefusal(row) {
   return row?.status === "failed" && typeof row.error === "string" && /^Email send refused before any card:/.test(row.error) ? row.error : null;
 }
-function peerReceipt(stored, own) {
+function peerReceipt(stored, own, nowMs = Date.now()) {
   if (stored === null)
     return null;
   try {
-    const { requestId: _theirs, ...peer } = JSON.parse(stored);
-    const { requestId: _ours, ...mine } = JSON.parse(own);
+    const { requestId: theirs, waitMs: theirWait, ...peer } = JSON.parse(stored);
+    const { requestId: _ours, waitMs: ourWait, ...mine } = JSON.parse(own);
     const keys = new Set([...Object.keys(peer), ...Object.keys(mine)]);
     for (const key of keys)
       if (JSON.stringify(peer[key]) !== JSON.stringify(mine[key]))
         return null;
-    return gateReceiptOf(stored);
+    return theirWait === ourWait || peerCardEndsInTime(theirs, theirWait, ourWait, nowMs) ? gateReceiptOf(stored) : null;
   } catch {
     return null;
   }
+}
+var PEER_WAIT_SKEW_MS = 5000;
+function peerCardEndsInTime(requestId, theirWait, ourWait, nowMs) {
+  const filedAtMs = typeof requestId === "string" ? Number(/^gate-(\d+)-/.exec(requestId)?.[1]) : NaN;
+  if (!Number.isSafeInteger(filedAtMs))
+    return false;
+  const cardMs = typeof theirWait === "number" && Number.isFinite(theirWait) && theirWait >= 1 ? Math.floor(theirWait) : UNNAMED_GATE_WAIT_MS;
+  const oursMs = typeof ourWait === "number" && Number.isFinite(ourWait) && ourWait >= 1 ? ourWait : UNNAMED_GATE_WAIT_MS;
+  return filedAtMs + cardMs <= nowMs + oursMs + PEER_WAIT_SKEW_MS;
 }
 function stagedRequest(requestId) {
   const { Database } = __require("bun:sqlite");
@@ -20989,6 +21039,7 @@ function emitDeny(reason) {
   process.exit(0);
 }
 function main() {
+  nameCodexGateWait(performance.timeOrigin);
   let verdict;
   try {
     const eventArg = process.argv[2];
@@ -23312,6 +23363,9 @@ function decideAgyCall(payload, options = {}) {
   return { action: "allow" };
 }
 function main2() {
+  const namedWait = process.env.NANOCLAW_GATE_WAIT_SECONDS;
+  if (namedWait !== undefined && /^[1-9][0-9]{0,8}$/.test(namedWait))
+    nameGateWait(Number(namedWait), performance.timeOrigin);
   let reply;
   try {
     const raw = readFileSync5(0, "utf-8");

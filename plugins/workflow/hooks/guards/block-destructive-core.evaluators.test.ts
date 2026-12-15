@@ -203,6 +203,18 @@ describe('an approval releases only the request this hook staged', () => {
         expect(peerReceipt(stored, own)).toBe(waits ? hostReceipt(JSON.parse(stored!)) : null);
     });
 
+    test.each([
+        ['named a few milliseconds apart: its card closes as this hook stops', 4 * 60 * 60 * 1000 - 3, 4 * 60 * 60 * 1000, true],
+        ['four hours while this hook waits one: its card would outlive the wait', 4 * 60 * 60 * 1000, 60 * 60 * 1000, false],
+        ['naming none (the hour) while this hook waits four', undefined, 4 * 60 * 60 * 1000, true],
+        ['four hours while this hook names none', 4 * 60 * 60 * 1000, undefined, false],
+    ] as Array<[string, number | undefined, number | undefined, boolean]>)("a peer's card filed now and %s", (_label, theirs, ours, waits) => {
+        const now = 1_800_000_000_000;
+        const request = (id: string, waitMs?: number) => gateRequestContent(id, 'Destructive command', 's', 'rm -rf build', 'request_destructive_gate', {}, 'call-1', waitMs);
+        const stored = request(`gate-${now}-peer`, theirs);
+        expect(peerReceipt(stored, request(`gate-${now}-peer`, ours), now)).toBe(waits ? hostReceipt(JSON.parse(stored)) : null);
+    });
+
     test('a refusal the caller throws leaves the poll, rather than reading as a broken table', async () => {
         const sqlite = await import('bun:sqlite');
         mock.module('bun:sqlite', () => ({

@@ -12299,6 +12299,61 @@ function namedGateWaitMs(): number | undefined {
     return gateDeadlineMs === undefined ? undefined : Math.floor(gateDeadlineMs - Date.now());
 }
 
+/** The whole milliseconds the next gate this process raises may wait: the time left of a named wait, else the hour. */
+export function gateWaitLeftMs(): number {
+    return namedGateWaitMs() ?? UNNAMED_GATE_WAIT_MS;
+}
+
+/** Seconds a hook keeps between the end of its wait and its runtime's kill, so it still answers the deny itself. */
+export const GATE_KILL_MARGIN_SECONDS = 60;
+/** NanoClaw's own Codex guard chain, in the system layer every Codex home in its image reads; root-owned there. */
+export const CODEX_SYSTEM_HOOKS_PATH = '/etc/codex/hooks.json';
+const CODEX_SYSTEM_GUARD_MARKER = '/codex-hooks/cli.ts PreToolUse';
+/** How long codex-guard.sh lets this guard run before its watchdog denies, less the kill margin. */
+export const CODEX_GUARD_WAIT_SECONDS = MAX_GATE_WAIT_SECONDS;
+
+/**
+ * The PreToolUse timeout, in seconds, that the registration in `file` gives the handler whose command contains
+ * `marker`. Null when the file can't be read, names no such handler, or (with `blocking`) lets the tool run when the
+ * hook times out.
+ */
+export function registeredHookTimeoutSeconds(file: string, marker: string, blocking: boolean): number | null {
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(readFileSync(file, 'utf-8'));
+    } catch {
+        return null;
+    }
+    const layers = [parsed, ...(parsed && typeof parsed === 'object' ? Object.values(parsed) : [])];
+    for (const layer of layers) {
+        const groups = (layer as { PreToolUse?: unknown } | null)?.PreToolUse;
+        if (!Array.isArray(groups)) continue;
+        for (const group of groups) {
+            const handlers = (group as { hooks?: unknown } | null)?.hooks;
+            if (!Array.isArray(handlers)) continue;
+            for (const handler of handlers) {
+                const h = handler as { command?: unknown; timeout?: unknown; onFailure?: unknown } | null;
+                if (typeof h?.command !== 'string' || !h.command.includes(marker)) continue;
+                if (!Number.isSafeInteger(h.timeout) || (h.timeout as number) <= 0) return null;
+                if (blocking && h.onFailure !== 'block') return null;
+                return h.timeout as number;
+            }
+        }
+    }
+    return null;
+}
+
+/**
+ * Names this process's wait for a Codex tool call. NanoClaw's guard chain and this plugin's codex-guard both gate every
+ * Codex call and share one card, so the card may last only as long as both wait: this plugin's watchdog allows
+ * `CODEX_GUARD_WAIT_SECONDS`, and the system registration's timeout bounds the chain. Codex runs the tool when a hook
+ * times out unless the registration blocks, so a system registration that doesn't names nothing, and both wait the hour.
+ */
+export function nameCodexGateWait(startedAtMs: number, systemHooksPath: string = CODEX_SYSTEM_HOOKS_PATH): void {
+    const timeout = registeredHookTimeoutSeconds(systemHooksPath, CODEX_SYSTEM_GUARD_MARKER, true);
+    nameGateWait(timeout === null ? 0 : Math.min(CODEX_GUARD_WAIT_SECONDS, timeout - GATE_KILL_MARGIN_SECONDS), startedAtMs);
+}
+
 /** How long a loser waits for the owner to publish its requestId. */
 const CLAIM_PUBLISH_TIMEOUT_MS = 15_000;
 const CLAIM_POLL_INTERVAL_MS = 25;
@@ -12653,17 +12708,33 @@ export function hostRefusal(row: { status?: string; error?: string | null } | un
  * The receipt to expect for a peer's request this hook would wait on: the stored request's own, when it matches the one
  * this hook would file, field for field apart from its id; null otherwise, so the hook stages its own card.
  */
-export function peerReceipt(stored: string | null, own: string): string | null {
+export function peerReceipt(stored: string | null, own: string, nowMs: number = Date.now()): string | null {
     if (stored === null) return null;
     try {
-        const { requestId: _theirs, ...peer } = JSON.parse(stored) as Record<string, unknown>;
-        const { requestId: _ours, ...mine } = JSON.parse(own) as Record<string, unknown>;
+        const { requestId: theirs, waitMs: theirWait, ...peer } = JSON.parse(stored) as Record<string, unknown>;
+        const { requestId: _ours, waitMs: ourWait, ...mine } = JSON.parse(own) as Record<string, unknown>;
         const keys = new Set([...Object.keys(peer), ...Object.keys(mine)]);
         for (const key of keys) if (JSON.stringify(peer[key]) !== JSON.stringify(mine[key])) return null;
-        return gateReceiptOf(stored);
+        return theirWait === ourWait || peerCardEndsInTime(theirs, theirWait, ourWait, nowMs) ? gateReceiptOf(stored) : null;
     } catch {
         return null;
     }
+}
+
+/** How much later than this hook's own wait a peer's card may close: two hooks of one call start apart by this much. */
+export const PEER_WAIT_SKEW_MS = 5_000;
+
+/**
+ * Whether a peer's card closes by the time this hook stops waiting, give or take the start skew. Each hook files the
+ * time left in its own process, so two hooks of one call name waits a few milliseconds apart. A card that outlives a
+ * waiter would say a window it doesn't have, so this hook files its own card instead.
+ */
+function peerCardEndsInTime(requestId: unknown, theirWait: unknown, ourWait: unknown, nowMs: number): boolean {
+    const filedAtMs = typeof requestId === 'string' ? Number(/^gate-(\d+)-/.exec(requestId)?.[1]) : NaN;
+    if (!Number.isSafeInteger(filedAtMs)) return false;
+    const cardMs = typeof theirWait === 'number' && Number.isFinite(theirWait) && theirWait >= 1 ? Math.floor(theirWait) : UNNAMED_GATE_WAIT_MS;
+    const oursMs = typeof ourWait === 'number' && Number.isFinite(ourWait) && ourWait >= 1 ? ourWait : UNNAMED_GATE_WAIT_MS;
+    return filedAtMs + cardMs <= nowMs + oursMs + PEER_WAIT_SKEW_MS;
 }
 
 /** The request a peer staged under `requestId`, as outbound.db holds it; null when it can't be read. */

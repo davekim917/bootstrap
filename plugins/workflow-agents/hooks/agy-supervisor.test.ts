@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { bunSupported, replyOf } from './agy-supervisor';
+import { bunSupported, guardDeadlines, replyOf } from './agy-supervisor';
 import { environmentReads, guardSources } from './test-support/environment-inventory';
 
 const WRAPPER = join(import.meta.dir, 'agy-guard.sh');
@@ -18,7 +18,8 @@ function reasonOf(output: any): string {
 
 const runCommand = (command: string) => ({ hookEventName: 'PreToolUse', toolCall: { name: 'run_command', args: { CommandLine: command } } });
 
-const GUARD_VARIABLES = environmentReads(guardSources());
+/** Every variable the guard reads, but the wait: the supervisor sets that one from agy's registration, never the caller. */
+const GUARD_VARIABLES = environmentReads(guardSources()).filter((name) => name !== 'NANOCLAW_GATE_WAIT_SECONDS');
 
 const roots: string[] = [];
 afterEach(() => {
@@ -46,11 +47,17 @@ async function run(
 }
 
 /** The shipped wrapper and supervisor beside a stand-in guard, with the deadline shortened to `seconds`. */
-function withStandIn(guard: string, seconds = 30): string {
+function withStandIn(guard: string, seconds = 30, registration?: unknown): string {
     const root = scratch('agy-supervisor-');
     const source = readFileSync(join(import.meta.dir, 'agy-supervisor.ts'), 'utf8');
-    const shortened = source.replace(/^export const WATCHDOG_SECONDS = \d+;$/m, `export const WATCHDOG_SECONDS = ${seconds};`);
+    let shortened = source.replace(/^export const WATCHDOG_SECONDS = \d+;$/m, `export const WATCHDOG_SECONDS = ${seconds};`);
     expect(shortened).not.toBe(source);
+    if (registration !== undefined) {
+        writeFileSync(join(root, 'hooks.json'), JSON.stringify(registration));
+        const pointed = shortened.replace(/^export const AGY_HOOKS_PATH = .*;$/m, `export const AGY_HOOKS_PATH = ${JSON.stringify(join(root, 'hooks.json'))};`);
+        expect(pointed).not.toBe(shortened);
+        shortened = pointed;
+    }
     writeFileSync(join(root, 'agy-supervisor.ts'), shortened);
     writeFileSync(join(root, 'agy-guard.sh'), readFileSync(WRAPPER));
     mkdirSync(join(root, 'guards'));
@@ -254,5 +261,31 @@ describe("real settings arrive, the agent's working directory steers nothing", (
         expect(reasonOf(JSON.parse(inherited.stdout))).toMatch(/acme\/core, which belongs to another team/);
         writeFileSync(join(cwd, '.env'), 'GH_REPO=Acme/core\n');
         expect((await run(WRAPPER, input, { cwd, env })).stdout).toBe(baseline);
+    });
+});
+
+describe("the guard's deadlines come from agy's registration of it", () => {
+    test.each([
+        ['the four-hour registration', 14460, { watchdogSeconds: 14430, waitSeconds: 14400 }],
+        ['the hour registration agy had before', 3660, { watchdogSeconds: 3630, waitSeconds: 3600 }],
+        ['a day, the wait capped at four hours', 86400, { watchdogSeconds: 86370, waitSeconds: 14400 }],
+        ['no registration to read', null, { watchdogSeconds: 3630 }],
+        ['a timeout too short to leave both margins', 120, { watchdogSeconds: 3630 }],
+    ] as Array<[string, number | null, ReturnType<typeof guardDeadlines>]>)('%s', (_what, timeout, deadlines) => {
+        expect(guardDeadlines(timeout)).toEqual(deadlines);
+    });
+
+    const echoWait = print('') + `process.stdout.write(JSON.stringify({ decision: 'deny', reason: String(process.env.NANOCLAW_GATE_WAIT_SECONDS) }));`;
+    const registration = (timeout: number) => ({
+        'nanoclaw-agy-guard': { PreToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: '/bin/bash /x/agy-guard.sh PreToolUse', timeout }] }] },
+    });
+
+    test.each([
+        ['names the wait the registration leaves room for', registration(14460), '14400'],
+        ['names none without a registration, even one the caller set', undefined, 'undefined'],
+    ] as Array<[string, unknown, string]>)('the supervisor %s', async (_what, reg, wait) => {
+        const wrapper = withStandIn(echoWait, 30, reg);
+        const { stdout } = await run(wrapper, JSON.stringify(runCommand('git status')), { env: { ...process.env, NANOCLAW_GATE_WAIT_SECONDS: '99999' } });
+        expect(reasonOf(JSON.parse(stdout))).toBe(wait);
     });
 });

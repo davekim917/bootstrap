@@ -635,9 +635,9 @@ if (!codexHookManifest?.hooks?.PreToolUse) {
   fail('plugins/workflow-agents/hooks/workflow-hooks.json must wire PreToolUse');
 }
 
-// The approval gates wait up to an hour for a decision, or as long as a hook's registration names in
-// NANOCLAW_GATE_WAIT_SECONDS, capped at four hours. Claude Code lets a command hook that times out run the tool unless
-// it sets onFailure: block, so a hook timeout at or below the wait lets a rejected command run.
+// The approval gates wait up to an hour for a decision, or as long as a hook's registration names, capped at four
+// hours. Claude Code lets a command hook that times out run the tool unless it sets onFailure: block, so a hook timeout
+// at or below the wait lets a rejected command run.
 const GATE_WAIT_SECONDS = 60 * 60;
 // The core's own cap, read from its source so the two cannot drift.
 const MAX_NAMED_GATE_WAIT_SECONDS = (() => {
@@ -656,19 +656,27 @@ const claudeGateWait = claudeNamedWait === undefined ? GATE_WAIT_SECONDS : Math.
 if (!(claudeGateHook?.timeout > claudeGateWait) || claudeGateHook?.onFailure !== 'block') {
   fail(`the Claude block-destructive hook needs a timeout above its ${claudeGateWait}s approval wait and onFailure: block`);
 }
-// Codex has no onFailure: a hook that times out or crashes lets the tool run. codex-guard.sh denies on both, so its
-// watchdog must fire after the approval wait and before Codex's own timeout.
+// codex-guard.sh denies when its guard times out or crashes, since this manifest sets no onFailure. Its watchdog must
+// fire after the guard's approval wait (the core's CODEX_GUARD_WAIT_SECONDS) and before Codex's own timeout.
 const codexGateHook = codexHookManifest?.hooks?.PreToolUse?.flatMap((entry) => entry.hooks ?? [])
   .find((hook) => hook.command?.includes('codex-guard.sh'));
 const codexWatchdog = Number(/^WATCHDOG_SECONDS=(\d+)$/m.exec(readText('plugins/workflow-agents/hooks/codex-guard.sh') ?? '')?.[1]);
-if (!(codexWatchdog > GATE_WAIT_SECONDS && codexGateHook?.timeout > codexWatchdog)) {
-  fail(`the Codex guard hook needs codex-guard.sh's watchdog above ${GATE_WAIT_SECONDS}s and the hook timeout above the watchdog`);
+if (!/^export const CODEX_GUARD_WAIT_SECONDS = MAX_GATE_WAIT_SECONDS;$/m.test(readText('plugins/workflow/hooks/guards/block-destructive-core.ts') ?? '')) {
+  fail('block-destructive-core.ts must set CODEX_GUARD_WAIT_SECONDS to MAX_GATE_WAIT_SECONDS, which the Codex watchdog below is checked against');
 }
-// agy's registration lives in the host install, not in this repo; it registers agy-guard.sh with this timeout.
-const AGY_HOOK_TIMEOUT_SECONDS = 3660;
-const agyWatchdog = Number(/^export const WATCHDOG_SECONDS = (\d+);$/m.exec(readText('plugins/workflow-agents/hooks/agy-supervisor.ts') ?? '')?.[1]);
-if (!(agyWatchdog > GATE_WAIT_SECONDS && agyWatchdog < AGY_HOOK_TIMEOUT_SECONDS)) {
-  fail(`agy-supervisor.ts needs a WATCHDOG_SECONDS above the ${GATE_WAIT_SECONDS}s approval wait and below agy's ${AGY_HOOK_TIMEOUT_SECONDS}s hook timeout`);
+if (!(codexWatchdog > MAX_NAMED_GATE_WAIT_SECONDS && codexGateHook?.timeout > codexWatchdog)) {
+  fail(`the Codex guard hook needs codex-guard.sh's watchdog above its ${MAX_NAMED_GATE_WAIT_SECONDS}s approval wait and the hook timeout above the watchdog`);
+}
+// agy's registration lives in NanoClaw; agy-supervisor.ts reads its timeout and keeps the watchdog and the wait under
+// it. It imports no module, so its copy of the cap must equal the core's.
+const agySupervisor = readText('plugins/workflow-agents/hooks/agy-supervisor.ts') ?? '';
+const agyCap = /^export const MAX_GATE_WAIT_SECONDS = ([\d\s*]+);$/m.exec(agySupervisor)?.[1]?.split('*').map(Number).reduce((a, b) => a * b, 1);
+if (agyCap !== MAX_NAMED_GATE_WAIT_SECONDS) {
+  fail(`agy-supervisor.ts MAX_GATE_WAIT_SECONDS (${agyCap}) must equal the core's ${MAX_NAMED_GATE_WAIT_SECONDS}`);
+}
+const agyWatchdog = Number(/^export const WATCHDOG_SECONDS = (\d+);$/m.exec(agySupervisor)?.[1]);
+if (!(agyWatchdog > GATE_WAIT_SECONDS && agyWatchdog < 3660)) {
+  fail(`agy-supervisor.ts needs a fallback WATCHDOG_SECONDS above the ${GATE_WAIT_SECONDS}s unnamed wait and below the 3660 s agy has registered`);
 }
 
 const codexWorkflowSessionStartGroups = Array.isArray(codexHookManifest?.hooks?.SessionStart)

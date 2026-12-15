@@ -17,7 +17,7 @@
           {
             "type": "command",
             "command": "bash \"${PLUGIN_ROOT}/hooks/codex-guard.sh\" PreToolUse",
-            "timeout": 3660
+            "timeout": 14460
           }
         ]
       }

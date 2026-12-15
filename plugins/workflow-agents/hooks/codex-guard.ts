@@ -8,6 +8,7 @@
  */
 import { readFileSync } from 'fs';
 import { decideToolCall } from './guard-policy';
+import { nameCodexGateWait } from './guards/block-destructive-core';
 
 export const LOCAL_APPROVAL_HANDOFF =
     'This needs human approval, and this Codex session cannot ask for it. Do not retry or work around it: give the user the exact command to run themselves.';
@@ -29,6 +30,7 @@ function emitDeny(reason: string): never {
 }
 
 export function main(): void {
+    nameCodexGateWait(performance.timeOrigin);
     let verdict;
     try {
         const eventArg = process.argv[2];
