@@ -14,7 +14,7 @@ receives security, rollback, and verification depth.
 | Runtime | Plugin | Version | What it provides |
 |---|---|---:|---|
 | Claude Code | `bootstrap-workflow` | 5.67.0 | The seven `team-*` skills, the safety gates, and the always-on operating-model directive |
-| Codex / OpenCode / agy | `bootstrap-workflow-agents` | 2.71.0 | The same, runtime-neutral |
+| Codex / OpenCode / agy | `bootstrap-workflow-agents` | 2.71.1 | The same, runtime-neutral |
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
 | Claude Code / Codex / agy | `wwbd` | 1.7.0 | Boris Cherny-inspired engineering-judgment advisory skill, invoked by name or description |
 | Claude Code / Codex / agy | `wwed` | 1.3.0 | Musk's five-step algorithm as a subtraction and cycle-time advisory skill, invoked by name or description; pairs with `wwbd` |
@@ -661,10 +661,11 @@ bootstrap/
 
 ## Development checks
 
-The Codex and agy wrappers run the committed `hooks/guards/workflow-guard.mjs`. No package install
-is needed to run the plugin. To regenerate the bundle, use Bun 1.4.2 in a development checkout,
+The Codex and agy wrappers run the committed `hooks/guards/workflow-guard.mjs`, and NanoClaw's
+agent runner imports the committed `hooks/guards/guard-core.mjs`, which bundles the destructive,
+email-gate and file-protection cores. No package install is needed to run the plugin. To regenerate the bundle, use Bun 1.4.2 in a development checkout,
 install the build dependencies as below, and run `bun scripts/build-workflow-guard.mjs` without
-`--check`. Keep build dependencies out of the marketplace checkout used for installation.
+`--check`; it rewrites both bundles. Keep build dependencies out of the marketplace checkout used for installation.
 
 ```bash
 node --test scripts/retire-bootstrap-agents.test.mjs
