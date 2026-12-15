@@ -164,7 +164,7 @@ describe('everything else stays gated', () => {
     test('a statement snow templating fills from -D is refused with the fix', () => {
         const result = evaluateBashCommand('snow sql -c acme_prod -q "drop table scratch_db.a.b; &{x}" -D "x=drop table prod_db.a.b"', { cwd: '/tmp' });
         expect(result.action).toBe('block');
-        expect(result.code).toBe('snow-template-include');
+        expect(result.code).toBe('snow-template');
     });
 
     test('a function named snow that runs SQL it is passed blocks, since that SQL is unread', () => {

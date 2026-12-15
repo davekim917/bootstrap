@@ -1383,12 +1383,11 @@ function snowStatementLines(text: string): string[] {
     }
     return exact ? [out] : [out, text.replace(/;>?/g, end => `${end}\n`)];
 }
-const SNOW_TEMPLATE = /&\{\s*([\w.]+)\s*\}|<%\s*([\w.]+)\s*%>|&([A-Za-z_]\w*)/g;
-const SNOW_TEMPLATE_UNCHECKED = 'Snowflake SQL with a template can\'t be checked: snow fills it in before it runs. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), run it with --enable-templating NONE as its only templating option, and snow runs it as written.';
+const SNOW_TEMPLATE_UNCHECKED = 'Snowflake SQL with a template can\'t be checked: snow fills it in before it runs, from -D or its config, and the guard does not fill it in. If the SQL uses no snow variables (an & in a string, such as R&D, reads as one), run it with --enable-templating NONE as its only templating option, and snow runs it as written.';
 // snow fills an unset name from SnowSQL [variables] in its config, which the line doesn't show, even inside a string literal.
 const SNOW_TEMPLATE_MARK = /&|<%|\{\{|\{#/;
 const SNOW_TEMPLATE_INCLUDE_FIX = 'Snowflake SQL with a template in an include path (!source, !load) or where a statement starts can\'t be checked: which file or command snow runs depends on how it fills the template. Write the include path and the start of each statement without variables, or run it with --enable-templating NONE as its only templating option, and the guard reads the file as written.';
-const SNOW_TEMPLATE_FIX = `${SNOW_TEMPLATE_UNCHECKED} If it uses snow variables or a {# #} comment, write the SQL as Snowflake should receive it, with each value in place of its template, and run that the same way. The guard then reads the SQL snow runs, and a read-only query needs no approval. Never write a secret value into the SQL; if it needs one, or you don't know a value, stop and ask.`;
+const SNOW_TEMPLATE_FIX = `${SNOW_TEMPLATE_UNCHECKED} If it uses snow variables or a {# #} comment, write the SQL as Snowflake should receive it, with each value in place of its template, and run that the same way; -D does not make a template checkable. The guard then reads the SQL snow runs, and a read-only query needs no approval. Never write a secret value into the SQL; if it needs one, or you don't know a value, stop and ask.`;
 
 export interface SqlInput {
     texts: string[];            // every SQL text the client could run, as far as the command line shows
@@ -1500,7 +1499,6 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
     let traceOver = expanded === null;
     for (const e of expanded ?? []) texts.push(...withOptionValue(e));
     const files: string[] = [...(cmd.stdinFiles ?? [])];
-    const vars = new Map<string, string>();
     let sqlInArgs = false;
     // Expanded argument text is not stdin: only a heredoc, here-string or `<` file is.
     let readsStdin = Boolean(cmd.stdinTexts?.length) || files.length > 0;
@@ -1532,18 +1530,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
             // `-XcSQL`: a single-letter text option clustered after flags still takes the SQL.
             if (/^-[a-z]$/i.test(o) && clusterValueOption(client, a) === o[1]) sqlInArgs = true;
         }
-        if (client === 'snow') {
-            for (const o of ['-D', '--variable']) {
-                const v = optionValueAt(args, i, o);
-                const m = snowVariable(v);
-                if (m) vars.set(m.name, m.value);
-            }
-        }
     }
-    const render = (t: string) => (vars.size ? t.replace(SNOW_TEMPLATE, (m, a, b, c) => vars.get(a ?? b ?? c) ?? m) : t);
-    const writtenEnd = texts.length;
-    if (vars.size) texts.push(...texts.map(render), ...vars.values());
-    const renderedEnd = texts.length;
     // An include path is followed only as written: under NONE it is the file snow opens; under any other mode a template in
     // it, or where a statement starts, decides which file or command snow runs, and that is refused rather than guessed.
     const templating = client === 'snow' ? snowTemplating(cmd) : [];
@@ -1593,7 +1580,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
     let unreadable: string | null = traceOver ? 'its piped input' : null;
     const commandFiles = new Set(files);
     const pending = [...preludes, ...files];
-    for (const t of [...texts.slice(0, writtenEnd), ...texts.slice(renderedEnd)]) follow(t, null);
+    for (const t of [...texts]) follow(t, null);
     const seen = new Set<string>();
     while (pending.length && seen.size < SQL_FILES_MAX) {
         const f = pending.shift()!;
@@ -1623,8 +1610,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
                 break;
             }
             for (const t of written.texts) {
-                const r = render(t);
-                texts.push(...(r === t ? [t] : [t, r]));
+                texts.push(t);
                 follow(t, null);
             }
             pending.push(...written.catFiles);
@@ -1642,12 +1628,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
                 unreadable ??= f;
                 continue;
             }
-            const rendered = render(content);
-            if (rendered !== content && !spendTrace(cmd.script, rendered.length)) {
-                unreadable ??= f;
-                continue;
-            }
-            texts.push(...(rendered === content ? [content] : [content, rendered]));
+            texts.push(content);
             follow(content, path);
         }
     }
@@ -5832,38 +5813,18 @@ function snowflakeIdentifier(part: string): string | null {
 }
 
 /**
- * True when the SQL snow renders holds a template no -D/--variable on the command fills: under LEGACY `&{ }` or a bare
+ * True when the SQL snow renders holds a template, which the guard never fills in, -D or not: under LEGACY `&{ }` or a bare
  * `&name` (`&&` escapes, but `&&{` reopens as `&{`), under STANDARD `<% %>`, and under either a Jinja comment `{# #}`,
  * which both strip. `read` rewrites each reading before it is matched.
  */
-/**
- * A -D/--variable value as snow reads it: name and value trimmed. A dotted name is left out: snow keeps it as a flat key
- * no template reads, and `ctx.env.*` comes from --env, the environment or snowflake.yml instead.
- */
-function snowVariable(option: string | undefined): { name: string; value: string } | null {
-    const at = option?.indexOf('=') ?? -1;
-    if (option === undefined || at < 0) return null;
-    const name = option.slice(0, at).trim();
-    return /^\w+$/.test(name) ? { name, value: option.slice(at + 1).trim() } : null;
-}
-
 function unfilledSnowTemplate(text: string, cmd: ResolvedCommand, read: (sql: string) => string = sql => sql): boolean {
     // JINJA and ALL render the whole input before the split, which none of the readings below follows.
     if (snowTemplating(cmd).some(t => t === 'JINJA' || t === 'ALL')) return true;
     const { legacy, standard } = snowTemplateSyntaxes(cmd);
     if (!legacy && !standard) return false;
-    const given = new Set<string>();
-    for (let i = 0; i < cmd.args.length; i++) {
-        for (const o of ['-D', '--variable']) {
-            const m = snowVariable(optionValueAt(cmd.args, i, o));
-            if (m) given.add(m.name);
-        }
-    }
     return snowTemplateReadings(text, cmd).some(reading => {
         const sql = read(reading);
-        // The guard substitutes -D values into the text as written, so a template only dropping a comment forms is unread.
-        const filled = (m: string, name: string) => given.has(name) && text.includes(m);
-        const rest = (legacy ? sql.replace(/&&/g, '') : sql).replace(SNOW_TEMPLATE, (m, a, b, c) => (filled(m, a ?? b ?? c) ? '' : m));
+        const rest = legacy ? sql.replace(/&&/g, '') : sql;
         return sql.includes('{#') || (legacy && (/&&\{/.test(sql) || /&\{|&[A-Za-z_]/.test(rest))) || (standard && rest.includes('<%'));
     });
 }
@@ -9576,26 +9537,13 @@ function sqlEgressOf(cmd: ResolvedCommand): SqlEgress | null {
             if (cmd.name === 'snow') {
                 const templating = snowTemplating(cmd);
                 if (templating.some(t => t === 'JINJA' || t === 'ALL')) hidden = true;
-                // A `<% %>` or `&{ }` template the line doesn't fill takes its value from config or the environment; a bare
-                // `&name` is left alone, since it is mostly text such as `P&L`.
-                const envNames = new Set(cmd.args.filter((_, i) => cmd.args[i - 1] === '--env').map(v => v.split('=')[0]));
-                const read = (t: string) => t.replace(/&(?!\{)/g, ' ').replace(/<%\s*ctx\.env\.(\w+)\s*%>/g, (m, n) => (envNames.has(n) ? ' ' : m));
+                // A `<% %>` or `&{ }` template takes its value from -D, config or the environment; a bare `&name` is left
+                // alone, since it is mostly text such as `P&L`.
+                const read = (t: string) => t.replace(/&(?!\{)/g, ' ');
                 if (input.texts.some(t => unfilledSnowTemplate(t, cmd, read))) hidden = true;
                 if (input.texts.some(t => /!(?:source|load)\s+\w+:\/\//i.test(t))) hidden = true;
-                // A -D or --env value is text snow may put into the SQL: it is read on its own, and in place of its template.
-                const values = cmd.args.flatMap((a, i) => {
-                    const m = /^(?:-D|--variable|--env)$/.test(cmd.args[i - 1] ?? '') ? /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(a) : null;
-                    return m ? [{ env: cmd.args[i - 1] === '--env', name: m[1], value: m[2] }] : [];
-                });
-                filled.push(...values.map(v => `${v.name}=${v.value}`));
-                for (const t of input.texts) {
-                    let out = t;
-                    for (const { env, name, value } of values) {
-                        const key = env ? String.raw`ctx\.env\.${name}` : name;
-                        out = out.replace(new RegExp(String.raw`<%\s*${key}\s*%>|&\{\s*${key}\s*\}` + (env ? '' : String.raw`|&${name}\b`), 'g'), () => value);
-                    }
-                    if (out !== t) filled.push(out);
-                }
+                // A -D or --env value is text snow may put into the SQL, so it is read on its own, as written.
+                filled.push(...cmd.args.flatMap((a, i) => /^(?:-D|--variable|--env)$/.test(cmd.args[i - 1] ?? '') && a.includes('=') ? [a.slice(a.indexOf('=') + 1)] : []));
             }
             texts = [...input.texts, ...filled];
         }
@@ -11509,7 +11457,9 @@ function* gatedSteps(
         if (DIRECTORY_CHANGERS.has(outer.name)) dirs = directoriesAfter(dirs, outer);
         const outerHold = gatedHold(outer);
         for (const { step: cmd, reason, code, runtime, moves } of outerHold ? [{ step: outer, ...outerHold }] as InnerGate[] : innerGatedSteps(outer)) {
-            if (runtime && code) {
+            // A hold the agent can clear by rewriting the step is refused with its fix before any exemption: nothing runs a
+            // template the guard can't read, dev login included.
+            if (code) {
                 yield { cmd, reason, outer, moves, fix: AGENT_FIXES[code], code };
                 continue;
             }
@@ -11633,10 +11583,6 @@ function* gatedSteps(
             const restore = cmd === outer ? unresolvedPgRestoreTargetFix(cmd) : null;
             if (restore !== null) {
                 yield { cmd, reason, outer, moves, fix: `${reason} ${restore}` };
-                continue;
-            }
-            if (code) {
-                yield { cmd, reason, outer, moves, fix: AGENT_FIXES[code], code };
                 continue;
             }
             const snowConnection = cmd === outer ? unresolvedSnowConnectionFix(cmd, reason) : null;

@@ -400,7 +400,7 @@ describe('a SQL file path held in a variable set on the line gets the verdict of
     });
 });
 
-test('a snow file whose statement start or include path is a -D template is refused with the fix, whatever -D holds', () => {
+test('a snow file holding a template is refused with the fix, whatever -D holds', () => {
     for (const command of [
         `snow sql -c example -f template.sql -D action=DROP`,
         `snow sql -c example -f template.sql -D action=SELECT`,
@@ -409,7 +409,7 @@ test('a snow file whose statement start or include path is a -D template is refu
     ]) {
         const result = evaluateBashCommand(command, { cwd: dir });
         expect(result.action).toBe('block');
-        expect(result.code).toBe('snow-template-include');
+        expect(result.code).toBe('snow-template');
     }
 });
 

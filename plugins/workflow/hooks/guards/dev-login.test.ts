@@ -76,6 +76,12 @@ afterAll(() => {
     rmSync(dir, { recursive: true, force: true });
 });
 
+test('a verified dev login does not run a template the guard cannot read: it is refused with the fix', () => {
+    const result = evaluateBashCommand(`snow sql -c acme_dev -q '<% ctx.env.q %>' --env 'q=drop table t'`, { cwd: '/tmp' });
+    expect(result.action).toBe('block');
+    expect(result.code).toBe('snow-template');
+});
+
 describe('a verified dev login runs any SQL without a card', () => {
     beforeAll(() => {
         writeScope({ user: 'AGENT_DEV_USER', account: 'ACME-DEV1', verifiedUntil: hours(24) });
@@ -96,7 +102,6 @@ describe('a verified dev login runs any SQL without a card', () => {
         ['a file written on the line', `python3 gen.py > /tmp/q.sql; snow sql -c acme_dev -f /tmp/q.sql`],
         ['a file that is not there yet', 'snow sql -c acme_dev -f /tmp/dev-login-not-there.sql'],
         ['a role and database of its own choosing', 'snow sql --connection=acme_dev --role OTHER --database prod_db -q "delete from s.t"'],
-        ['templating', `snow sql -c acme_dev -q '<% ctx.env.q %>' --env 'q=drop table t'`],
         ['after a cd', 'cd /tmp && snow sql -c acme_dev -q "truncate table s.t"'],
         ['under timeout', 'timeout 60 snow sql -c acme_dev -q "drop schema s"'],
         ['commands after the step and beside it in a pipeline', 'snow sql -c acme_dev -q "drop table t" 2>&1 | python3 -c "import sys"; HOME=/x; echo done'],

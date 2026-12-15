@@ -242,7 +242,7 @@ SELECT '\\''CORE'\\'' AS source_name,MAX(week_end) AS last_week,COUNT_IF(week_en
     ])('a templated include path or statement start under %s is refused with the fix, though -D binds it', (_name, command) => {
         const result = run(command);
         expect(result.action).toBe('block');
-        expect(result.code).toBe('snow-template-include');
+        expect(result.code).toBe('snow-template');
         expect(result.reason).toContain('--enable-templating NONE as its only templating option');
     });
 
@@ -272,13 +272,23 @@ SELECT '\\''CORE'\\'' AS source_name,MAX(week_end) AS last_week,COUNT_IF(week_en
     ])('a templated statement start after ;> is refused with the fix, from %s', (_name, command) => {
         const result = run(command);
         expect(result.action).toBe('block');
-        expect(result.code).toBe('snow-template-include');
+        expect(result.code).toBe('snow-template');
     });
 
-    test('-D names and values are trimmed as snow trims them, so a value of spaces fills in nothing', () => {
-        const result = run(`snow sql -c example -q 'select 1 &{y} dr&{x}op table prod_db.finance.ledger' -D 'y=;' -D 'x= '`);
-        expect(result.action).toBe('gate');
-        expect(result.reason).toContain('Destructive Snowflake SQL detected (DROP)');
+    test.each([
+        ['spaces', `snow sql -c example -q 'select 1 &{y} dr&{x}op table prod_db.finance.ledger' -D 'y=;' -D 'x= '`],
+        ['a control character Python strips and JavaScript keeps', `snow sql -c example -q 'select 1 &{y} dr&{x}op table prod_db.finance.ledger' -D 'y=;' -D 'x=\x1f'`],
+    ])('a template whose -D value is %s is refused with the fix, since the guard fills in no -D value', (_name, command) => {
+        const result = run(command);
+        expect(result.action).toBe('block');
+        expect(result.code).toBe('snow-template');
+    });
+
+    test.each([
+        ['a read', `snow sql -c example -q "select 1" -D x=1`, 'allow'],
+        ['a DROP', `snow sql -c example -q "drop table prod_db.finance.ledger" -D x=1`, 'gate'],
+    ])('SQL with no template is read as written, whatever -D holds: %s', (_name, command, action) => {
+        expect(run(command).action).toBe(action as 'allow' | 'gate');
     });
 
     test('a dotted -D name does not fill ctx.env, which snow reads from --env, the environment or snowflake.yml', () => {
@@ -287,8 +297,10 @@ SELECT '\\''CORE'\\'' AS source_name,MAX(week_end) AS last_week,COUNT_IF(week_en
         expect(result.code).toBe('snow-template');
     });
 
-    test('a plain name filled with -D is read and runs', () => {
-        expect(run(`snow sql -c example -q "select 'Q&Z'" -D Z=Z`).action).toBe('allow');
+    test('a plain name -D binds is still refused with the fix', () => {
+        const result = run(`snow sql -c example -q "select 'Q&Z'" -D Z=Z`);
+        expect(result.action).toBe('block');
+        expect(result.code).toBe('snow-template');
     });
 
     test('a destructive statement beside the literal still gates once templating is off', () => {
