@@ -25,9 +25,10 @@ Two passages in this plugin's skills and one rule in its always-on directive are
   one sentence, limited to consequential new or changed APIs.
 - The "Sharpen big asks before starting" rule in `always-on.md` is adapted from
   `pstack/skills/sharpen/SKILL.md` at upstream commit
-  `0a7e681e52d45436846fd182ca728e7d5b5f7435` (same license). Upstream asks for a rewritten prompt; here the
-  agent answers the same questions about the task, limited to what was asked,
-  and then does the work.
+  `0a7e681e52d45436846fd182ca728e7d5b5f7435` (same license). Upstream asks four questions and then rewrites the prompt; here the
+  agent answers three of them about the task (what a top professional would do, the
+  raw material, what would show the result is right), stays inside the ask, and
+  then does the work, stopping at any decision or approval the ask leaves open.
 
 ## make-native
 
