@@ -291,10 +291,15 @@ export interface DestructiveMatch {
 
 export type GateDecision = 'approved' | 'denied' | 'timeout';
 
+/** A hold the agent can clear itself by rewriting the command, so it is refused with the fix and never takes a card. */
+export type AgentFixableCode = 'snow-template';
+
 /** Outcome of evaluating a bash command against all guard tiers. */
 export interface GateEvaluation {
     action: 'allow' | 'block' | 'gate';
     reason?: string;
+    /** Set on a block whose reason is the fix for an agent-fixable hold. */
+    code?: AgentFixableCode;
 }
 
 // ── git-clone destination guard (ADVISORY workflow nudge — NOT a security boundary) ──
@@ -3782,8 +3787,7 @@ const EXEC_NESTING_MAX = 4;
 /** Every command xargs or find -exec runs that needs approval, with why; each gets its own exemption check. */
 // `runtime`: xargs input or a find match decides the step or where it acts, so no static exemption can apply to it.
 // `moves`: the directory changes the script makes before the step, which decide where it runs.
-// `base`: checkGatedCommand's own reason for the step, before the wording that names what runs it.
-type InnerGate = { step: ResolvedCommand; reason: string; base?: string; runtime?: boolean; moves?: ResolvedCommand[] };
+type InnerGate = { step: ResolvedCommand; reason: string; code?: AgentFixableCode; runtime?: boolean; moves?: ResolvedCommand[] };
 
 function innerGatedSteps(cmd: ResolvedCommand, depth = 0): InnerGate[] {
     const gated: InnerGate[] = [];
@@ -3809,9 +3813,9 @@ function innerGatedSteps(cmd: ResolvedCommand, depth = 0): InnerGate[] {
                 }
                 gated.push(...innerGatedSteps(step, depth + 1).map(g => ({ ...g, reason: `${via} runs ${g.reason}`, moves: [...moves, ...(g.moves ?? [])] })));
             }
-            const reason = checkGatedCommand(step);
+            const hold = gatedHold(step);
             // The step's offset, if any, is into the inner script, not the command line the card reads from.
-            if (reason) gated.push({ step: { ...step, pos: undefined }, reason: `${via} runs a command that needs approval. ${reason}`, base: reason, moves: at, runtime: holdsFilled(step) || at?.some(holdsFilled) });
+            if (hold) gated.push({ step: { ...step, pos: undefined }, reason: `${via} runs a command that needs approval. ${hold.reason}`, code: hold.code, moves: at, runtime: holdsFilled(step) || at?.some(holdsFilled) });
         }
     }
     return gated;
@@ -8257,6 +8261,16 @@ function diskDeviceWrite(cmd: ResolvedCommand): string | null {
 }
 
 export function checkGatedCommand(cmd: ResolvedCommand): string | null {
+    return gatedHold(cmd)?.reason ?? null;
+}
+
+/** checkGatedCommand's reason, with the code of an agent-fixable hold. */
+function gatedHold(cmd: ResolvedCommand): { reason: string; code?: AgentFixableCode } | null {
+    const hold = gatedCommandReason(cmd);
+    return hold === null || typeof hold !== 'string' ? hold : { reason: hold };
+}
+
+function gatedCommandReason(cmd: ResolvedCommand): string | { reason: string; code: AgentFixableCode } | null {
     const { name, args } = cmd;
 
     // SQL the shell fills into -c or -q is refused, whatever else the step would be held for.
@@ -8287,7 +8301,7 @@ export function checkGatedCommand(cmd: ResolvedCommand): string | null {
             // A shell expansion such as `${#SQL}` reads as a Jinja comment, but the line is refused for it first.
             const unread = unreadSqlExpansion(cmd);
             if (unread) return unreadSqlReason(sqlDialect, unread);
-            return SNOW_TEMPLATE_UNCHECKED;
+            return { reason: SNOW_TEMPLATE_UNCHECKED, code: 'snow-template' };
         }
         if (name === 'snow' && input.texts.some(t => /!(?:source|load)\s+\w+:\/\//i.test(t))) {
             return 'Snowflake SQL that snow fetches from a URL (!source/!load) can\'t be checked before it runs.';
@@ -11440,14 +11454,14 @@ function* gatedSteps(
     lab: boolean,
     log: boolean,
     localPg: LocalPgHost = LIVE_LOCAL_PG_HOST,
-): Generator<{ cmd: ResolvedCommand; reason: string; outer: ResolvedCommand; moves?: ResolvedCommand[]; fix?: string }> {
+): Generator<{ cmd: ResolvedCommand; reason: string; outer: ResolvedCommand; moves?: ResolvedCommand[]; fix?: string; code?: AgentFixableCode }> {
     let dirs: string[] | null = [cwd];
     for (const outer of commands) {
         if (DIRECTORY_CHANGERS.has(outer.name)) dirs = directoriesAfter(dirs, outer);
-        const outerReason = checkGatedCommand(outer);
-        for (const { step: cmd, reason, base, runtime, moves } of outerReason ? [{ step: outer, reason: outerReason, base: outerReason }] as InnerGate[] : innerGatedSteps(outer)) {
-            if (runtime && base === SNOW_TEMPLATE_UNCHECKED) {
-                yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX };
+        const outerHold = gatedHold(outer);
+        for (const { step: cmd, reason, code, runtime, moves } of outerHold ? [{ step: outer, ...outerHold }] as InnerGate[] : innerGatedSteps(outer)) {
+            if (runtime && code === 'snow-template') {
+                yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX, code };
                 continue;
             }
             if (runtime) {
@@ -11577,8 +11591,8 @@ function* gatedSteps(
                 yield { cmd, reason, outer, moves, fix: snowConnection };
                 continue;
             }
-            if (base === SNOW_TEMPLATE_UNCHECKED) {
-                yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX };
+            if (code === 'snow-template') {
+                yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX, code };
                 continue;
             }
             if (cmd.name === 'snow' && reason.includes(SQL_PATH_UNPROVEN)) {
@@ -12185,7 +12199,7 @@ function evaluateBashLine(
         // name) is refused wherever it sits in the line: an earlier gated step must not turn it into an approvable card.
         let first: string | undefined;
         for (const step of gatedSteps(commands, command, cwd, lab, true, opts.localPg)) {
-            if (step.fix) return { action: 'block', reason: step.fix };
+            if (step.fix) return step.code ? { action: 'block', reason: step.fix, code: step.code } : { action: 'block', reason: step.fix };
             first ??= placedReason(step.cmd, step.reason);
         }
         if (first !== undefined) return { action: 'gate', reason: first };

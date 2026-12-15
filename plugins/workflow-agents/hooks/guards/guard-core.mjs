@@ -10381,9 +10381,9 @@ function innerGatedSteps(cmd, depth = 0) {
         }
         gated.push(...innerGatedSteps(step, depth + 1).map((g) => ({ ...g, reason: `${via} runs ${g.reason}`, moves: [...moves, ...g.moves ?? []] })));
       }
-      const reason = checkGatedCommand(step);
-      if (reason)
-        gated.push({ step: { ...step, pos: undefined }, reason: `${via} runs a command that needs approval. ${reason}`, base: reason, moves: at, runtime: holdsFilled(step) || at?.some(holdsFilled) });
+      const hold = gatedHold(step);
+      if (hold)
+        gated.push({ step: { ...step, pos: undefined }, reason: `${via} runs a command that needs approval. ${hold.reason}`, code: hold.code, moves: at, runtime: holdsFilled(step) || at?.some(holdsFilled) });
     }
   }
   return gated;
@@ -14412,6 +14412,13 @@ function diskDeviceWrite(cmd) {
   return "This command line names a disk device, and a write to one overwrites it: whatever was on it can't be recovered.";
 }
 function checkGatedCommand(cmd) {
+  return gatedHold(cmd)?.reason ?? null;
+}
+function gatedHold(cmd) {
+  const hold = gatedCommandReason(cmd);
+  return hold === null || typeof hold !== "string" ? hold : { reason: hold };
+}
+function gatedCommandReason(cmd) {
   const { name, args } = cmd;
   const unreadOption = name === "psql" || name === "snow" ? unreadSqlExpansion(cmd, false, true) : null;
   if (unreadOption)
@@ -14437,7 +14444,7 @@ function checkGatedCommand(cmd) {
       const unread = unreadSqlExpansion(cmd);
       if (unread)
         return unreadSqlReason(sqlDialect, unread);
-      return SNOW_TEMPLATE_UNCHECKED;
+      return { reason: SNOW_TEMPLATE_UNCHECKED, code: "snow-template" };
     }
     if (name === "snow" && input.texts.some((t) => /!(?:source|load)\s+\w+:\/\//i.test(t))) {
       return "Snowflake SQL that snow fetches from a URL (!source/!load) can't be checked before it runs.";
@@ -17426,10 +17433,10 @@ function* gatedSteps(commands, command, cwd, lab, log, localPg = LIVE_LOCAL_PG_H
   for (const outer of commands) {
     if (DIRECTORY_CHANGERS.has(outer.name))
       dirs = directoriesAfter(dirs, outer);
-    const outerReason = checkGatedCommand(outer);
-    for (const { step: cmd, reason, base, runtime, moves } of outerReason ? [{ step: outer, reason: outerReason, base: outerReason }] : innerGatedSteps(outer)) {
-      if (runtime && base === SNOW_TEMPLATE_UNCHECKED) {
-        yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX };
+    const outerHold = gatedHold(outer);
+    for (const { step: cmd, reason, code, runtime, moves } of outerHold ? [{ step: outer, ...outerHold }] : innerGatedSteps(outer)) {
+      if (runtime && code === "snow-template") {
+        yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX, code };
         continue;
       }
       if (runtime) {
@@ -17560,8 +17567,8 @@ ${rewrite.line}${password}`
         yield { cmd, reason, outer, moves, fix: snowConnection };
         continue;
       }
-      if (base === SNOW_TEMPLATE_UNCHECKED) {
-        yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX };
+      if (code === "snow-template") {
+        yield { cmd, reason, outer, moves, fix: SNOW_TEMPLATE_FIX, code };
         continue;
       }
       if (cmd.name === "snow" && reason.includes(SQL_PATH_UNPROVEN)) {
@@ -18024,7 +18031,7 @@ function evaluateBashLine(command, opts) {
     let first;
     for (const step of gatedSteps(commands, command, cwd, lab, true, opts.localPg)) {
       if (step.fix)
-        return { action: "block", reason: step.fix };
+        return step.code ? { action: "block", reason: step.fix, code: step.code } : { action: "block", reason: step.fix };
       first ??= placedReason(step.cmd, step.reason);
     }
     if (first !== undefined)

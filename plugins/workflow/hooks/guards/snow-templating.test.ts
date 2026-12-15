@@ -38,6 +38,7 @@ const run = (command: string) => {
     const vendored = vendoredEvaluate(command, { cwd: dir });
     expect(vendored.action).toBe(source.action);
     expect(vendored.reason).toBe(source.reason);
+    expect(vendored.code).toBe(source.code);
     return source;
 };
 
@@ -63,6 +64,7 @@ describe('a template snow never fills is not a template', () => {
     test('SQL whose only template is in a comment is checked as written', () => {
         const result = run('snow sql -c example -f scratch-drop.sql');
         expect(result.action).toBe('gate');
+        expect(result.code).toBeUndefined();
         expect(result.reason).toContain('Destructive Snowflake SQL detected (DROP)');
     });
 });
@@ -90,6 +92,7 @@ describe('a template snow may fill is refused with the fix, not a card', () => {
     ])('%s', (_name, command) => {
         const result = run(command);
         expect(result.action).toBe('block');
+        expect(result.code).toBe('snow-template');
         expect(result.reason).toContain(TEMPLATE_REASON);
         expect(result.reason).toContain('--enable-templating NONE as its only templating option');
     });
@@ -185,9 +188,9 @@ describe('an include snow follows once it drops comments and splits statements i
  */
 describe('a read-only SELECT with an & in a literal takes no card', () => {
     const MULTI_STEP = `set -o pipefail
-snow sql -c acme_dev --format CSV -q "WITH a AS (SELECT TRY_TO_NUMBER(LEFT(TRIM(postcode),5)) AS zip, MIN(region_name) AS region FROM analytics.sources.postcode_region_map GROUP BY 1 HAVING COUNT(DISTINCT region_name)=1), b AS (SELECT order_id, TRY_TO_NUMBER(LEFT(TRIM(postcode),5)) AS zip,net_revenue FROM analytics.core.web_orders WHERE channel='Web' AND country_code='US' AND order_status='Shipped' AND order_date >= '2025-12-15' AND order_date<'2026-12-14') SELECT COUNT(*) AS rows_seen, COUNT(DISTINCT order_id) AS orders_seen,COUNT_IF(b.zip IS NOT NULL) AS zip_order_rows,COUNT_IF(a.region IS NOT NULL) AS mapped_order_rows,SUM(b.net_revenue) AS recorded_net_revenue,SUM(IFF(a.region IS NOT NULL,b.net_revenue,0)) AS mapped_recorded_net_revenue FROM b LEFT JOIN a USING(zip); SELECT 'CORE' AS source,COUNT(*) AS rows_in_feed,MAX(week_ending_date) AS data_through,COUNT_IF(week_ending_date BETWEEN '2025-12-15' AND '2026-12-13') AS in_window FROM analytics.core.partner_activity UNION ALL SELECT 'North',COUNT(*),MAX(week_ending_date),COUNT_IF(week_ending_date BETWEEN '2025-12-15' AND '2026-12-13') FROM analytics.sources.partner_north_activity UNION ALL SELECT 'Q&Z',COUNT(*),MAX(week_ending_date),COUNT_IF(week_ending_date BETWEEN '2025-12-15' AND '2026-12-13') FROM analytics.sources.partner_qz_activity;"`;
-    const QUOTED_ACROSS_LINES = `snow sql -c acme_dev --format CSV -q 'WITH zipped AS (SELECT TRY_TO_NUMBER(LEFT(TRIM(postcode),5)) AS zip, MIN(region_name) AS region FROM analytics.sources.postcode_region_map GROUP BY 1 HAVING COUNT(DISTINCT region_name)=1), base AS (SELECT order_id, TRY_TO_NUMBER(LEFT(TRIM(postcode),5)) AS zip, net_revenue FROM analytics.core.web_orders WHERE channel='\\''Web'\\'' AND country_code='\\''US'\\'' AND order_status='\\''Shipped'\\'' AND order_date >= '\\''2025-12-15'\\'' AND order_date < '\\''2026-12-14'\\'') SELECT COUNT(*) AS order_rows, COUNT(DISTINCT order_id) AS unique_orders, COUNT_IF(zipped.region IS NOT NULL) AS mapped, SUM(net_revenue), SUM(IFF(zipped.region IS NOT NULL,net_revenue,0)) AS mapped_net FROM base LEFT JOIN zipped USING (zip);
-SELECT '\\''CORE'\\'' AS source_name,MAX(week_ending_date) AS last_week,COUNT_IF(week_ending_date BETWEEN '\\''2025-12-15'\\'' AND '\\''2026-12-13'\\'') AS in_window FROM analytics.core.partner_activity UNION ALL SELECT '\\''North'\\'',MAX(week_ending_date),COUNT_IF(week_ending_date BETWEEN '\\''2025-12-15'\\'' AND '\\''2026-12-13'\\'') FROM analytics.sources.partner_north_activity UNION ALL SELECT '\\''Q&Z'\\'',MAX(week_ending_date),COUNT_IF(week_ending_date BETWEEN '\\''2025-12-15'\\'' AND '\\''2026-12-13'\\'') FROM analytics.sources.partner_qz_activity;'`;
+snow sql -c acme_dev --format CSV -q "WITH a AS (SELECT TRY_TO_NUMBER(LEFT(TRIM(postcode),5)) AS zip, MIN(region_name) AS region FROM warehouse.raw.postcode_region_map GROUP BY 1 HAVING COUNT(DISTINCT region_name)=1), b AS (SELECT order_id, TRY_TO_NUMBER(LEFT(TRIM(postcode),5)) AS zip,gross_amount FROM warehouse.marts.web_orders WHERE channel='Web' AND market='US' AND fulfil_state='Shipped' AND placed_on >= '2024-03-04' AND placed_on<'2025-03-03') SELECT COUNT(*) AS rows_seen, COUNT(DISTINCT order_id) AS orders_seen,COUNT_IF(b.zip IS NOT NULL) AS zip_order_rows,COUNT_IF(a.region IS NOT NULL) AS mapped_order_rows,SUM(b.gross_amount) AS recorded_gross_amount,SUM(IFF(a.region IS NOT NULL,b.gross_amount,0)) AS mapped_recorded_gross_amount FROM b LEFT JOIN a USING(zip); SELECT 'CORE' AS source,COUNT(*) AS feed_rows,MAX(week_end) AS latest_week,COUNT_IF(week_end BETWEEN '2024-03-04' AND '2025-03-02') AS in_window FROM warehouse.marts.partner_activity UNION ALL SELECT 'North',COUNT(*),MAX(week_end),COUNT_IF(week_end BETWEEN '2024-03-04' AND '2025-03-02') FROM warehouse.raw.partner_north_activity UNION ALL SELECT 'Q&Z',COUNT(*),MAX(week_end),COUNT_IF(week_end BETWEEN '2024-03-04' AND '2025-03-02') FROM warehouse.raw.partner_qz_activity;"`;
+    const QUOTED_ACROSS_LINES = `snow sql -c acme_dev --format CSV -q 'WITH zipped AS (SELECT TRY_TO_NUMBER(LEFT(TRIM(postcode),5)) AS zip, MIN(region_name) AS region FROM warehouse.raw.postcode_region_map GROUP BY 1 HAVING COUNT(DISTINCT region_name)=1), base AS (SELECT order_id, TRY_TO_NUMBER(LEFT(TRIM(postcode),5)) AS zip, gross_amount FROM warehouse.marts.web_orders WHERE channel='\\''Web'\\'' AND market='\\''US'\\'' AND fulfil_state='\\''Shipped'\\'' AND placed_on >= '\\''2024-03-04'\\'' AND placed_on < '\\''2025-03-03'\\'') SELECT COUNT(*) AS order_rows, COUNT(DISTINCT order_id) AS unique_orders, COUNT_IF(zipped.region IS NOT NULL) AS mapped, SUM(gross_amount), SUM(IFF(zipped.region IS NOT NULL,gross_amount,0)) AS mapped_net FROM base LEFT JOIN zipped USING (zip);
+SELECT '\\''CORE'\\'' AS source_name,MAX(week_end) AS last_week,COUNT_IF(week_end BETWEEN '\\''2024-03-04'\\'' AND '\\''2025-03-02'\\'') AS in_window FROM warehouse.marts.partner_activity UNION ALL SELECT '\\''North'\\'',MAX(week_end),COUNT_IF(week_end BETWEEN '\\''2024-03-04'\\'' AND '\\''2025-03-02'\\'') FROM warehouse.raw.partner_north_activity UNION ALL SELECT '\\''Q&Z'\\'',MAX(week_end),COUNT_IF(week_end BETWEEN '\\''2024-03-04'\\'' AND '\\''2025-03-02'\\'') FROM warehouse.raw.partner_qz_activity;'`;
     const templatingOff = (command: string) => command.replace('--format CSV', '--format CSV --enable-templating NONE');
 
     test.each([
@@ -196,6 +199,7 @@ SELECT '\\''CORE'\\'' AS source_name,MAX(week_ending_date) AS last_week,COUNT_IF
     ])('%s', (_name, command) => {
         const refused = run(command);
         expect(refused.action).toBe('block');
+        expect(refused.code).toBe('snow-template');
         expect(refused.reason).toContain('--enable-templating NONE as its only templating option');
         expect(run(templatingOff(command)).action).toBe('allow');
     });
@@ -207,6 +211,7 @@ SELECT '\\''CORE'\\'' AS source_name,MAX(week_ending_date) AS last_week,COUNT_IF
     ])('run through %s, it is refused with the fix too', (_name, command) => {
         const result = run(command);
         expect(result.action).toBe('block');
+        expect(result.code).toBe('snow-template');
         expect(result.reason).toContain('--enable-templating NONE as its only templating option');
     });
 
@@ -215,7 +220,7 @@ SELECT '\\''CORE'\\'' AS source_name,MAX(week_ending_date) AS last_week,COUNT_IF
     });
 
     test('a destructive statement beside the literal still gates once templating is off', () => {
-        expect(run(`snow sql -c example -q "select 'Q&Z'; drop table prod_db.a.b"`).action).toBe('block');
+        expect(run(`snow sql -c example -q "select 'Q&Z'; drop table prod_db.a.b"`).code).toBe('snow-template');
         const result = run(`snow sql -c example --enable-templating NONE -q "select 'Q&Z'; drop table prod_db.a.b"`);
         expect(result.action).toBe('gate');
         expect(result.reason).toContain('Destructive Snowflake SQL detected (DROP)');

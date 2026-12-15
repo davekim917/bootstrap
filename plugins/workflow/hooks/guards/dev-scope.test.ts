@@ -158,6 +158,7 @@ describe('everything else stays gated', () => {
     ])('%s, a template, is refused with the fix to run it as written', (_name, command) => {
         const result = evaluateBashCommand(command, { cwd: '/tmp' });
         expect(result.action).toBe('block');
+        expect(result.code).toBe('snow-template');
         expect(result.reason).toContain('--enable-templating NONE as its only templating option');
     });
 
@@ -231,6 +232,7 @@ describe('where Snowflake splits SQL differently from the guard', () => {
     ])('%s is refused with the fix to run it as written', (_name, command) => {
         const result = evaluateBashCommand(command, { cwd: '/tmp' });
         expect(result.action).toBe('block');
+        expect(result.code).toBe('snow-template');
         expect(result.reason).toContain('--enable-templating NONE as its only templating option');
     });
 
