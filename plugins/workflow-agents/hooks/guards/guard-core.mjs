@@ -18059,6 +18059,14 @@ var DEFERRED_POLL_MS = 8000;
 function nameGateMode(mode) {
   gateMode = mode;
 }
+var NANOCLAW_CAPABILITIES = "/workspace/capabilities.json";
+function hostRecordsDeferredApprovals(file = NANOCLAW_CAPABILITIES) {
+  try {
+    return JSON.parse(readFileSync3(file, "utf-8"))?.gates?.deferredApprovals === true;
+  } catch {
+    return false;
+  }
+}
 function gateWaitLeftMs() {
   return namedGateWaitMs();
 }
@@ -18254,6 +18262,9 @@ function deliveredDecision(row, receipt) {
     return null;
   return row.gate_receipt === receipt ? "approved" : "refused";
 }
+function hostDeferral(row) {
+  return row?.status === "failed" && typeof row.error === "string" && row.error.startsWith("Deferred:");
+}
 function hostRefusal(row) {
   return row?.status === "failed" && typeof row.error === "string" && /^Email send refused before any card:/.test(row.error) ? row.error : null;
 }
@@ -18318,16 +18329,20 @@ function pollDeliveredTable(requestId, timeoutMs, receipt, onRefused) {
     db.exec("PRAGMA busy_timeout = 2000");
     let decision;
     let refusedBeforeCard;
+    let deferredByHost = false;
     try {
       const row = db.prepare("SELECT * FROM delivered WHERE message_out_id = ?").get(requestId);
       decision = deliveredDecision(row, receipt);
       refusedBeforeCard = hostRefusal(row);
+      deferredByHost = hostDeferral(row);
     } catch {
       db.close();
       return "denied";
     } finally {
       db.close();
     }
+    if (deferredByHost)
+      return "timeout";
     if (decision === "refused" || refusedBeforeCard !== null) {
       const refusal = refusedBeforeCard ?? RECEIPT_REFUSAL;
       if (onRefused)
@@ -18347,7 +18362,7 @@ function runGateRequest(command, reason, opts) {
   const label = opts.label ?? reason;
   const summary = opts.summary ?? reason;
   const waitMs = namedGateWaitMs();
-  const deferred = gateMode === "deferred" && typeof opts.cwd === "string" && opts.cwd !== "";
+  const deferred = gateMode === "deferred" && typeof opts.cwd === "string" && opts.cwd !== "" && hostRecordsDeferredApprovals();
   const filing = {
     ...opts.cwd ? { cwd: opts.cwd } : {},
     ...deferred ? { mode: "deferred" } : {}
@@ -20860,6 +20875,7 @@ export {
   LITERAL_CREDENTIAL_REASON,
   MAX_GATE_WAIT_SECONDS,
   MERGE_SCOPE_FILE_ENV,
+  NANOCLAW_CAPABILITIES,
   NANOCLAW_INBOUND_DB,
   NANOCLAW_OUTBOUND_DB,
   OPERATOR_OVERRIDE_FLAGS,
@@ -20944,6 +20960,8 @@ export {
   gatedSlackPosts,
   gitHookBypassReason,
   guardRoots,
+  hostDeferral,
+  hostRecordsDeferredApprovals,
   hostRefusal,
   inProgressGitOperation,
   interpreterDbFix,

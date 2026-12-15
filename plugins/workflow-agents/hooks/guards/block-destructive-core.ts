@@ -12322,6 +12322,21 @@ export function nameGateMode(mode: 'held' | 'deferred'): void {
     gateMode = mode;
 }
 
+/** The host's description of itself, written into the session when it spawned this container. */
+export const NANOCLAW_CAPABILITIES = '/workspace/capabilities.json';
+
+/**
+ * Whether the host that spawned this container records deferred approvals. A host that does not would answer a
+ * deferred request as a held one, approving a hook that already returned, so the gate is filed held instead.
+ */
+export function hostRecordsDeferredApprovals(file: string = NANOCLAW_CAPABILITIES): boolean {
+    try {
+        return (JSON.parse(readFileSync(file, 'utf-8')) as { gates?: { deferredApprovals?: unknown } })?.gates?.deferredApprovals === true;
+    } catch {
+        return false;
+    }
+}
+
 /** The whole milliseconds left of this process's named wait; undefined when none was named, which is the hour. */
 export function gateWaitLeftMs(): number | undefined {
     return namedGateWaitMs();
@@ -12734,6 +12749,11 @@ export function deliveredDecision(
     return row.gate_receipt === receipt ? 'approved' : 'refused';
 }
 
+/** An answer the host gives a deferred filing that is not the owner's decision: the hook stops, and the agent is told later. */
+export function hostDeferral(row: { status?: string; error?: string | null } | undefined | null): boolean {
+    return row?.status === 'failed' && typeof row.error === 'string' && row.error.startsWith('Deferred:');
+}
+
 /**
  * The host's refusal of a request it posted no card for, which says how to send again rather than that a person
  * declined; null for any other row.
@@ -12843,12 +12863,14 @@ export function pollDeliveredTable(
         db.exec('PRAGMA busy_timeout = 2000');
         let decision: ReturnType<typeof deliveredDecision>;
         let refusedBeforeCard: string | null;
+        let deferredByHost = false;
         try {
             const row = db
                 .prepare('SELECT * FROM delivered WHERE message_out_id = ?')
                 .get(requestId) as { status?: string; gate_receipt?: string | null; error?: string | null } | undefined;
             decision = deliveredDecision(row, receipt);
             refusedBeforeCard = hostRefusal(row);
+            deferredByHost = hostDeferral(row);
         } catch {
             // Schema mismatch (old session DB, table missing) — treat as
             // denied rather than busy-loop forever against a broken surface.
@@ -12857,6 +12879,7 @@ export function pollDeliveredTable(
         } finally {
             db.close();
         }
+        if (deferredByHost) return 'timeout';
         if (decision === 'refused' || refusedBeforeCard !== null) {
             const refusal = refusedBeforeCard ?? RECEIPT_REFUSAL;
             if (onRefused) onRefused(refusal);
@@ -12914,7 +12937,7 @@ export function runGateRequest(
     const label = opts.label ?? reason;
     const summary = opts.summary ?? reason;
     const waitMs = namedGateWaitMs();
-    const deferred = gateMode === 'deferred' && typeof opts.cwd === 'string' && opts.cwd !== '';
+    const deferred = gateMode === 'deferred' && typeof opts.cwd === 'string' && opts.cwd !== '' && hostRecordsDeferredApprovals();
     const filing: { cwd?: string; mode?: 'deferred' } = {
         ...(opts.cwd ? { cwd: opts.cwd } : {}),
         ...(deferred ? { mode: 'deferred' as const } : {}),

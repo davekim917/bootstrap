@@ -15,6 +15,7 @@ import {
     hostRefusal,
     peerReceipt,
     joinedPollMs,
+    hostDeferral,
     pollDeliveredTable,
 } from './block-destructive-core';
 
@@ -180,6 +181,12 @@ describe('an approval releases only the request this hook staged', () => {
         expect(hostRefusal({ status: 'failed', error: 'declined' })).toBeNull();
         expect(hostRefusal({ status: 'failed' })).toBeNull();
         expect(hostRefusal({ status: 'delivered', error: text })).toBeNull();
+    });
+
+    test("the host's answer to a deferred filing is told apart from a person declining", () => {
+        expect(hostDeferral({ status: 'failed', error: 'Deferred: approved for one retry; run the command again to run it.' })).toBe(true);
+        expect(hostDeferral({ status: 'failed', error: 'Rejected by an approver.' })).toBe(false);
+        expect(hostDeferral({ status: 'delivered', error: 'Deferred: x' })).toBe(false);
     });
 
     test("the receipt matches the host's on its pinned vector", () => {

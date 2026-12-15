@@ -10,11 +10,12 @@ const HOUR = 60 * 60 * 1000;
 /** The real exports, taken before any case replaces the module, so each case can put them back. */
 const REAL = { ...realCore };
 
-async function gate(named?: { seconds: number; startedAtMs: number }, opts: { mode?: 'held' | 'deferred'; cwd?: string; answer?: 'approved' | 'timeout' } = {}) {
+async function gate(named?: { seconds: number; startedAtMs: number }, opts: { mode?: 'held' | 'deferred'; cwd?: string; answer?: 'approved' | 'timeout'; hostDefers?: boolean } = {}) {
     const staged: Record<string, unknown>[] = [];
     const waited: number[] = [];
     mock.module(CORE, () => ({
         ...REAL,
+        hostRecordsDeferredApprovals: () => opts.hostDefers ?? true,
         writeGateRequest: (...args: Parameters<typeof REAL.writeGateRequest>): string => {
             staged.push(JSON.parse((REAL.gateRequestContent as (...a: unknown[]) => string)('gate-1', ...args)));
             return 'gate-1';
@@ -43,8 +44,9 @@ describe('the wait a gate files and holds', () => {
         ['deferred, a grant answers at once', 'deferred', '/w/app', 'approved', 'approved', { cwd: '/w/app', mode: 'deferred' }, 8_000],
         ['deferred but naming no directory: held, since no grant could bind it', 'deferred', undefined, 'timeout', 'timeout', {}, HOUR],
         ['held, naming a directory: a retry another hook was approved for', 'held', '/w/app', 'approved', 'approved', { cwd: '/w/app' }, HOUR],
-    ] as const)('%s', async (_what, mode, cwd, answer, decision, filed, waitedMs) => {
-        const result = await gate(undefined, { mode, cwd, answer });
+        ['deferred, but the host records no deferred approvals: held', 'deferred', '/w/app', 'timeout', 'timeout', { cwd: '/w/app' }, HOUR, false],
+    ] as const)('%s', async (_what, mode, cwd, answer, decision, filed, waitedMs, hostDefers = true) => {
+        const result = await gate(undefined, { mode, cwd, answer, hostDefers });
         expect(result.decision).toBe(decision);
         expect({ cwd: result.staged[0].cwd, mode: result.staged[0].mode }).toEqual({ cwd: undefined, mode: undefined, ...filed });
         expect(result.waited).toEqual([waitedMs]);
