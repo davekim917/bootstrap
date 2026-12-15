@@ -28,7 +28,8 @@ Two passages in this plugin's skills and one rule in its always-on directive are
   `0a7e681e52d45436846fd182ca728e7d5b5f7435` (same license). Upstream asks four questions and then rewrites the prompt; here the
   agent answers three of them about the task (what a top professional would do, the
   raw material, what would show the result is right), stays inside the ask, and
-  then does the work, stopping at any decision or approval the ask leaves open.
+  then does the work, pausing only the parts that need a decision or approval it
+  doesn't have.
 
 ## make-native
 
