@@ -25,9 +25,9 @@ describe('opencode-guard gateBashOrThrow — destructive/git-clone (existing con
     await expect(gateBashOrThrow('rm important.txt', tmpdir())).rejects.toThrow(/trash/);
   });
 
-  test('holds a raw Render API delete and passes a read', async () => {
+  test('refuses a raw Render API delete and passes a read', async () => {
     const url = 'https://api.render.com/v1/postgres/dpg-example';
-    await expect(gateBashOrThrow(`curl -X DELETE ${url}`)).rejects.toThrow(/Render keeps no backup/);
+    await expect(gateBashOrThrow(`curl -X DELETE ${url}`)).rejects.toThrow(/propose_render_change/);
     await expect(gateBashOrThrow(`curl ${url}`)).resolves.toBeUndefined();
   });
 

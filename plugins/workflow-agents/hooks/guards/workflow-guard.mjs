@@ -9227,106 +9227,159 @@ function clientUrlSlots(client, args) {
     return [];
   return second !== undefined && /^[A-Za-z]+$|[$`]/.test(args[first]) ? [first, second] : [first];
 }
-var RENDER_API_CLIENTS = new Set(["curl", "wget", "http", "https", "xh", "xhs", "xhttps"]);
+var RENDER_API_CLIENTS = new Map([
+  ["curl", CURL_OPTIONS],
+  ["wget", WGET_OPTIONS],
+  ["http", HTTPIE_OPTIONS],
+  ["https", HTTPIE_OPTIONS],
+  ["xh", XH_OPTIONS],
+  ["xhs", XH_OPTIONS],
+  ["xhttps", XH_OPTIONS]
+]);
 var RENDER_API_URL = /^(?:--url=)?(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/@]*@)?api\.render\.com\.?(?=[:/?#]|$)/i;
 var CURL_VALUE_LETTERS = valueLetters(CURL_OPTIONS);
 var CURL_TEXT_OPTIONS = /^--(?:data(?:-\w+)?|json|form(?:-string)?|header|output|cookie|user-agent|referer)$/;
-var HTTP_VERB = /^(?:get|head|post|put|patch|delete|options)$/i;
-var CURL_DEV_SWITCHES = /^(?:-[sSfi]+|-[sSfi]*XDELETE|--silent|--show-error|--fail|--include)$/;
-var CURL_DEV_HEADER = /^(?:Authorization: Bearer \S+|(?:Accept|Content-Type): [\w/.+-]+)$/;
-var CURL_DEV_VARIABLE_WORD = /^"Authorization: Bearer \$(?:\w+|\{\w+\})"$/;
-var RENDER_API_ANY_RESOURCE = /^(?:https:\/\/)?api\.render\.com\/v1\/[a-z-]+\/[a-z]{3}-[a-z0-9]{20}(?:-[a-z])?(?:\/(?!\.{1,2}(?:\/|$))[\w.-]+)*$/;
-var RENDER_API_RESOURCE = /^(?:https:\/\/)?api\.render\.com\/v1\/services\/((?:srv|crn)-[a-z0-9]{20})(?:\/(?!\.{1,2}(?:\/|$))[\w.-]+)*$/;
-function httpMethodWords(name, args, urlAt) {
-  if (name !== "curl" && name !== "wget")
-    return args.slice(0, urlAt).filter((a) => HTTP_VERB.test(a));
-  const words = [];
-  for (let i = 0;i < args.length; i++) {
-    const a = args[i];
-    if (name === "curl" && /^-[^-]/.test(a)) {
-      for (let c = 1;c < a.length; c++) {
-        if (!CURL_VALUE_LETTERS.includes(a[c]))
-          continue;
-        const value = a.slice(c + 1) || args[++i];
-        if (a[c] === "X" && value !== undefined)
-          words.push(value);
-        break;
-      }
-      continue;
-    }
-    if (name === "curl" && CURL_TEXT_OPTIONS.test(a)) {
+var READ_METHOD = /^(?:GET|HEAD)$/i;
+var CURL_QUERY_DATA = new Set(["data", "data-ascii", "data-binary", "data-raw", "data-urlencode"]);
+var CURL_BODY = new Set(["json", "form", "form-string", "upload-file"]);
+var WGET_BODY = new Set(["post-data", "post-file", "body-data", "body-file"]);
+var HTTP_CLIENT_CONFIG_ENV = /^(?:HOME|XDG_CONFIG_HOME|CURL_HOME|WGETRC|SYSTEM_WGETRC|HTTPIE_CONFIG_DIR|XH_CONFIG_DIR)=/;
+var ITEM_SEPARATORS = ["==@", "=@", ":=@", ":@", "==", ":=", "=", "@", ":"];
+var BODY_ITEM_SEPARATORS = new Set(["=", "=@", ":=", ":=@", "@"]);
+function clientWords(cmd, values) {
+  const written = writtenArgTexts(cmd);
+  const known = values.every((value, i) => written[i] !== undefined ? !splitsIntoWords(written[i]) : !/[$\x60]/.test(value) && !(cmd.pos === undefined && value.includes(FILLED)));
+  return known ? values.map((value, i) => ({ value, unread: written[i] !== undefined && /[$\x60]/.test(value) && expands(written[i]) })) : null;
+}
+function writtenArgTexts(cmd) {
+  const words = argumentWords(cmd);
+  if (words.length || cmd.pos !== undefined || !cmd.script || cmd.argsAreValues || !cmd.args.some((a) => /[$\x60]/.test(a)))
+    return words.map((w) => w.word);
+  let texts;
+  try {
+    texts = viewShell(cmd.raw).commandAt(0)?.argTexts?.slice(-cmd.args.length) ?? [];
+  } catch {
+    return [];
+  }
+  const bare = (t) => t.replace(/['"\\]/g, "");
+  return texts.length === cmd.args.length && texts.every((t, i) => bare(t) === bare(cmd.args[i])) ? texts : [];
+}
+function expands(word) {
+  let quote = null;
+  for (let i = 0;i < word.length; i++) {
+    const ch = word[i];
+    if (quote === "'") {
+      if (ch === "'")
+        quote = null;
+    } else if (ch === "\\")
       i++;
-      continue;
-    }
-    const startup = name === "wget" ? /^(?:-\w*?e|--ex\w*=?)(.*)$/.exec(a) : null;
-    if (startup) {
-      const command = /^\s*method\s*=\s*(\S+)\s*$/i.exec(startup[1] || args[++i] || "");
-      if (command)
-        words.push(command[1]);
-      continue;
-    }
-    const [flag, inline] = a.startsWith("--") && a.includes("=") ? [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] : [a, undefined];
-    if (!(name === "curl" ? /^--(?:expand-)?request$/ : /^--me(?:t(?:h(?:od?)?)?)?$/).test(flag))
-      continue;
-    const value = inline ?? args[++i];
-    if (value !== undefined)
-      words.push(value);
+    else if (ch === '"')
+      quote = quote ? null : '"';
+    else if (ch === "'" && !quote)
+      quote = "'";
+    else if (ch === "$" || ch === "`")
+      return true;
   }
-  return words;
+  return false;
 }
-function httpTransfers(name, args) {
-  if (name !== "curl")
-    return [args];
-  const transfers = [[]];
-  for (const a of args) {
-    if (a === "--next" || a === "-:")
-      transfers.push([]);
-    else
-      transfers.at(-1).push(a);
+var pinnedUnread = (value) => {
+  const start = value.slice(0, value.search(/[$\x60]/));
+  return start !== "" && !start.startsWith("-");
+};
+function itemSeparator(item) {
+  let found = null;
+  let at = Infinity;
+  for (const sep of ITEM_SEPARATORS) {
+    const i = item.indexOf(sep);
+    if (i >= 0 && (i < at || i === at && sep.length > found.length))
+      [found, at] = [sep, i];
   }
-  return transfers;
+  return found;
 }
-function renderApiDeleteUrls(cmd) {
-  return httpTransfers(cmd.name, expandedEmitter(cmd)?.args ?? cmd.args).flatMap((args) => {
-    const positional = args.findIndex((a, i) => RENDER_API_URL.test(a) && !args[i - 1]?.startsWith("-"));
-    const url = positional >= 0 ? positional : args.findLastIndex((a) => RENDER_API_URL.test(a));
-    const deletes = url >= 0 && httpMethodWords(cmd.name, args, url).at(-1)?.toUpperCase() === "DELETE";
-    return deletes ? args.filter((a) => RENDER_API_URL.test(a)) : [];
-  });
-}
-function renderApiDeleteReason(cmd) {
-  if (!RENDER_API_CLIENTS.has(cmd.name) || !renderApiDeleteUrls(cmd).length)
-    return null;
-  return `${RENDER_CHANGE_REASON} (DELETE to the Render API by ${cmd.name}).`;
-}
-function curlWordsAreKnown(cmd, resource = RENDER_API_RESOURCE) {
-  const { args } = cmd;
-  const written = argumentWords(cmd);
-  if (args.some((a, i) => /[$`]/.test(a) && !CURL_DEV_VARIABLE_WORD.test(written[i]?.word ?? "")))
-    return false;
-  for (let i = 0;i < args.length; i++) {
-    const a = args[i];
-    if (CURL_DEV_SWITCHES.test(a) || resource.test(a))
+function curlUnproven(parsed, words) {
+  const config = parsed.options.find(([name]) => name === "config" || name === "variable");
+  if (config)
+    return config[0] === "config" ? "it reads options from a config file (--config)" : "--variable sets values the guard does not read";
+  const expand = parsed.optionNames.find((n) => n.startsWith("--expand-"));
+  if (expand)
+    return `${expand} fills in a value the guard does not read`;
+  const cuts = [-1, ...parsed.options.filter(([name]) => name === "next").map(([, , at]) => at), words.length];
+  for (let t = 1;t < cuts.length; t++) {
+    const inside = (at) => at > cuts[t - 1] && at < cuts[t];
+    const options = parsed.options.filter(([, , at]) => inside(at));
+    const urls = [...parsed.operandAt.filter(inside), ...options.filter(([name]) => name === "url").map(([, , at]) => at)];
+    const render = words.some((w, at) => inside(at) && RENDER_API_URL.test(w.value));
+    if (!render && urls.length && urls.every((at) => !words[at].unread))
       continue;
-    const value = args[++i] ?? "";
-    const known = /^(?:-[sSfi]*X|--request)$/.test(a) && value === "DELETE" || /^(?:-H|--header)$/.test(a) && CURL_DEV_HEADER.test(value) || /^(?:-m|--max-time|--connect-timeout)$/.test(a) && /^\d+$/.test(value) || /^(?:-o|--output)$/.test(a) && value === "/dev/null" || /^(?:-w|--write-out)$/.test(a) && /^(?:[\w\\ :]|%\{\w+\})*$/.test(value);
-    if (!known)
-      return false;
+    const method = options.filter(([name]) => name === "request").at(-1);
+    if (method && words[method[2]]?.unread)
+      return "its method is in a variable";
+    if (method && !READ_METHOD.test(method[1] ?? ""))
+      return `it sends ${method[1] ?? "no method"}`;
+    const body = options.find(([name]) => CURL_BODY.has(name) || CURL_QUERY_DATA.has(name) && !options.some(([n]) => n === "get"));
+    if (body)
+      return `--${body[0]} sends a body`;
+    if (parsed.operandAt.some((at) => inside(at) && words[at].unread && !pinnedUnread(words[at].value)))
+      return "a variable can stand for an option";
   }
-  return true;
+  return null;
 }
-function renderApiDevTarget(cmd, commands, command) {
-  if (cmd.name !== "curl" || !/^curl\s/.test(cmd.raw) || commands.length !== 1)
+function wgetUnproven(parsed, words) {
+  const startup = parsed.options.find(([name]) => name === "config" || name === "execute");
+  if (startup)
+    return `--${startup[0]} runs wgetrc commands, which can set a method or a body`;
+  const body = parsed.options.find(([name]) => WGET_BODY.has(name));
+  if (body)
+    return `--${body[0]} sends a body`;
+  const method = parsed.options.filter(([name]) => name === "method").at(-1);
+  if (method && words[method[2]]?.unread)
+    return "its method is in a variable";
+  if (method && !READ_METHOD.test(method[1] ?? ""))
+    return `it sends ${method[1] ?? "no method"}`;
+  return parsed.operandAt.some((at) => words[at].unread && !pinnedUnread(words[at].value)) ? "a variable can stand for an option" : null;
+}
+function httpieUnproven(cmd, parsed, words) {
+  const raw = parsed.options.find(([name]) => name === "raw" || name === "multipart");
+  if (raw)
+    return `--${raw[0]} sends a body`;
+  const [first, ...rest] = parsed.operandAt;
+  if (first === undefined)
     return null;
-  if (changesShellState(command) || !curlWordsAreKnown(cmd))
+  const { value: lead, unread: leadUnread } = words[first];
+  const methodWord = rest.length > 0 && (leadUnread ? /^[A-Za-z]*$/.test(lead.slice(0, lead.search(/[$\x60]/))) : /^[A-Za-z]+$/.test(lead));
+  if (methodWord && leadUnread)
+    return "its method is in a variable";
+  if (methodWord && !READ_METHOD.test(lead))
+    return `it sends ${lead.toUpperCase()}`;
+  const [url, ...items] = methodWord ? rest : [first, ...rest];
+  if (words[url].unread && !pinnedUnread(words[url].value))
+    return "a variable can stand for an option";
+  for (const at of items) {
+    const { value, unread } = words[at];
+    if (unread && !/^[^=:@\\]+(?::[^=@]|==)/.test(value.slice(0, value.search(/[$\x60]/))))
+      return "a variable can make an item a body field";
+    if (!unread && value.includes("\\"))
+      return `the guard does not read the escapes in ${value}`;
+    if (!unread && BODY_ITEM_SEPARATORS.has(itemSeparator(value) ?? ""))
+      return `${value} is a body field`;
+  }
+  const fed = cmd.hasInputRedirect || !!cmd.stdinFiles?.length || cmd.pipedInput !== undefined || cmd.pos !== undefined && !!cmd.script?.pipedInto.has(cmd.pos);
+  return !methodWord && fed && !parsed.options.some(([name]) => name === "ignore-stdin") ? "its input is sent as the body" : null;
+}
+function renderApiWriteReason(cmd) {
+  const table = RENDER_API_CLIENTS.get(cmd.name);
+  if (!table)
     return null;
-  const listed = new Set(currentDevScope()?.render?.resources ?? []);
-  const ids = renderApiDeleteUrls(cmd).map((url) => RENDER_API_RESOURCE.exec(url)?.[1]);
-  if (!ids.length || !renderResourceIds(cmd.args).every((id) => listed.has(id)))
+  const emitted = expandedEmitter(cmd);
+  if (!(emitted?.args ?? cmd.args).some((a) => RENDER_API_URL.test(a)))
     return null;
-  if (!renderApiDeleteUrls(cmd).every((url) => /^https:\/\//i.test(url)))
+  const words = emitted && clientWords(cmd, emitted.args);
+  const config = (cmd.env ?? []).find((e) => HTTP_CLIENT_CONFIG_ENV.test(e));
+  const parsed = words && parseOptions(words.map((w) => w.value), table);
+  const why = !words ? "a variable, or a word xargs or find fills in, can add options or a body to it" : config ? `${config.split("=")[0]} on the command points it at a config file` : parsed.unknown.length ? `the guard does not know its option ${parsed.unknown[0]}` : cmd.name === "curl" ? curlUnproven(parsed, words) : cmd.name === "wget" ? wgetUnproven(parsed, words) : httpieUnproven(cmd, parsed, words);
+  if (!why)
     return null;
-  return `render resource ${[...new Set(ids)].join(", ")}`;
+  return `Raw Render API request refused: ${cmd.name} may send api.render.com something other than a GET or HEAD here (${why}). ` + "Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; " + "for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. " + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${cmd.name === "curl" || cmd.name === "wget" ? "" : ", with GET named before the URL"}.`;
 }
 var RENDER_RESOURCE_ID_IN_TEXT = new RegExp(String.raw`(?<![a-z0-9-])[a-z]{3}-[a-z0-9]{20}(?:-[a-z])?(?![a-z0-9-])`, "g");
 function renderResourceIds(args) {
@@ -11999,8 +12052,6 @@ function renderDevHeld(cmd, psqlrcAllowed = false) {
     const shape = renderShape(cmd.args);
     return (shape ? shape.entry.kind === "proof" && shape.operands.length === 1 : !RENDER_EXPANDS.test(cmd.args[0]) && listed.has(cmd.args[1])) ? ids : null;
   }
-  if (RENDER_API_CLIENTS.has(cmd.name))
-    return runsAlone(cmd) && curlWordsAreKnown(cmd, RENDER_API_ANY_RESOURCE) ? ids : null;
   return pgStaysOnListedHost(cmd, ids, psqlrcAllowed) ? ids : null;
 }
 var isListedPgHost = (host, ids) => ids.some((id) => !!host?.startsWith(`${id}.`) && /^[a-z0-9-]+-postgres\.render\.com$/.test(host.slice(id.length + 1)));
@@ -12019,7 +12070,7 @@ function pgStaysOnListedHost(cmd, ids, psqlrcAllowed) {
   const target = cmd.name === "psql" ? psqlTarget(cmd.args, readsOnlyPlainFiles(cmd)) : cmd.name === "dropdb" ? dropdbTarget(cmd.args) : cmd.name === "pg_restore" ? pgRestoreTarget(cmd.args) : null;
   return !!target && (psqlrcAllowed || target.noPsqlrc) && isListedPgHost(target.host, ids);
 }
-var renderDeletesDatastore = (cmd) => cmd.name === "dropdb" || RENDER_DATASTORE_DELETE.test(renderShape(cmd.args)?.command ?? "") || renderApiDeleteUrls(cmd).some((url) => !RENDER_API_RESOURCE.test(url));
+var renderDeletesDatastore = (cmd) => cmd.name === "dropdb" || RENDER_DATASTORE_DELETE.test(renderShape(cmd.args)?.command ?? "");
 function renderDevHoldReason(cmd, reason) {
   const psqlLeaves = cmd.name === "psql" && reason.includes(SQL_WRITE) ? psqlLeavingStatement(cmd, false) : null;
   const ids = reason.includes(RENDER_CHANGE_REASON) || psqlLeaves ? renderDevHeld(cmd) : null;
@@ -12657,8 +12708,6 @@ function standingGrantOf(cmd, commands, command) {
 function devScopeTargetOf(cmd, commands, command, topLevel = true, waive = {}) {
   if (cmd.name === "render")
     return topLevel && renderEnvironmentProven(cmd, command) ? renderDevTarget(cmd) : null;
-  if (RENDER_API_CLIENTS.has(cmd.name))
-    return topLevel && renderEnvironmentProven(cmd, command) ? renderApiDevTarget(cmd, commands, command) : null;
   if (cmd.name !== "snow" || cmd.args[0] !== "sql" || cmd.snowConfigFile !== undefined)
     return null;
   const scope = currentDevScope();
@@ -13477,6 +13526,9 @@ function checkHardBlock(cmd) {
   const onecliTokens = onecliTokenReason(cmd);
   if (onecliTokens)
     return onecliTokens;
+  const renderApi = renderApiWriteReason(cmd);
+  if (renderApi)
+    return renderApi;
   if (cmd.name === "find" && cmd.args.includes("-delete")) {
     return "find -delete permanently deletes files. Use trash instead.";
   }
@@ -14583,9 +14635,6 @@ function gatedCommandReason(cmd) {
     if (change)
       return change;
   }
-  const renderDelete = renderApiDeleteReason(cmd);
-  if (renderDelete)
-    return renderDelete;
   if (name === "heroku" && args.some((a) => a === "destroy" || a === "pg:reset" || a.includes(":destroy"))) {
     return "Destructive Heroku CLI command.";
   }
@@ -17346,10 +17395,6 @@ function awsStep(cmd) {
   return { label, lines, plain };
 }
 var GENERIC_EFFECTS = {
-  ...Object.fromEntries([...RENDER_API_CLIENTS].map((client) => [client, [
-    "Deletes the Render resource or setting named in the step below, calling the API directly.",
-    "some deletes can't be undone: Render keeps no backup of a deleted database"
-  ]])),
   "terraform destroy": ["Destroys every resource this Terraform state manages.", "the resources and the data in them can't be brought back"],
   "terraform apply": ["Applies changes without showing the plan first; it can create, change or destroy infrastructure.", "anything it destroys can't be brought back"],
   "pulumi destroy": ["Destroys every resource in the stack.", "the resources and the data in them can't be brought back"],

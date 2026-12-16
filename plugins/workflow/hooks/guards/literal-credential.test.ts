@@ -148,22 +148,17 @@ describe('the same command with the credential in a variable takes the ordinary 
         ['PGPASSWORD from a variable', `PGPASSWORD="$PW" ${H} -c "drop table orders"`, 'drop table orders'],
         ['an sslpassword from a variable', `psql -X "host=192.0.2.20 sslpassword=$SSL_PW dbname=app" -c "drop table orders"`, 'drop table orders'],
         ['a column named sslpassword set to DEFAULT', `${H} -X -d app -c "UPDATE accounts SET sslpassword=DEFAULT WHERE id = 1"`, 'accounts'],
-        ['a bearer header from a variable', `curl -H "Authorization: Bearer $TOKEN" -X DELETE ${PROD}`, PROD],
         ['a psql variable from the environment', `${H} -v pw="$NEW_PW" -c "ALTER ROLE app PASSWORD :'pw'; DROP TABLE orders"`, 'DROP TABLE orders'],
         ['a kubectl token from a variable', 'kubectl delete deployment old-api -n staging --token="$KUBE_TOKEN"', 'old-api'],
         ['curl -u with the password in a variable', `curl -u "deploy:$DEPLOY_PASS" https://staging.example.com/health && git push --force origin release`, 'release'],
         ['a git token from a variable', 'git push --force https://$GH_TOKEN@192.0.2.40/example/release main', 'main'],
-        ['an HTTPie token from a variable', 'http -A bearer -a "$RENDER_TOKEN" DELETE https://api.render.com/v1/services/srv-prodservice000000001', 'srv-prodservice000000001'],
         ['a helper path in GIT_ASKPASS', 'GIT_ASKPASS=/usr/local/bin/git-askpass git push origin --delete stale-topic', 'stale-topic'],
         ['psql --password before the database name', `${H} -c 'DROP TABLE orders' --password "app"`, 'DROP TABLE orders'],
-        ['a curl client key file', `curl --key client.pem --cert client.crt -X DELETE ${PROD}`, PROD],
         ['a settings key compared with a literal', `${H} -d app -c "DELETE FROM settings WHERE key = 'feature_enabled'"`, 'settings'],
         ['a password column tested for NULL, with a literal on the next line', `${H} -d app -c "DELETE FROM accounts WHERE password\nIS NULL AND status = 'disabled'"`, 'accounts'],
         ['a long user name in a git URL', 'git push --force https://deployment-service@192.0.2.40/team/repo.git main', 'main'],
         ['PWD, the working directory', 'PWD=/srv/repo git push --force origin release', 'release'],
         ['a kubectl label selector named key', 'kubectl delete pods -l key=preview', 'preview'],
-        ['an empty Authorization header', `curl -H Authorization: -X DELETE ${PROD}`, PROD],
-        ['a bearer header made only of variables', `curl -H "Authorization: Bearer $PREFIX$TOKEN$PREFIX$SUFFIX" -X DELETE ${PROD}`, PROD],
         ['a URL user from a parameter expansion', 'git push --force "https://${GIT_USER:?}@192.0.2.40/team/repo.git" release', 'release'],
         ['a password compared with another column', `${H} -X -d app -c 'DELETE FROM accounts WHERE password = archived_password'`, 'accounts'],
         ['a password compared with another column, with no spaces', `${H} -X -d app -c 'DELETE FROM accounts WHERE password=archived_password'`, 'accounts'],
@@ -183,6 +178,18 @@ describe('the same command with the credential in a variable takes the ordinary 
         expect(verdict.reason).not.toBe(LITERAL_CREDENTIAL_REASON);
         const card = describeGate(command, verdict.reason ?? '', dir);
         expect(`${card.label}\n${card.summary}`).toContain(shown);
+    });
+
+    test.each([
+        ['a bearer header from a variable', `curl -H "Authorization: Bearer $TOKEN" -X DELETE ${PROD}`],
+        ['an HTTPie token from a variable', 'http -A bearer -a "$RENDER_TOKEN" DELETE https://api.render.com/v1/services/srv-prodservice000000001'],
+        ['a curl client key file', `curl --key client.pem --cert client.crt -X DELETE ${PROD}`],
+        ['an empty Authorization header', `curl -H Authorization: -X DELETE ${PROD}`],
+        ['a bearer header made only of variables', `curl -H "Authorization: Bearer $PREFIX$TOKEN$PREFIX$SUFFIX" -X DELETE ${PROD}`],
+    ])('%s on a raw Render API write takes that refusal, not the credential one', (_name, command) => {
+        const verdict = evaluate(command);
+        expect(verdict.action).toBe('block');
+        expect(verdict.reason).toContain('mcp__nanoclaw__propose_render_change');
     });
 });
 
@@ -266,8 +273,6 @@ test.each([
     `${H} -X -d app -c "UPDATE help_snippets SET body = 'postgresql://app:<password>@db.example.com/app' WHERE id = 1"`,
     `${H} -X -d app -c "UPDATE help_snippets SET body = 'postgresql://app:<your-password>@db.example.com/app' WHERE id = 1"`,
     `${H} -X -d app -c "UPDATE help_snippets SET body = 'host=db.example.com dbname=app sslpassword={db_password}' WHERE id = 1"`,
-    "curl -X DELETE 'https://admin:<PASSWORD>@api.render.com/v1/services/srv-prodservice000000001'",
-    "curl -X DELETE 'https://admin:<apiKey>@api.render.com/v1/services/srv-prodservice000000001'",
     'git push --force https://ghp_<token>:********@github.com/org/repo main',
     'git push --force https://ghp_{token}@github.com/org/repo main',
     'git push --force https://ghp_********@github.com/org/repo main',
@@ -276,6 +281,15 @@ test.each([
     `${H} -X -d app -c "UPDATE help_snippets SET body = 'postgresql://app:********@db.example.com/app' WHERE id = 1"`,
 ])('a template placeholder keeps its card: %s', command => {
     expect(evaluate(command).action).toBe('gate');
+});
+
+test.each([
+    "curl -X DELETE 'https://admin:<PASSWORD>@api.render.com/v1/services/srv-prodservice000000001'",
+    "curl -X DELETE 'https://admin:<apiKey>@api.render.com/v1/services/srv-prodservice000000001'",
+])('a template placeholder on a raw Render API write takes that refusal, not the credential one: %s', command => {
+    const verdict = evaluate(command);
+    expect(verdict.action).toBe('block');
+    expect(verdict.reason).toContain('mcp__nanoclaw__propose_render_change');
 });
 
 test('a quoted example inside a comment in OPTIONS keeps its card', () => {

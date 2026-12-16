@@ -61,9 +61,9 @@ describe('Codex local approval transport', () => {
     expect((await runGuard(shell('git status'))).output).toEqual({ continue: true });
   });
 
-  test('holds a raw Render API delete and passes a read', async () => {
+  test('refuses a raw Render API delete and passes a read', async () => {
     const url = 'https://api.render.com/v1/postgres/dpg-example';
-    expectDecision(await runGuard(shell(`curl -X DELETE ${url}`)), 'deny', /Render keeps no backup/);
+    expectDecision(await runGuard(shell(`curl -X DELETE ${url}`)), 'deny', /propose_render_change/);
     expect((await runGuard(shell(`curl ${url}`))).output).toEqual({ continue: true });
   });
 

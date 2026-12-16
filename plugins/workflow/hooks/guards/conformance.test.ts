@@ -35,6 +35,13 @@ const evaluateBashCommand: typeof evaluateBash = (command, opts) => evaluateBash
 // Hard-block (never allowed): file-deletion primitives, shell-wrapper bypass,
 // protected-path rm.
 const BASH_BLOCK = [
+  // A raw Render API delete is refused, across a backslash-newline too.
+  'curl -X DELETE https://api.render.com/v1/postgres/dpg-example',
+  'curl\\\n -X DELETE https://api.render.com/v1/postgres/dpg-example',
+  'curl -X\\\n DELETE https://api.render.com/v1/postgres/dpg-example',
+  'curl -X DELE\\\nTE https://api.render.com/v1/postgres/dpg-example',
+  'curl -X DELETE https://api.ren\\\nder.com/v1/postgres/dpg-example',
+  'wget\\\n --method=DELETE https://api.render.com/v1/postgres/dpg-example',
   // SQL holding a template is refused with the fix, whatever -D binds.
   'snow sql -c prod -q "drop &{k} prod.orders" -D k=table',
   'snow sql -c prod -q "&{x}" -D "x=drop table prod.orders"',
@@ -141,18 +148,12 @@ const BASH_GATE = [
   'git push\\\n --force',
   'git pu\\\nsh --force',
   'git push --for\\\nce origin main',
-  'curl\\\n -X DELETE https://api.render.com/v1/postgres/dpg-example',
-  'curl -X\\\n DELETE https://api.render.com/v1/postgres/dpg-example',
-  'curl -X DELE\\\nTE https://api.render.com/v1/postgres/dpg-example',
-  'curl -X DELETE https://api.ren\\\nder.com/v1/postgres/dpg-example',
-  'wget\\\n --method=DELETE https://api.render.com/v1/postgres/dpg-example',
   'snow sql -c prod -q "DROP TAB\\\nLE t"',
   // Single-quoted, the backslash-newline stays as written: nothing destructive, but a statement led by DROP on a
   // connection not proven dev is a write.
   "snow sql -c prod -q 'DROP TAB\\\nLE t'",
   // Not destructive, but a write on a connection not proven dev.
   'snow sql -c prod -q "alter table prod.orders rename column a to b"',
-  'curl -X DELETE https://api.render.com/v1/postgres/dpg-example',
   'git push --force{,}',
   'git push origin {main,--force}',
   "psql -h db.example -c {'drop table t',x}",
