@@ -2673,8 +2673,8 @@ def cmd_round(args):
 
 
 def cmd_receipt(args):
-    if _QUARANTINED.search(os.path.basename(args.report)):
-        raise InputError(f'{args.report} is from a verifier run that did not finish cleanly; no receipt reads it')
+    if _DRAFT.search(os.path.basename(args.report)):
+        raise InputError(f'{args.report} is a verifier draft from a run that did not finish cleanly; no receipt reads it')
     lines, i, fields = _read_report(args.report)
     f = Findings()
     for line in lines[i:]:
@@ -2793,6 +2793,8 @@ def _verifier_prompt(folder, report, ledger, deliverables, brief, author_notes, 
     if cut:
         lines.append('This is the cut round: check only that what remains is still true and not misleading.')
     lines += ['', author_notes, '',
+              'You are an OpenAI Codex verifier. Write `family: other` in your header unless the notes above '
+              'say the author is also an OpenAI model.',
               f'Write your report to {os.path.join(folder, report)} and to no other report file. '
               'Do not edit the deliverables or the ledger.']
     return brief.rstrip() + '\n' + '\n'.join(lines) + '\n'
@@ -2829,23 +2831,24 @@ def _stop(proc):
     proc.wait()
 
 
-_QUARANTINED = re.compile(r'verify-r\d+\.(timeout|cancelled|failed)(-\d+)?\.md$')
+_DRAFT = re.compile(r'verify-r\d+\.draft\.md$')
 
 
-def _quarantine(report_path, why):
-    """Move a report from a run that did not finish cleanly to a name no receipt accepts."""
-    if not os.path.exists(report_path):
-        return ''
-    stem, n = report_path[:-len('.md')], 0
-    while True:
-        dest = f'{stem}.{why}{"-" + str(n) if n else ""}.md'
-        try:
-            os.link(report_path, dest)
-            break
-        except FileExistsError:
-            n += 1
-    os.unlink(report_path)
-    return f' Its report was moved to {os.path.basename(dest)}, which no receipt accepts.'
+def _publish(draft, final):
+    """Give a finished draft its report name without ever replacing a file already there."""
+    try:
+        os.link(draft, final)
+    except FileExistsError:
+        raise InputError(f'{os.path.basename(final)} appeared during the run; the draft stays at {draft}')
+    except OSError:
+        with open(draft, 'rb') as src, open(final, 'xb') as dst:
+            shutil.copyfileobj(src, dst)
+    os.unlink(draft)
+
+
+def _left(draft):
+    return (f' Its unfinished report stays at {os.path.basename(draft)}, which no receipt accepts.'
+            if os.path.exists(draft) else '')
 
 
 def _turn_done(path):
@@ -2882,17 +2885,19 @@ def cmd_verify(args):
         return code
     report_path = os.path.join(folder, report)
     log_path = report_path[:-len('.md')] + '.log'
+    draft_path = report_path[:-len('.md')] + '.draft.md'
     unreachable = (f'If it could not be reached (login, quota, network), run round --unreachable {report}; '
                    'otherwise this start counts against the budget.')
     inputs = {os.path.abspath(p) for p in [args.ledger, args.notes, *args.deliverables]}
     if os.path.realpath(log_path) in {os.path.realpath(p) for p in inputs} or os.path.lexists(log_path) \
-            or os.path.exists(report_path):
+            or os.path.lexists(report_path) or os.path.lexists(draft_path):
         print(f'ERROR: {os.path.basename(log_path)} or {report} is already taken; the verifier did not start. {unreachable}')
         return 3
     work = tempfile.mkdtemp(prefix='verify-')
     prompt_path, done_path = os.path.join(work, 'prompt.md'), os.path.join(work, 'last-message.txt')
     with open(prompt_path, 'w', encoding='utf-8') as fh:
-        fh.write(_verifier_prompt(folder, report, args.ledger, args.deliverables, brief, author_notes, cut))
+        fh.write(_verifier_prompt(folder, os.path.basename(draft_path), args.ledger, args.deliverables, brief,
+                                  author_notes, cut))
     cmd = ['codex', 'exec', '-m', cfg['model'], '-c', f'model_reasoning_effort={cfg["effort"]}']
     if cfg['service_tier']:
         cmd += ['-c', f'service_tier={cfg["service_tier"]}']
@@ -2932,27 +2937,25 @@ def cmd_verify(args):
             signal.signal(s, h)
         shutil.rmtree(work, ignore_errors=True)
     if cancelled:
-        moved = _quarantine(report_path, 'cancelled')
-        print(f'CANCELLED: signal {cancelled[0]} stopped the verifier; not a pass.{moved} {unreachable}')
+        print(f'CANCELLED: signal {cancelled[0]} stopped the verifier; not a pass.{_left(draft_path)} {unreachable}')
         return 128 + cancelled[0]
     if outcome == 'timeout':
-        moved = _quarantine(report_path, 'timeout')
         print(f'VERDICT: TIMEOUT: the verifier did not finish within {cfg["deadline_minutes"]:g} min and was '
-              f'stopped. This is not a pass and the start counts.{moved} Output: {log_path}')
+              f'stopped. This is not a pass and the start counts.{_left(draft_path)} Output: {log_path}')
         return 4
     if not turn_done and proc.returncode != 0:
-        moved = _quarantine(report_path, 'failed')
-        print(f'ERROR: the verifier failed (status {proc.returncode}) before finishing its turn.{moved} '
+        print(f'ERROR: the verifier failed (status {proc.returncode}) before finishing its turn.{_left(draft_path)} '
               f'Its output is in {log_path}; last lines:')
         print('\n'.join('  ' + line for line in _log_tail(log_path)))
         print(unreachable)
         return 3
-    if not os.path.exists(report_path):
-        print(f'ERROR: the verifier finished (status {proc.returncode}) without writing {report}. '
+    if not os.path.exists(draft_path):
+        print(f'ERROR: the verifier finished (status {proc.returncode}) without writing {os.path.basename(draft_path)}. '
               f'Its output is in {log_path}; last lines:')
         print('\n'.join('  ' + line for line in _log_tail(log_path)))
         print(unreachable)
         return 3
+    _publish(draft_path, report_path)
     for line in _log_tail(log_path, 10**6)[:40]:
         if re.match(r'(model|reasoning effort|service tier|provider):', line.strip(), re.I):
             print('verifier run ' + line.strip())

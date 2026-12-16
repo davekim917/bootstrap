@@ -2702,7 +2702,7 @@ class Verify(ReceiptCase):
         self.assertEqual(code, 3, out)
         self.assertNotIn('PASS', out)
         self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
-        code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.failed.md'), self.led, self.doc])
+        code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.draft.md'), self.led, self.doc])
         self.assertEqual(code, 2, out)
 
     def test_an_existing_log_is_never_overwritten(self):
@@ -2723,7 +2723,7 @@ class Verify(ReceiptCase):
         self.assertLess(took, 20, out)
         self.assert_gone(self.launched()['pid'])
         self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
-        code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.timeout.md'), self.led, self.doc])
+        code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.draft.md'), self.led, self.doc])
         self.assertEqual(code, 2, out)
 
     def test_a_turn_that_ends_after_the_deadline_is_not_a_pass(self):
