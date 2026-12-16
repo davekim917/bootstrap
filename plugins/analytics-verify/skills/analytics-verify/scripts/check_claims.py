@@ -2446,6 +2446,18 @@ def _read_report(path):
 _ROUND = re.compile(r'verify-r(\d+)\.md')
 
 
+def _unfinished(report):
+    """A verify-r<N>.md that verify launched but never recorded as cleanly published with these bytes."""
+    stem = report[:-len('.md')]
+    if not (_ROUND.fullmatch(os.path.basename(report)) and os.path.exists(stem + '.launch')):
+        return False
+    try:
+        with open(stem + '.complete', encoding='utf-8') as fh:
+            return fh.read().strip() != sha256(report)
+    except OSError:
+        return True
+
+
 def _open_cross_family_frame(report):
     """The highest-numbered cross-family round (verify-r<k>.md) beside this report, if it
     left the Frame open. The current report's own name plays no part."""
@@ -2454,6 +2466,8 @@ def _open_cross_family_frame(report):
                      if (m := _ROUND.fullmatch(name)) and not os.path.samefile(os.path.join(folder, name), report)),
                     reverse=True)
     for _, name in rounds:
+        if _unfinished(os.path.join(folder, name)):
+            continue
         lines, i, fields = _read_report(os.path.join(folder, name))
         if (fields.get('family') or [''])[0].lower() != 'other':
             continue
@@ -2678,15 +2692,8 @@ def cmd_receipt(args):
         raise InputError(f'{args.report} is a verifier draft from a run that did not finish cleanly; no receipt reads it')
     lines, i, fields = _read_report(args.report)
     f = Findings()
-    stem = args.report[:-len('.md')]
-    if _ROUND.fullmatch(os.path.basename(args.report)) and os.path.exists(stem + '.launch'):
-        try:
-            with open(stem + '.complete', encoding='utf-8') as fh:
-                done = fh.read().strip()
-        except OSError:
-            done = ''
-        if done != sha256(args.report):
-            f.fail('receipt', f'{os.path.basename(args.report)} came from a verify run with no completion record for '
+    if _unfinished(args.report):
+        f.fail('receipt', f'{os.path.basename(args.report)} came from a verify run with no completion record for '
                    'these bytes: the run did not finish cleanly, or the report changed after it published')
     for line in lines[i:]:
         if _META.match(line):

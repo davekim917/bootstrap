@@ -2746,6 +2746,16 @@ class Verify(ReceiptCase):
         self.assertEqual(code, 1, out)
         self.assertIn('no completion record', out)
 
+    def test_an_unfinished_cross_family_report_cannot_unlock_a_same_family_clear(self):
+        self.write('verify-r1.md', self.header('CHANGES') + SECTIONS.replace('Choices: ok,', 'Choices: open,'))
+        self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 0.05})
+        code, out, _ = self.verify('direct-then-hang')
+        self.assertEqual(code, 4, out)
+        third = self.write('verify-r3.md', self.header(family='same') + SECTIONS)
+        code, out = run(['receipt', third, self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn("verify-r1.md, a cross-family round, left the Frame open", out)
+
     def test_a_published_report_gets_its_receipt_later_too(self):
         code, out, _ = self.verify('done-then-linger')
         self.assertEqual(code, 0, out)
