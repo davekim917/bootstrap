@@ -1,3 +1,6 @@
 {
-  "effort": "high"
+  "effort": "high",
+  "model": "sol",
+  "sandbox": "danger-full-access",
+  "deadline_minutes": 60
 }

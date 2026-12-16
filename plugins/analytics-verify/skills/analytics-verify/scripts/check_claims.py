@@ -13,8 +13,10 @@ source, a misread menu, or a false sentence built from correct numbers all pass.
   labels    LEDGER DELIVERABLE...   each shown number beside what its source calls it
   receipt   REPORT LEDGER DELIVERABLE...
   round     LEDGER                  start the next of ten verifier rounds; the tenth checks a cut
+  verify    LEDGER DELIVERABLE... --notes FILE [--cut]
+                                    round, then run the verifier to its report and print the receipt
 
-Exit status: 0 pass, 1 findings, 2 unusable input. Ledger format: ../references/ledger.md
+Exit status: 0 pass, 1 findings, 2 unusable input; verify adds 3 no report, 4 timeout. Ledger format: ../references/ledger.md
 """
 from __future__ import annotations
 
@@ -2622,7 +2624,8 @@ def _mark_unreachable(log, folder, window, total, report):
     return 0
 
 
-def cmd_round(args):
+def _start_round(args):
+    """Start the next round: (exit status, report name, cut), or (status, None, False) when none starts."""
     if not os.path.isfile(args.ledger):
         raise InputError(f'{args.ledger} does not exist')
     folder = os.path.dirname(os.path.abspath(args.ledger))
@@ -2631,17 +2634,17 @@ def cmd_round(args):
         window, top = _read_log(log)
         total = len(window)
         if args.unreachable is not None:
-            return _mark_unreachable(log, folder, window, total, args.unreachable)
+            return _mark_unreachable(log, folder, window, total, args.unreachable), None, False
         if (tries := _unreachable_run(window)) > RETRIES:
             print(f'END: the verifier was unreachable {tries} times in a row; {_NOT_SENT}')
-            return 1
+            return 1, None, False
         spent = [r for r in window if not r['unreachable']]
         if any(r['cut'] for r in spent):
             print(f'END: the cut round has run; {_NOT_SENT}')
-            return 1
+            return 1, None, False
         if len(spent) >= BUDGET:
             print(f'END: the budget is spent, {len(spent)} rounds for this deliverable; {_NOT_SENT}')
-            return 1
+            return 1, None, False
         n = len(spent) + 1
         cut = args.cut or n >= BUDGET or any(r['cut'] for r in window)
         taken = [int(m.group(1)) for name in os.listdir(folder) if (m := _ROUND.fullmatch(name))]
@@ -2662,7 +2665,11 @@ def cmd_round(args):
         print(f'ROUND {n} of {BUDGET}: give the verifier the report name {report}; it never overwrites an existing '
               'report.' + (f' If it doesn\'t end CLEAR, round {BUDGET} is the cut.' if n == BUDGET - 1 else ''))
     print('The round number is for your own log; post nothing about this round to the person.')
-    return 0
+    return 0, report, cut
+
+
+def cmd_round(args):
+    return _start_round(args)[0]
 
 
 def cmd_receipt(args):
@@ -2741,6 +2748,162 @@ def cmd_receipt(args):
     return 0
 
 
+# ---------------------------------------------------------------- verify
+
+_SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VERIFIER_CONFIG = os.path.join(_SKILL_DIR, 'verifier.json')
+VERIFIER_BRIEF = os.path.join(_SKILL_DIR, 'references', 'verifier-brief.md')
+POLL_SECONDS = 0.5
+SETTLE_SECONDS = 3
+KILL_GRACE_SECONDS = 5
+_SANDBOXES = ('read-only', 'workspace-write', 'danger-full-access')
+
+
+def _verifier_config():
+    try:
+        with open(VERIFIER_CONFIG, encoding='utf-8') as fh:
+            cfg = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise InputError(f'{VERIFIER_CONFIG} cannot be read: {exc}')
+    if not isinstance(cfg, dict):
+        raise InputError(f'{VERIFIER_CONFIG} must hold a JSON object')
+    effort, model = cfg.get('effort'), cfg.get('model', 'sol')
+    tier, sandbox = cfg.get('service_tier'), cfg.get('sandbox', 'danger-full-access')
+    deadline = cfg.get('deadline_minutes', 60)
+    if not isinstance(effort, str) or not effort.strip():
+        raise InputError(f'{VERIFIER_CONFIG} needs an "effort" string')
+    if not isinstance(model, str) or not model.strip():
+        raise InputError(f'{VERIFIER_CONFIG} "model" must be a non-empty string')
+    if tier is not None and (not isinstance(tier, str) or not tier.strip()):
+        raise InputError(f'{VERIFIER_CONFIG} "service_tier" must be a non-empty string or absent')
+    if sandbox not in _SANDBOXES:
+        raise InputError(f'{VERIFIER_CONFIG} "sandbox" must be one of {", ".join(_SANDBOXES)}')
+    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or deadline <= 0:
+        raise InputError(f'{VERIFIER_CONFIG} "deadline_minutes" must be a positive number')
+    return {'effort': effort, 'model': model, 'service_tier': tier, 'sandbox': sandbox, 'deadline_minutes': deadline}
+
+
+def _verifier_prompt(folder, report, ledger, deliverables, notes, cut):
+    with open(VERIFIER_BRIEF, encoding='utf-8') as fh:
+        brief = fh.read()
+    with open(notes, encoding='utf-8') as fh:
+        author_notes = fh.read().strip()
+    names = ', '.join(os.path.relpath(os.path.abspath(p), folder) for p in deliverables)
+    lines = ['', '---', '## This verification', '',
+             f'Working folder: {folder}',
+             f'Deliverables: {names}. Ledger: {os.path.relpath(os.path.abspath(ledger), folder)}.']
+    if cut:
+        lines.append('This is the cut round: check only that what remains is still true and not misleading.')
+    lines += ['', author_notes, '',
+              f'Write your report to {os.path.join(folder, report)} and to no other report file. '
+              'Do not edit the deliverables or the ledger.']
+    return brief.rstrip() + '\n' + '\n'.join(lines) + '\n'
+
+
+def _stop(proc):
+    """Stop the verifier and everything it started; returns once it has exited."""
+    import signal
+    if proc.poll() is None:
+        for sig, grace in ((signal.SIGTERM, KILL_GRACE_SECONDS), (signal.SIGKILL, None)):
+            try:
+                os.killpg(proc.pid, sig)
+            except ProcessLookupError:
+                break
+            try:
+                proc.wait(timeout=grace)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    proc.wait()
+
+
+def _report_state(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_size, st.st_mtime_ns) if st.st_size > 0 else None
+
+
+def _log_tail(path, n=15):
+    try:
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            return fh.read().splitlines()[-n:]
+    except OSError:
+        return []
+
+
+def cmd_verify(args):
+    import signal
+    import time
+    for p in [args.ledger, args.notes, *args.deliverables]:
+        if not os.path.isfile(p):
+            raise InputError(f'{p} does not exist')
+    cfg = _verifier_config()
+    folder = os.path.dirname(os.path.abspath(args.ledger))
+    code, report, cut = _start_round(argparse.Namespace(ledger=args.ledger, cut=args.cut, unreachable=None))
+    if report is None:
+        return code
+    report_path = os.path.join(folder, report)
+    log_path = os.path.join(folder, report[:-len('.md')] + '.log')
+    prompt = _verifier_prompt(folder, report, args.ledger, args.deliverables, args.notes, cut)
+    cmd = ['codex', 'exec', '-m', cfg['model'], '-c', f'model_reasoning_effort={cfg["effort"]}']
+    if cfg['service_tier']:
+        cmd += ['-c', f'service_tier={cfg["service_tier"]}']
+    cmd += ['-s', cfg['sandbox'], '--skip-git-repo-check', '-C', folder, prompt]
+    unreachable = (f'If it could not be reached (login, quota, network), run round --unreachable {report}; '
+                   'otherwise this start counts against the budget.')
+    with open(log_path, 'w', encoding='utf-8') as log:
+        try:
+            proc = subprocess.Popen(cmd, cwd=folder, stdin=subprocess.DEVNULL, stdout=log,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
+        except OSError as exc:
+            print(f'ERROR: the verifier could not start ({exc}). {unreachable}')
+            return 3
+
+    def on_signal(signum, _frame):
+        _stop(proc)
+        raise SystemExit(128 + signum)
+    previous = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    try:
+        deadline_at = time.monotonic() + cfg['deadline_minutes'] * 60
+        seen, seen_at = None, 0.0
+        while True:
+            exited = proc.poll() is not None
+            state = _report_state(report_path)
+            now = time.monotonic()
+            if state is not None and exited:
+                break
+            if state is not None:
+                if state != seen:
+                    seen, seen_at = state, now
+                elif now - seen_at >= SETTLE_SECONDS:
+                    break
+            elif exited:
+                print(f'ERROR: the verifier exited (status {proc.returncode}) without writing {report}. '
+                      f'Its output is in {log_path}; last lines:')
+                print('\n'.join('  ' + line for line in _log_tail(log_path)))
+                print(unreachable)
+                return 3
+            if now >= deadline_at:
+                _stop(proc)
+                print(f'VERDICT: TIMEOUT: no settled report after {cfg["deadline_minutes"]:g} min; the verifier was '
+                      f'stopped. This is not a pass and the start counts. Output: {log_path}')
+                return 4
+            time.sleep(POLL_SECONDS)
+    finally:
+        _stop(proc)
+        for s, h in previous.items():
+            signal.signal(s, h)
+    for line in _log_tail(log_path, 10**6)[:40]:
+        if re.match(r'(model|reasoning effort|service tier|provider):', line.strip(), re.I):
+            print('verifier run ' + line.strip())
+    _, _, fields = _read_report(report_path)
+    print(f'VERDICT: {(fields.get("verdict") or ["none"])[0]} ({report})')
+    return cmd_receipt(argparse.Namespace(report=report_path, ledger=args.ledger, deliverables=args.deliverables))
+
+
+
 # ---------------------------------------------------------------- main
 
 def main(argv=None):
@@ -2793,6 +2956,13 @@ def main(argv=None):
     p.add_argument('--unreachable', metavar='REPORT',
                    help='mark the last round started, by its report name, as never run: the verifier was unreachable')
     p.set_defaults(fn=cmd_round)
+
+    p = sub.add_parser('verify', help='start the next round, run the verifier to its report, and print the receipt')
+    p.add_argument('ledger')
+    p.add_argument('deliverables', nargs='+')
+    p.add_argument('--notes', required=True, help="the author's notes for this round; the brief is added for you")
+    p.add_argument('--cut', action='store_true', help='this round checks a cut and is the last, at any round')
+    p.set_defaults(fn=cmd_verify)
 
     p = sub.add_parser('receipt', help='confirm a verification report covers these exact files')
     p.add_argument('report')

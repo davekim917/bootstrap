@@ -2582,6 +2582,106 @@ class Rounds(ReceiptCase):
 
 
 
+FAKE_CODEX = r'''#!/usr/bin/env python3
+import json, os, re, shutil, sys, time
+record = {'argv': sys.argv[1:], 'stdin': sys.stdin.read(), 'pid': os.getpid()}
+with open(os.environ['FAKE_RECORD'], 'w') as fh:
+    json.dump(record, fh)
+mode = os.environ['FAKE_MODE']
+if mode == 'no-report':
+    print('stream error: usage limit reached')
+    sys.exit(1)
+if mode == 'report-then-linger':
+    print('model: gpt-fake-sol', flush=True)
+    print('reasoning effort: high', flush=True)
+    report = re.search(r'Write your report to (\S+) and to no other', sys.argv[-1]).group(1)
+    shutil.copy(os.environ['FAKE_REPORT'], report)
+time.sleep(120)
+'''
+
+
+class Verify(ReceiptCase):
+    """verify runs one blocking round: it returns the moment the report settles, never waits on a
+    verifier that lingers, stops it at the deadline, and takes effort and tier from verifier.json."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = os.path.join(self.dir, 'bin')
+        os.makedirs(self.bin)
+        with open(os.path.join(self.bin, 'codex'), 'w', encoding='utf-8') as fh:
+            fh.write(FAKE_CODEX)
+        os.chmod(os.path.join(self.bin, 'codex'), 0o755)
+        self.record = os.path.join(self.dir, 'record.json')
+        self.notes = self.write('notes.md', 'Round notes from the author.')
+        self.config({'effort': 'high', 'service_tier': 'fast', 'deadline_minutes': 1})
+
+    def config(self, cfg):
+        self.cfg = self.write('verifier.json', json.dumps(cfg))
+
+    def verify(self, mode, *extra):
+        env = {'PATH': self.bin + os.pathsep + '/usr/bin:/bin', 'HOME': self.dir,
+               'FAKE_MODE': mode, 'FAKE_RECORD': self.record,
+               'FAKE_REPORT': self.write('clear-report.md', self.header() + SECTIONS)}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(cc, 'VERIFIER_CONFIG', self.cfg):
+            began = time.monotonic()
+            code, out = run(['verify', self.led, self.doc, '--notes', self.notes, *extra])
+            return code, out, time.monotonic() - began
+
+    def launched(self):
+        with open(self.record, encoding='utf-8') as fh:
+            return json.load(fh)
+
+    def assert_gone(self, pid):
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_returns_once_the_report_lands_while_the_verifier_lingers(self):
+        code, out, took = self.verify('report-then-linger')
+        self.assertEqual(code, 0, out)
+        self.assertLess(took, 30, out)
+        self.assertIn('VERDICT: CLEAR (verify-r1.md)', out)
+        self.assertIn('RESULT: PASS', out)
+        self.assertIn('verifier run model: gpt-fake-sol', out)
+        self.assert_gone(self.launched()['pid'])
+
+    def test_a_verifier_that_exits_without_a_report_fails_loud(self):
+        code, out, _ = self.verify('no-report')
+        self.assertEqual(code, 3, out)
+        self.assertIn('exited (status 1) without writing verify-r1.md', out)
+        self.assertIn('usage limit reached', out)
+        self.assertIn('round --unreachable verify-r1.md', out)
+        self.assertNotIn('PASS', out)
+
+    def test_the_deadline_stops_the_verifier_and_never_passes(self):
+        self.config({'effort': 'high', 'deadline_minutes': 0.05})
+        code, out, took = self.verify('hang')
+        self.assertEqual(code, 4, out)
+        self.assertIn('VERDICT: TIMEOUT', out)
+        self.assertNotIn('PASS', out)
+        self.assertLess(took, 30, out)
+        self.assert_gone(self.launched()['pid'])
+
+    def test_model_effort_and_tier_come_from_verifier_json_with_stdin_closed(self):
+        self.verify('report-then-linger')
+        rec = self.launched()
+        argv = rec['argv']
+        self.assertEqual(argv[:6], ['exec', '-m', 'sol', '-c', 'model_reasoning_effort=high', '-c'])
+        self.assertEqual(argv[6], 'service_tier=fast')
+        self.assertEqual(rec['stdin'], '')
+        prompt = argv[-1]
+        with open(cc.VERIFIER_BRIEF, encoding='utf-8') as fh:
+            self.assertTrue(prompt.startswith(fh.read().rstrip()[:200]))
+        self.assertIn('Round notes from the author.', prompt)
+
+    def test_nothing_launches_once_the_budget_is_spent(self):
+        code, out = run(['round', self.led, '--cut'])
+        self.assertEqual(code, 0, out)
+        code, out, _ = self.verify('report-then-linger')
+        self.assertEqual(code, 1, out)
+        self.assertIn('END: the cut round has run', out)
+        self.assertFalse(os.path.exists(self.record))
+
+
 class ChangedAdvisory(ReceiptCase):
     """changed lists edits no prior finding quotes; it is advice, and every + line is still listed to re-check."""
 

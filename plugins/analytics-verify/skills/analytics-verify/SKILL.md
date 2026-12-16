@@ -122,7 +122,8 @@ If you're unsure which loop a data claim needs, use the full loop.
      rewritten absence still needs its claim. Treat strong words the check doesn't list
      ("only", "the main driver") the same way.
 5. **Get an independent verifier.** Before every verifier run, first, re-check and retry
-   alike, run `python3 -B <skill-dir>/scripts/check_claims.py round claims.json`. It numbers
+   alike, run `python3 -B <skill-dir>/scripts/check_claims.py round claims.json` (`verify`,
+   below, runs it for you). It numbers
    the round and names the report the verifier writes (never an existing one). The
    round number is for your own log: verification is silent to the person, so post
    nothing about a round. Keep one
@@ -130,37 +131,50 @@ If you're unsure which loop a data claim needs, use the full loop.
    never per-round subfolders. A revision the requester asks for after a send is a new
    deliverable in a new folder. Use the first of these verifiers you have:
    1. a fresh session of a different model family from the author's, that can reach
-      the same data. From a Claude agent, that's `codex exec -m sol -c
-      model_reasoning_effort=<effort>` with stdin closed (`</dev/null`) or it waits
-      forever. Name the model: Codex's own default can be a small tier, which is not a
-      verifier. `sol` is for NanoClaw's `codex`, which resolves
+      the same data. From a Claude agent, that's `codex exec -m sol`, run only through `verify`
+      (below), which takes the model, effort, service tier, sandbox and deadline from
+      `<skill-dir>/verifier.json`. Its `model` is named because Codex's own default can be
+      a small tier, which is not a verifier. `sol` is for NanoClaw's `codex`, which resolves
       family words to the current id (its first lines carry `nanoclaw-codex-rotation-shim`).
       With any other `codex`, put the lowest-`priority` listed `-sol` slug from
       `codex debug models --bundled` (the jq command in the workflow plugin's
-      cross-model contract) in its place before the run, never a bare `sol`; if
+      cross-model contract) in verifier.json's `model` before the run, never a bare `sol`; if
       there is none, use the next verifier below. Reviewing work another family wrote (a Codex peer's draft), it's a
       fresh-context subagent of your own model, at `<effort>`. Don't use `claude -p`:
       inside an agent container it fails with "Not logged in";
    2. a fresh-context subagent of the author's own family. Call it a same-family check
       in the stamp.
 
-   `<effort>` is the `effort` in `<skill-dir>/verifier.json`. Pass it explicitly
-   wherever the verifier takes one; left unset, a CLI runs at the model's own default,
-   not the one this file sets.
+   `<effort>` is the `effort` in `<skill-dir>/verifier.json`. `verify` passes it to Codex;
+   give a subagent verifier the same effort explicitly, since left unset it runs at its
+   own default, not the one this file sets.
 
    Give it the deliverable, the ledger, the original request with its source material
    (the thread or transcript itself, not your summary of it), and
-   [references/verifier-brief.md](references/verifier-brief.md). Paste the brief into
-   a CLI or subagent prompt. Notes of your own go after the brief, never in place of it. Don't give it
+   [references/verifier-brief.md](references/verifier-brief.md). `verify` puts the brief
+   first and your `--notes` file after it; for a subagent, paste the brief yourself. Notes
+   of your own go after the brief, never in place of it. Don't give it
    your research files or conclusions: those are the blind spots it is there to avoid.
 
-   Run a headless verifier in the foreground with a 60-minute (`3600000` ms) timeout;
-   30 minutes in is still healthy. A verifier that answers later (a background
+   Run the Codex verifier with one blocking call, in the foreground with a 60-minute
+   (`3600000` ms) shell timeout:
+   ```
+   python3 -B <skill-dir>/scripts/check_claims.py verify claims.json <deliverable> [<notes file>] --notes <your notes for the verifier> [--cut]
+   ```
+   It starts the round, closes stdin, writes the run's output to `verify-r<N>.log`, and
+   returns the moment the report is written, printing the verdict and the receipt. Exit 3
+   means the verifier ended without a report (the log's last lines say why), and exit 4
+   means verifier.json's deadline passed and the verifier was stopped. Neither is a pass.
+   Never start the verifier in the background, and never poll for it with `sleep`,
+   `pgrep` or a loop: a `pgrep -f` pattern matches the polling shell's own command line,
+   so the loop runs to its cap after the report has landed. If your shell moves the call
+   to the background anyway, wait for its completion notice. 30 minutes in is still
+   healthy. A verifier that answers later (a background
    subagent) gets the same 60-minute deadline and a wake you arm before you wait (`wait`
    or `continue_work`). If you can't arm the wake, or the deadline passes with no report,
    treat that start as unreachable, below. No path stops without the figure-free
-   "Not sent" @-mention. Save its output, because the stamp names the model
-   and effort from it. `codex exec` prints both in its first lines. A subagent's
+   "Not sent" @-mention. The stamp names the model and effort from the run's output:
+   `verify` prints the `model:` and `reasoning effort:` lines `codex exec` writes first. A subagent's
    settings can override what you asked for, so take its model and effort from the
    `verifier:` line of its own report, not from your request.
 
