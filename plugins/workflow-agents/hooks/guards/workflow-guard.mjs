@@ -18041,6 +18041,9 @@ var MAX_GATE_WAIT_SECONDS = 4 * 60 * 60;
 var UNNAMED_GATE_WAIT_MS = 60 * 60 * 1000;
 var MIN_GATE_WAIT_MS = 60 * 1000;
 var gateDeadlineMs;
+function nameGateWait(seconds, startedAtMs) {
+  gateDeadlineMs = Number.isSafeInteger(seconds) && seconds > 0 && Number.isFinite(startedAtMs) ? startedAtMs + Math.min(seconds, MAX_GATE_WAIT_SECONDS) * 1000 : undefined;
+}
 function namedGateWaitMs() {
   return gateDeadlineMs === undefined ? undefined : Math.floor(gateDeadlineMs - Date.now());
 }
@@ -23311,7 +23314,13 @@ function decideAgyCall(payload, options = {}) {
     recordUnknownTool(name, stateDir);
   return { action: "allow" };
 }
+function nameAgyGateWait(env = process.env, startedAtMs = performance.timeOrigin) {
+  const namedWait = env.NANOCLAW_GATE_WAIT_SECONDS;
+  if (namedWait !== undefined && /^[1-9][0-9]{0,8}$/.test(namedWait))
+    nameGateWait(Number(namedWait), startedAtMs);
+}
 function main2() {
+  nameAgyGateWait();
   let reply;
   try {
     const raw = readFileSync5(0, "utf-8");

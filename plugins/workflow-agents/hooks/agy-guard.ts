@@ -2223,10 +2223,14 @@ export function decideAgyCall(payload: unknown, options: { home?: string; stateD
     return { action: 'allow' };
 }
 
+/** Names this process's gate wait from what agy-supervisor.ts derived from agy's registration; nothing else sets it. */
+export function nameAgyGateWait(env: NodeJS.ProcessEnv = process.env, startedAtMs: number = performance.timeOrigin): void {
+    const namedWait = env.NANOCLAW_GATE_WAIT_SECONDS;
+    if (namedWait !== undefined && /^[1-9][0-9]{0,8}$/.test(namedWait)) nameGateWait(Number(namedWait), startedAtMs);
+}
+
 export function main(): void {
-    // agy-supervisor.ts names the wait from agy's registration of this hook; nothing else may set it.
-    const namedWait = process.env.NANOCLAW_GATE_WAIT_SECONDS;
-    if (namedWait !== undefined && /^[1-9][0-9]{0,8}$/.test(namedWait)) nameGateWait(Number(namedWait), performance.timeOrigin);
+    nameAgyGateWait();
     let reply: Verdict;
     try {
         const raw = readFileSync(0, 'utf-8');
