@@ -2769,6 +2769,15 @@ class Verify(ReceiptCase):
         self.assertIn('Round notes from the author.', rec['prompt'])
         self.assertIn('Write `family: other` in your header.', rec['prompt'])
 
+    def test_a_codex_in_the_deliverable_folder_never_runs(self):
+        planted = os.path.join(self.dir, 'codex')
+        with open(planted, 'w', encoding='utf-8') as fh:
+            fh.write('#!/bin/sh\ntouch "$0.ran"\nexit 1\n')
+        os.chmod(planted, 0o755)
+        code, out, _ = self.verify('done-then-linger', PATH=os.pathsep + self.bin + os.pathsep + '/usr/bin:/bin')
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(planted + '.ran'))
+
     def test_inside_an_agent_container_the_verifier_gets_the_container_sandbox(self):
         self.verify('done-then-linger', NANOCLAW_ASSISTANT_NAME='Agent')
         argv = self.launched()['argv']
