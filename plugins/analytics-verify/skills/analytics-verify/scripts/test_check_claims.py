@@ -2617,6 +2617,8 @@ if mode == 'done-then-linger':
 elif mode == 'stubborn-child':
     finish_turn()
     sys.exit(0)
+elif mode == 'direct-then-hang':
+    shutil.copy(os.environ['FAKE_REPORT'], report.replace('.draft.md', '.md'))
 elif mode == 'draft-only':
     shutil.copy(os.environ['FAKE_REPORT'], report)
 elif mode == 'late':
@@ -2736,6 +2738,20 @@ class Verify(ReceiptCase):
         with open(log, encoding='utf-8') as fh:
             self.assertEqual(fh.read(), 'an earlier run')
 
+    def test_a_report_written_straight_to_its_final_name_never_gets_a_receipt(self):
+        self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 0.05})
+        code, out, _ = self.verify('direct-then-hang')
+        self.assertEqual(code, 4, out)
+        code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.md'), self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('no completion record', out)
+
+    def test_a_published_report_gets_its_receipt_later_too(self):
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 0, out)
+        code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.md'), self.led, self.doc])
+        self.assertEqual(code, 0, out)
+
     def test_a_report_from_an_unfinished_turn_is_never_a_pass(self):
         self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 0.05})
         code, out, took = self.verify('draft-only')
@@ -2778,14 +2794,26 @@ class Verify(ReceiptCase):
         self.assertEqual(code, 0, out)
         self.assertFalse(os.path.exists(planted + '.ran'))
 
+    def marker(self):
+        path = self.write('dockerenv', '')
+        return mock.patch.object(cc, 'CONTAINER_MARKER', path)
+
+    def test_a_host_shell_with_the_assistant_variable_stays_workspace_write(self):
+        with mock.patch.object(cc, 'CONTAINER_MARKER', os.path.join(self.dir, 'absent')):
+            self.verify('done-then-linger', NANOCLAW_ASSISTANT_NAME='Agent')
+        argv = self.launched()['argv']
+        self.assertEqual(argv[argv.index('-s') + 1], 'workspace-write')
+
     def test_inside_an_agent_container_the_verifier_gets_the_container_sandbox(self):
-        self.verify('done-then-linger', NANOCLAW_ASSISTANT_NAME='Agent')
+        with self.marker():
+            self.verify('done-then-linger', NANOCLAW_ASSISTANT_NAME='Agent')
         argv = self.launched()['argv']
         self.assertEqual(argv[argv.index('-s') + 1], 'danger-full-access')
 
     def test_inside_a_container_a_config_without_a_container_sandbox_is_refused(self):
         self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 1})
-        code, out, _ = self.verify('done-then-linger', NANOCLAW_ASSISTANT_NAME='Agent')
+        with self.marker():
+            code, out, _ = self.verify('done-then-linger', NANOCLAW_ASSISTANT_NAME='Agent')
         self.assertEqual(code, 2, out)
         self.assertIn('needs "container_sandbox"', out)
 

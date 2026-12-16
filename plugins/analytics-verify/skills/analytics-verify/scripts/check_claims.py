@@ -2678,6 +2678,16 @@ def cmd_receipt(args):
         raise InputError(f'{args.report} is a verifier draft from a run that did not finish cleanly; no receipt reads it')
     lines, i, fields = _read_report(args.report)
     f = Findings()
+    stem = args.report[:-len('.md')]
+    if _ROUND.fullmatch(os.path.basename(args.report)) and os.path.exists(stem + '.launch'):
+        try:
+            with open(stem + '.complete', encoding='utf-8') as fh:
+                done = fh.read().strip()
+        except OSError:
+            done = ''
+        if done != sha256(args.report):
+            f.fail('receipt', f'{os.path.basename(args.report)} came from a verify run with no completion record for '
+                   'these bytes: the run did not finish cleanly, or the report changed after it published')
     for line in lines[i:]:
         if _META.match(line):
             f.fail('receipt', f'"{line.strip()[:60]}" is outside the header block at the top of the report')
@@ -2761,9 +2771,13 @@ KILL_GRACE_SECONDS = 5
 _SANDBOXES = ('workspace-write', 'danger-full-access')
 
 
+CONTAINER_MARKER = '/.dockerenv'
+
+
 def _in_agent_container():
-    """NanoClaw sets NANOCLAW_ASSISTANT_NAME on every agent container it starts, and nowhere else."""
-    return 'NANOCLAW_ASSISTANT_NAME' in os.environ
+    """Both signals: NanoClaw sets NANOCLAW_ASSISTANT_NAME on the agent containers it starts, and Docker creates
+    /.dockerenv in every container; a host shell that inherits the variable still has no /.dockerenv."""
+    return bool(os.environ.get('NANOCLAW_ASSISTANT_NAME')) and os.path.exists(CONTAINER_MARKER)
 
 
 def _verifier_config():
@@ -2896,13 +2910,16 @@ def cmd_verify(args):
                    'otherwise this start counts against the budget.')
     inputs = {os.path.abspath(p) for p in [args.ledger, args.notes, *args.deliverables]}
     if os.path.realpath(log_path) in {os.path.realpath(p) for p in inputs} or os.path.lexists(log_path) \
-            or os.path.lexists(report_path) or os.path.lexists(draft_path):
+            or os.path.lexists(report_path) or os.path.lexists(draft_path) \
+            or os.path.lexists(report_path[:-len('.md')] + '.launch'):
         print(f'ERROR: {os.path.basename(log_path)} or {report} is already taken; the verifier did not start. {unreachable}')
         return 3
     codex = shutil.which('codex')
     if codex is None:
         print(f'ERROR: no codex on PATH; the verifier did not start. {unreachable}')
         return 3
+    with open(report_path[:-len('.md')] + '.launch', 'x', encoding='utf-8') as fh:
+        fh.write(f'{report} started by verify\n')
     work = tempfile.mkdtemp(prefix='verify-')
     prompt_path, done_path = os.path.join(work, 'prompt.md'), os.path.join(work, 'last-message.txt')
     with open(prompt_path, 'w', encoding='utf-8') as fh:
@@ -2971,6 +2988,8 @@ def cmd_verify(args):
         raise InputError(f'{os.path.basename(draft_path)} says family {draft_fields.get("family")}, but an '
                          f'{args.author_family} author needs "family: {family}"; the draft stays unpublished')
     _publish(draft_path, report_path)
+    with open(report_path[:-len('.md')] + '.complete', 'x', encoding='utf-8') as fh:
+        fh.write(sha256(report_path) + '\n')
     for line in _log_tail(log_path, 10**6)[:40]:
         if re.match(r'(model|reasoning effort|service tier|provider):', line.strip(), re.I):
             print('verifier run ' + line.strip())
