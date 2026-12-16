@@ -122,6 +122,8 @@ describe('evaluateSnowflakeConnector', () => {
 // decision. Bun's mock.module redirects intra-module references, so the
 // run*Gate wrappers see the mocked writeGateRequest/pollDeliveredTable.
 const MODULE = './block-destructive-core';
+/** The real core, put back after each spy: `mock.restore()` does not undo `mock.module()`, and a leaked spy answers later files. */
+const REAL_MODULE = { ...(await import(MODULE)) };
 
 interface StagedCall {
     label: string;
@@ -253,6 +255,7 @@ describe('an approval releases only the request this hook staged', () => {
 describe('A2 runGateRequest action parameterization', () => {
     afterEach(() => {
         mock.restore();
+        mock.module(MODULE, () => REAL_MODULE);
     });
 
     test('test_runNanoclawGate_legacy_3arg_emits_destructive', async () => {
