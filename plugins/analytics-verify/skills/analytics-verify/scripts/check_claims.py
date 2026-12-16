@@ -2883,6 +2883,14 @@ def _descendants(root, table):
     return out
 
 
+def _track(seen, leader, table):
+    """Add to seen every descendant of the leader and of each tracked process that is still the same process
+    (same start time), so a recycled pid's children are never adopted."""
+    roots = [leader] + [pid for pid, start in seen.items() if table.get(pid, (None, None))[1] == start]
+    for root in roots:
+        seen.update(_descendants(root, table))
+
+
 def _stop(proc, seen):
     """Stop the verifier: its process group, plus every descendant seen while it ran (which catches tool commands
     Codex starts in their own sessions). Waits a bounded time; returns the pids still alive."""
@@ -2891,8 +2899,7 @@ def _stop(proc, seen):
 
     def alive():
         table = _proc_table()
-        for root in [proc.pid, *seen]:
-            seen.update(_descendants(root, table))
+        _track(seen, proc.pid, table)
         left = [pid for pid, start in seen.items() if table.get(pid, (None, None))[1] == start]
         proc.poll()
         if proc.returncode is None or _group_alive(proc.pid):
@@ -3010,9 +3017,7 @@ def cmd_verify(args):
                 return 3
         deadline_at = time.monotonic() + cfg['deadline_minutes'] * 60
         while outcome is None:
-            table = _proc_table()
-            for root in [proc.pid, *seen]:
-                seen.update(_descendants(root, table))
+            _track(seen, proc.pid, _proc_table())
             turn_done = _turn_done(done_path)
             finished = turn_done or proc.poll() is not None
             now = time.monotonic()
