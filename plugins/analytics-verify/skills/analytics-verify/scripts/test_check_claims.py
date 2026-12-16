@@ -2582,6 +2582,398 @@ class Rounds(ReceiptCase):
 
 
 
+FAKE_CODEX = r'''#!/usr/bin/env python3
+import json, os, re, shutil, subprocess, sys, time
+prompt = sys.stdin.read()
+argv = sys.argv[1:]
+done = argv[argv.index('--output-last-message') + 1]
+open(done, 'w').close()
+record = {'argv': argv, 'prompt': prompt, 'pid': os.getpid(), 'cwd': os.getcwd(), 'path': os.environ['PATH']}
+mode = os.environ['FAKE_MODE']
+if mode == 'group-child-orphaned':
+    child = subprocess.Popen([sys.executable, '-c',
+        'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)'])
+    record['child'] = child.pid
+if mode == 'grandchild-after-exit':
+    child = subprocess.Popen([sys.executable, '-c',
+        'import signal, subprocess, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(4.0); '
+        'g = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)"]); '
+        'open(sys.argv[1], "w").write(str(g.pid)); time.sleep(120)', os.environ['FAKE_RECORD'] + '.grandchild'],
+        start_new_session=True)
+    record['child'] = child.pid
+    time.sleep(1.0)
+if mode in ('stubborn-child', 'setsid-child'):
+    child = subprocess.Popen([sys.executable, '-c',
+        'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)'],
+        start_new_session=(mode == 'setsid-child'))
+    record['child'] = child.pid
+    time.sleep(1.5)
+with open(os.environ['FAKE_RECORD'], 'w') as fh:
+    json.dump(record, fh)
+report = re.search(r'Write your report to (\S+) and to no other', prompt).group(1)
+
+def finish_turn(write_report=True):
+    if write_report:
+        shutil.copy(os.environ['FAKE_REPORT'], report)
+    with open(done, 'w') as fh:
+        fh.write('Report written.')
+
+if mode == 'no-report':
+    print('stream error: usage limit reached', flush=True)
+    sys.exit(1)
+if mode == 'crash-after-draft':
+    shutil.copy(os.environ['FAKE_REPORT'], report)
+    sys.exit(1)
+print('model: gpt-fake-sol', flush=True)
+print('reasoning effort: high', flush=True)
+if mode == 'done-then-linger':
+    finish_turn()
+elif mode == 'stubborn-child':
+    finish_turn()
+    sys.exit(0)
+elif mode == 'setsid-child':
+    finish_turn()
+elif mode == 'group-child-orphaned':
+    shutil.copy(os.environ['FAKE_REPORT'], report)
+    sys.exit(0)
+elif mode == 'grandchild-after-exit':
+    time.sleep(1.5)
+    finish_turn()
+    sys.exit(0)
+elif mode == 'direct-then-hang':
+    shutil.copy(os.environ['FAKE_REPORT'], report.replace('.draft.md', '.md'))
+elif mode == 'draft-only':
+    shutil.copy(os.environ['FAKE_REPORT'], report)
+elif mode == 'late':
+    time.sleep(float(os.environ['FAKE_DELAY']))
+    finish_turn()
+    sys.exit(0)
+time.sleep(120)
+'''
+
+
+class Verify(ReceiptCase):
+    """verify runs one blocking round: it returns when the verifier's turn ends, never waits on a verifier
+    that lingers after it, stops the whole process group, passes nothing from an unfinished or late run,
+    and takes model, effort and tier from verifier.json."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = os.path.join(self.dir, 'bin')
+        os.makedirs(self.bin)
+        with open(os.path.join(self.bin, 'codex'), 'w', encoding='utf-8') as fh:
+            fh.write(FAKE_CODEX)
+        os.chmod(os.path.join(self.bin, 'codex'), 0o755)
+        self.record = os.path.join(self.dir, 'record.json')
+        self.notes = self.write('notes.md', 'Round notes from the author.')
+        self.config({'effort': 'high', 'service_tier': 'fast', 'sandbox': 'workspace-write',
+                     'container_sandbox': 'danger-full-access', 'deadline_minutes': 1})
+        self.addCleanup(self.kill_leftovers)
+
+    @staticmethod
+    def kill_quietly(pid):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, 9)
+
+    def kill_leftovers(self):
+        if os.path.exists(self.record):
+            rec = self.launched()
+            for pid in (rec['pid'], rec.get('child')):
+                with contextlib.suppress(ProcessLookupError, TypeError):
+                    os.kill(pid, 9)
+
+    def config(self, cfg):
+        self.cfg = self.write('verifier.json', json.dumps(cfg))
+
+    def env(self, mode, **extra):
+        return {'PATH': self.bin + os.pathsep + '/usr/bin:/bin', 'HOME': self.dir,
+                'FAKE_MODE': mode, 'FAKE_RECORD': self.record,
+                'FAKE_REPORT': self.write('clear-report.md', self.header() + SECTIONS), **extra}
+
+    def verify(self, mode, *extra, **env_extra):
+        with mock.patch.dict(os.environ, self.env(mode, **env_extra), clear=True), \
+                mock.patch.object(cc, 'VERIFIER_CONFIG', self.cfg):
+            began = time.monotonic()
+            code, out = run(['verify', self.led, self.doc, '--notes', self.notes, '--author-family', 'anthropic', *extra])
+            return code, out, time.monotonic() - began
+
+    def launched(self):
+        with open(self.record, encoding='utf-8') as fh:
+            return json.load(fh)
+
+    def assert_gone(self, pid):
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_returns_when_the_turn_ends_while_the_verifier_lingers(self):
+        code, out, took = self.verify('done-then-linger')
+        self.assertEqual(code, 0, out)
+        self.assertLess(took, 20, out)
+        self.assertIn('VERDICT: CLEAR (verify-r1.md)', out)
+        self.assertIn('RESULT: PASS', out)
+        self.assertIn('verifier run model: gpt-fake-sol', out)
+        self.assert_gone(self.launched()['pid'])
+
+    def test_a_descendant_that_ignores_sigterm_dies_after_its_leader_exits(self):
+        code, out, _ = self.verify('stubborn-child')
+        self.assertEqual(code, 0, out)
+        self.assert_gone(self.launched()['child'])
+
+    def test_a_tool_child_in_its_own_session_is_stopped_too(self):
+        code, out, _ = self.verify('setsid-child')
+        self.assertEqual(code, 0, out)
+        child = self.launched()['child']
+        self.assertNotEqual(os.getpgid(os.getpid()), child)
+        self.assert_gone(child)
+
+    @staticmethod
+    def stuck_wait(timeout=None):
+        time.sleep(30 if timeout is None else timeout)
+        raise subprocess.TimeoutExpired('verifier', timeout)
+
+    def test_a_tool_child_started_by_a_tracked_tool_after_the_launcher_exits_is_stopped(self):
+        code, out, _ = self.verify('grandchild-after-exit')
+        self.assertEqual(code, 0, out)
+        self.assert_gone(self.launched()['child'])
+        with open(self.record + '.grandchild', encoding='utf-8') as fh:
+            grandchild = int(fh.read())
+        self.addCleanup(self.kill_quietly, grandchild)
+        self.assert_gone(grandchild)
+
+    def test_a_group_child_orphaned_before_any_scan_is_still_stopped(self):
+        with mock.patch.object(cc, '_track'):
+            code, out, _ = self.verify('group-child-orphaned')
+        self.assertEqual(code, 0, out)
+        self.assert_gone(self.launched()['child'])
+
+    def test_without_proc_the_verifier_is_still_signalled(self):
+        proc = subprocess.Popen([sys.executable, '-c', 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'],
+                                start_new_session=True)
+        self.addCleanup(self.kill_quietly, proc.pid)
+        with mock.patch.object(cc, '_proc_table', return_value={}), mock.patch.object(cc, 'KILL_GRACE_SECONDS', 0.5):
+            left, unsignalled = cc._stop(proc, {proc.pid: 'unknown'})
+        self.assertEqual(left, [])
+        self.assertIsNotNone(proc.returncode)
+
+    def test_tracked_tools_are_signalled_through_a_pidfd_never_by_bare_pid(self):
+        with mock.patch.object(cc.os, 'kill', side_effect=AssertionError('bare os.kill on a tracked pid')):
+            code, out, _ = self.verify('setsid-child')
+        self.assertEqual(code, 0, out)
+        self.assert_gone(self.launched()['child'])
+
+    def test_a_refused_pidfd_signal_is_named_and_cleanup_still_finishes(self):
+        import signal
+        with mock.patch.object(signal, 'pidfd_send_signal', side_effect=PermissionError('denied'), create=True):
+            code, out, _ = self.verify('setsid-child')
+        child = self.launched()['child']
+        self.addCleanup(self.kill_quietly, child)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'verifier tool processes [{child}] outside its process group could not be signalled', out)
+        self.assert_gone(self.launched()['pid'])
+
+    def test_without_pidfd_tracked_tools_are_skipped_and_named(self):
+        with mock.patch.object(cc.os, 'pidfd_open', None, create=True):
+            code, out, _ = self.verify('setsid-child')
+        child = self.launched()['child']
+        self.addCleanup(self.kill_quietly, child)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'verifier tool processes [{child}] outside its process group could not be signalled', out)
+
+    def test_a_recycled_pid_never_brings_its_children_into_cleanup(self):
+        table = {100: (1, 'new-owner', 100), 101: (100, 'its-child', 100), 200: (1, 'new-owner', 200),
+                 201: (200, 'its-child', 200)}
+        recycled = {100: 'old-leader', 200: 'old-tool'}
+        cc._track(recycled, table)
+        self.assertNotIn(101, recycled)
+        self.assertNotIn(201, recycled)
+        same = {100: 'new-owner'}
+        cc._track(same, table)
+        self.assertIn(101, same)
+
+    def test_stop_returns_on_time_when_the_verifier_cannot_be_reaped(self):
+        proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+        self.addCleanup(proc.kill)
+        began = time.monotonic()
+        with mock.patch.object(cc, 'KILL_GRACE_SECONDS', 0.5), \
+                mock.patch.object(proc, 'wait', side_effect=self.stuck_wait):
+            cc._stop(proc, {})
+        self.assertLess(time.monotonic() - began, 5)
+
+    def test_a_verifier_that_exits_without_a_report_fails_loud(self):
+        code, out, _ = self.verify('no-report')
+        self.assertEqual(code, 3, out)
+        self.assertIn('failed (status 1) before finishing its turn', out)
+        self.assertIn('usage limit reached', out)
+        self.assertIn('round --unreachable verify-r1.md', out)
+        self.assertNotIn('PASS', out)
+
+    def test_a_verifier_that_crashes_after_a_draft_is_not_a_pass(self):
+        code, out, _ = self.verify('crash-after-draft')
+        self.assertEqual(code, 3, out)
+        self.assertNotIn('PASS', out)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
+        code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.draft.md'), self.led, self.doc])
+        self.assertEqual(code, 2, out)
+
+    def test_an_openai_author_needs_a_same_family_report(self):
+        with mock.patch.dict(os.environ, self.env('done-then-linger'), clear=True), \
+                mock.patch.object(cc, 'VERIFIER_CONFIG', self.cfg):
+            code, out = run(['verify', self.led, self.doc, '--notes', self.notes, '--author-family', 'openai'])
+        self.assertIn('Write `family: same` in your header.', self.launched()['prompt'])
+        self.assertEqual(code, 2, out)
+        self.assertIn('needs "family: same"', out)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
+
+    def test_a_draft_that_cannot_be_published_atomically_stays_a_draft(self):
+        with mock.patch.object(cc.os, 'link', side_effect=PermissionError('no hard links here')):
+            code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 2, out)
+        self.assertIn('could not be published', out)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
+        self.assertTrue(os.path.exists(os.path.join(self.dir, 'verify-r1.draft.md')))
+
+    def test_a_run_that_wrote_a_draft_cannot_be_marked_unreachable(self):
+        self.verify('crash-after-draft')
+        code, out = run(['round', self.led, '--unreachable', 'verify-r1.md'])
+        self.assertEqual(code, 2, out)
+
+    def test_an_existing_log_is_never_overwritten(self):
+        log = self.write('verify-r1.log', 'an earlier run')
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 3, out)
+        self.assertIn('already taken', out)
+        self.assertFalse(os.path.exists(self.record))
+        with open(log, encoding='utf-8') as fh:
+            self.assertEqual(fh.read(), 'an earlier run')
+
+    def test_a_report_written_straight_to_its_final_name_never_gets_a_receipt(self):
+        self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 0.05})
+        code, out, _ = self.verify('direct-then-hang')
+        self.assertEqual(code, 4, out)
+        code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.md'), self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('no completion record', out)
+
+    def test_an_unfinished_cross_family_report_cannot_unlock_a_same_family_clear(self):
+        self.write('verify-r1.md', self.header('CHANGES') + SECTIONS.replace('Choices: ok,', 'Choices: open,'))
+        self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 0.05})
+        code, out, _ = self.verify('direct-then-hang')
+        self.assertEqual(code, 4, out)
+        third = self.write('verify-r3.md', self.header(family='same') + SECTIONS)
+        code, out = run(['receipt', third, self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn("verify-r1.md, a cross-family round, left the Frame open", out)
+
+    def test_a_published_report_gets_its_receipt_later_too(self):
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 0, out)
+        code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.md'), self.led, self.doc])
+        self.assertEqual(code, 0, out)
+
+    def test_a_report_from_an_unfinished_turn_is_never_a_pass(self):
+        self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 0.05})
+        code, out, took = self.verify('draft-only')
+        self.assertEqual(code, 4, out)
+        self.assertIn('VERDICT: TIMEOUT', out)
+        self.assertNotIn('PASS', out)
+        self.assertLess(took, 20, out)
+        self.assert_gone(self.launched()['pid'])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
+        code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.draft.md'), self.led, self.doc])
+        self.assertEqual(code, 2, out)
+
+    def test_a_turn_that_ends_after_the_deadline_is_not_a_pass(self):
+        self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 0.02})
+        with mock.patch.object(cc, 'POLL_SECONDS', 5):
+            code, out, _ = self.verify('late', FAKE_DELAY='1.6')
+        self.assertEqual(code, 4, out)
+        self.assertNotIn('PASS', out)
+
+    def test_model_effort_tier_and_sandbox_come_from_verifier_json_and_the_prompt_arrives_on_stdin(self):
+        self.verify('done-then-linger')
+        rec = self.launched()
+        argv = rec['argv']
+        self.assertEqual(argv[:10], ['exec', '-m', 'sol', '-c', 'model_reasoning_effort=high',
+                                     '-c', 'service_tier=fast', '-s', 'workspace-write',
+                                     '-C'])
+        self.assertEqual(argv[10:12], [self.dir, '--skip-git-repo-check'])
+        self.assertEqual(argv[-1], '-')
+        with open(cc.VERIFIER_BRIEF, encoding='utf-8') as fh:
+            self.assertTrue(rec['prompt'].startswith(fh.read().rstrip()))
+        self.assertIn('Round notes from the author.', rec['prompt'])
+        self.assertIn('Write `family: other` in your header.', rec['prompt'])
+
+    def test_a_codex_in_the_deliverable_folder_never_runs(self):
+        planted = os.path.join(self.dir, 'codex')
+        with open(planted, 'w', encoding='utf-8') as fh:
+            fh.write('#!/bin/sh\ntouch "$0.ran"\nexit 1\n')
+        os.chmod(planted, 0o755)
+        code, out, _ = self.verify('done-then-linger', PATH=os.pathsep + self.bin + os.pathsep + '/usr/bin:/bin')
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(planted + '.ran'))
+
+    def marker(self):
+        path = self.write('dockerenv', '')
+        return mock.patch.object(cc, 'CONTAINER_MARKER', path)
+
+    def test_a_host_shell_with_the_assistant_variable_stays_workspace_write(self):
+        with mock.patch.object(cc, 'CONTAINER_MARKER', os.path.join(self.dir, 'absent')):
+            self.verify('done-then-linger', NANOCLAW_ASSISTANT_NAME='Agent')
+        argv = self.launched()['argv']
+        self.assertEqual(argv[argv.index('-s') + 1], 'workspace-write')
+
+    def test_inside_an_agent_container_the_verifier_gets_the_container_sandbox(self):
+        with self.marker():
+            self.verify('done-then-linger', NANOCLAW_ASSISTANT_NAME='Agent')
+        argv = self.launched()['argv']
+        self.assertEqual(argv[argv.index('-s') + 1], 'danger-full-access')
+
+    def test_inside_a_container_a_config_without_a_container_sandbox_is_refused(self):
+        self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 1})
+        with self.marker():
+            code, out, _ = self.verify('done-then-linger', NANOCLAW_ASSISTANT_NAME='Agent')
+        self.assertEqual(code, 2, out)
+        self.assertIn('needs "container_sandbox"', out)
+
+    def test_a_config_without_a_sandbox_is_refused_before_any_round(self):
+        self.config({'effort': 'high', 'deadline_minutes': 1})
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 2, out)
+        self.assertIn('needs "sandbox"', out)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-rounds.log')))
+
+    def test_a_signal_to_verify_stops_the_verifier_and_is_not_a_pass(self):
+        import signal
+        skill = os.path.join(self.dir, 'skill')
+        os.makedirs(os.path.join(skill, 'scripts'))
+        os.makedirs(os.path.join(skill, 'references'))
+        shutil.copy(cc.__file__, os.path.join(skill, 'scripts', 'check_claims.py'))
+        shutil.copy(cc.VERIFIER_BRIEF, os.path.join(skill, 'references', 'verifier-brief.md'))
+        shutil.copy(self.cfg, os.path.join(skill, 'verifier.json'))
+        proc = subprocess.Popen([sys.executable, '-B', os.path.join(skill, 'scripts', 'check_claims.py'), 'verify',
+                                 self.led, self.doc, '--notes', self.notes, '--author-family', 'anthropic'],
+                                env=self.env('draft-only'),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for _ in range(100):
+            if os.path.exists(self.record):
+                break
+            time.sleep(0.1)
+        proc.send_signal(signal.SIGTERM)
+        out, _ = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 128 + signal.SIGTERM, out)
+        self.assertIn('CANCELLED', out)
+        self.assertNotIn('PASS', out)
+        self.assert_gone(self.launched()['pid'])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
+
+    def test_nothing_launches_once_the_budget_is_spent(self):
+        code, out = run(['round', self.led, '--cut'])
+        self.assertEqual(code, 0, out)
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 1, out)
+        self.assertIn('END: the cut round has run', out)
+        self.assertFalse(os.path.exists(self.record))
+
 class ChangedAdvisory(ReceiptCase):
     """changed lists edits no prior finding quotes; it is advice, and every + line is still listed to re-check."""
 

@@ -13,14 +13,17 @@ source, a misread menu, or a false sentence built from correct numbers all pass.
   labels    LEDGER DELIVERABLE...   each shown number beside what its source calls it
   receipt   REPORT LEDGER DELIVERABLE...
   round     LEDGER                  start the next of ten verifier rounds; the tenth checks a cut
+  verify    LEDGER DELIVERABLE... --notes FILE [--cut]
+                                    round, then run the verifier to its report and print the receipt
 
-Exit status: 0 pass, 1 findings, 2 unusable input. Ledger format: ../references/ledger.md
+Exit status: 0 pass, 1 findings, 2 unusable input; verify adds 3 no report, 4 timeout. Ledger format: ../references/ledger.md
 """
 from __future__ import annotations
 
 import argparse
 import ast
 import bisect
+import contextlib
 import csv
 import datetime as dt
 import difflib
@@ -2444,6 +2447,18 @@ def _read_report(path):
 _ROUND = re.compile(r'verify-r(\d+)\.md')
 
 
+def _unfinished(report):
+    """A verify-r<N>.md that verify launched but never recorded as cleanly published with these bytes."""
+    stem = report[:-len('.md')]
+    if not (_ROUND.fullmatch(os.path.basename(report)) and os.path.exists(stem + '.launch')):
+        return False
+    try:
+        with open(stem + '.complete', encoding='utf-8') as fh:
+            return fh.read().strip() != sha256(report)
+    except OSError:
+        return True
+
+
 def _open_cross_family_frame(report):
     """The highest-numbered cross-family round (verify-r<k>.md) beside this report, if it
     left the Frame open. The current report's own name plays no part."""
@@ -2452,6 +2467,8 @@ def _open_cross_family_frame(report):
                      if (m := _ROUND.fullmatch(name)) and not os.path.samefile(os.path.join(folder, name), report)),
                     reverse=True)
     for _, name in rounds:
+        if _unfinished(os.path.join(folder, name)):
+            continue
         lines, i, fields = _read_report(os.path.join(folder, name))
         if (fields.get('family') or [''])[0].lower() != 'other':
             continue
@@ -2605,6 +2622,7 @@ _NOT_SENT = ('nothing with figures goes out: post the requester now, with an @-m
 
 def _mark_unreachable(log, folder, window, total, report):
     if (not window or window[-1]['report'] != report or window[-1]['unreachable']
+            or os.path.exists(os.path.join(folder, report[:-len('.md')] + '.draft.md'))
             or os.path.exists(os.path.join(folder, report))):
         raise InputError(f'--unreachable {report} marks the last round started, by the report name round gave it, '
                          'before any report for it exists')
@@ -2622,7 +2640,8 @@ def _mark_unreachable(log, folder, window, total, report):
     return 0
 
 
-def cmd_round(args):
+def _start_round(args):
+    """Start the next round: (exit status, report name, cut), or (status, None, False) when none starts."""
     if not os.path.isfile(args.ledger):
         raise InputError(f'{args.ledger} does not exist')
     folder = os.path.dirname(os.path.abspath(args.ledger))
@@ -2631,17 +2650,17 @@ def cmd_round(args):
         window, top = _read_log(log)
         total = len(window)
         if args.unreachable is not None:
-            return _mark_unreachable(log, folder, window, total, args.unreachable)
+            return _mark_unreachable(log, folder, window, total, args.unreachable), None, False
         if (tries := _unreachable_run(window)) > RETRIES:
             print(f'END: the verifier was unreachable {tries} times in a row; {_NOT_SENT}')
-            return 1
+            return 1, None, False
         spent = [r for r in window if not r['unreachable']]
         if any(r['cut'] for r in spent):
             print(f'END: the cut round has run; {_NOT_SENT}')
-            return 1
+            return 1, None, False
         if len(spent) >= BUDGET:
             print(f'END: the budget is spent, {len(spent)} rounds for this deliverable; {_NOT_SENT}')
-            return 1
+            return 1, None, False
         n = len(spent) + 1
         cut = args.cut or n >= BUDGET or any(r['cut'] for r in window)
         taken = [int(m.group(1)) for name in os.listdir(folder) if (m := _ROUND.fullmatch(name))]
@@ -2662,12 +2681,21 @@ def cmd_round(args):
         print(f'ROUND {n} of {BUDGET}: give the verifier the report name {report}; it never overwrites an existing '
               'report.' + (f' If it doesn\'t end CLEAR, round {BUDGET} is the cut.' if n == BUDGET - 1 else ''))
     print('The round number is for your own log; post nothing about this round to the person.')
-    return 0
+    return 0, report, cut
+
+
+def cmd_round(args):
+    return _start_round(args)[0]
 
 
 def cmd_receipt(args):
+    if _DRAFT.search(os.path.basename(args.report)):
+        raise InputError(f'{args.report} is a verifier draft from a run that did not finish cleanly; no receipt reads it')
     lines, i, fields = _read_report(args.report)
     f = Findings()
+    if _unfinished(args.report):
+        f.fail('receipt', f'{os.path.basename(args.report)} came from a verify run with no completion record for '
+                   'these bytes: the run did not finish cleanly, or the report changed after it published')
     for line in lines[i:]:
         if _META.match(line):
             f.fail('receipt', f'"{line.strip()[:60]}" is outside the header block at the top of the report')
@@ -2741,6 +2769,342 @@ def cmd_receipt(args):
     return 0
 
 
+# ---------------------------------------------------------------- verify
+
+_SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VERIFIER_CONFIG = os.path.join(_SKILL_DIR, 'verifier.json')
+VERIFIER_BRIEF = os.path.join(_SKILL_DIR, 'references', 'verifier-brief.md')
+POLL_SECONDS = 0.5
+KILL_GRACE_SECONDS = 5
+_SANDBOXES = ('workspace-write', 'danger-full-access')
+
+
+CONTAINER_MARKER = '/.dockerenv'
+
+
+def _in_agent_container():
+    """Both signals: NanoClaw sets NANOCLAW_ASSISTANT_NAME on the agent containers it starts, and Docker creates
+    /.dockerenv in every container; a host shell that inherits the variable still has no /.dockerenv."""
+    return bool(os.environ.get('NANOCLAW_ASSISTANT_NAME')) and os.path.exists(CONTAINER_MARKER)
+
+
+def _verifier_config():
+    import math
+    try:
+        with open(VERIFIER_CONFIG, encoding='utf-8') as fh:
+            cfg = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise InputError(f'{VERIFIER_CONFIG} cannot be read: {exc}')
+    if not isinstance(cfg, dict):
+        raise InputError(f'{VERIFIER_CONFIG} must hold a JSON object')
+    effort, model = cfg.get('effort'), cfg.get('model', 'sol')
+    tier, deadline = cfg.get('service_tier'), cfg.get('deadline_minutes')
+    sandbox = cfg.get('container_sandbox') if _in_agent_container() else cfg.get('sandbox')
+    if not isinstance(effort, str) or not effort.strip():
+        raise InputError(f'{VERIFIER_CONFIG} needs an "effort" string')
+    if not isinstance(model, str) or not model.strip():
+        raise InputError(f'{VERIFIER_CONFIG} "model" must be a non-empty string')
+    if tier is not None and (not isinstance(tier, str) or not tier.strip()):
+        raise InputError(f'{VERIFIER_CONFIG} "service_tier" must be a non-empty string or absent')
+    if sandbox not in _SANDBOXES:
+        key = 'container_sandbox' if _in_agent_container() else 'sandbox'
+        raise InputError(f'{VERIFIER_CONFIG} needs "{key}", one of {", ".join(_SANDBOXES)}')
+    if (isinstance(deadline, bool) or not isinstance(deadline, (int, float))
+            or not math.isfinite(deadline) or deadline <= 0):
+        raise InputError(f'{VERIFIER_CONFIG} needs "deadline_minutes", a positive finite number')
+    return {'effort': effort, 'model': model, 'service_tier': tier, 'sandbox': sandbox, 'deadline_minutes': deadline}
+
+
+def _verifier_prompt(folder, report, ledger, deliverables, brief, author_notes, cut, author):
+    family = 'same' if author == 'openai' else 'other'
+    lines = ['', '---', '## This verification', '',
+             f'Working folder: {folder}',
+             f'Deliverables: {", ".join(os.path.abspath(p) for p in deliverables)}. '
+             f'Ledger: {os.path.abspath(ledger)}.']
+    if cut:
+        lines.append('This is the cut round: check only that what remains is still true and not misleading.')
+    lines += ['', author_notes, '',
+              f'The author is {author}. Write `family: {family}` in your header.',
+              f'Write your report to {os.path.join(folder, report)} and to no other report file. '
+              'Do not edit the deliverables or the ledger.']
+    return brief.rstrip() + '\n' + '\n'.join(lines) + '\n'
+
+
+def _proc_table():
+    """{pid: (parent pid, start time, process group)} for live, non-zombie processes, from /proc; empty where
+    there is no /proc."""
+    table = {}
+    try:
+        names = os.listdir('/proc')
+    except OSError:
+        return table
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f'/proc/{name}/stat', encoding='utf-8', errors='replace') as fh:
+                fields = fh.read().rsplit(')', 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        if fields[0] != 'Z':
+            table[int(name)] = (int(fields[1]), fields[19], int(fields[2]))
+    return table
+
+
+def _start_time(pid):
+    """A process's start time, read just before signalling it, so a reused pid is never signalled."""
+    try:
+        with open(f'/proc/{pid}/stat', encoding='utf-8', errors='replace') as fh:
+            return fh.read().rsplit(')', 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+def _descendants(root, table):
+    """Every process below root in the table, by parent pid: (pid, start time) pairs."""
+    children = {}
+    for pid, row in table.items():
+        children.setdefault(row[0], []).append(pid)
+    out, todo = {}, [root]
+    while todo:
+        for pid in children.get(todo.pop(), []):
+            if pid not in out:
+                out[pid] = table[pid][1]
+                todo.append(pid)
+    return out
+
+
+def _track(seen, table):
+    """Add to seen every descendant of each tracked process that is still the same process (same start time).
+    The leader is tracked from launch, so no recycled pid, the leader's included, has its children adopted."""
+    for root in [pid for pid, start in seen.items() if (table.get(pid) or (None, None))[1] == start]:
+        seen.update(_descendants(root, table))
+
+
+def _exited(pid):
+    """Whether the leader has exited, without reaping it: an unreaped leader keeps its pid, and so its process
+    group id, from being reused while cleanup still signals them."""
+    try:
+        return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:
+        return True
+
+
+def _signal_tracked(pid, start, sig):
+    """Signal a tracked process through a pidfd, which stays bound to the process it was opened on, so a pid
+    reused after the start-time check can't receive it. False when this Python or kernel has no pidfd."""
+    import signal
+    pidfd_open = getattr(os, 'pidfd_open', None)
+    send = getattr(signal, 'pidfd_send_signal', None)
+    if pidfd_open is None or send is None:
+        return False
+    try:
+        fd = pidfd_open(pid)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    try:
+        if _start_time(pid) == start:
+            send(fd, sig)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+def _stop(proc, seen):
+    """Stop the verifier: its process group (the leader stays unreaped until the end, so the group id is still
+    ours) plus every tracked descendant, which catches tool commands Codex starts in their own sessions. Waits
+    a bounded time; returns the pids still alive."""
+    import signal
+    import time
+
+    unsignalled = set()
+
+    def alive():
+        table = _proc_table()
+        _track(seen, table)
+        left = {pid for pid, start in seen.items() if (table.get(pid) or (None, None))[1] == start}
+        left |= {pid for pid, row in table.items() if row[2] == proc.pid}
+        if not _exited(proc.pid):
+            left.add(proc.pid)
+        return sorted(left), bool(table)
+
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        left, _ = alive()
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, sig)
+        for pid in left:
+            if pid in seen and pid != proc.pid and not _signal_tracked(pid, seen[pid], sig):
+                unsignalled.add(pid)
+        until = time.monotonic() + KILL_GRACE_SECONDS
+        while time.monotonic() < until and alive()[0]:
+            time.sleep(0.05)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=KILL_GRACE_SECONDS)
+    left, visible = alive()
+    if proc.returncode is None:
+        left = sorted(set(left) | {proc.pid})
+    return left, sorted(unsignalled & set(left))
+
+
+_DRAFT = re.compile(r'verify-r\d+\.draft\.md$')
+
+
+def _publish(draft, final):
+    """Give a finished draft its report name in one step, never replacing a file already there."""
+    try:
+        os.link(draft, final)
+    except OSError as exc:
+        raise InputError(f'{os.path.basename(final)} could not be published ({exc}); the draft stays at {draft}, '
+                         'which no receipt accepts')
+    os.unlink(draft)
+
+
+def _left(draft):
+    return (f' Its unfinished report stays at {os.path.basename(draft)}, which no receipt accepts.'
+            if os.path.exists(draft) else '')
+
+
+def _turn_done(path):
+    """codex exec creates the --output-last-message file empty at start and fills it when the turn ends."""
+    try:
+        return os.path.getsize(path) > 0
+    except OSError:
+        return False
+
+
+def _log_tail(path, n=15):
+    try:
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            return fh.read().splitlines()[-n:]
+    except OSError:
+        return []
+
+
+def cmd_verify(args):
+    import signal
+    import tempfile
+    import time
+    for p in [args.ledger, args.notes, *args.deliverables]:
+        if not os.path.isfile(p):
+            raise InputError(f'{p} does not exist')
+    cfg = _verifier_config()
+    with open(VERIFIER_BRIEF, encoding='utf-8') as fh:
+        brief = fh.read()
+    with open(args.notes, encoding='utf-8') as fh:
+        author_notes = fh.read().strip()
+    folder = os.path.dirname(os.path.abspath(args.ledger))
+    code, report, cut = _start_round(argparse.Namespace(ledger=args.ledger, cut=args.cut, unreachable=None))
+    if report is None:
+        return code
+    report_path = os.path.join(folder, report)
+    log_path = report_path[:-len('.md')] + '.log'
+    draft_path = report_path[:-len('.md')] + '.draft.md'
+    unreachable = (f'If it could not be reached (login, quota, network), run round --unreachable {report}; '
+                   'otherwise this start counts against the budget.')
+    inputs = {os.path.abspath(p) for p in [args.ledger, args.notes, *args.deliverables]}
+    if os.path.realpath(log_path) in {os.path.realpath(p) for p in inputs} or os.path.lexists(log_path) \
+            or os.path.lexists(report_path) or os.path.lexists(draft_path) \
+            or os.path.lexists(report_path[:-len('.md')] + '.launch'):
+        print(f'ERROR: {os.path.basename(log_path)} or {report} is already taken; the verifier did not start. {unreachable}')
+        return 3
+    codex = shutil.which('codex')
+    if codex is None:
+        print(f'ERROR: no codex on PATH; the verifier did not start. {unreachable}')
+        return 3
+    with open(report_path[:-len('.md')] + '.launch', 'x', encoding='utf-8') as fh:
+        fh.write(f'{report} started by verify\n')
+    work = tempfile.mkdtemp(prefix='verify-')
+    prompt_path, done_path = os.path.join(work, 'prompt.md'), os.path.join(work, 'last-message.txt')
+    with open(prompt_path, 'w', encoding='utf-8') as fh:
+        fh.write(_verifier_prompt(folder, os.path.basename(draft_path), args.ledger, args.deliverables, brief,
+                                  author_notes, cut, args.author_family))
+    cmd = [codex, 'exec', '-m', cfg['model'], '-c', f'model_reasoning_effort={cfg["effort"]}']
+    if cfg['service_tier']:
+        cmd += ['-c', f'service_tier={cfg["service_tier"]}']
+    cmd += ['-s', cfg['sandbox'], '-C', folder, '--skip-git-repo-check', '--output-last-message', done_path, '-']
+
+    cancelled = []
+    def on_signal(signum, _frame):
+        cancelled.append(signum)
+    previous, proc, outcome, turn_done, seen, survivors, unsignalled = {}, None, None, False, {}, [], []
+    try:
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            previous[s] = signal.signal(s, on_signal)
+        with open(log_path, 'x', encoding='utf-8') as log, open(prompt_path, encoding='utf-8') as prompt:
+            try:
+                proc = subprocess.Popen(cmd, stdin=prompt, stdout=log, stderr=subprocess.STDOUT,
+                                        start_new_session=True)
+                seen[proc.pid] = _start_time(proc.pid)
+            except OSError as exc:
+                print(f'ERROR: the verifier could not start ({exc}). {unreachable}')
+                return 3
+        deadline_at = time.monotonic() + cfg['deadline_minutes'] * 60
+        while outcome is None:
+            _track(seen, _proc_table())
+            turn_done = _turn_done(done_path)
+            finished = turn_done or _exited(proc.pid)
+            now = time.monotonic()
+            if cancelled:
+                outcome = 'cancelled'
+            elif now >= deadline_at:
+                outcome = 'timeout'
+            elif finished:
+                outcome = 'finished'
+            else:
+                time.sleep(max(0.0, min(POLL_SECONDS, deadline_at - now)))
+    finally:
+        if proc is not None:
+            survivors, unsignalled = _stop(proc, seen)
+        for s, h in previous.items():
+            signal.signal(s, h)
+        shutil.rmtree(work, ignore_errors=True)
+    if unsignalled:
+        print(f'WARNING: verifier tool processes {unsignalled} outside its process group could not be signalled '
+              'through a pidfd (no pidfd support here, or no permission); they may still be running.')
+    if survivors:
+        print(f'WARNING: verifier processes {survivors} did not exit after SIGKILL (likely stuck in I/O); they '
+              'may still be running.')
+    if cancelled:
+        print(f'CANCELLED: signal {cancelled[0]} stopped the verifier; not a pass.{_left(draft_path)} {unreachable}')
+        return 128 + cancelled[0]
+    if outcome == 'timeout':
+        print(f'VERDICT: TIMEOUT: the verifier did not finish within {cfg["deadline_minutes"]:g} min and was '
+              f'stopped. This is not a pass and the start counts.{_left(draft_path)} Output: {log_path}')
+        return 4
+    if not turn_done and proc.returncode != 0:
+        print(f'ERROR: the verifier failed (status {proc.returncode}) before finishing its turn.{_left(draft_path)} '
+              f'Its output is in {log_path}; last lines:')
+        print('\n'.join('  ' + line for line in _log_tail(log_path)))
+        print(unreachable)
+        return 3
+    if not os.path.exists(draft_path):
+        print(f'ERROR: the verifier finished (status {proc.returncode}) without writing {os.path.basename(draft_path)}. '
+              f'Its output is in {log_path}; last lines:')
+        print('\n'.join('  ' + line for line in _log_tail(log_path)))
+        print(unreachable)
+        return 3
+    _, _, draft_fields = _read_report(draft_path)
+    family = 'same' if args.author_family == 'openai' else 'other'
+    if [f.lower() for f in draft_fields.get('family', [])] != [family]:
+        raise InputError(f'{os.path.basename(draft_path)} says family {draft_fields.get("family")}, but an '
+                         f'{args.author_family} author needs "family: {family}"; the draft stays unpublished')
+    _publish(draft_path, report_path)
+    with open(report_path[:-len('.md')] + '.complete', 'x', encoding='utf-8') as fh:
+        fh.write(sha256(report_path) + '\n')
+    for line in _log_tail(log_path, 10**6)[:40]:
+        if re.match(r'(model|reasoning effort|service tier|provider):', line.strip(), re.I):
+            print('verifier run ' + line.strip())
+    _, _, fields = _read_report(report_path)
+    print(f'VERDICT: {(fields.get("verdict") or ["none"])[0]} ({report})')
+    return cmd_receipt(argparse.Namespace(report=report_path, ledger=args.ledger, deliverables=args.deliverables))
+
+
 # ---------------------------------------------------------------- main
 
 def main(argv=None):
@@ -2793,6 +3157,15 @@ def main(argv=None):
     p.add_argument('--unreachable', metavar='REPORT',
                    help='mark the last round started, by its report name, as never run: the verifier was unreachable')
     p.set_defaults(fn=cmd_round)
+
+    p = sub.add_parser('verify', help='start the next round, run the verifier to its report, and print the receipt')
+    p.add_argument('ledger')
+    p.add_argument('deliverables', nargs='+')
+    p.add_argument('--notes', required=True, help="the author's notes for this round; the brief is added for you")
+    p.add_argument('--author-family', required=True, choices=('anthropic', 'openai', 'google', 'other'),
+                   help="the model family that wrote the deliverable; the Codex verifier is OpenAI's")
+    p.add_argument('--cut', action='store_true', help='this round checks a cut and is the last, at any round')
+    p.set_defaults(fn=cmd_verify)
 
     p = sub.add_parser('receipt', help='confirm a verification report covers these exact files')
     p.add_argument('report')
