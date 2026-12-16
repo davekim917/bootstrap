@@ -159,12 +159,14 @@ If you're unsure which loop a data claim needs, use the full loop.
    Run the Codex verifier with one blocking call, in the foreground with a 60-minute
    (`3600000` ms) shell timeout:
    ```
-   python3 -B <skill-dir>/scripts/check_claims.py verify claims.json <deliverable> [<notes file>] --notes <your notes for the verifier> [--cut]
+   python3 -B <skill-dir>/scripts/check_claims.py verify claims.json <deliverable>... --notes <path to your notes for the verifier> [--cut]
    ```
-   It starts the round, closes stdin, writes the run's output to `verify-r<N>.log`, and
-   returns the moment the report is written, printing the verdict and the receipt. Exit 3
-   means the verifier ended without a report (the log's last lines say why), and exit 4
-   means verifier.json's deadline passed and the verifier was stopped. Neither is a pass.
+   Every positional file after the ledger is a deliverable the receipt hashes. `verify`
+   starts the round, hands Codex the brief and your notes on stdin, and returns once the
+   verifier publishes its report, printing the verdict and the receipt. Exit 3 means the
+   verifier ended without a report (the log's last lines say why), exit 4 means
+   verifier.json's `deadline_minutes` (55) passed and the verifier was stopped, and an exit
+   above 128 means a signal stopped it. None of these is a pass.
    Never start the verifier in the background, and never poll for it with `sleep`,
    `pgrep` or a loop: a `pgrep -f` pattern matches the polling shell's own command line,
    so the loop runs to its cap after the report has landed. If your shell moves the call

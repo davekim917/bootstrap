@@ -2583,26 +2583,39 @@ class Rounds(ReceiptCase):
 
 
 FAKE_CODEX = r'''#!/usr/bin/env python3
-import json, os, re, shutil, sys, time
-record = {'argv': sys.argv[1:], 'stdin': sys.stdin.read(), 'pid': os.getpid()}
+import json, os, re, shutil, signal, subprocess, sys, time
+prompt = sys.stdin.read()
+record = {'argv': sys.argv[1:], 'prompt': prompt, 'pid': os.getpid(), 'pgid': os.getpgid(0)}
+mode = os.environ['FAKE_MODE']
+if mode == 'stubborn-child':
+    child = subprocess.Popen([sys.executable, '-c',
+        'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)'])
+    record['child'] = child.pid
 with open(os.environ['FAKE_RECORD'], 'w') as fh:
     json.dump(record, fh)
-mode = os.environ['FAKE_MODE']
 if mode == 'no-report':
-    print('stream error: usage limit reached')
+    print('stream error: usage limit reached', flush=True)
     sys.exit(1)
-if mode == 'report-then-linger':
+final = re.search(r'rename it to (\S+) \(one mv\)', prompt).group(1)
+if mode in ('report-then-linger', 'stubborn-child'):
     print('model: gpt-fake-sol', flush=True)
     print('reasoning effort: high', flush=True)
-    report = re.search(r'Write your report to (\S+) and to no other', sys.argv[-1]).group(1)
-    shutil.copy(os.environ['FAKE_REPORT'], report)
+    shutil.copy(os.environ['FAKE_REPORT'], final + '.partial')
+    os.replace(final + '.partial', final)
+if mode == 'partial-only':
+    shutil.copy(os.environ['FAKE_REPORT'], final + '.partial')
+if mode == 'late-report':
+    time.sleep(float(os.environ['FAKE_DELAY']))
+    shutil.copy(os.environ['FAKE_REPORT'], final)
+    sys.exit(0)
 time.sleep(120)
 '''
 
 
 class Verify(ReceiptCase):
-    """verify runs one blocking round: it returns the moment the report settles, never waits on a
-    verifier that lingers, stops it at the deadline, and takes effort and tier from verifier.json."""
+    """verify runs one blocking round: it returns once the published report is final, never waits on a
+    verifier that lingers, stops the verifier's whole process group, and passes nothing at or after the
+    deadline; model, effort and tier come from verifier.json."""
 
     def setUp(self):
         super().setUp()
@@ -2614,15 +2627,24 @@ class Verify(ReceiptCase):
         self.record = os.path.join(self.dir, 'record.json')
         self.notes = self.write('notes.md', 'Round notes from the author.')
         self.config({'effort': 'high', 'service_tier': 'fast', 'deadline_minutes': 1})
+        self.addCleanup(self.kill_leftovers)
+
+    def kill_leftovers(self):
+        if os.path.exists(self.record):
+            rec = self.launched()
+            for pid in (rec['pid'], rec.get('child')):
+                with contextlib.suppress(ProcessLookupError, TypeError):
+                    os.kill(pid, 9)
 
     def config(self, cfg):
         self.cfg = self.write('verifier.json', json.dumps(cfg))
 
-    def verify(self, mode, *extra):
+    def verify(self, mode, *extra, **env_extra):
         env = {'PATH': self.bin + os.pathsep + '/usr/bin:/bin', 'HOME': self.dir,
                'FAKE_MODE': mode, 'FAKE_RECORD': self.record,
-               'FAKE_REPORT': self.write('clear-report.md', self.header() + SECTIONS)}
-        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(cc, 'VERIFIER_CONFIG', self.cfg):
+               'FAKE_REPORT': self.write('clear-report.md', self.header() + SECTIONS), **env_extra}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(cc, 'VERIFIER_CONFIG', self.cfg), \
+                mock.patch.object(cc, 'EXIT_GRACE_SECONDS', 1):
             began = time.monotonic()
             code, out = run(['verify', self.led, self.doc, '--notes', self.notes, *extra])
             return code, out, time.monotonic() - began
@@ -2635,14 +2657,21 @@ class Verify(ReceiptCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
 
-    def test_returns_once_the_report_lands_while_the_verifier_lingers(self):
+    def test_returns_once_the_report_is_published_while_the_verifier_lingers(self):
         code, out, took = self.verify('report-then-linger')
         self.assertEqual(code, 0, out)
-        self.assertLess(took, 30, out)
+        self.assertLess(took, 20, out)
         self.assertIn('VERDICT: CLEAR (verify-r1.md)', out)
         self.assertIn('RESULT: PASS', out)
         self.assertIn('verifier run model: gpt-fake-sol', out)
         self.assert_gone(self.launched()['pid'])
+
+    def test_a_descendant_that_ignores_sigterm_is_stopped_with_the_group(self):
+        code, out, _ = self.verify('stubborn-child')
+        self.assertEqual(code, 0, out)
+        rec = self.launched()
+        self.assertEqual(rec['pgid'], rec['pid'])
+        self.assert_gone(rec['child'])
 
     def test_a_verifier_that_exits_without_a_report_fails_loud(self):
         code, out, _ = self.verify('no-report')
@@ -2652,26 +2681,43 @@ class Verify(ReceiptCase):
         self.assertIn('round --unreachable verify-r1.md', out)
         self.assertNotIn('PASS', out)
 
-    def test_the_deadline_stops_the_verifier_and_never_passes(self):
+    def test_a_staged_report_never_counts_and_the_deadline_stops_the_verifier(self):
         self.config({'effort': 'high', 'deadline_minutes': 0.05})
-        code, out, took = self.verify('hang')
+        code, out, took = self.verify('partial-only')
         self.assertEqual(code, 4, out)
         self.assertIn('VERDICT: TIMEOUT', out)
         self.assertNotIn('PASS', out)
-        self.assertLess(took, 30, out)
+        self.assertLess(took, 20, out)
         self.assert_gone(self.launched()['pid'])
 
-    def test_model_effort_and_tier_come_from_verifier_json_with_stdin_closed(self):
+    def test_a_report_that_lands_after_the_deadline_is_not_a_pass(self):
+        self.config({'effort': 'high', 'deadline_minutes': 0.02})
+        with mock.patch.object(cc, 'POLL_SECONDS', 5):
+            code, out, _ = self.verify('late-report', FAKE_DELAY='1.6')
+        self.assertEqual(code, 4, out)
+        self.assertNotIn('PASS', out)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
+
+    def test_model_effort_and_tier_come_from_verifier_json_and_the_prompt_arrives_on_stdin(self):
         self.verify('report-then-linger')
         rec = self.launched()
-        argv = rec['argv']
-        self.assertEqual(argv[:6], ['exec', '-m', 'sol', '-c', 'model_reasoning_effort=high', '-c'])
-        self.assertEqual(argv[6], 'service_tier=fast')
-        self.assertEqual(rec['stdin'], '')
-        prompt = argv[-1]
+        self.assertEqual(rec['argv'], ['exec', '-m', 'sol', '-c', 'model_reasoning_effort=high',
+                                       '-c', 'service_tier=fast', '-s', 'danger-full-access',
+                                       '--skip-git-repo-check', '-'])
         with open(cc.VERIFIER_BRIEF, encoding='utf-8') as fh:
-            self.assertTrue(prompt.startswith(fh.read().rstrip()[:200]))
-        self.assertIn('Round notes from the author.', prompt)
+            self.assertTrue(rec['prompt'].startswith(fh.read().rstrip()))
+        self.assertIn('Round notes from the author.', rec['prompt'])
+
+    def test_a_signal_to_verify_stops_the_verifier_and_is_not_a_pass(self):
+        import signal
+        import threading
+        threading.Timer(1.0, os.kill, (os.getpid(), signal.SIGTERM)).start()
+        code, out, took = self.verify('partial-only')
+        self.assertEqual(code, 128 + signal.SIGTERM, out)
+        self.assertIn('CANCELLED', out)
+        self.assertNotIn('PASS', out)
+        self.assertLess(took, 20, out)
+        self.assert_gone(self.launched()['pid'])
 
     def test_nothing_launches_once_the_budget_is_spent(self):
         code, out = run(['round', self.led, '--cut'])
@@ -2680,7 +2726,6 @@ class Verify(ReceiptCase):
         self.assertEqual(code, 1, out)
         self.assertIn('END: the cut round has run', out)
         self.assertFalse(os.path.exists(self.record))
-
 
 class ChangedAdvisory(ReceiptCase):
     """changed lists edits no prior finding quotes; it is advice, and every + line is still listed to re-check."""

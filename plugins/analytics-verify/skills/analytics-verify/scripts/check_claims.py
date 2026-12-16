@@ -2754,12 +2754,13 @@ _SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VERIFIER_CONFIG = os.path.join(_SKILL_DIR, 'verifier.json')
 VERIFIER_BRIEF = os.path.join(_SKILL_DIR, 'references', 'verifier-brief.md')
 POLL_SECONDS = 0.5
-SETTLE_SECONDS = 3
+EXIT_GRACE_SECONDS = 10
 KILL_GRACE_SECONDS = 5
 _SANDBOXES = ('read-only', 'workspace-write', 'danger-full-access')
 
 
 def _verifier_config():
+    import math
     try:
         with open(VERIFIER_CONFIG, encoding='utf-8') as fh:
             cfg = json.load(fh)
@@ -2769,7 +2770,7 @@ def _verifier_config():
         raise InputError(f'{VERIFIER_CONFIG} must hold a JSON object')
     effort, model = cfg.get('effort'), cfg.get('model', 'sol')
     tier, sandbox = cfg.get('service_tier'), cfg.get('sandbox', 'danger-full-access')
-    deadline = cfg.get('deadline_minutes', 60)
+    deadline = cfg.get('deadline_minutes', 55)
     if not isinstance(effort, str) or not effort.strip():
         raise InputError(f'{VERIFIER_CONFIG} needs an "effort" string')
     if not isinstance(model, str) or not model.strip():
@@ -2778,51 +2779,74 @@ def _verifier_config():
         raise InputError(f'{VERIFIER_CONFIG} "service_tier" must be a non-empty string or absent')
     if sandbox not in _SANDBOXES:
         raise InputError(f'{VERIFIER_CONFIG} "sandbox" must be one of {", ".join(_SANDBOXES)}')
-    if isinstance(deadline, bool) or not isinstance(deadline, (int, float)) or deadline <= 0:
-        raise InputError(f'{VERIFIER_CONFIG} "deadline_minutes" must be a positive number')
+    if (isinstance(deadline, bool) or not isinstance(deadline, (int, float))
+            or not math.isfinite(deadline) or deadline <= 0):
+        raise InputError(f'{VERIFIER_CONFIG} "deadline_minutes" must be a positive finite number')
     return {'effort': effort, 'model': model, 'service_tier': tier, 'sandbox': sandbox, 'deadline_minutes': deadline}
 
 
-def _verifier_prompt(folder, report, ledger, deliverables, notes, cut):
-    with open(VERIFIER_BRIEF, encoding='utf-8') as fh:
-        brief = fh.read()
-    with open(notes, encoding='utf-8') as fh:
-        author_notes = fh.read().strip()
-    names = ', '.join(os.path.relpath(os.path.abspath(p), folder) for p in deliverables)
+def _verifier_prompt(folder, report, ledger, deliverables, brief, author_notes, cut):
+    names = ', '.join(os.path.abspath(p) for p in deliverables)
+    final = os.path.join(folder, report)
     lines = ['', '---', '## This verification', '',
              f'Working folder: {folder}',
-             f'Deliverables: {names}. Ledger: {os.path.relpath(os.path.abspath(ledger), folder)}.']
+             f'Deliverables: {names}. Ledger: {os.path.abspath(ledger)}.']
     if cut:
         lines.append('This is the cut round: check only that what remains is still true and not misleading.')
     lines += ['', author_notes, '',
-              f'Write your report to {os.path.join(folder, report)} and to no other report file. '
-              'Do not edit the deliverables or the ledger.']
+              f'Write your report to {final}.partial while you work. When it is complete, rename it to {final} '
+              '(one mv); that rename is how the author knows you are done. Write no other report file, and do '
+              'not edit the deliverables or the ledger.']
     return brief.rstrip() + '\n' + '\n'.join(lines) + '\n'
 
 
+def _group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def _stop(proc):
-    """Stop the verifier and everything it started; returns once it has exited."""
+    """Stop the verifier's whole process group, whether or not its leader has exited, and reap the leader."""
     import signal
-    if proc.poll() is None:
-        for sig, grace in ((signal.SIGTERM, KILL_GRACE_SECONDS), (signal.SIGKILL, None)):
-            try:
-                os.killpg(proc.pid, sig)
-            except ProcessLookupError:
+    import time
+    for sig, grace in ((signal.SIGTERM, KILL_GRACE_SECONDS), (signal.SIGKILL, KILL_GRACE_SECONDS)):
+        proc.poll()
+        if not _group_alive(proc.pid):
+            break
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            break
+        until = time.monotonic() + grace
+        while time.monotonic() < until:
+            proc.poll()
+            if not _group_alive(proc.pid):
                 break
-            try:
-                proc.wait(timeout=grace)
-                break
-            except subprocess.TimeoutExpired:
-                continue
+            time.sleep(0.05)
     proc.wait()
 
 
-def _report_state(path):
+def _die_with_parent():
+    """Linux only: the verifier gets SIGKILL if check_claims itself is killed outright."""
+    try:
+        import ctypes
+        import signal
+        ctypes.CDLL(None, use_errno=True).prctl(1, int(signal.SIGKILL))
+    except (OSError, AttributeError):
+        pass
+
+
+def _file_state(path):
     try:
         st = os.stat(path)
     except OSError:
         return None
-    return (st.st_size, st.st_mtime_ns) if st.st_size > 0 else None
+    return (st.st_size, st.st_mtime_ns)
 
 
 def _log_tail(path, n=15):
@@ -2840,59 +2864,76 @@ def cmd_verify(args):
         if not os.path.isfile(p):
             raise InputError(f'{p} does not exist')
     cfg = _verifier_config()
+    with open(VERIFIER_BRIEF, encoding='utf-8') as fh:
+        brief = fh.read()
+    with open(args.notes, encoding='utf-8') as fh:
+        author_notes = fh.read().strip()
     folder = os.path.dirname(os.path.abspath(args.ledger))
     code, report, cut = _start_round(argparse.Namespace(ledger=args.ledger, cut=args.cut, unreachable=None))
     if report is None:
         return code
     report_path = os.path.join(folder, report)
-    log_path = os.path.join(folder, report[:-len('.md')] + '.log')
-    prompt = _verifier_prompt(folder, report, args.ledger, args.deliverables, args.notes, cut)
+    stem = report_path[:-len('.md')]
+    log_path, prompt_path = stem + '.log', stem + '.prompt.md'
+    with open(prompt_path, 'w', encoding='utf-8') as fh:
+        fh.write(_verifier_prompt(folder, report, args.ledger, args.deliverables, brief, author_notes, cut))
     cmd = ['codex', 'exec', '-m', cfg['model'], '-c', f'model_reasoning_effort={cfg["effort"]}']
     if cfg['service_tier']:
         cmd += ['-c', f'service_tier={cfg["service_tier"]}']
-    cmd += ['-s', cfg['sandbox'], '--skip-git-repo-check', '-C', folder, prompt]
+    cmd += ['-s', cfg['sandbox'], '--skip-git-repo-check', '-']
     unreachable = (f'If it could not be reached (login, quota, network), run round --unreachable {report}; '
                    'otherwise this start counts against the budget.')
-    with open(log_path, 'w', encoding='utf-8') as log:
-        try:
-            proc = subprocess.Popen(cmd, cwd=folder, stdin=subprocess.DEVNULL, stdout=log,
-                                    stderr=subprocess.STDOUT, start_new_session=True)
-        except OSError as exc:
-            print(f'ERROR: the verifier could not start ({exc}). {unreachable}')
-            return 3
 
+    cancelled = []
     def on_signal(signum, _frame):
-        _stop(proc)
-        raise SystemExit(128 + signum)
-    previous = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+        cancelled.append(signum)
+    previous = {}
+    proc = None
     try:
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            previous[s] = signal.signal(s, on_signal)
+        with open(log_path, 'w', encoding='utf-8') as log, open(prompt_path, encoding='utf-8') as prompt:
+            try:
+                proc = subprocess.Popen(cmd, stdin=prompt, stdout=log, stderr=subprocess.STDOUT,
+                                        start_new_session=True,
+                                        preexec_fn=_die_with_parent if sys.platform.startswith('linux') else None)
+            except OSError as exc:
+                print(f'ERROR: the verifier could not start ({exc}). {unreachable}')
+                return 3
         deadline_at = time.monotonic() + cfg['deadline_minutes'] * 60
-        seen, seen_at = None, 0.0
+        seen, landed_at = None, 0.0
         while True:
-            exited = proc.poll() is not None
-            state = _report_state(report_path)
             now = time.monotonic()
-            if state is not None and exited:
+            if cancelled:
+                print(f'CANCELLED: signal {cancelled[0]} stopped the verifier before its report; not a pass. {unreachable}')
+                return 128 + cancelled[0]
+            if now >= deadline_at:
+                _stop(proc)
+                late = os.path.exists(report_path)
+                if late:
+                    os.replace(report_path, stem + '.timeout.md')
+                print(f'VERDICT: TIMEOUT: no report within {cfg["deadline_minutes"]:g} min; the verifier was stopped. '
+                      'This is not a pass and the start counts.'
+                      + (f' A report that landed too late was moved to {os.path.basename(stem)}.timeout.md, '
+                         'where no receipt reads it.' if late else '') + f' Output: {log_path}')
+                return 4
+            exited = proc.poll() is not None
+            state = _file_state(report_path)
+            landed = state is not None
+            if landed and (exited or (state == seen and now - landed_at >= EXIT_GRACE_SECONDS)):
                 break
-            if state is not None:
-                if state != seen:
-                    seen, seen_at = state, now
-                elif now - seen_at >= SETTLE_SECONDS:
-                    break
-            elif exited:
+            if landed and state != seen:
+                seen, landed_at = state, now
+            if exited and not landed:
                 print(f'ERROR: the verifier exited (status {proc.returncode}) without writing {report}. '
                       f'Its output is in {log_path}; last lines:')
                 print('\n'.join('  ' + line for line in _log_tail(log_path)))
                 print(unreachable)
                 return 3
-            if now >= deadline_at:
-                _stop(proc)
-                print(f'VERDICT: TIMEOUT: no settled report after {cfg["deadline_minutes"]:g} min; the verifier was '
-                      f'stopped. This is not a pass and the start counts. Output: {log_path}')
-                return 4
-            time.sleep(POLL_SECONDS)
+            time.sleep(max(0.0, min(POLL_SECONDS, deadline_at - now)))
     finally:
-        _stop(proc)
+        if proc is not None:
+            _stop(proc)
         for s, h in previous.items():
             signal.signal(s, h)
     for line in _log_tail(log_path, 10**6)[:40]:
@@ -2901,7 +2942,6 @@ def cmd_verify(args):
     _, _, fields = _read_report(report_path)
     print(f'VERDICT: {(fields.get("verdict") or ["none"])[0]} ({report})')
     return cmd_receipt(argparse.Namespace(report=report_path, ledger=args.ledger, deliverables=args.deliverables))
-
 
 
 # ---------------------------------------------------------------- main
