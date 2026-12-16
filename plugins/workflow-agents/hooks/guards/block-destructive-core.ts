@@ -12584,10 +12584,7 @@ export function gateRequestContent(
     });
 }
 
-/**
- * The email request a gate stages for `verdict`, byte for byte as runEmailGate writes it. NanoClaw's in-tree email hook
- * files this same request, so a peer's card for the same tool call joins through peerReceipt.
- */
+/** The email request a gate stages for `verdict`, byte for byte as runEmailGate writes it. */
 export function emailGateRequestContent(
     requestId: string,
     verdict: EmailGateVerdict,
@@ -12682,22 +12679,36 @@ export function hostRefusal(row: { status?: string; error?: string | null } | un
 }
 
 /**
- * The receipt to expect for a peer's request this hook would wait on: the stored request's own, when it is the row the
- * claim named (`requestId`), this hook's request belongs to a tool call, and the two match field for field apart from
- * their ids; null otherwise, so the hook stages its own card.
+ * The receipt to expect for a peer's request this hook would wait on: the stored request's own, when it matches the one
+ * this hook would file, field for field apart from its id; null otherwise, so the hook stages its own card.
  */
-export function peerReceipt(stored: string | null, requestId: string, own: string): string | null {
+export function peerReceipt(stored: string | null, own: string): string | null {
     if (stored === null) return null;
     try {
-        const { requestId: theirs, ...peer } = JSON.parse(stored) as Record<string, unknown>;
+        const { requestId: _theirs, ...peer } = JSON.parse(stored) as Record<string, unknown>;
         const { requestId: _ours, ...mine } = JSON.parse(own) as Record<string, unknown>;
-        if (theirs !== requestId || typeof mine.toolUseId !== 'string' || !mine.toolUseId) return null;
         const keys = new Set([...Object.keys(peer), ...Object.keys(mine)]);
         for (const key of keys) if (JSON.stringify(peer[key]) !== JSON.stringify(mine[key])) return null;
         return gateReceiptOf(stored);
     } catch {
         return null;
     }
+}
+
+/**
+ * peerReceipt for a peer named by a shared claim: also null unless the stored request is the row the claim named and
+ * this hook's request names its tool call, since the claim lives in a file any process in the session can write.
+ */
+export function claimedPeerReceipt(stored: string | null, requestId: string, own: string): string | null {
+    if (stored === null) return null;
+    try {
+        const { requestId: theirs } = JSON.parse(stored) as Record<string, unknown>;
+        const { toolUseId } = JSON.parse(own) as Record<string, unknown>;
+        if (theirs !== requestId || typeof toolUseId !== 'string' || !toolUseId) return null;
+    } catch {
+        return null;
+    }
+    return peerReceipt(stored, own);
 }
 
 /** The request a peer staged under `requestId`, as outbound.db holds it; null when it can't be read. */
@@ -12826,7 +12837,7 @@ export function runGateRequest(
             // A peer guard already staged this exact card. Wait on ITS decision
             // so the human answers once and both guards honour that one answer.
             const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
-            const receipt = peerReceipt(stagedRequest(claim.requestId), claim.requestId, own);
+            const receipt = claimedPeerReceipt(stagedRequest(claim.requestId), claim.requestId, own);
             if (receipt) return pollDeliveredTable(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
         }
         // Either we own the claim, or nobody published in time. Both stage

@@ -18212,14 +18212,12 @@ function deliveredDecision(row, receipt) {
 function hostRefusal(row) {
   return row?.status === "failed" && typeof row.error === "string" && /^Email send refused before any card:/.test(row.error) ? row.error : null;
 }
-function peerReceipt(stored, requestId, own) {
+function peerReceipt(stored, own) {
   if (stored === null)
     return null;
   try {
-    const { requestId: theirs, ...peer } = JSON.parse(stored);
+    const { requestId: _theirs, ...peer } = JSON.parse(stored);
     const { requestId: _ours, ...mine } = JSON.parse(own);
-    if (theirs !== requestId || typeof mine.toolUseId !== "string" || !mine.toolUseId)
-      return null;
     const keys = new Set([...Object.keys(peer), ...Object.keys(mine)]);
     for (const key of keys)
       if (JSON.stringify(peer[key]) !== JSON.stringify(mine[key]))
@@ -18228,6 +18226,19 @@ function peerReceipt(stored, requestId, own) {
   } catch {
     return null;
   }
+}
+function claimedPeerReceipt(stored, requestId, own) {
+  if (stored === null)
+    return null;
+  try {
+    const { requestId: theirs } = JSON.parse(stored);
+    const { toolUseId } = JSON.parse(own);
+    if (theirs !== requestId || typeof toolUseId !== "string" || !toolUseId)
+      return null;
+  } catch {
+    return null;
+  }
+  return peerReceipt(stored, own);
 }
 function stagedRequest(requestId) {
   const { Database } = __require("bun:sqlite");
@@ -18290,7 +18301,7 @@ function runGateRequest(command, reason, opts) {
     const claim = claimGateRequest(key);
     if (!claim.owner && claim.requestId && !gateRequestAlreadyDecided(claim.requestId)) {
       const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
-      const receipt = peerReceipt(stagedRequest(claim.requestId), claim.requestId, own);
+      const receipt = claimedPeerReceipt(stagedRequest(claim.requestId), claim.requestId, own);
       if (receipt)
         return pollDeliveredTable(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
     }

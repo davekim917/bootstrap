@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import * as realCore from './guards/block-destructive-core';
 import * as realEmail from './guards/email-gate-core';
 
-// NanoClaw's in-tree email hook files the request `emailGateRequestContent` builds and joins a peer's card through
-// `peerReceipt`, both exported by the guard bundle it loads; these tests hold that request to the one this adapter stages.
+// `emailGateRequestContent` must build, byte for byte, the request this adapter stages for a gated email, and
+// `claimedPeerReceipt` must join that request only for the same tool call.
 
 type Verdict = Parameters<typeof realCore.emailGateRequestContent>[1];
 
@@ -75,14 +75,14 @@ async function stagedRequests(inNanoclaw = false) {
     return { staged, core: await import(CORE), evaluate: (await import(EMAIL_CORE)).evaluateEmailSend, guard: await import('./guard-policy') };
 }
 
-/** Stages one send the way decideToolCall does for a gated shell email, and the verdict the in-tree hook reads. */
+/** Runs each send through the adapter's own dispatch as one Bash tool call, and keeps the verdict it was judged by. */
 async function stage(commands: string[], toolUseId: string | undefined) {
     const { staged, core, evaluate, guard } = await stagedRequests(true);
     const verdicts: Verdict[] = [];
     for (const command of commands) {
-        const email = guard.emailReason(command);
-        if (email.action !== 'gate' || email.deny) throw new Error(`files no card: ${command.slice(0, 80)}`);
-        core.runEmailGate(command, email.reason, () => {}, email.summary, toolUseId, email.card);
+        const call = { tool_name: 'Bash', tool_input: { command }, ...(toolUseId ? { tool_use_id: toolUseId } : {}) };
+        const decided = guard.decideToolCall(call, 'hand-off');
+        if (decided.action !== 'allow') throw new Error(`not approved through its card: ${command.slice(0, 80)}`);
         verdicts.push(evaluate(command, { isScheduledTask: false }) as Verdict);
     }
     return { staged, verdicts, core };
@@ -93,7 +93,7 @@ describe('the email card this adapter stages is the one the in-tree Codex hook w
         mock.restore();
     });
 
-    test('for the same tool call the exported request is the staged one, byte for byte, and joins it, in every send form', async () => {
+    test('for the same tool call the exported request is the staged one, byte for byte, and joins it, in every send form above', async () => {
         const names = Object.keys(SENDS);
         const commands = Object.values(SENDS);
         const { staged, verdicts, core } = await stage(commands, 'call-1');
@@ -103,7 +103,7 @@ describe('the email card this adapter stages is the one the in-tree Codex hook w
         expect(verdicts.some(v => typeof v.wholeEmail === 'string' && (v.fullSummary?.length ?? 0) > 2400)).toBe(true);
         const joined = staged.map((peer, i) => {
             const own = core.emailGateRequestContent(REQUEST_ID, verdicts[i], commands[i], 'call-1');
-            return [names[i], own === JSON.stringify(peer), core.peerReceipt(JSON.stringify(peer), REQUEST_ID, own) === core.gateReceiptOf(own)];
+            return [names[i], own === JSON.stringify(peer), core.claimedPeerReceipt(JSON.stringify(peer), REQUEST_ID, own) === core.gateReceiptOf(own)];
         });
         expect(joined).toEqual(names.map(name => [name, true, true]));
     });
@@ -115,27 +115,17 @@ describe('the email card this adapter stages is the one the in-tree Codex hook w
         expect(typeof (evaluate(command, { isScheduledTask: false }) as { deny?: unknown }).deny).toBe('string');
     });
 
-    test("the adapter's own call carries the tool call id to the card it stages", async () => {
-        const command = SENDS['heredoc body, pure'];
-        const { staged, guard, evaluate, core } = await stagedRequests(true);
-        const verdict = guard.decideToolCall({ tool_name: 'Bash', tool_input: { command }, tool_use_id: 'call-1' }, 'hand-off');
-        expect(verdict).toEqual({ action: 'allow' });
-        expect(staged).toHaveLength(1);
-        const own = core.emailGateRequestContent(REQUEST_ID, evaluate(command, { isScheduledTask: false }) as Verdict, command, 'call-1');
-        expect(JSON.stringify(staged[0])).toBe(own);
-    });
-
     test('a card staged for another tool call is not joined', async () => {
         const command = SENDS['heredoc body, pure'];
         const { staged, verdicts, core } = await stage([command], 'call-1');
-        expect(core.peerReceipt(JSON.stringify(staged[0]), REQUEST_ID, core.emailGateRequestContent(REQUEST_ID, verdicts[0], command, 'call-2'))).toBeNull();
+        expect(core.claimedPeerReceipt(JSON.stringify(staged[0]), REQUEST_ID, core.emailGateRequestContent(REQUEST_ID, verdicts[0], command, 'call-2'))).toBeNull();
     });
 
     test('a request with no tool call, as staged before this change, is not joined', async () => {
         const command = SENDS['heredoc body, pure'];
         const { staged, verdicts, core } = await stage([command], 'call-1');
         const { toolUseId: _dropped, ...withoutCall } = staged[0];
-        expect(core.peerReceipt(JSON.stringify(withoutCall), REQUEST_ID, core.emailGateRequestContent(REQUEST_ID, verdicts[0], command, 'call-1'))).toBeNull();
+        expect(core.claimedPeerReceipt(JSON.stringify(withoutCall), REQUEST_ID, core.emailGateRequestContent(REQUEST_ID, verdicts[0], command, 'call-1'))).toBeNull();
     });
 
     test('a tool call adds one field after the rest, so a reader of the named fields sees the same request', () => {
