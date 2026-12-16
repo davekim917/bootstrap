@@ -1,10 +1,9 @@
 # Notice
 
-Two passages in this plugin's skills and one rule in its always-on directive are adapted from pstack, and one passage from make-native.
+One passage in this plugin's skills is adapted from pstack, and one from make-native.
 
 - Upstream repository: https://github.com/cursor/plugins
-- Upstream paths: `pstack/skills/architect/references/design-red-flags.md` and
-  `pstack/skills/architect/references/runner-prompt.md`
+- Upstream path: `pstack/skills/architect/references/design-red-flags.md`
 - Upstream commit: `c86f349b102feb91f1966f8a6a60882a4e601b50`
 - Copyright (c) 2026 Lauren Tan, licensed under the MIT License. The full
   license text is in [LICENSE-PSTACK](LICENSE-PSTACK), copied from the upstream
@@ -21,15 +20,6 @@ Two passages in this plugin's skills and one rule in its always-on directive are
   shape makes costly or wrong and the boundary that should change. The rule that
   an importable internal or hand-synced list gets a lint rule or derive-test,
   not a note, is added here and is not upstream.
-- `team-plan` takes the "caller's usage first" rule from the runner prompt, in
-  one sentence, limited to consequential new or changed APIs.
-- The "Sharpen big asks before starting" rule in `always-on.md` is adapted from
-  `pstack/skills/sharpen/SKILL.md` at upstream commit
-  `0a7e681e52d45436846fd182ca728e7d5b5f7435` (same license). Upstream asks four questions and then rewrites the prompt; here the
-  agent answers three of them about the task (what a top professional would do, the
-  raw material, what would show the result is right), stays inside the ask, and
-  then does the work, pausing only the parts that need a decision or approval it
-  doesn't have.
 
 ## make-native
 
