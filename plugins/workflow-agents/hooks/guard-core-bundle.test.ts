@@ -62,6 +62,17 @@ describe('the bundled guard core needs no packages', () => {
         const bundled = await import(join(GUARDS, 'guard-core.mjs'));
         expect(bundled.GUARD_ROOTS).toEqual(fileProtection.GUARD_ROOTS);
     });
+
+    test('it keeps the two-argument peerReceipt beside the claim-checked one', async () => {
+        const bundled = await import(join(GUARDS, 'guard-core.mjs'));
+        const own = bundled.gateRequestContent('gate-2', 'label', 'summary', 'cmd', 'request_bash_gate', {}, 'call-1');
+        const stored = JSON.stringify({ ...JSON.parse(own), requestId: 'gate-1' });
+        expect([
+            bundled.peerReceipt(stored, own),
+            bundled.claimedPeerReceipt(stored, 'gate-1', own),
+            bundled.claimedPeerReceipt(stored, 'gate-9', own),
+        ]).toEqual([bundled.gateReceiptOf(stored), bundled.gateReceiptOf(stored), null]);
+    });
 });
 
 describe('the agy wrapper needs no packages', () => {
