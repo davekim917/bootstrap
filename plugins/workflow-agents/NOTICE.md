@@ -1,10 +1,9 @@
 # Notice
 
-Two passages in this plugin's skills are adapted from pstack, and one from make-native.
+One passage in this plugin's skills is adapted from pstack, and one from make-native.
 
 - Upstream repository: https://github.com/cursor/plugins
-- Upstream paths: `pstack/skills/architect/references/design-red-flags.md` and
-  `pstack/skills/architect/references/runner-prompt.md`
+- Upstream path: `pstack/skills/architect/references/design-red-flags.md`
 - Upstream commit: `c86f349b102feb91f1966f8a6a60882a4e601b50`
 - Copyright (c) 2026 Lauren Tan, licensed under the MIT License. The full
   license text is in [LICENSE-PSTACK](LICENSE-PSTACK), copied from the upstream
@@ -21,8 +20,6 @@ Two passages in this plugin's skills are adapted from pstack, and one from make-
   shape makes costly or wrong and the boundary that should change. The rule that
   an importable internal or hand-synced list gets a lint rule or derive-test,
   not a note, is added here and is not upstream.
-- `team-plan` takes the "caller's usage first" rule from the runner prompt, in
-  one sentence, limited to consequential new or changed APIs.
 
 ## make-native
 
