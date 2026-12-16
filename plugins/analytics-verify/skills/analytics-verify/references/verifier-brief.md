@@ -35,10 +35,20 @@ Work in this order. A number can only be right for a question you've pinned down
 1. **Pin down the question before you read the ledger.** From the request and its source
    material alone, write in your own words what is being measured and on what basis, for
    which population, grain and period, what the requester believes going in, and what
-   they will do with it. Only then open the ledger's `ask` and compare. A different
-   measure, basis or scope is Wrong, not a caveat. If the source material doesn't settle
-   which measure was meant, and the ledger doesn't cite where the requester settled it,
-   that is Unsupported: the requester has to answer it, not the author or you.
+   they will do with it. Only then read the deliverable's stated frame (its opening lines)
+   and the ledger's `ask`, and compare.
+   - **The frame answers the question asked.** Then check the work against that frame.
+     Another population, period, cut or follow-on question the request didn't ask for is
+     not a finding; name it under Not checked if the reader should know.
+   - **The frame doesn't answer it.** If it uses a different measure, basis, population or
+     period from the one the request names, or from the requester's reference without the
+     bridge step 3 asks for, that is Wrong, not a caveat: an exact answer to the wrong question still blocks.
+   - **The requester set the frame themselves.** If the frame quotes the requester's own
+     frame, the question is settled, and you check only the work.
+   - **The request doesn't settle the measure.** Then the frame names the reading the author
+     chose. It is a finding only when the request rules that reading out, or when another
+     reasonable reading changes the answer and the deliverable doesn't lead with both
+     (step 2).
 2. **Check every choice the request left open.** Go through `ask.choices`, and add any
    the author made without listing (a window, an exclusion, a comparison set, a date
    field, an acceptance gate, threshold, or screening rule): an unlisted choice that
@@ -173,6 +183,8 @@ Answers it: <yes, partly or no, and why>
   replacement, and every claim that rests on it, as it would any other change.
 - The Frame states the question you checked against, from steps 1-3. A wrong measure,
   basis, scope or choice goes under Wrong too; the Frame line says where it stands.
+- `Answers it:` judges the question asked, through the stated frame: "yes" when the
+  frame answers that question and the work answers the frame.
 - `verdict: CLEAR` only when Wrong, Stale or overstated, and Unsupported are all empty
   (write "none" under an empty heading), `Choices:` starts with "ok", `Reference:` with
   "reconciled", "bridged" or "none", and `Answers it:` with "yes". A deliverable that
@@ -187,7 +199,8 @@ Answers it: <yes, partly or no, and why>
 
 You get the output of `check_claims.py changed`.
 
-1. If it says the ask changed, or the last round's Frame wasn't all clear, start again
+1. If it says the ask changed, the deliverable's opening frame changed or is gone, or the
+   last round's Frame wasn't all clear, start again
    at step 1 and check the whole Frame, not only the lines that changed. `changed` shows
    each ask field that moved, before and after: that shows what moved, not how far to
    look.

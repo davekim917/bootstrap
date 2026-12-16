@@ -55,7 +55,13 @@ If you're unsure which loop a data claim needs, use the full loop.
 
 ## Author loop
 
-1. **Pin down the question before any query.** Fill in the ledger's `ask`
+1. **Pin down the question before any query, and state it as the frame.** The
+   deliverable opens with a frame: the question in the requester's own words (figures as
+   digits; the exact wording stays in the ledger's `ask.request`), then the
+   measure, the population and the period that answer it. Write the frame and proceed.
+   Don't wait for the requester to confirm it. The verifier checks the work against this
+   frame, and raises a frame finding only when it doesn't answer the question asked. When
+   the requester set the frame themselves, quote it and say so. Fill in the ledger's `ask` to match
    ([references/ledger.md](references/ledger.md)):
    - the request in the requester's own words, where it came from (the message, thread
      or call transcript), and the exact measure: what is counted or summed, on what basis,
@@ -66,8 +72,9 @@ If you're unsure which loop a data claim needs, use the full loop.
      open with the bridge;
    - every choice that could change the headline (period, population, exclusions, basis,
      date field, acceptance gates or screening rules) and who decided it. When the
-     request leaves one open, use the reference's convention; ask in the thread only
-     when the requester alone can decide it, with a figure-free @-mention (step 6). A
+     request leaves one open, use the reference's convention. When only the requester can
+     decide it, pick a reading, put it in the frame, and send the question in the thread
+     with a figure-free @-mention (step 6), but don't wait for the answer. A
      choice you make yourself carries its alternatives: rerun the headline under each,
      and if one flips the answer, the deliverable leads with both readings.
 2. **Put the deliverable in a file** (message, Markdown, or the HTML a PDF renders
@@ -238,9 +245,10 @@ If you're unsure which loop a data claim needs, use the full loop.
    When a claim rests on a choice only the requester can make (a business definition, a
    measure or period only they can settle), ask them in the thread with an @-mention.
    The question carries no figure and no finding, only the choice. Don't wait for the
-   reply: cut that claim, and send the rest only through the gate above, where the cut
-   round checks what is left against the original request. Their answer starts a new
-   check of that claim.
+   reply. If the deliverable already leads with each reading the choice allows, each
+   verified (step 1), keep the claim. Otherwise cut it, and send the rest only through
+   the gate above, where the cut round checks what is left against the original request.
+   Their answer starts a new check of that claim.
 
    When `round` exits 2 (its log can't be read as it wrote it), post the figure-free
    "Not sent: blocked by" alert naming the error, and close the deliverable.
