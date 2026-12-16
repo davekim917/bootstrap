@@ -18051,8 +18051,9 @@ function consumeGateApproval(_command) {
   return false;
 }
 var GATE_CLAIM_DIR = `${GATE_DIR}/claims`;
-var MAX_GATE_WAIT_SECONDS = 4 * 60 * 60;
+var MAX_GATE_WAIT_SECONDS = 60 * 60;
 var UNNAMED_GATE_WAIT_MS = 60 * 60 * 1000;
+var LEGACY_GATE_WAIT_MS = 60 * 60 * 1000;
 var MIN_GATE_WAIT_MS = 60 * 1000;
 var gateDeadlineMs;
 function nameGateWait(seconds, startedAtMs) {
@@ -18174,7 +18175,7 @@ function shellCwdOf(call) {
   const workdir = call.tool_input?.workdir;
   return typeof workdir === "string" && workdir ? pathResolve2(hookCwd, workdir) : hookCwd;
 }
-function gateRequestContent(requestId, label, summary, command, action, card = {}, toolUseId, waitMs) {
+function gateRequestContent(requestId, label, summary, command, action, card = {}, toolUseId, waitMs, deadlineAt) {
   return JSON.stringify({
     action,
     requestId,
@@ -18189,17 +18190,18 @@ function gateRequestContent(requestId, label, summary, command, action, card = {
     ...card.textInFile ? { textInFile: true } : {},
     ...card.postFields !== undefined ? { postFields: card.postFields } : {},
     ...toolUseId ? { toolUseId } : {},
-    ...waitMs !== undefined ? { waitMs } : {}
+    ...waitMs !== undefined ? { waitMs } : {},
+    ...deadlineAt !== undefined ? { deadlineAt } : {}
   });
 }
-function emailGateRequestContent(requestId, verdict, command, toolUseId, waitMs) {
+function emailGateRequestContent(requestId, verdict, command, toolUseId, waitMs, deadlineAt) {
   const { label, summary, card } = emailGateFields(verdict);
-  return gateRequestContent(requestId, label, summary, command, EMAIL_GATE_ACTION, card, toolUseId, waitMs);
+  return gateRequestContent(requestId, label, summary, command, EMAIL_GATE_ACTION, card, toolUseId, waitMs, deadlineAt);
 }
-function writeGateRequest(label, summary, command, action = "request_destructive_gate", card = {}, toolUseId, waitMs) {
+function writeGateRequest(label, summary, command, action = "request_destructive_gate", card = {}, toolUseId, waitMs, deadlineAt) {
   const { Database } = __require("bun:sqlite");
   const requestId = `gate-${Date.now()}-${randomBytes(4).toString("hex")}`;
-  const content = gateRequestContent(requestId, label, summary, command, action, card, toolUseId, waitMs);
+  const content = gateRequestContent(requestId, label, summary, command, action, card, toolUseId, waitMs, deadlineAt);
   const outbound = new Database(NANOCLAW_OUTBOUND_DB);
   outbound.exec("PRAGMA busy_timeout = 5000");
   const inbound = new Database(NANOCLAW_INBOUND_DB, { readonly: true });
@@ -18243,8 +18245,8 @@ function peerReceipt(stored, own) {
   if (stored === null)
     return null;
   try {
-    const { requestId: _theirs, ...peer } = JSON.parse(stored);
-    const { requestId: _ours, ...mine } = JSON.parse(own);
+    const { requestId: _theirs, deadlineAt: _theirDeadline, ...peer } = JSON.parse(stored);
+    const { requestId: _ours, deadlineAt: _ourDeadline, ...mine } = JSON.parse(own);
     const keys = new Set([...Object.keys(peer), ...Object.keys(mine)]);
     for (const key of keys)
       if (JSON.stringify(peer[key]) !== JSON.stringify(mine[key]))
@@ -18267,6 +18269,19 @@ function claimedPeerReceipt(stored, requestId, own) {
   }
   return peerReceipt(stored, own);
 }
+function filedDeadline(stored, requestId) {
+  let filed = {};
+  try {
+    filed = JSON.parse(stored ?? "null") ?? {};
+  } catch {}
+  if (typeof filed.deadlineAt === "number" && Number.isFinite(filed.deadlineAt))
+    return filed.deadlineAt;
+  const askedAt = Number(/^gate-(\d+)-/.exec(requestId)?.[1] ?? Number.NaN);
+  if (!Number.isFinite(askedAt))
+    return -Infinity;
+  const waitMs = typeof filed.waitMs === "number" && Number.isFinite(filed.waitMs) && filed.waitMs >= 1 ? Math.min(Math.floor(filed.waitMs), MAX_GATE_WAIT_SECONDS * 1000) : LEGACY_GATE_WAIT_MS;
+  return askedAt + waitMs;
+}
 function stagedRequest(requestId) {
   const { Database } = __require("bun:sqlite");
   let db;
@@ -18285,11 +18300,10 @@ function stagedRequest(requestId) {
 }
 var RECEIPT_REFUSAL = "Refused: the host's approval does not name the request this hook staged (its receipt differs or is missing), so the command was not run. Ask for approval again.";
 function pollDeliveredTable(requestId, timeoutMs, receipt, onRefused) {
-  return driveGate(pollDeliveredSteps(requestId, timeoutMs, receipt, onRefused));
+  return driveGate(pollDeliveredSteps(requestId, Date.now() + timeoutMs, receipt, onRefused));
 }
-function* pollDeliveredSteps(requestId, timeoutMs, receipt, onRefused) {
+function* pollDeliveredSteps(requestId, deadline, receipt, onRefused) {
   const { Database } = __require("bun:sqlite");
-  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const db = new Database(NANOCLAW_INBOUND_DB, { readonly: true });
     db.exec("PRAGMA busy_timeout = 2000");
@@ -18314,6 +18328,8 @@ function* pollDeliveredSteps(requestId, timeoutMs, receipt, onRefused) {
 `);
       return "denied";
     }
+    if (decision === "approved" && Date.now() >= deadline)
+      return "timeout";
     if (decision)
       return decision;
     yield 500;
@@ -18329,19 +18345,21 @@ function* gateRequestSteps(command, reason, opts) {
   const waitMs = namedGateWaitMs();
   if (waitMs !== undefined && waitMs < MIN_GATE_WAIT_MS)
     return "timeout";
+  const deadlineAt = Date.now() + (waitMs ?? UNNAMED_GATE_WAIT_MS);
   const key = opts.toolUseId ? gateClaimKey(opts.toolUseId, opts.action) : null;
   if (key) {
     const claim = claimGateRequest(key);
     if (!claim.owner && claim.requestId && !gateRequestAlreadyDecided(claim.requestId)) {
-      const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
-      const receipt = peerReceipt(stagedRequest(claim.requestId), own);
+      const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs, deadlineAt);
+      const stored = stagedRequest(claim.requestId);
+      const receipt = claimedPeerReceipt(stored, claim.requestId, own);
       if (receipt)
-        return yield* pollDeliveredSteps(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
+        return yield* pollDeliveredSteps(claim.requestId, Math.min(deadlineAt, filedDeadline(stored, claim.requestId)), receipt, opts.onRefused);
     }
   }
   let requestId;
   try {
-    requestId = writeGateRequest(label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs);
+    requestId = writeGateRequest(label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs, deadlineAt);
   } catch (err) {
     if (key)
       abandonGateClaim(key);
@@ -18350,8 +18368,8 @@ function* gateRequestSteps(command, reason, opts) {
   }
   if (key)
     publishGateClaim(key, requestId);
-  const receipt = gateReceiptOf(gateRequestContent(requestId, label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs));
-  return yield* pollDeliveredSteps(requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
+  const receipt = gateReceiptOf(gateRequestContent(requestId, label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs, deadlineAt));
+  return yield* pollDeliveredSteps(requestId, deadlineAt, receipt, opts.onRefused);
 }
 function runNanoclawGate(command, reason, onStageError, toolUseId, cwd, onRefused) {
   return driveGate(nanoclawGateSteps(command, reason, onStageError, toolUseId, cwd, onRefused));

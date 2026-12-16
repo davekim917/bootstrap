@@ -104,7 +104,7 @@ describe('the email card this adapter stages is the one the in-tree Codex hook w
         expect(verdicts.some(v => typeof v.fullSummary === 'string')).toBe(true);
         expect(verdicts.some(v => typeof v.wholeEmail === 'string' && (v.fullSummary?.length ?? 0) > 2400)).toBe(true);
         const joined = staged.map((peer, i) => {
-            const own = core.emailGateRequestContent(REQUEST_ID, verdicts[i], commands[i], 'call-1');
+            const own = core.emailGateRequestContent(REQUEST_ID, verdicts[i], commands[i], 'call-1', undefined, peer.deadlineAt as number);
             return [names[i], own === JSON.stringify(peer), core.claimedPeerReceipt(JSON.stringify(peer), REQUEST_ID, own) === core.gateReceiptOf(own)];
         });
         expect(joined).toEqual(names.map(name => [name, true, true]));
@@ -123,8 +123,16 @@ describe('the email card this adapter stages is the one the in-tree Codex hook w
         const verdict = guard.decideToolCall({ tool_name: 'Bash', tool_input: { command }, tool_use_id: 'call-1' }, 'hand-off');
         expect(verdict).toEqual({ action: 'allow' });
         expect(staged).toHaveLength(1);
-        const own = core.emailGateRequestContent(REQUEST_ID, evaluate(command, { isScheduledTask: false }) as Verdict, command, 'call-1');
+        const own = core.emailGateRequestContent(REQUEST_ID, evaluate(command, { isScheduledTask: false }) as Verdict, command, 'call-1', undefined, staged[0].deadlineAt as number);
         expect(core.peerReceipt(JSON.stringify(staged[0]), own)).toBe(core.gateReceiptOf(own));
+    });
+
+    test("a peer that filed its own deadline still joins, and the answer is bound to the peer's request", async () => {
+        const command = SENDS['heredoc body, pure'];
+        const { staged, verdicts, core } = await stage([command], 'call-1');
+        const own = core.emailGateRequestContent(REQUEST_ID, verdicts[0], command, 'call-1', undefined, (staged[0].deadlineAt as number) + 1234);
+        expect(typeof staged[0].deadlineAt).toBe('number');
+        expect(core.claimedPeerReceipt(JSON.stringify(staged[0]), REQUEST_ID, own)).toBe(core.gateReceiptOf(JSON.stringify(staged[0])));
     });
 
     test('a card staged for another tool call is not joined', async () => {

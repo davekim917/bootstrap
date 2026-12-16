@@ -325,10 +325,14 @@ describe('A2 runGateRequest action parameterization', () => {
     test('runSendGate waits for the receipt of the exact request it staged, textFlattened included, and hears a refusal', async () => {
         const real = await import(MODULE);
         const waited: Array<{ requestId: string; receipt: string }> = [];
+        let filedDeadline: unknown;
         mock.module(MODULE, () => ({
             ...real,
-            writeGateRequest: (): string => 'gate-test-id',
-                pollDeliveredSteps: function* (requestId: string, _ms: number, receipt: string, onRefused?: (refusal: string) => void): Generator<number, 'denied', void> {
+            writeGateRequest: (...args: unknown[]): string => {
+                filedDeadline = args[7];
+                return 'gate-test-id';
+            },
+                pollDeliveredSteps: function* (requestId: string, _deadline: number, receipt: string, onRefused?: (refusal: string) => void): Generator<number, 'denied', void> {
                 waited.push({ requestId, receipt });
                 onRefused?.('receipt refused');
                 return 'denied';
@@ -350,8 +354,10 @@ describe('A2 runGateRequest action parameterization', () => {
                 command: 'curl -s --data @payload.json https://slack.com/api/chat.postMessage',
                 sendParts: ['• Report is live'],
                 textFlattened: true,
+                deadlineAt: filedDeadline,
             }),
         }]);
+        expect(typeof filedDeadline).toBe('number');
     });
 
     test('runSendGate stages a send gate, and refuses a post whose payload file changed or was retargeted after its card', async () => {

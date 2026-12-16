@@ -636,7 +636,7 @@ if (!codexHookManifest?.hooks?.PreToolUse) {
 }
 
 // The approval gates wait up to an hour for a decision, or as long as a hook's registration names in
-// NANOCLAW_GATE_WAIT_SECONDS, capped at four hours. Claude Code lets a command hook that times out run the tool unless
+// NANOCLAW_GATE_WAIT_SECONDS, capped at the core's maximum. Claude Code lets a command hook that times out run the tool unless
 // it sets onFailure: block, so a hook timeout at or below the wait lets a rejected command run.
 const GATE_WAIT_SECONDS = 60 * 60;
 // The core's own cap, read from its source so the two cannot drift.
@@ -717,11 +717,11 @@ for (const retiredScript of [
 if (claudeManifest?.name !== 'bootstrap-workflow') {
   fail('plugins/workflow/.claude-plugin/plugin.json name must be bootstrap-workflow');
 }
-if (claudeManifest?.version !== '5.71.0') {
-  fail(`bootstrap-workflow release must be version 5.71.0 (found ${claudeManifest?.version})`);
+if (claudeManifest?.version !== '5.73.0') {
+  fail(`bootstrap-workflow release must be version 5.73.0 (found ${claudeManifest?.version})`);
 }
-if (codexManifest?.version !== '2.75.0') {
-  fail(`bootstrap-workflow-agents release must be version 2.75.0 (found ${codexManifest?.version})`);
+if (codexManifest?.version !== '2.77.0') {
+  fail(`bootstrap-workflow-agents release must be version 2.77.0 (found ${codexManifest?.version})`);
 }
 // One directory, two manifests: the version is pinned on both and they must agree.
 if (orchestrateClaudeManifest?.version !== '3.8.3') {

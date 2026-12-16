@@ -112,7 +112,7 @@ describe('claimGateRequest', () => {
     });
 
     test('a stale claim from an earlier session is swept, not honoured', () => {
-        // A requestId older than the longest gate wait (four hours) names a
+        // A requestId older than the longest gate wait (an hour) names a
         // decision nobody is going to make. Polling it would hang the new tool
         // call for its whole window; sweeping it means this call stages a fresh card.
         const key = gateClaimKey('exec-old', 'a');
