@@ -56,6 +56,9 @@ import { BREAKS_CODE_BLOCK, CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, 
 // (see container/agent-runner/src/db/connection.ts).
 export const NANOCLAW_OUTBOUND_DB = '/workspace/outbound.db';
 export const NANOCLAW_INBOUND_DB = '/workspace/inbound.db';
+/** One heartbeat file per waiting request, rewritten while the hook waits; the host closes a card whose beat stops. */
+export const NANOCLAW_GATE_WAITERS_DIR = '/workspace/.gate-waiters';
+const GATE_WAITER_BEAT_MS = 10_000;
 export const IS_NANOCLAW = existsSync(NANOCLAW_OUTBOUND_DB) && existsSync(NANOCLAW_INBOUND_DB);
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -12735,40 +12738,61 @@ export function* pollDeliveredSteps(
     timeoutMs: number,
     receipt: string,
     onRefused?: (refusal: string) => void,
+    waitersDir: string | null = IS_NANOCLAW ? NANOCLAW_GATE_WAITERS_DIR : null,
 ): GateSteps {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
     const deadline = Date.now() + timeoutMs;
-
-    while (Date.now() < deadline) {
-        const db = new Database(NANOCLAW_INBOUND_DB, { readonly: true });
-        db.exec('PRAGMA busy_timeout = 2000');
-        let decision: ReturnType<typeof deliveredDecision>;
-        let refusedBeforeCard: string | null;
-        try {
-            const row = db
-                .prepare('SELECT * FROM delivered WHERE message_out_id = ?')
-                .get(requestId) as { status?: string; gate_receipt?: string | null; error?: string | null } | undefined;
-            decision = deliveredDecision(row, receipt);
-            refusedBeforeCard = hostRefusal(row);
-        } catch {
-            // Schema mismatch (old session DB, table missing) — treat as
-            // denied rather than busy-loop forever against a broken surface.
-            db.close();
-            return 'denied';
-        } finally {
-            db.close();
+    const beat = waitersDir && /^[A-Za-z0-9-]+$/.test(requestId) ? `${waitersDir}/${requestId}` : null;
+    let beatAt = 0;
+    try {
+        while (Date.now() < deadline) {
+            if (beat && Date.now() - beatAt >= GATE_WAITER_BEAT_MS) {
+                beatAt = Date.now();
+                try {
+                    mkdirSync(waitersDir!, { recursive: true });
+                    writeFileSync(beat, '');
+                } catch {
+                    // A beat the hook cannot write leaves the card to its window, as before heartbeats.
+                }
+            }
+            const db = new Database(NANOCLAW_INBOUND_DB, { readonly: true });
+            db.exec('PRAGMA busy_timeout = 2000');
+            let decision: ReturnType<typeof deliveredDecision>;
+            let refusedBeforeCard: string | null;
+            try {
+                const row = db
+                    .prepare('SELECT * FROM delivered WHERE message_out_id = ?')
+                    .get(requestId) as { status?: string; gate_receipt?: string | null; error?: string | null } | undefined;
+                decision = deliveredDecision(row, receipt);
+                refusedBeforeCard = hostRefusal(row);
+            } catch {
+                // Schema mismatch (old session DB, table missing) — treat as
+                // denied rather than busy-loop forever against a broken surface.
+                db.close();
+                return 'denied';
+            } finally {
+                db.close();
+            }
+            if (decision === 'refused' || refusedBeforeCard !== null) {
+                const refusal = refusedBeforeCard ?? RECEIPT_REFUSAL;
+                if (onRefused) onRefused(refusal);
+                else process.stderr.write(`${refusal}\n`);
+                return 'denied';
+            }
+            if (decision) return decision;
+            yield 500;
         }
-        if (decision === 'refused' || refusedBeforeCard !== null) {
-            const refusal = refusedBeforeCard ?? RECEIPT_REFUSAL;
-            if (onRefused) onRefused(refusal);
-            else process.stderr.write(`${refusal}\n`);
-            return 'denied';
+        return 'timeout';
+    } finally {
+        if (beat) {
+            try {
+                unlinkSync(beat);
+            } catch {
+                // Never written, or already gone.
+            }
         }
-        if (decision) return decision;
-        yield 500;
     }
-    return 'timeout';
 }
 
 /**
