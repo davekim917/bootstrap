@@ -245,8 +245,9 @@ If you're unsure which loop a data claim needs, use the full loop.
    When a claim rests on a choice only the requester can make (a business definition, a
    measure or period only they can settle), ask them in the thread with an @-mention.
    The question carries no figure and no finding, only the choice. Don't wait for the
-   reply. If the deliverable already leads with each reading the choice allows, each
-   verified (step 1), keep the claim. Otherwise cut it, and send the rest only through
+   reply. Check the claim under each reading the choice allows. If they agree, state one
+   reading in the frame and keep the claim. If they differ and the deliverable leads with
+   each, each verified (step 1), keep it. Otherwise cut it, and send the rest only through
    the gate above, where the cut round checks what is left against the original request.
    Their answer starts a new check of that claim.
 
