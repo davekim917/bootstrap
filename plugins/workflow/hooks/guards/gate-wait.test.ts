@@ -52,6 +52,7 @@ describe('the wait a gate files and holds', () => {
 
     test.each([
         ['an hour, just started', 60 * 60, 0, HOUR],
+        ['half an hour, just started', 30 * 60, 0, 30 * 60_000],
         ['an hour, 45 minutes of it spent on an earlier gate', 60 * 60, 45 * 60_000, 15 * 60_000],
         ['a day, capped at an hour', 24 * 60 * 60, 0, HOUR],
     ])('named %s: files and waits only the time left', async (_what, seconds, startedAgoMs, most) => {
