@@ -115,6 +115,16 @@ describe('the email card this adapter stages is the one the in-tree Codex hook w
         expect(typeof (evaluate(command, { isScheduledTask: false }) as { deny?: unknown }).deny).toBe('string');
     });
 
+    test("the adapter's own call carries the tool call id to the card it stages", async () => {
+        const command = SENDS['heredoc body, pure'];
+        const { staged, guard, evaluate, core } = await stagedRequests(true);
+        const verdict = guard.decideToolCall({ tool_name: 'Bash', tool_input: { command }, tool_use_id: 'call-1' }, 'hand-off');
+        expect(verdict).toEqual({ action: 'allow' });
+        expect(staged).toHaveLength(1);
+        const own = core.emailGateRequestContent(REQUEST_ID, evaluate(command, { isScheduledTask: false }) as Verdict, command, 'call-1');
+        expect(core.peerReceipt(JSON.stringify(staged[0]), own)).toBe(core.gateReceiptOf(own));
+    });
+
     test('a card staged for another tool call is not joined', async () => {
         const command = SENDS['heredoc body, pure'];
         const { staged, verdicts, core } = await stage([command], 'call-1');

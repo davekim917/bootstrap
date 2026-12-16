@@ -18227,19 +18227,6 @@ function peerReceipt(stored, own) {
     return null;
   }
 }
-function claimedPeerReceipt(stored, requestId, own) {
-  if (stored === null)
-    return null;
-  try {
-    const { requestId: theirs } = JSON.parse(stored);
-    const { toolUseId } = JSON.parse(own);
-    if (theirs !== requestId || typeof toolUseId !== "string" || !toolUseId)
-      return null;
-  } catch {
-    return null;
-  }
-  return peerReceipt(stored, own);
-}
 function stagedRequest(requestId) {
   const { Database } = __require("bun:sqlite");
   let db;
@@ -18301,7 +18288,7 @@ function runGateRequest(command, reason, opts) {
     const claim = claimGateRequest(key);
     if (!claim.owner && claim.requestId && !gateRequestAlreadyDecided(claim.requestId)) {
       const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
-      const receipt = claimedPeerReceipt(stagedRequest(claim.requestId), claim.requestId, own);
+      const receipt = peerReceipt(stagedRequest(claim.requestId), own);
       if (receipt)
         return pollDeliveredTable(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
     }

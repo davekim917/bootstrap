@@ -12833,7 +12833,7 @@ export function runGateRequest(
             // A peer guard already staged this exact card. Wait on ITS decision
             // so the human answers once and both guards honour that one answer.
             const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
-            const receipt = claimedPeerReceipt(stagedRequest(claim.requestId), claim.requestId, own);
+            const receipt = peerReceipt(stagedRequest(claim.requestId), own);
             if (receipt) return pollDeliveredTable(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
         }
         // Either we own the claim, or nobody published in time. Both stage
