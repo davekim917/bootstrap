@@ -168,10 +168,10 @@ If you're unsure which loop a data claim needs, use the full loop.
    started, and prints the verdict and the receipt. Exit 3 means the verifier ended
    without a report (the log's last lines say why), exit 4 means verifier.json's
    `deadline_minutes` passed and the verifier was stopped, and an exit above 128 means a
-   signal stopped it. None of these is a pass. verifier.json's `sandbox` is
-   `danger-full-access` because the agent container is the boundary and the verifier
-   needs the same data access as the author; outside an isolated container, set it to
-   `workspace-write`. A `verify` killed outright (SIGKILL) cannot stop
+   signal stopped it. None of these is a pass. The verifier runs in the deliverable's folder with verifier.json's
+   `sandbox` (`workspace-write`), or its `container_sandbox` (`danger-full-access`) inside a
+   NanoClaw agent container, where the container is the boundary and the verifier needs
+   the author's data access. A `verify` killed outright (SIGKILL) cannot stop
    its verifier, which runs to its own end; its report stays at `verify-r<N>.draft.md`,
    which no receipt accepts (a run that wrote one cannot be marked unreachable), and that start still counts.
    Never start the verifier in the background, and never poll for it with `sleep`,

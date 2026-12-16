@@ -1,6 +1,7 @@
 {
   "effort": "high",
   "model": "sol",
-  "sandbox": "danger-full-access",
+  "sandbox": "workspace-write",
+  "container_sandbox": "danger-full-access",
   "deadline_minutes": 55
 }

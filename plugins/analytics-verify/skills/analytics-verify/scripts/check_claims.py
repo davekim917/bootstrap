@@ -2761,6 +2761,11 @@ KILL_GRACE_SECONDS = 5
 _SANDBOXES = ('workspace-write', 'danger-full-access')
 
 
+def _in_agent_container():
+    """NanoClaw sets NANOCLAW_ASSISTANT_NAME on every agent container it starts, and nowhere else."""
+    return 'NANOCLAW_ASSISTANT_NAME' in os.environ
+
+
 def _verifier_config():
     import math
     try:
@@ -2771,7 +2776,8 @@ def _verifier_config():
     if not isinstance(cfg, dict):
         raise InputError(f'{VERIFIER_CONFIG} must hold a JSON object')
     effort, model = cfg.get('effort'), cfg.get('model', 'sol')
-    tier, sandbox, deadline = cfg.get('service_tier'), cfg.get('sandbox'), cfg.get('deadline_minutes')
+    tier, deadline = cfg.get('service_tier'), cfg.get('deadline_minutes')
+    sandbox = cfg.get('container_sandbox') if _in_agent_container() else cfg.get('sandbox')
     if not isinstance(effort, str) or not effort.strip():
         raise InputError(f'{VERIFIER_CONFIG} needs an "effort" string')
     if not isinstance(model, str) or not model.strip():
@@ -2779,7 +2785,8 @@ def _verifier_config():
     if tier is not None and (not isinstance(tier, str) or not tier.strip()):
         raise InputError(f'{VERIFIER_CONFIG} "service_tier" must be a non-empty string or absent')
     if sandbox not in _SANDBOXES:
-        raise InputError(f'{VERIFIER_CONFIG} needs "sandbox", one of {", ".join(_SANDBOXES)}')
+        key = 'container_sandbox' if _in_agent_container() else 'sandbox'
+        raise InputError(f'{VERIFIER_CONFIG} needs "{key}", one of {", ".join(_SANDBOXES)}')
     if (isinstance(deadline, bool) or not isinstance(deadline, (int, float))
             or not math.isfinite(deadline) or deadline <= 0):
         raise InputError(f'{VERIFIER_CONFIG} needs "deadline_minutes", a positive finite number')
@@ -2911,7 +2918,7 @@ def cmd_verify(args):
             previous[s] = signal.signal(s, on_signal)
         with open(log_path, 'x', encoding='utf-8') as log, open(prompt_path, encoding='utf-8') as prompt:
             try:
-                proc = subprocess.Popen(cmd, stdin=prompt, stdout=log, stderr=subprocess.STDOUT,
+                proc = subprocess.Popen(cmd, cwd=folder, stdin=prompt, stdout=log, stderr=subprocess.STDOUT,
                                         start_new_session=True)
             except OSError as exc:
                 print(f'ERROR: the verifier could not start ({exc}). {unreachable}')

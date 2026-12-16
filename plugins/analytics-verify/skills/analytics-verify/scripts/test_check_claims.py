@@ -2588,7 +2588,7 @@ prompt = sys.stdin.read()
 argv = sys.argv[1:]
 done = argv[argv.index('--output-last-message') + 1]
 open(done, 'w').close()
-record = {'argv': argv, 'prompt': prompt, 'pid': os.getpid()}
+record = {'argv': argv, 'prompt': prompt, 'pid': os.getpid(), 'cwd': os.getcwd()}
 mode = os.environ['FAKE_MODE']
 if mode == 'stubborn-child':
     child = subprocess.Popen([sys.executable, '-c',
@@ -2641,8 +2641,8 @@ class Verify(ReceiptCase):
         os.chmod(os.path.join(self.bin, 'codex'), 0o755)
         self.record = os.path.join(self.dir, 'record.json')
         self.notes = self.write('notes.md', 'Round notes from the author.')
-        self.config({'effort': 'high', 'service_tier': 'fast', 'sandbox': 'danger-full-access',
-                     'deadline_minutes': 1})
+        self.config({'effort': 'high', 'service_tier': 'fast', 'sandbox': 'workspace-write',
+                     'container_sandbox': 'danger-full-access', 'deadline_minutes': 1})
         self.addCleanup(self.kill_leftovers)
 
     def kill_leftovers(self):
@@ -2737,7 +2737,7 @@ class Verify(ReceiptCase):
             self.assertEqual(fh.read(), 'an earlier run')
 
     def test_a_report_from_an_unfinished_turn_is_never_a_pass(self):
-        self.config({'effort': 'high', 'sandbox': 'danger-full-access', 'deadline_minutes': 0.05})
+        self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 0.05})
         code, out, took = self.verify('draft-only')
         self.assertEqual(code, 4, out)
         self.assertIn('VERDICT: TIMEOUT', out)
@@ -2749,7 +2749,7 @@ class Verify(ReceiptCase):
         self.assertEqual(code, 2, out)
 
     def test_a_turn_that_ends_after_the_deadline_is_not_a_pass(self):
-        self.config({'effort': 'high', 'sandbox': 'danger-full-access', 'deadline_minutes': 0.02})
+        self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 0.02})
         with mock.patch.object(cc, 'POLL_SECONDS', 5):
             code, out, _ = self.verify('late', FAKE_DELAY='1.6')
         self.assertEqual(code, 4, out)
@@ -2760,13 +2760,25 @@ class Verify(ReceiptCase):
         rec = self.launched()
         argv = rec['argv']
         self.assertEqual(argv[:10], ['exec', '-m', 'sol', '-c', 'model_reasoning_effort=high',
-                                     '-c', 'service_tier=fast', '-s', 'danger-full-access',
+                                     '-c', 'service_tier=fast', '-s', 'workspace-write',
                                      '--skip-git-repo-check'])
+        self.assertEqual(rec['cwd'], os.path.realpath(self.dir))
         self.assertEqual(argv[-1], '-')
         with open(cc.VERIFIER_BRIEF, encoding='utf-8') as fh:
             self.assertTrue(rec['prompt'].startswith(fh.read().rstrip()))
         self.assertIn('Round notes from the author.', rec['prompt'])
         self.assertIn('Write `family: other` in your header.', rec['prompt'])
+
+    def test_inside_an_agent_container_the_verifier_gets_the_container_sandbox(self):
+        self.verify('done-then-linger', NANOCLAW_ASSISTANT_NAME='Agent')
+        argv = self.launched()['argv']
+        self.assertEqual(argv[argv.index('-s') + 1], 'danger-full-access')
+
+    def test_inside_a_container_a_config_without_a_container_sandbox_is_refused(self):
+        self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 1})
+        code, out, _ = self.verify('done-then-linger', NANOCLAW_ASSISTANT_NAME='Agent')
+        self.assertEqual(code, 2, out)
+        self.assertIn('needs "container_sandbox"', out)
 
     def test_a_config_without_a_sandbox_is_refused_before_any_round(self):
         self.config({'effort': 'high', 'deadline_minutes': 1})
