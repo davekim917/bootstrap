@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, test, expect, beforeEach, afterEach, mock } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, utimesSync } from 'fs';
 import {
     GATE_CLAIM_DIR,
@@ -8,7 +8,7 @@ import {
     consumeGateApproval,
     claimGateRequest,
     gateClaimKey,
-    gateRequestAlreadyDecided,
+    gateRequestDecidedBefore,
     isDecidedGateStatus,
     publishGateClaim,
 } from './block-destructive-core';
@@ -171,7 +171,7 @@ describe('claimGateRequest across real PROCESSES', () => {
     }, 30_000);
 });
 
-describe('gateRequestAlreadyDecided', () => {
+describe('gateRequestDecidedBefore', () => {
     // The claim directory is under /tmp, which an agent can write to, so this is
     // the check that makes a published requestId safe to honour at all: an id
     // that already carries a `delivered` row is a past decision being replayed,
@@ -180,12 +180,44 @@ describe('gateRequestAlreadyDecided', () => {
         // No session DB in a unit-test environment. "I could not check" must
         // refuse the shortcut and make the caller stage its own card — the
         // opposite answer would let an unreadable DB wave a replay through.
-        expect(gateRequestAlreadyDecided('gate-anything')).toBe(true);
+        expect(gateRequestDecidedBefore('gate-anything', 0)).toBe(true);
+    });
+
+    // Codex starts every hook of a call before it runs the call, and a later call's hooks are new processes; so a
+    // decision written after this hook process started is its own call's, one written before is a replay.
+    test.each([
+        ["this call's other hook was answered after this one started: join it", 'delivered', 2_000, false],
+        ['a rejection of this same call reaches this hook too', 'failed', 2_000, false],
+        ['decided before this hook process started: an earlier call, not joined', 'delivered', -2_000, true],
+        ['still open', 'pending', 2_000, false],
+        ['decided, with no time on the row', 'delivered', null, true],
+    ] as const)('%s', async (_what, status, decidedAfterMs, decidedBefore) => {
+        const startedAt = Date.parse('2026-01-01T10:00:00.000Z');
+        const sqlite = await import('bun:sqlite');
+        mock.module('bun:sqlite', () => ({
+            Database: class {
+                exec(): void {}
+                prepare() {
+                    return {
+                        get: () => ({
+                            status,
+                            delivered_at: decidedAfterMs === null ? undefined : new Date(startedAt + decidedAfterMs).toISOString(),
+                        }),
+                    };
+                }
+                close(): void {}
+            },
+        }));
+        try {
+            expect(gateRequestDecidedBefore('gate-1', startedAt)).toBe(decidedBefore);
+        } finally {
+            mock.module('bun:sqlite', () => sqlite);
+        }
     });
 });
 
 describe('isDecidedGateStatus', () => {
-    // The predicate `gateRequestAlreadyDecided` rests on. An earlier revision
+    // The predicate `gateRequestDecidedBefore` rests on. An earlier revision
     // treated the mere presence of a row as decided, which made every `pending`
     // card — the live, unanswered state — look settled and brought back the
     // duplicate cards the claim exists to remove.

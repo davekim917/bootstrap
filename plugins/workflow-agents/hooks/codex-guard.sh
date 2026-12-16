@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Codex runs the tool when a PreToolUse hook times out, crashes or prints nothing, unless the registration sets
-# onFailure: block, which this manifest leaves off so NanoClaw's trust rows for it keep matching. This wrapper turns
-# each of those into a deny: the guard's own decision passes through only when the guard exits 0 with output, and a
+# onFailure: block, as this manifest does; a Codex home whose trust rows predate it doesn't run this hook at all. This
+# wrapper also turns each of those into a deny of its own: the guard's own decision passes through only when the guard exits 0 with output, and a
 # guard still running at the watchdog is killed and denied, before Codex's hook timeout would fire. The manifest passes
 # its own timeout as --hook-timeout, so the watchdog and the guard's approval wait follow whichever manifest Codex
 # loaded; without one, the watchdog sits under the 3660 s timeout older manifests set and the guard waits the hour.

@@ -18051,6 +18051,9 @@ var gateDeadlineMs;
 function nameGateWait(seconds, startedAtMs) {
   gateDeadlineMs = Number.isSafeInteger(seconds) && seconds > 0 && Number.isFinite(startedAtMs) ? startedAtMs + Math.min(seconds, MAX_GATE_WAIT_SECONDS) * 1000 : undefined;
 }
+function nameGateWaitFrom(value, startedAtMs) {
+  nameGateWait(value !== undefined && /^[1-9][0-9]{0,8}$/.test(value) ? Number(value) : 0, startedAtMs);
+}
 function namedGateWaitMs() {
   return gateDeadlineMs === undefined ? undefined : Math.floor(gateDeadlineMs - Date.now());
 }
@@ -18059,12 +18062,23 @@ var DEFERRED_POLL_MS = 8000;
 function nameGateMode(mode) {
   gateMode = mode;
 }
-var NANOCLAW_CAPABILITIES = "/workspace/capabilities.json";
-function hostRecordsDeferredApprovals(file = NANOCLAW_CAPABILITIES) {
+var NANOCLAW_SESSION_CONTEXT = "/app/.nanoclaw-session.json";
+function hostRecordsDeferredApprovals(file = NANOCLAW_SESSION_CONTEXT) {
   try {
     return JSON.parse(readFileSync3(file, "utf-8"))?.gates?.deferredApprovals === true;
   } catch {
     return false;
+  }
+}
+function gateDirIdentity(cwd) {
+  try {
+    const real = realpathSync4(cwd);
+    const st = statSync3(real, { bigint: true });
+    if (!st.isDirectory())
+      return null;
+    return { path: real, dev: String(st.dev), ino: String(st.ino) };
+  } catch {
+    return null;
   }
 }
 function gateWaitLeftMs() {
@@ -18104,6 +18118,57 @@ function registeredHookTimeoutSeconds(file, marker, blocking) {
   }
   return null;
 }
+var CODEX_PLUGIN_SNAPSHOT_ROOT = "/opt/nanoclaw/codex-plugin-snapshots";
+var MOUNTED_CODEX_GUARD_MANIFEST = "/workspace/plugins/bootstrap/plugins/workflow-agents/hooks/workflow-hooks.json";
+var CODEX_GUARD_DEFERS_FLAG = "--defers";
+function codexGuardManifests(codexHome = process.env.CODEX_HOME || join4(homedir3(), ".codex")) {
+  const manifests = [MOUNTED_CODEX_GUARD_MANIFEST];
+  const walk = (dir, depth) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory())
+        continue;
+      const child = join4(dir, entry.name);
+      if (entry.name === "hooks")
+        manifests.push(join4(child, "workflow-hooks.json"));
+      else if (depth > 0)
+        walk(child, depth - 1);
+    }
+  };
+  walk(CODEX_PLUGIN_SNAPSHOT_ROOT, 4);
+  walk(join4(codexHome, "plugins", "cache"), 4);
+  return manifests.filter((file) => existsSync2(file));
+}
+function codexGuardCommand(file) {
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync3(file, "utf-8"));
+  } catch {
+    return null;
+  }
+  const groups = parsed?.hooks?.PreToolUse;
+  if (!Array.isArray(groups))
+    return null;
+  for (const group of groups) {
+    for (const handler of group?.hooks ?? []) {
+      const command = handler?.command;
+      if (typeof command === "string" && command.includes("codex-guard.sh"))
+        return command;
+    }
+  }
+  return null;
+}
+function nameCodexGate(startedAtMs, opts = {}) {
+  const peerManifests = opts.peerManifests ?? codexGuardManifests();
+  nameCodexGateWait(startedAtMs, { ...opts, peerManifests });
+  const peersDefer = peerManifests.every((file) => codexGuardCommand(file)?.includes(CODEX_GUARD_DEFERS_FLAG) === true);
+  nameGateMode(peersDefer && hostRecordsDeferredApprovals(opts.sessionContext) ? "deferred" : "held");
+}
 function nameCodexGateWait(startedAtMs, opts = {}) {
   const full = CODEX_GUARD_WAIT_SECONDS + GATE_KILL_MARGIN_SECONDS;
   const system = registeredHookTimeoutSeconds(opts.systemHooksPath ?? CODEX_SYSTEM_HOOKS_PATH, CODEX_SYSTEM_GUARD_MARKER, true);
@@ -18136,14 +18201,17 @@ function sweepStaleClaims(nowMs) {
 function isDecidedGateStatus(status) {
   return status === "delivered" || status === "failed";
 }
-function gateRequestAlreadyDecided(requestId) {
+function gateRequestDecidedBefore(requestId, sinceMs) {
   const { Database } = __require("bun:sqlite");
   let db;
   try {
     db = new Database(NANOCLAW_INBOUND_DB, { readonly: true });
     db.exec("PRAGMA busy_timeout = 2000");
-    const row = db.prepare("SELECT status FROM delivered WHERE message_out_id = ?").get(requestId);
-    return isDecidedGateStatus(row?.status);
+    const row = db.prepare("SELECT status, delivered_at FROM delivered WHERE message_out_id = ?").get(requestId);
+    if (!isDecidedGateStatus(row?.status))
+      return false;
+    const decidedAt = typeof row?.delivered_at === "string" ? Date.parse(row.delivered_at) : NaN;
+    return !(decidedAt >= sinceMs);
   } catch {
     return true;
   } finally {
@@ -18209,6 +18277,7 @@ function gateRequestContent(requestId, label, summary, command, action, card = {
     label,
     summary,
     ...filing.cwd ? { cwd: filing.cwd } : {},
+    ...filing.dir ? { dir: filing.dir } : {},
     ...filing.mode ? { mode: filing.mode } : {},
     command,
     ...card.pureSend ? { pureSend: true } : {},
@@ -18362,9 +18431,11 @@ function runGateRequest(command, reason, opts) {
   const label = opts.label ?? reason;
   const summary = opts.summary ?? reason;
   const waitMs = namedGateWaitMs();
-  const deferred = gateMode === "deferred" && typeof opts.cwd === "string" && opts.cwd !== "" && hostRecordsDeferredApprovals();
+  const dir = opts.cwd ? gateDirIdentity(opts.cwd) : null;
+  const deferred = gateMode === "deferred" && dir !== null && hostRecordsDeferredApprovals();
   const filing = {
     ...opts.cwd ? { cwd: opts.cwd } : {},
+    ...dir ? { dir } : {},
     ...deferred ? { mode: "deferred" } : {}
   };
   if (!deferred && waitMs !== undefined && waitMs < MIN_GATE_WAIT_MS)
@@ -18373,7 +18444,7 @@ function runGateRequest(command, reason, opts) {
   const key = opts.toolUseId ? gateClaimKey(opts.toolUseId, opts.action) : null;
   if (key) {
     const claim = claimGateRequest(key);
-    if (!claim.owner && claim.requestId && !gateRequestAlreadyDecided(claim.requestId)) {
+    if (!claim.owner && claim.requestId && !gateRequestDecidedBefore(claim.requestId, performance.timeOrigin)) {
       const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs, filing);
       const stored = stagedRequest(claim.requestId);
       const receipt = peerReceipt(stored, own);
@@ -20848,6 +20919,7 @@ function onecliTokenInScripts(commands, line, depth = 0, underRun = false) {
 }
 export {
   ALLOWED_FILES,
+  CODEX_GUARD_DEFERS_FLAG,
   CODEX_GUARD_WAIT_SECONDS,
   CODEX_SYSTEM_HOOKS_PATH,
   DBT_WRITE,
@@ -20875,9 +20947,9 @@ export {
   LITERAL_CREDENTIAL_REASON,
   MAX_GATE_WAIT_SECONDS,
   MERGE_SCOPE_FILE_ENV,
-  NANOCLAW_CAPABILITIES,
   NANOCLAW_INBOUND_DB,
   NANOCLAW_OUTBOUND_DB,
+  NANOCLAW_SESSION_CONTEXT,
   OPERATOR_OVERRIDE_FLAGS,
   PEER_WAIT_SKEW_MS,
   PG_PRIVILEGE_SQL_PATTERNS,
@@ -20921,6 +20993,7 @@ export {
   checkRmDecision,
   checkSqlBody,
   claimGateRequest,
+  codexGuardManifests,
   commandLineOf,
   commandName,
   computeGateHash,
@@ -20953,9 +21026,10 @@ export {
   firstProtectedPath,
   formattedText,
   gateClaimKey,
+  gateDirIdentity,
   gateReceiptOf,
-  gateRequestAlreadyDecided,
   gateRequestContent,
+  gateRequestDecidedBefore,
   gateWaitLeftMs,
   gatedSlackPosts,
   gitHookBypassReason,
@@ -20983,9 +21057,11 @@ export {
   localPgRewriteOf,
   localPgTargetOf,
   localRedisTargetOf,
+  nameCodexGate,
   nameCodexGateWait,
   nameGateMode,
   nameGateWait,
+  nameGateWaitFrom,
   normalizeCommandFallback,
   normalizeEditPath,
   normalizePath,

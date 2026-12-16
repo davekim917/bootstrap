@@ -22,6 +22,14 @@ async function run(wrapper: string, stdin: string, options: RunOptions = {}): Pr
     return { status, stdout: await new Response(proc.stdout).text(), ms: performance.now() - started };
 }
 
+/** What follows the event name in the codex-guard command this plugin's manifest registers. */
+function manifestArgs(): string[] {
+    const manifest = JSON.parse(readFileSync(join(import.meta.dir, 'workflow-hooks.json'), 'utf-8'));
+    const command: string = manifest.hooks.PreToolUse.flatMap((g: { hooks: Array<{ command: string }> }) => g.hooks)
+        .find((h: { command: string }) => h.command.includes('codex-guard.sh')).command;
+    return command.split(' PreToolUse ')[1].split(' ');
+}
+
 function scratch(prefix: string): string {
     const root = mkdtempSync(join(tmpdir(), prefix));
     roots.push(root);
@@ -234,6 +242,7 @@ describe("the guard's approval wait follows the timeout the manifest Codex loade
         ['a day, capped at four hours', ['--hook-timeout', '86400'], '14400'],
         ['a manifest from before it named one', [], 'undefined'],
         ['a malformed timeout', ['--hook-timeout', '4h'], 'undefined'],
+        ['the arguments this plugin\'s own manifest passes', manifestArgs(), '14400'],
     ])('%s', async (_what, args, wait) => {
         const { stdout } = await run(withStandIn(echoWait), '{}', { args, env: { ...process.env, NANOCLAW_GATE_WAIT_SECONDS: '99999' } });
         expect(denyReason(stdout)).toBe(wait);

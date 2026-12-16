@@ -12299,6 +12299,14 @@ export function nameGateWait(seconds: number, startedAtMs: number): void {
             : undefined;
 }
 
+/**
+ * Names the wait from the text of NANOCLAW_GATE_WAIT_SECONDS as an adapter's registration hands it over (a positive
+ * whole number of seconds); anything else names none, which is the hour.
+ */
+export function nameGateWaitFrom(value: string | undefined, startedAtMs: number): void {
+    nameGateWait(value !== undefined && /^[1-9][0-9]{0,8}$/.test(value) ? Number(value) : 0, startedAtMs);
+}
+
 /** The whole milliseconds left for the next gate (a process clock can be fractional): undefined when none was named. */
 function namedGateWaitMs(): number | undefined {
     return gateDeadlineMs === undefined ? undefined : Math.floor(gateDeadlineMs - Date.now());
@@ -12318,18 +12326,37 @@ export function nameGateMode(mode: 'held' | 'deferred'): void {
     gateMode = mode;
 }
 
-/** The host's description of itself, written into the session when it spawned this container. */
-export const NANOCLAW_CAPABILITIES = '/workspace/capabilities.json';
+/**
+ * The context the host writes for this session when it spawns the container, mounted read-only and outside every
+ * path the agent can write, so only that host can say what it supports.
+ */
+export const NANOCLAW_SESSION_CONTEXT = '/app/.nanoclaw-session.json';
 
 /**
  * Whether the host that spawned this container records deferred approvals. A host that does not would answer a
  * deferred request as a held one, approving a hook that already returned, so the gate is filed held instead.
  */
-export function hostRecordsDeferredApprovals(file: string = NANOCLAW_CAPABILITIES): boolean {
+export function hostRecordsDeferredApprovals(file: string = NANOCLAW_SESSION_CONTEXT): boolean {
     try {
         return (JSON.parse(readFileSync(file, 'utf-8')) as { gates?: { deferredApprovals?: unknown } })?.gates?.deferredApprovals === true;
     } catch {
         return false;
+    }
+}
+
+/**
+ * The directory a command runs in, as the kernel will resolve it: its real path, device and inode. A path string can
+ * name a symlink the agent repoints between an approval and its retry; this identity cannot. Null when it can't be
+ * resolved, and then no retry can be approved for it.
+ */
+export function gateDirIdentity(cwd: string): GateDirIdentity | null {
+    try {
+        const real = realpathSync(cwd);
+        const st = statSync(real, { bigint: true });
+        if (!st.isDirectory()) return null;
+        return { path: real, dev: String(st.dev), ino: String(st.ino) };
+    } catch {
+        return null;
     }
 }
 
@@ -12385,6 +12412,74 @@ export function registeredHookTimeoutSeconds(file: string, marker: string, block
  * `peerManifests` that Codex may have loaded codex-guard from. Unless every bound holds the full wait this names
  * nothing, so every hook waits the hour and files the same unnamed card it always has.
  */
+/** NanoClaw's host snapshots of installed plugin versions, one directory per version. */
+const CODEX_PLUGIN_SNAPSHOT_ROOT = '/opt/nanoclaw/codex-plugin-snapshots';
+/** The plugin checkout NanoClaw mounts into every container. */
+const MOUNTED_CODEX_GUARD_MANIFEST = '/workspace/plugins/bootstrap/plugins/workflow-agents/hooks/workflow-hooks.json';
+/** What a codex-guard registration carries when the code it runs files deferred requests. */
+export const CODEX_GUARD_DEFERS_FLAG = '--defers';
+
+/**
+ * Every manifest Codex may have loaded this plugin's codex-guard from: the mounted checkout, each host snapshot, and
+ * the copies Codex installed into its home's plugin cache. Both of a Codex call's guards (NanoClaw's chain and
+ * codex-guard) judge the same set, so they agree on how long the shared card lasts and whether it is deferred.
+ */
+export function codexGuardManifests(codexHome: string = process.env.CODEX_HOME || join(homedir(), '.codex')): string[] {
+    const manifests = [MOUNTED_CODEX_GUARD_MANIFEST];
+    const walk = (dir: string, depth: number): void => {
+        let entries: import('fs').Dirent[];
+        try {
+            entries = readdirSync(dir, { withFileTypes: true });
+        } catch {
+            return;
+        }
+        for (const entry of entries) {
+            if (!entry.isDirectory()) continue;
+            const child = join(dir, entry.name);
+            if (entry.name === 'hooks') manifests.push(join(child, 'workflow-hooks.json'));
+            else if (depth > 0) walk(child, depth - 1);
+        }
+    };
+    walk(CODEX_PLUGIN_SNAPSHOT_ROOT, 4);
+    walk(join(codexHome, 'plugins', 'cache'), 4);
+    return manifests.filter((file) => existsSync(file));
+}
+
+/** The PreToolUse command the registration in `file` gives codex-guard, or null. */
+function codexGuardCommand(file: string): string | null {
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(readFileSync(file, 'utf-8'));
+    } catch {
+        return null;
+    }
+    const groups = (parsed as { hooks?: { PreToolUse?: unknown } } | null)?.hooks?.PreToolUse;
+    if (!Array.isArray(groups)) return null;
+    for (const group of groups) {
+        for (const handler of ((group as { hooks?: unknown } | null)?.hooks as unknown[] | undefined) ?? []) {
+            const command = (handler as { command?: unknown } | null)?.command;
+            if (typeof command === 'string' && command.includes('codex-guard.sh')) return command;
+        }
+    }
+    return null;
+}
+
+/**
+ * Names both of this Codex hook process's gate settings from one view of every guard that gates the call, so
+ * NanoClaw's chain and codex-guard always agree: the wait (nameCodexGateWait) and the mode. Deferred only when the host
+ * records deferred approvals and every codex-guard registration Codex may have loaded runs code that defers; any older
+ * one would hold on the same call, so then both hold.
+ */
+export function nameCodexGate(
+    startedAtMs: number,
+    opts: { systemHooksPath?: string; peerManifests?: string[]; ownLimitSeconds?: number; sessionContext?: string } = {},
+): void {
+    const peerManifests = opts.peerManifests ?? codexGuardManifests();
+    nameCodexGateWait(startedAtMs, { ...opts, peerManifests });
+    const peersDefer = peerManifests.every((file) => codexGuardCommand(file)?.includes(CODEX_GUARD_DEFERS_FLAG) === true);
+    nameGateMode(peersDefer && hostRecordsDeferredApprovals(opts.sessionContext) ? 'deferred' : 'held');
+}
+
 export function nameCodexGateWait(
     startedAtMs: number,
     opts: { systemHooksPath?: string; peerManifests?: string[]; ownLimitSeconds?: number } = {},
@@ -12465,47 +12560,27 @@ export function isDecidedGateStatus(status: string | null | undefined): boolean 
 }
 
 /**
- * Has this requestId ALREADY been decided?
- *
- * A live peer publishes an id that nothing has answered yet, so a published id
- * that already carries a `delivered` row is not a peer to wait on — it is a past
- * decision being replayed, and honouring it would hand this tool call an
- * approval a human gave to a different command.
- *
- * The claim directory lives under /tmp, which an agent can write to, so this is
- * the one check that cannot be skipped: without it, planting a claim pointing at
- * any previously-approved requestId skips the gate outright. (It also covers the
- * no-attacker case — a `tool_use_id` repeating inside the sweep window would
- * otherwise reuse the earlier decision.)
- *
- * DECIDED means `delivered` or `failed` — NOT `pending`. The host writes a
- * `pending` row the moment it posts the card and leaves it there for the whole
- * decision window (nanoclaw `src/modules/bash-gate/index.ts` →
- * `src/modules/mailbox/ops/delivery.ts`), so `pending` is precisely the state a
- * loser SHOULD wait on. Counting it as decided fails safe but reintroduces the
- * duplicate cards this whole mechanism removes: every loser arriving more than
- * one host poll (~1s) after the owner staged would raise its own card, and a
- * command needing both the destructive and the email gate would raise four.
- * Every other reader agrees — `pollDeliveredTable` below, and nanoclaw's
- * `container/agent-runner/src/db/delivery-acks.ts`, both treat `pending` as
- * unresolved.
- *
- * Unreadable DB, missing table, anything unexpected: answer TRUE. "I could not
- * check" must refuse the shortcut and make the caller stage its own card, never
- * wave it through.
+ * Whether `requestId` was decided before `sinceMs`: a published claim may be honoured only when it is not. The claim
+ * directory is one an agent can write, so a claim pointing at a past decision is a replay. A peer's request decided
+ * after this hook process started belongs to this same tool call (Codex starts every hook of a call before running
+ * it, and a later call's hooks are new processes), so its answer is this hook's too. DECIDED means `delivered` or
+ * `failed`, never `pending`, the state a peer waits on while the card is open. Unreadable, missing table, an undated
+ * row, anything unexpected: true, so the caller stages its own card.
  */
-export function gateRequestAlreadyDecided(requestId: string): boolean {
+export function gateRequestDecidedBefore(requestId: string, sinceMs: number): boolean {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
     let db: import('bun:sqlite').Database | undefined;
     try {
         db = new Database(NANOCLAW_INBOUND_DB, { readonly: true });
         db.exec('PRAGMA busy_timeout = 2000');
-        const row = db.prepare('SELECT status FROM delivered WHERE message_out_id = ?').get(requestId) as
-            | { status?: string }
+        const row = db.prepare('SELECT status, delivered_at FROM delivered WHERE message_out_id = ?').get(requestId) as
+            | { status?: string; delivered_at?: string }
             | undefined
             | null;
-        return isDecidedGateStatus(row?.status);
+        if (!isDecidedGateStatus(row?.status)) return false;
+        const decidedAt = typeof row?.delivered_at === 'string' ? Date.parse(row.delivered_at) : NaN;
+        return !(decidedAt >= sinceMs);
     } catch {
         return true;
     } finally {
@@ -12635,6 +12710,10 @@ export type GateRequestCard = EmailCard & { sendParts?: string[]; textFlattened?
  * NanoClaw's in-tree email hook joins a peer's card only when the stored request equals, field for field, the one it
  * would file itself for the same tool call, and that one carries the tool call.
  */
+export type GateDirIdentity = { path: string; dev: string; ino: string };
+/** Where a gated command runs and how it is filed: a deferred request names its directory by identity. */
+export type GateFiling = { cwd?: string; dir?: GateDirIdentity; mode?: 'deferred' };
+
 export function gateRequestContent(
     requestId: string,
     label: string,
@@ -12644,7 +12723,7 @@ export function gateRequestContent(
     card: GateRequestCard = {},
     toolUseId?: string,
     waitMs?: number,
-    filing: { cwd?: string; mode?: 'deferred' } = {},
+    filing: GateFiling = {},
 ): string {
     return JSON.stringify({
         action,
@@ -12652,6 +12731,7 @@ export function gateRequestContent(
         label,
         summary,
         ...(filing.cwd ? { cwd: filing.cwd } : {}),
+        ...(filing.dir ? { dir: filing.dir } : {}),
         ...(filing.mode ? { mode: filing.mode } : {}),
         // The host renders a bounded head+tail preview and retains the full
         // command in its approval record. Truncating here would discard final
@@ -12678,7 +12758,7 @@ export function writeGateRequest(
     card: GateRequestCard = {},
     toolUseId?: string,
     waitMs?: number,
-    filing: { cwd?: string; mode?: 'deferred' } = {},
+    filing: GateFiling = {},
 ): string {
     // Dynamic import so non-NanoClaw environments (plain Claude Code) never
     // touch bun:sqlite — the module is only present under bun runtime.
@@ -12933,9 +13013,11 @@ export function runGateRequest(
     const label = opts.label ?? reason;
     const summary = opts.summary ?? reason;
     const waitMs = namedGateWaitMs();
-    const deferred = gateMode === 'deferred' && typeof opts.cwd === 'string' && opts.cwd !== '' && hostRecordsDeferredApprovals();
-    const filing: { cwd?: string; mode?: 'deferred' } = {
+    const dir = opts.cwd ? gateDirIdentity(opts.cwd) : null;
+    const deferred = gateMode === 'deferred' && dir !== null && hostRecordsDeferredApprovals();
+    const filing: GateFiling = {
         ...(opts.cwd ? { cwd: opts.cwd } : {}),
+        ...(dir ? { dir } : {}),
         ...(deferred ? { mode: 'deferred' as const } : {}),
     };
     if (!deferred && waitMs !== undefined && waitMs < MIN_GATE_WAIT_MS) return 'timeout';
@@ -12944,7 +13026,9 @@ export function runGateRequest(
     const key = opts.toolUseId ? gateClaimKey(opts.toolUseId, opts.action) : null;
     if (key) {
         const claim = claimGateRequest(key);
-        if (!claim.owner && claim.requestId && !gateRequestAlreadyDecided(claim.requestId)) {
+        // A peer's request decided after this process started is this same call's answer (its other hook got there
+        // first); one decided before is an earlier call's, whose id this call may not reuse.
+        if (!claim.owner && claim.requestId && !gateRequestDecidedBefore(claim.requestId, performance.timeOrigin)) {
             // A peer guard already staged this exact card. Wait on ITS decision
             // so the human answers once and both guards honour that one answer.
             const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs, filing);

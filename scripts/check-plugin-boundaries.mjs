@@ -656,15 +656,18 @@ const claudeGateWait = claudeNamedWait === undefined ? GATE_WAIT_SECONDS : Math.
 if (!(claudeGateHook?.timeout > claudeGateWait) || claudeGateHook?.onFailure !== 'block') {
   fail(`the Claude block-destructive hook needs a timeout above its ${claudeGateWait}s approval wait and onFailure: block`);
 }
-// codex-guard.sh denies when its guard times out or crashes, since this manifest sets no onFailure. The manifest hands
-// the wrapper its own timeout, from which the wrapper derives its watchdog and the guard's wait, so the two must agree,
-// and must leave the four-hour wait plus the margins. Without the argument the wrapper keeps the hour under 3660 s.
+// The Codex guard gates sends no other registration does (NanoClaw's chain passes non-Bash tools), so Codex itself
+// must block when it times out or crashes. The manifest hands the wrapper its own timeout, from which the wrapper
+// derives its watchdog and the guard's wait, so the two must agree, and must leave the four-hour wait plus the margins.
+// Without the argument the wrapper keeps the hour under 3660 s. --defers tells NanoClaw's chain this version files
+// deferred requests, so the two of them agree on the mode.
 const codexGateHook = codexHookManifest?.hooks?.PreToolUse?.flatMap((entry) => entry.hooks ?? [])
   .find((hook) => hook.command?.includes('codex-guard.sh'));
 const codexWrapper = readText('plugins/workflow-agents/hooks/codex-guard.sh') ?? '';
-const codexPassedTimeout = Number(/ --hook-timeout (\d+)$/.exec(codexGateHook?.command ?? '')?.[1]);
+const codexPassedTimeout = Number(/ --hook-timeout (\d+) --defers$/.exec(codexGateHook?.command ?? '')?.[1]);
+if (codexGateHook?.onFailure !== 'block') fail('the Codex guard hook needs onFailure: block');
 if (!(codexPassedTimeout === codexGateHook?.timeout && codexPassedTimeout >= MAX_NAMED_GATE_WAIT_SECONDS + 60)) {
-  fail(`the Codex guard hook must pass its own timeout as --hook-timeout, at least ${MAX_NAMED_GATE_WAIT_SECONDS + 60}s`);
+  fail(`the Codex guard hook must pass its own timeout as --hook-timeout, at least ${MAX_NAMED_GATE_WAIT_SECONDS + 60}s, then --defers`);
 }
 if (Number(/^MAX_GATE_WAIT_SECONDS=(\d+)$/m.exec(codexWrapper)?.[1]) !== MAX_NAMED_GATE_WAIT_SECONDS) {
   fail(`codex-guard.sh MAX_GATE_WAIT_SECONDS must equal the core's ${MAX_NAMED_GATE_WAIT_SECONDS}`);

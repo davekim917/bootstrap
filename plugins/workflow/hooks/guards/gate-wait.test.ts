@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -7,6 +7,8 @@ import * as realCore from './block-destructive-core';
 
 const CORE = './block-destructive-core';
 const HOUR = 60 * 60 * 1000;
+/** A directory that exists, as a command's working directory must for a deferred request to name it. */
+const APP = realpathSync(mkdtempSync(join(tmpdir(), 'gate-app-')));
 /** The real exports, taken before any case replaces the module, so each case can put them back. */
 const REAL = { ...realCore };
 
@@ -40,11 +42,12 @@ describe('the wait a gate files and holds', () => {
     });
 
     test.each([
-        ['deferred, unanswered at once: the card stays, the hook returns', 'deferred', '/w/app', 'timeout', 'deferred', { cwd: '/w/app', mode: 'deferred' }, 8_000],
-        ['deferred, a grant answers at once', 'deferred', '/w/app', 'approved', 'approved', { cwd: '/w/app', mode: 'deferred' }, 8_000],
+        ['deferred, unanswered at once: the card stays, the hook returns', 'deferred', APP, 'timeout', 'deferred', { cwd: APP, mode: 'deferred' }, 8_000],
+        ['deferred, a grant answers at once', 'deferred', APP, 'approved', 'approved', { cwd: APP, mode: 'deferred' }, 8_000],
         ['deferred but naming no directory: held, since no grant could bind it', 'deferred', undefined, 'timeout', 'timeout', {}, HOUR],
-        ['held, naming a directory: a retry another hook was approved for', 'held', '/w/app', 'approved', 'approved', { cwd: '/w/app' }, HOUR],
-        ['deferred, but the host records no deferred approvals: held', 'deferred', '/w/app', 'timeout', 'timeout', { cwd: '/w/app' }, HOUR, false],
+        ['deferred, naming a directory that does not resolve: held', 'deferred', join(APP, 'gone'), 'timeout', 'timeout', { cwd: join(APP, 'gone') }, HOUR],
+        ['held, naming a directory: a retry another hook was approved for', 'held', APP, 'approved', 'approved', { cwd: APP }, HOUR],
+        ['deferred, but the host records no deferred approvals: held', 'deferred', APP, 'timeout', 'timeout', { cwd: APP }, HOUR, false],
     ] as const)('%s', async (_what, mode, cwd, answer, decision, filed, waitedMs, hostDefers = true) => {
         const result = await gate(undefined, { mode, cwd, answer, hostDefers });
         expect(result.decision).toBe(decision);
@@ -151,5 +154,108 @@ describe("a Codex gate's wait comes from the registrations that kill it", () => 
         writeFileSync(file, JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'bash other.sh', timeout: 14460, onFailure: 'block' }] }] } }));
         REAL.nameCodexGateWait(Date.now(), { systemHooksPath: file });
         expect(REAL.gateWaitLeftMs()).toBeUndefined();
+    });
+});
+
+describe("a Codex call's two guards name one wait and one mode", () => {
+    const dirs: string[] = [];
+    afterEach(() => {
+        REAL.nameGateWait(0, 0);
+        REAL.nameGateMode('held');
+        mock.module(CORE, () => REAL);
+        for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    });
+    function file(name: string, body: unknown): string {
+        const dir = mkdtempSync(join(tmpdir(), 'codex-gate-'));
+        dirs.push(dir);
+        writeFileSync(join(dir, name), JSON.stringify(body));
+        return join(dir, name);
+    }
+    const system = () =>
+        file('hooks.json', { hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'bun /app/src/codex-hooks/cli.ts PreToolUse', timeout: 14460, onFailure: 'block' }] }] } });
+    const guard = (args: string, timeout: number) =>
+        file('workflow-hooks.json', { hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: `bash "${'$'}{PLUGIN_ROOT}/hooks/codex-guard.sh" PreToolUse${args}`, timeout, onFailure: 'block' }] }] } });
+    const context = (deferredApprovals: boolean) => file('session.json', { gates: { deferredApprovals } });
+    const NEW = () => guard(' --hook-timeout 14460 --defers', 14460);
+
+    test.each([
+        ['every codex-guard copy defers and the host records it', () => [NEW()], true, 4 * HOUR, 'deferred'],
+        ['an older copy Codex may have loaded holds the hour', () => [NEW(), guard('', 3660)], true, HOUR, undefined],
+        ['an older copy holds four hours but cannot defer', () => [NEW(), guard(' --hook-timeout 14460', 14460)], true, 4 * HOUR, undefined],
+        ['the host does not record deferred approvals', () => [NEW()], false, 4 * HOUR, undefined],
+    ] as Array<[string, () => string[], boolean, number, string | undefined]>)('%s', async (_what, peers, hostDefers, most, mode) => {
+        const views = { systemHooksPath: system(), peerManifests: peers(), sessionContext: context(hostDefers) };
+        const filed: Array<{ waitMs?: number; mode?: string }> = [];
+        // NanoClaw's chain names no limit of its own; codex-guard passes what its wrapper left it.
+        for (const ownLimitSeconds of [undefined, 14400]) {
+            REAL.nameCodexGate(Date.now(), { ...views, ownLimitSeconds });
+            const { staged } = await gate(undefined, { cwd: APP, answer: 'timeout', hostDefers });
+            filed.push({ waitMs: staged[0].waitMs as number | undefined, mode: staged[0].mode as string | undefined });
+        }
+        expect(filed[0].mode).toBe(mode);
+        expect(filed[1].mode).toBe(mode);
+        for (const { waitMs } of filed) {
+            expect(waitMs ?? HOUR).toBeLessThanOrEqual(most);
+            expect(waitMs ?? HOUR).toBeGreaterThan(most - 5_000);
+        }
+    });
+});
+
+describe('a deferred request names its directory by what the kernel will run in', () => {
+    test('repointing a symlink between the approval and the retry changes what the retry files', async () => {
+        const root = realpathSync(mkdtempSync(join(tmpdir(), 'gate-dir-')));
+        try {
+            mkdirSync(join(root, 'a'));
+            mkdirSync(join(root, 'b'));
+            symlinkSync(join(root, 'a'), join(root, 'app'));
+            const approved = await gate(undefined, { mode: 'deferred', cwd: join(root, 'app'), answer: 'timeout' });
+            rmSync(join(root, 'app'));
+            symlinkSync(join(root, 'b'), join(root, 'app'));
+            const retry = await gate(undefined, { mode: 'deferred', cwd: join(root, 'app'), answer: 'timeout' });
+            expect(approved.staged[0].cwd).toBe(retry.staged[0].cwd);
+            expect((approved.staged[0].dir as { path: string }).path).toBe(join(root, 'a'));
+            expect((retry.staged[0].dir as { path: string }).path).toBe(join(root, 'b'));
+            expect((approved.staged[0].dir as { ino: string }).ino).not.toBe((retry.staged[0].dir as { ino: string }).ino);
+        } finally {
+            REAL.nameGateMode('held');
+            mock.module(CORE, () => REAL);
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    test('a directory replaced at the same path is another directory', () => {
+        const root = realpathSync(mkdtempSync(join(tmpdir(), 'gate-dir-')));
+        try {
+            mkdirSync(join(root, 'app'));
+            const before = REAL.gateDirIdentity(join(root, 'app'));
+            rmSync(join(root, 'app'), { recursive: true });
+            writeFileSync(join(root, 'filler'), '');
+            mkdirSync(join(root, 'app'));
+            const after = REAL.gateDirIdentity(join(root, 'app'));
+            expect(before?.path).toBe(after?.path);
+            expect(before?.ino === after?.ino && before?.dev === after?.dev).toBe(false);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('the codex-guard copies both Codex guards judge', () => {
+    test('include every copy Codex installed into its home, at any version', () => {
+        const home = mkdtempSync(join(tmpdir(), 'codex-home-'));
+        try {
+            for (const version of ['2.71.0', '2.73.0']) {
+                const hooks = join(home, 'plugins', 'cache', 'davekim917-bootstrap', 'bootstrap-workflow-agents', version, 'hooks');
+                mkdirSync(hooks, { recursive: true });
+                writeFileSync(join(hooks, 'workflow-hooks.json'), '{}');
+            }
+            mkdirSync(join(home, 'plugins', 'cache', 'other', 'hooks-not-here'), { recursive: true });
+            expect(REAL.codexGuardManifests(home).filter((file) => file.startsWith(home)).sort()).toEqual([
+                join(home, 'plugins/cache/davekim917-bootstrap/bootstrap-workflow-agents/2.71.0/hooks/workflow-hooks.json'),
+                join(home, 'plugins/cache/davekim917-bootstrap/bootstrap-workflow-agents/2.73.0/hooks/workflow-hooks.json'),
+            ]);
+        } finally {
+            rmSync(home, { recursive: true, force: true });
+        }
     });
 });

@@ -16,8 +16,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"${PLUGIN_ROOT}/hooks/codex-guard.sh\" PreToolUse --hook-timeout 14460",
-            "timeout": 14460
+            "command": "bash \"${PLUGIN_ROOT}/hooks/codex-guard.sh\" PreToolUse --hook-timeout 14460 --defers",
+            "timeout": 14460,
+            "onFailure": "block"
           }
         ]
       }
