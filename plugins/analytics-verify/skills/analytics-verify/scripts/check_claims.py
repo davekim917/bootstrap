@@ -2908,7 +2908,7 @@ def cmd_verify(args):
     with open(prompt_path, 'w', encoding='utf-8') as fh:
         fh.write(_verifier_prompt(folder, os.path.basename(draft_path), args.ledger, args.deliverables, brief,
                                   author_notes, cut, args.author_family))
-    cmd = [os.path.abspath(codex), 'exec', '-m', cfg['model'], '-c', f'model_reasoning_effort={cfg["effort"]}']
+    cmd = [codex, 'exec', '-m', cfg['model'], '-c', f'model_reasoning_effort={cfg["effort"]}']
     if cfg['service_tier']:
         cmd += ['-c', f'service_tier={cfg["service_tier"]}']
     cmd += ['-s', cfg['sandbox'], '-C', folder, '--skip-git-repo-check', '--output-last-message', done_path, '-']
