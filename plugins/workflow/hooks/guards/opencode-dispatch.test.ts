@@ -843,29 +843,37 @@ describe('OpenCode 2 guard', () => {
 });
 
 describe('a gate held for its answer leaves the OpenCode server running', () => {
+  let sqlite: typeof import('bun:sqlite');
+  beforeEach(async () => {
+    sqlite = await import('bun:sqlite');
+  });
   afterEach(() => {
+    mock.module('bun:sqlite', () => sqlite);
     restoreModules();
   });
 
-  /** Stages nothing real; the host answers after `polls` empty reads, each a 100 ms pause the guard must not block on. */
-  function slowHost(polls: number) {
-    mock.module(CORE, () => ({
-      ...REAL_CORE,
-      IS_NANOCLAW: true,
-      writeGateRequest: (): string => 'gate-held',
-      pollDeliveredSteps: function* (): Generator<number, Decision, void> {
-        for (let i = 0; i < polls; i++) yield 100;
-        return 'approved';
+  /** The real poller reads an empty `delivered` table `emptyReads` times, then the owner's rejection. */
+  function slowHost(emptyReads: number) {
+    let reads = 0;
+    mock.module('bun:sqlite', () => ({
+      Database: class {
+        exec(): void {}
+        prepare() {
+          return { get: () => (++reads > emptyReads ? { status: 'failed', gate_receipt: null, error: null } : undefined) };
+        }
+        close(): void {}
       },
     }));
+    mock.module(CORE, () => ({ ...REAL_CORE, IS_NANOCLAW: true, writeGateRequest: (): string => 'gate-held' }));
     mock.module(EMAIL_CORE, () => withHostRecords(REAL_EMAIL));
+    return () => reads;
   }
 
   async function ticksWhile(run: () => Promise<void>): Promise<number> {
     let ticks = 0;
     const timer = setInterval(() => ticks++, 10);
     try {
-      await run();
+      await expect(run()).rejects.toThrow(/Cancelled by user/);
     } finally {
       clearInterval(timer);
     }
@@ -873,11 +881,12 @@ describe('a gate held for its answer leaves the OpenCode server running', () => 
   }
 
   test('through the OpenCode 1 hook', async () => {
-    slowHost(5);
+    const reads = slowHost(2);
     const { NanoclawGuard } = await import('./opencode-guard-core');
     const before = (await NanoclawGuard())['tool.execute.before'] as BeforeHook;
     const ticks = await ticksWhile(() => before({ tool: 'bash', sessionID: 's', callID: 'c' }, { args: { command: 'terraform destroy' } }));
-    expect(ticks).toBeGreaterThan(20);
+    expect(reads()).toBe(3);
+    expect(ticks).toBeGreaterThan(50);
   });
 
   test('through the OpenCode 2 hook', async () => {
@@ -886,8 +895,9 @@ describe('a gate held for its answer leaves the OpenCode server running', () => 
     const { dispatch } = await loadV2();
     if (flags === undefined) delete process.env.OPENCODE_FLAGS;
     else process.env.OPENCODE_FLAGS = flags;
-    slowHost(5);
+    const reads = slowHost(2);
     const ticks = await ticksWhile(() => dispatch('shell', { command: 'terraform destroy' }));
-    expect(ticks).toBeGreaterThan(20);
+    expect(reads()).toBe(3);
+    expect(ticks).toBeGreaterThan(50);
   });
 });
