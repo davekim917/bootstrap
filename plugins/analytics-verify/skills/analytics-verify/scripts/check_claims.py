@@ -2907,9 +2907,7 @@ def _stop(proc, seen):
         return sorted(left), bool(table)
 
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        left, visible = alive()
-        if not left and visible:
-            break
+        left, _ = alive()
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, sig)
         for pid in left:
