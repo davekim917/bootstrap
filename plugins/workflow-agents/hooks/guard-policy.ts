@@ -20,8 +20,9 @@ import {
     runEmailGate,
     runNanoclawGate,
     runSendGate,
+    shellCwdOf,
 } from './guards/block-destructive-core';
-import { evaluateEmailSend, evaluateEmailToolCall, type AccountBinding, type DraftBinding, type EmailCard } from './guards/email-gate-core';
+import { emailGateFields, evaluateEmailSend, evaluateEmailToolCall, type AccountBinding, type DraftBinding, type EmailCard } from './guards/email-gate-core';
 import { checkEditProtection, EDIT_TOOLS, editRefusal } from './guards/file-protection-core';
 
 export const SHELL_TOOLS = new Set(['exec_command', 'local_shell_call', 'shell', 'Bash']);
@@ -82,13 +83,6 @@ export function findFreshTeamAutoSentinel(
     }
 }
 
-/** Where the shell command runs: the tool's `workdir`, relative to the hook cwd, else the hook cwd. */
-function shellCwd(input: ToolCall): string {
-    const hookCwd = typeof input.cwd === 'string' ? input.cwd : process.cwd();
-    const workdir = input.tool_input?.workdir;
-    return typeof workdir === 'string' && workdir ? resolve(hookCwd, workdir) : hookCwd;
-}
-
 function prefixed(reason: string | undefined, fallback: string): string {
     const value = reason ?? fallback;
     return value.startsWith('BLOCKED:') || value.startsWith('GATED:')
@@ -123,15 +117,8 @@ export function emailReason(command: string, cwd?: string): { action: 'allow' } 
         nativeApproval: !IS_NANOCLAW,
     });
     if (verdict.action === 'allow') return { action: 'allow' };
-    return {
-        action: 'gate',
-        reason: verdict.label ?? verdict.reason ?? 'Outbound email send requires approval.',
-        summary: verdict.summary,
-        deny: verdict.deny,
-        card: { pureSend: verdict.pureSend, fullSummary: verdict.fullSummary, wholeEmail: verdict.wholeEmail },
-        draft: verdict.draft,
-        account: verdict.account,
-    };
+    const { label, summary, card } = emailGateFields(verdict);
+    return { action: 'gate', reason: label, summary, deny: verdict.deny, card, draft: verdict.draft, account: verdict.account };
 }
 
 /**
@@ -229,7 +216,7 @@ function decide(input: ToolCall, handoff: string): Verdict {
             return deny(snapshot.reason, 'Git mutations inside read-only repo snapshots are not allowed.');
         }
 
-        const cwd = shellCwd(input);
+        const cwd = shellCwdOf(input);
 
         const destructive = evaluateBashCommand(command, { cwd });
         if (destructive.action === 'block') {

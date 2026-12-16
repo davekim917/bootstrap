@@ -16,7 +16,7 @@ async function gate(named?: { seconds: number; startedAtMs: number }) {
             staged.push(JSON.parse((REAL.gateRequestContent as (...a: unknown[]) => string)('gate-1', ...args)));
             return 'gate-1';
         },
-        pollDeliveredTable: (_requestId: string, timeoutMs: number): 'approved' => {
+        pollDeliveredSteps: function* (_requestId: string, timeoutMs: number): Generator<number, 'approved', void> {
             waited.push(timeoutMs);
             return 'approved';
         },
@@ -68,5 +68,51 @@ describe('the wait a gate files and holds', () => {
         expect(core.writeGateRequest).toBe(REAL.writeGateRequest);
         const { decision, staged } = await gate();
         expect([decision, 'waitMs' in staged[0]]).toEqual(['approved', false]);
+    });
+});
+
+describe('one deadline, filed with the request and kept by the waiter', () => {
+    afterEach(() => {
+        REAL.nameGateWait(0, 0);
+        mock.module(CORE, () => REAL);
+    });
+
+    test('the request files the instant its wait ends, and the wait ends then', async () => {
+        const before = Date.now();
+        const { staged, waited } = await gate({ seconds: 4 * 60 * 60, startedAtMs: before });
+        const deadlineAt = staged[0].deadlineAt as number;
+        expect(deadlineAt).toBeGreaterThanOrEqual(before + (staged[0].waitMs as number));
+        expect(deadlineAt).toBeLessThanOrEqual(Date.now() + (staged[0].waitMs as number));
+        expect(Math.abs(before + waited[0] - deadlineAt)).toBeLessThan(1_000);
+    });
+
+    test.each([
+        ['an approval read before the deadline releases the command', 0, 'approved'],
+        ['an approval whose read finishes after the deadline is a timeout', 120, 'timeout'],
+    ])('%s', async (_what, readMs, expected) => {
+        const sqlite = await import('bun:sqlite');
+        const receipt = REAL.gateReceiptOf('{"requestId":"gate-late"}');
+        mock.module('bun:sqlite', () => ({
+            Database: class {
+                exec(): void {}
+                prepare() {
+                    return {
+                        get: () => {
+                            const until = Date.now() + readMs;
+                            while (Date.now() < until) {
+                                // The read itself outlasts the deadline, as a locked inbound.db can.
+                            }
+                            return { status: 'delivered', gate_receipt: receipt };
+                        },
+                    };
+                }
+                close(): void {}
+            },
+        }));
+        try {
+            expect(REAL.driveGate(REAL.pollDeliveredSteps('gate-late', 60, receipt))).toBe(expected);
+        } finally {
+            mock.module('bun:sqlite', () => sqlite);
+        }
     });
 });

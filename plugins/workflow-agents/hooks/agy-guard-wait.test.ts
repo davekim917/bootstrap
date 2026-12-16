@@ -20,7 +20,9 @@ async function filedWait(namedWait: string | undefined): Promise<number | undefi
             filed = JSON.parse((REAL.gateRequestContent as (...a: unknown[]) => string)('gate-1', ...args));
             return 'gate-1';
         },
-        pollDeliveredTable: () => 'timeout',
+        pollDeliveredSteps: function* (): Generator<number, 'timeout', void> {
+            return 'timeout';
+        },
     }));
     const { nameAgyGateWait } = await import('./agy-guard');
     nameAgyGateWait(namedWait, Date.now());

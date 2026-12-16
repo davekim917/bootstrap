@@ -143,6 +143,16 @@ export interface DraftBinding {
 /** What the host is told about leaving the command off the card. */
 export type EmailCard = Pick<EmailGateVerdict, 'pureSend' | 'fullSummary' | 'wholeEmail'>;
 
+/** The card title, body and fields a gated send's approval request carries; the body falls back to the title. */
+export function emailGateFields(verdict: EmailGateVerdict): { label: string; summary: string; card: EmailCard } {
+    const label = verdict.label ?? verdict.reason ?? 'Outbound email send requires approval.';
+    return {
+        label,
+        summary: verdict.summary ?? label,
+        card: { pureSend: verdict.pureSend, fullSummary: verdict.fullSummary, wholeEmail: verdict.wholeEmail },
+    };
+}
+
 /** Verdict for the email gate. On `gate`, `label` + `summary`
  *  describe the send for the approver. */
 export interface EmailGateVerdict {

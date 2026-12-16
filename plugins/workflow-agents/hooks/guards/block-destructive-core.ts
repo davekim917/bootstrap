@@ -42,7 +42,7 @@ import { endianness, homedir } from 'os';
 import { basename, dirname, join, normalize as pathNormalize, resolve as pathResolve } from 'path';
 import { parse } from 'unbash';
 import { fileURLToPath } from 'url';
-import { accountChangedSince, draftChangedSince, type AccountBinding, type DraftBinding, type EmailCard } from './email-gate-core';
+import { accountChangedSince, draftChangedSince, emailGateFields, type AccountBinding, type DraftBinding, type EmailCard, type EmailGateVerdict } from './email-gate-core';
 import { editRefusal, expandHome, filePathsFromPatch, firstProtectedPath, GATE_SETTING_FILES, GUARD_ROOTS, normalizeEditPath, realTarget } from './file-protection-core';
 import { BREAKS_CODE_BLOCK, CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, defuse, DOLLAR_QUOTE, evalWord, EXPANSION_QUOTE, fitLines, inline, messageBlock, oneLine, parseShell, plainSentence, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
 
@@ -12516,6 +12516,27 @@ export function sleepSync(ms: number): void {
 }
 
 /**
+ * A gate's wait written once, as steps: each `yield` is a pause in milliseconds. A hook that runs as its own process
+ * drives it with `driveGate`, blocking only itself. A plugin loaded into the agent's server drives it with
+ * `driveGateAsync`: a synchronous wait there freezes the server, whose runner stops hearing it and tears it down.
+ */
+export type GateSteps = Generator<number, GateDecision, void>;
+
+export function driveGate(steps: GateSteps): GateDecision {
+    for (let step = steps.next(); ; step = steps.next()) {
+        if (step.done) return step.value;
+        sleepSync(step.value);
+    }
+}
+
+export async function driveGateAsync(steps: GateSteps): Promise<GateDecision> {
+    for (let step = steps.next(); ; step = steps.next()) {
+        if (step.done) return step.value;
+        await new Promise((resolve) => setTimeout(resolve, step.value));
+    }
+}
+
+/**
  * Write a request_bash_gate system action to outbound.db. requestId === id,
  * so the container side can poll `delivered` with that same string to learn
  * whether the admin approved. seq must be odd (container-side convention —
@@ -12523,6 +12544,19 @@ export function sleepSync(ms: number): void {
  * any concurrent writeMessageOut from the agent-runner process.
  */
 export type GateAction = 'request_destructive_gate' | 'request_bash_gate' | 'request_prod_gate' | 'request_send_gate';
+
+/** The host-side handler each gate stages for. NanoClaw's in-tree hooks file the same actions through these names. */
+export const DESTRUCTIVE_GATE_ACTION = 'request_destructive_gate' satisfies GateAction;
+export const PROD_GATE_ACTION = 'request_prod_gate' satisfies GateAction;
+export const EMAIL_GATE_ACTION = 'request_bash_gate' satisfies GateAction;
+export const SEND_GATE_ACTION = 'request_send_gate' satisfies GateAction;
+
+/** Where a tool call's shell command runs: the tool's `workdir`, relative to the hook cwd, else the hook cwd. */
+export function shellCwdOf(call: { cwd?: unknown; tool_input?: Record<string, unknown> }): string {
+    const hookCwd = typeof call.cwd === 'string' ? call.cwd : process.cwd();
+    const workdir = call.tool_input?.workdir;
+    return typeof workdir === 'string' && workdir ? pathResolve(hookCwd, workdir) : hookCwd;
+}
 
 /** What the host is told beside the command: an email's card fields, or the exact text a Slack post delivers. */
 /** A Slack post's parts as the payload holds them, for a host card that describes the post instead of showing it. */
@@ -12548,6 +12582,7 @@ export function gateRequestContent(
     card: GateRequestCard = {},
     toolUseId?: string,
     waitMs?: number,
+    deadlineAt?: number,
 ): string {
     return JSON.stringify({
         action,
@@ -12568,7 +12603,23 @@ export function gateRequestContent(
         ...(toolUseId ? { toolUseId } : {}),
         // The host keeps the card open no longer than this; a request without it gets the hour hooks used to wait.
         ...(waitMs !== undefined ? { waitMs } : {}),
+        // The instant this hook stops accepting an answer: the host closes the card then, and the hook reads an answer
+        // that lands later as a timeout. Peers with their own instant still share one card.
+        ...(deadlineAt !== undefined ? { deadlineAt } : {}),
     });
+}
+
+/** The email request a gate stages for `verdict`, byte for byte as runEmailGate writes it. */
+export function emailGateRequestContent(
+    requestId: string,
+    verdict: EmailGateVerdict,
+    command: string,
+    toolUseId?: string,
+    waitMs?: number,
+    deadlineAt?: number,
+): string {
+    const { label, summary, card } = emailGateFields(verdict);
+    return gateRequestContent(requestId, label, summary, command, EMAIL_GATE_ACTION, card, toolUseId, waitMs, deadlineAt);
 }
 
 export function writeGateRequest(
@@ -12579,6 +12630,7 @@ export function writeGateRequest(
     card: GateRequestCard = {},
     toolUseId?: string,
     waitMs?: number,
+    deadlineAt?: number,
 ): string {
     // Dynamic import so non-NanoClaw environments (plain Claude Code) never
     // touch bun:sqlite — the module is only present under bun runtime.
@@ -12586,7 +12638,7 @@ export function writeGateRequest(
     const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
 
     const requestId = `gate-${Date.now()}-${randomBytes(4).toString('hex')}`;
-    const content = gateRequestContent(requestId, label, summary, command, action, card, toolUseId, waitMs);
+    const content = gateRequestContent(requestId, label, summary, command, action, card, toolUseId, waitMs, deadlineAt);
 
     const outbound = new Database(NANOCLAW_OUTBOUND_DB);
     outbound.exec('PRAGMA busy_timeout = 5000');
@@ -12660,13 +12712,39 @@ export function hostRefusal(row: { status?: string; error?: string | null } | un
 export function peerReceipt(stored: string | null, own: string): string | null {
     if (stored === null) return null;
     try {
-        const { requestId: _theirs, ...peer } = JSON.parse(stored) as Record<string, unknown>;
-        const { requestId: _ours, ...mine } = JSON.parse(own) as Record<string, unknown>;
+        const { requestId: _theirs, deadlineAt: _theirDeadline, ...peer } = JSON.parse(stored) as Record<string, unknown>;
+        const { requestId: _ours, deadlineAt: _ourDeadline, ...mine } = JSON.parse(own) as Record<string, unknown>;
         const keys = new Set([...Object.keys(peer), ...Object.keys(mine)]);
         for (const key of keys) if (JSON.stringify(peer[key]) !== JSON.stringify(mine[key])) return null;
         return gateReceiptOf(stored);
     } catch {
         return null;
+    }
+}
+
+/**
+ * peerReceipt for a peer named by a shared claim: also null unless the stored request is the row the claim named and
+ * this hook's request names its tool call, since the claim lives in a file any process in the session can write.
+ */
+export function claimedPeerReceipt(stored: string | null, requestId: string, own: string): string | null {
+    if (stored === null) return null;
+    try {
+        const { requestId: theirs } = JSON.parse(stored) as Record<string, unknown>;
+        const { toolUseId } = JSON.parse(own) as Record<string, unknown>;
+        if (theirs !== requestId || typeof toolUseId !== 'string' || !toolUseId) return null;
+    } catch {
+        return null;
+    }
+    return peerReceipt(stored, own);
+}
+
+/** The instant a staged request stops accepting an answer, when it names one. */
+function filedDeadline(stored: string | null): number | undefined {
+    try {
+        const { deadlineAt } = JSON.parse(stored ?? 'null') as { deadlineAt?: unknown };
+        return typeof deadlineAt === 'number' && Number.isFinite(deadlineAt) ? deadlineAt : undefined;
+    } catch {
+        return undefined;
     }
 }
 
@@ -12710,6 +12788,15 @@ export function pollDeliveredTable(
     receipt: string,
     onRefused?: (refusal: string) => void,
 ): GateDecision {
+    return driveGate(pollDeliveredSteps(requestId, timeoutMs, receipt, onRefused));
+}
+
+export function* pollDeliveredSteps(
+    requestId: string,
+    timeoutMs: number,
+    receipt: string,
+    onRefused?: (refusal: string) => void,
+): GateSteps {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
     const deadline = Date.now() + timeoutMs;
@@ -12739,8 +12826,11 @@ export function pollDeliveredTable(
             else process.stderr.write(`${refusal}\n`);
             return 'denied';
         }
+        // An answer read at or after the deadline is a timeout: the card has closed by then, and approving late must
+        // not release a command the host has already reported as not run.
+        if (decision === 'approved' && Date.now() >= deadline) return 'timeout';
         if (decision) return decision;
-        sleepSync(500);
+        yield 500;
     }
     return 'timeout';
 }
@@ -12785,19 +12875,26 @@ export function runGateRequest(
         onRefused?: (refusal: string) => void;
     },
 ): GateDecision {
+    return driveGate(gateRequestSteps(command, reason, opts));
+}
+
+export function* gateRequestSteps(command: string, reason: string, opts: Parameters<typeof runGateRequest>[2]): GateSteps {
     const label = opts.label ?? reason;
     const summary = opts.summary ?? reason;
     const waitMs = namedGateWaitMs();
     if (waitMs !== undefined && waitMs < MIN_GATE_WAIT_MS) return 'timeout';
+    const deadlineAt = Date.now() + (waitMs ?? UNNAMED_GATE_WAIT_MS);
     const key = opts.toolUseId ? gateClaimKey(opts.toolUseId, opts.action) : null;
     if (key) {
         const claim = claimGateRequest(key);
         if (!claim.owner && claim.requestId && !gateRequestAlreadyDecided(claim.requestId)) {
             // A peer guard already staged this exact card. Wait on ITS decision
             // so the human answers once and both guards honour that one answer.
-            const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
-            const receipt = peerReceipt(stagedRequest(claim.requestId), own);
-            if (receipt) return pollDeliveredTable(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
+            const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs, deadlineAt);
+            const stored = stagedRequest(claim.requestId);
+            const receipt = peerReceipt(stored, own);
+            // The card closes at the instant its owner filed; answers after it are not read as approvals here either.
+            if (receipt) return yield* pollDeliveredSteps(claim.requestId, Math.min(deadlineAt, filedDeadline(stored) ?? deadlineAt) - Date.now(), receipt, opts.onRefused);
         }
         // Either we own the claim, or nobody published in time. Both stage
         // below; the second case is the fail-closed fallback (two cards beats
@@ -12806,7 +12903,7 @@ export function runGateRequest(
 
     let requestId: string;
     try {
-        requestId = writeGateRequest(label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs);
+        requestId = writeGateRequest(label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs, deadlineAt);
     } catch (err) {
         // If we can't even stage the request, the session DBs are in a broken
         // state. Deny rather than silently allowing — the gate is fail-closed.
@@ -12816,8 +12913,8 @@ export function runGateRequest(
     }
     if (key) publishGateClaim(key, requestId);
 
-    const receipt = gateReceiptOf(gateRequestContent(requestId, label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs));
-    return pollDeliveredTable(requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
+    const receipt = gateReceiptOf(gateRequestContent(requestId, label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs, deadlineAt));
+    return yield* pollDeliveredSteps(requestId, deadlineAt - Date.now(), receipt, opts.onRefused);
 }
 
 /**
@@ -12844,8 +12941,15 @@ export function runNanoclawGate(
     cwd?: string,
     onRefused?: (refusal: string) => void,
 ): GateDecision {
-    const action = changesProduction(command, cwd) ? 'request_prod_gate' : 'request_destructive_gate';
-    return runGateRequest(command, reason, { action, onStageError, toolUseId, ...describeGate(command, reason, cwd), onRefused });
+    return driveGate(nanoclawGateSteps(command, reason, onStageError, toolUseId, cwd, onRefused));
+}
+
+export const runNanoclawGateAsync = (...args: Parameters<typeof runNanoclawGate>): Promise<GateDecision> =>
+    driveGateAsync(nanoclawGateSteps(...args));
+
+export function* nanoclawGateSteps(...[command, reason, onStageError, toolUseId, cwd, onRefused]: Parameters<typeof runNanoclawGate>): GateSteps {
+    const action = changesProduction(command, cwd) ? PROD_GATE_ACTION : DESTRUCTIVE_GATE_ACTION;
+    return yield* gateRequestSteps(command, reason, { action, onStageError, toolUseId, ...describeGate(command, reason, cwd), onRefused });
 }
 
 const heldOnDev = (step: GatedStep): boolean => step.cmd === step.outer && renderDevHeld(step.cmd) !== null;
@@ -12896,7 +13000,14 @@ export function runEmailGate(
     card?: EmailCard,
     draft?: { binding?: DraftBinding; account?: AccountBinding; onChanged: (refusal: string) => void; gwsBin?: string },
 ): GateDecision {
-    const decision = runGateRequest(command, reason, { action: 'request_bash_gate', onStageError, summary, toolUseId, card, onRefused: draft?.onChanged });
+    return driveGate(emailGateSteps(command, reason, onStageError, summary, toolUseId, card, draft));
+}
+
+export const runEmailGateAsync = (...args: Parameters<typeof runEmailGate>): Promise<GateDecision> =>
+    driveGateAsync(emailGateSteps(...args));
+
+export function* emailGateSteps(...[command, reason, onStageError, summary, toolUseId, card, draft]: Parameters<typeof runEmailGate>): GateSteps {
+    const decision = yield* gateRequestSteps(command, reason, { action: EMAIL_GATE_ACTION, onStageError, summary, toolUseId, card, onRefused: draft?.onChanged });
     if (decision !== 'approved' || !draft) return decision;
     const refusal = (draft.account ? accountChangedSince(draft.account) : null)
         ?? (draft.binding ? draftChangedSince(draft.binding, draft.gwsBin) : null);
@@ -12921,6 +13032,13 @@ export function runSendGate(
     send: { sendParts?: string[]; textFlattened?: boolean; textInFile?: boolean; postFields?: PostFields } & EmailCard = {},
     payload?: { binding?: PayloadBinding; onChanged: (refusal: string) => void },
 ): GateDecision {
+    return driveGate(sendGateSteps(command, reason, onStageError, summary, toolUseId, send, payload));
+}
+
+export const runSendGateAsync = (...args: Parameters<typeof runSendGate>): Promise<GateDecision> =>
+    driveGateAsync(sendGateSteps(...args));
+
+export function* sendGateSteps(...[command, reason, onStageError, summary, toolUseId, send = {}, payload]: Parameters<typeof runSendGate>): GateSteps {
     const card: GateRequestCard = {
         ...(send.sendParts ? { sendParts: send.sendParts, ...(send.textFlattened ? { textFlattened: true } : {}) } : {}),
         ...(send.pureSend ? { pureSend: true } : {}),
@@ -12929,7 +13047,7 @@ export function runSendGate(
         ...(send.textInFile ? { textInFile: true } : {}),
         ...(send.postFields ? { postFields: send.postFields } : {}),
     };
-    const decision = runGateRequest(command, reason, { action: 'request_send_gate', onStageError, summary, toolUseId, card, onRefused: payload?.onChanged });
+    const decision = yield* gateRequestSteps(command, reason, { action: SEND_GATE_ACTION, onStageError, summary, toolUseId, card, onRefused: payload?.onChanged });
     if (decision !== 'approved' || !payload?.binding) return decision;
     const refusal = payloadChangedSince(payload.binding);
     if (refusal === null) return 'approved';
