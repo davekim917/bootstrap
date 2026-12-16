@@ -18040,9 +18040,12 @@ function evaluateBashLine(command, opts) {
 var GATE_DIR = "/tmp/.claude-destructive-gate";
 var GATE_CLAIM_DIR = `${GATE_DIR}/claims`;
 var MAX_GATE_WAIT_SECONDS = 4 * 60 * 60;
-var UNNAMED_GATE_WAIT_MS = 60 * 60 * 1000;
+var UNNAMED_GATE_WAIT_MS = MAX_GATE_WAIT_SECONDS * 1000;
 var MIN_GATE_WAIT_MS = 60 * 1000;
 var gateDeadlineMs;
+function nameGateWait(seconds, startedAtMs) {
+  gateDeadlineMs = Number.isSafeInteger(seconds) && seconds > 0 && Number.isFinite(startedAtMs) ? startedAtMs + Math.min(seconds, MAX_GATE_WAIT_SECONDS) * 1000 : undefined;
+}
 function namedGateWaitMs() {
   return gateDeadlineMs === undefined ? undefined : Math.floor(gateDeadlineMs - Date.now());
 }
@@ -18289,8 +18292,8 @@ function* pollDeliveredSteps(requestId, timeoutMs, receipt, onRefused, waitersDi
 function* gateRequestSteps(command, reason, opts) {
   const label = opts.label ?? reason;
   const summary = opts.summary ?? reason;
-  const waitMs = namedGateWaitMs();
-  if (waitMs !== undefined && waitMs < MIN_GATE_WAIT_MS)
+  const waitMs = namedGateWaitMs() ?? UNNAMED_GATE_WAIT_MS;
+  if (waitMs < MIN_GATE_WAIT_MS)
     return "timeout";
   const key = opts.toolUseId ? gateClaimKey(opts.toolUseId, opts.action) : null;
   if (key) {
@@ -18299,7 +18302,7 @@ function* gateRequestSteps(command, reason, opts) {
       const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
       const receipt = peerReceipt(stagedRequest(claim.requestId), own);
       if (receipt)
-        return yield* pollDeliveredSteps(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
+        return yield* pollDeliveredSteps(claim.requestId, waitMs, receipt, opts.onRefused);
     }
   }
   let requestId;
@@ -18314,7 +18317,7 @@ function* gateRequestSteps(command, reason, opts) {
   if (key)
     publishGateClaim(key, requestId);
   const receipt = gateReceiptOf(gateRequestContent(requestId, label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs));
-  return yield* pollDeliveredSteps(requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
+  return yield* pollDeliveredSteps(requestId, waitMs, receipt, opts.onRefused);
 }
 function runNanoclawGate(command, reason, onStageError, toolUseId, cwd, onRefused) {
   return driveGate(nanoclawGateSteps(command, reason, onStageError, toolUseId, cwd, onRefused));
@@ -23346,7 +23349,9 @@ function decideAgyCall(payload, options = {}) {
     recordUnknownTool(name, stateDir);
   return { action: "allow" };
 }
+var AGY_GATE_WAIT_SECONDS = 60 * 60;
 function main2() {
+  nameGateWait(AGY_GATE_WAIT_SECONDS, performance.timeOrigin);
   let reply;
   try {
     const raw = readFileSync5(0, "utf-8");

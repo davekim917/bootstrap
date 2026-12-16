@@ -12281,8 +12281,11 @@ export const GATE_CLAIM_DIR = `${GATE_DIR}/claims`;
 
 /** The longest wait an adapter may name; the host never keeps a card open longer. */
 export const MAX_GATE_WAIT_SECONDS = 4 * 60 * 60;
-/** What a hook whose adapter names no wait holds out for, and what the host allows a request that names none. */
-const UNNAMED_GATE_WAIT_MS = 60 * 60 * 1000;
+/**
+ * What a hook whose adapter names no wait holds out for and files, so its card says so. A request that files no wait
+ * (a hook from before this was filed) still gets the host's one hour.
+ */
+const UNNAMED_GATE_WAIT_MS = MAX_GATE_WAIT_SECONDS * 1000;
 /** Too little time left for anyone to answer a card, so none is posted. */
 const MIN_GATE_WAIT_MS = 60 * 1000;
 let gateDeadlineMs: number | undefined;
@@ -12845,8 +12848,8 @@ export function runGateRequest(
 export function* gateRequestSteps(command: string, reason: string, opts: Parameters<typeof runGateRequest>[2]): GateSteps {
     const label = opts.label ?? reason;
     const summary = opts.summary ?? reason;
-    const waitMs = namedGateWaitMs();
-    if (waitMs !== undefined && waitMs < MIN_GATE_WAIT_MS) return 'timeout';
+    const waitMs = namedGateWaitMs() ?? UNNAMED_GATE_WAIT_MS;
+    if (waitMs < MIN_GATE_WAIT_MS) return 'timeout';
     const key = opts.toolUseId ? gateClaimKey(opts.toolUseId, opts.action) : null;
     if (key) {
         const claim = claimGateRequest(key);
@@ -12855,7 +12858,7 @@ export function* gateRequestSteps(command: string, reason: string, opts: Paramet
             // so the human answers once and both guards honour that one answer.
             const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
             const receipt = peerReceipt(stagedRequest(claim.requestId), own);
-            if (receipt) return yield* pollDeliveredSteps(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
+            if (receipt) return yield* pollDeliveredSteps(claim.requestId, waitMs, receipt, opts.onRefused);
         }
         // Either we own the claim, or nobody published in time. Both stage
         // below; the second case is the fail-closed fallback (two cards beats
@@ -12875,7 +12878,7 @@ export function* gateRequestSteps(command: string, reason: string, opts: Paramet
     if (key) publishGateClaim(key, requestId);
 
     const receipt = gateReceiptOf(gateRequestContent(requestId, label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs));
-    return yield* pollDeliveredSteps(requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
+    return yield* pollDeliveredSteps(requestId, waitMs, receipt, opts.onRefused);
 }
 
 /**

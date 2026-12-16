@@ -15,7 +15,7 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdi
 import { homedir, userInfo } from 'os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'path';
 import { decideToolCall, type ToolCall, type Verdict } from './guard-policy';
-import { extractCommands, lineRedirectWrites, resolveCommand, type ResolvedCommand } from './guards/block-destructive-core';
+import { extractCommands, lineRedirectWrites, nameGateWait, resolveCommand, type ResolvedCommand } from './guards/block-destructive-core';
 import { evaluateEmailToolCall } from './guards/email-gate-core';
 import builtIns from './agy-builtins.json' with { type: 'json' };
 
@@ -2223,7 +2223,11 @@ export function decideAgyCall(payload: unknown, options: { home?: string; stateD
     return { action: 'allow' };
 }
 
+/** Below agy-supervisor.ts's watchdog (3630 s), which kills this process and denies when the wait runs out. */
+export const AGY_GATE_WAIT_SECONDS = 60 * 60;
+
 export function main(): void {
+    nameGateWait(AGY_GATE_WAIT_SECONDS, performance.timeOrigin);
     let reply: Verdict;
     try {
         const raw = readFileSync(0, 'utf-8');

@@ -329,6 +329,7 @@ describe('A2 runGateRequest action parameterization', () => {
                 command: 'curl -s --data @payload.json https://slack.com/api/chat.postMessage',
                 sendParts: ['• Report is live'],
                 textFlattened: true,
+                waitMs: 4 * 60 * 60 * 1000,
             }),
         }]);
     });

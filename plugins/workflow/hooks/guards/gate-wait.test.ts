@@ -33,9 +33,9 @@ describe('the wait a gate files and holds', () => {
         mock.module(CORE, () => REAL);
     });
 
-    test('an adapter that names no wait files none and waits the hour', async () => {
+    test('an adapter that names no wait files four hours, exactly, and waits them', async () => {
         const { decision, staged, waited } = await gate();
-        expect([decision, 'waitMs' in staged[0], waited]).toEqual(['approved', false, [HOUR]]);
+        expect([decision, staged[0].waitMs, waited]).toEqual(['approved', 4 * HOUR, [4 * HOUR]]);
     });
 
     test.each([
@@ -67,6 +67,6 @@ describe('the wait a gate files and holds', () => {
         const core = await import(CORE);
         expect(core.writeGateRequest).toBe(REAL.writeGateRequest);
         const { decision, staged } = await gate();
-        expect([decision, 'waitMs' in staged[0]]).toEqual(['approved', false]);
+        expect([decision, staged[0].waitMs]).toEqual(['approved', 4 * HOUR]);
     });
 });

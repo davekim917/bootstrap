@@ -45,6 +45,7 @@ function inTreeRequest(verdict: Verdict, command: string, toolUseId: string, req
         ...(typeof verdict.wholeEmail === 'string' && verdict.wholeEmail ? { wholeEmail: verdict.wholeEmail } : {}),
         command,
         toolUseId,
+        waitMs: 4 * 60 * 60 * 1000,
     };
     return { action: request.action, requestId, ...request };
 }

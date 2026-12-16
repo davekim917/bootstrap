@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Codex runs the tool when a PreToolUse hook times out, crashes or prints nothing, and it has no setting to block
-# instead. This wrapper turns each of those into a deny: the guard's own decision passes through only when the guard
-# exits 0 with output, and a guard still running at the watchdog is killed and denied, before Codex's hook timeout
-# would fire. The watchdog sits above the guard's one-hour approval wait and below the manifest's timeout.
-WATCHDOG_SECONDS=3630
+# Codex runs the tool when a PreToolUse hook times out, crashes or prints nothing, unless the manifest's onFailure says
+# block, which a Codex older than 0.177 ignores. This wrapper turns each of those into a deny: the guard's own decision
+# passes through only when the guard exits 0 with output, and a guard still running at the watchdog is killed and
+# denied, before Codex's hook timeout would fire. The watchdog sits above the guard's four-hour approval wait (the
+# core's wait for an adapter that names none, filed as a constant so NanoClaw's in-tree hook files the same request) and
+# below the manifest's 14460 s timeout.
+WATCHDOG_SECONDS=14430
 
 # An inherited SHELLOPTS can turn these on, and errexit would end the wrapper before it prints a deny.
 set +o errexit +o pipefail +o nounset
