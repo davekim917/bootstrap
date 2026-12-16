@@ -2673,8 +2673,8 @@ def cmd_round(args):
 
 
 def cmd_receipt(args):
-    if args.report.endswith('.timeout.md'):
-        raise InputError(f'{args.report} is a report the verifier did not finish in time; no receipt reads it')
+    if _QUARANTINED.search(os.path.basename(args.report)):
+        raise InputError(f'{args.report} is from a verifier run that did not finish cleanly; no receipt reads it')
     lines, i, fields = _read_report(args.report)
     f = Findings()
     for line in lines[i:]:
@@ -2757,7 +2757,7 @@ VERIFIER_CONFIG = os.path.join(_SKILL_DIR, 'verifier.json')
 VERIFIER_BRIEF = os.path.join(_SKILL_DIR, 'references', 'verifier-brief.md')
 POLL_SECONDS = 0.5
 KILL_GRACE_SECONDS = 5
-_SANDBOXES = ('read-only', 'workspace-write', 'danger-full-access')
+_SANDBOXES = ('workspace-write', 'danger-full-access')
 
 
 def _verifier_config():
@@ -2829,6 +2829,25 @@ def _stop(proc):
     proc.wait()
 
 
+_QUARANTINED = re.compile(r'verify-r\d+\.(timeout|cancelled|failed)(-\d+)?\.md$')
+
+
+def _quarantine(report_path, why):
+    """Move a report from a run that did not finish cleanly to a name no receipt accepts."""
+    if not os.path.exists(report_path):
+        return ''
+    stem, n = report_path[:-len('.md')], 0
+    while True:
+        dest = f'{stem}.{why}{"-" + str(n) if n else ""}.md'
+        try:
+            os.link(report_path, dest)
+            break
+        except FileExistsError:
+            n += 1
+    os.unlink(report_path)
+    return f' Its report was moved to {os.path.basename(dest)}, which no receipt accepts.'
+
+
 def _turn_done(path):
     """codex exec creates the --output-last-message file empty at start and fills it when the turn ends."""
     try:
@@ -2866,7 +2885,8 @@ def cmd_verify(args):
     unreachable = (f'If it could not be reached (login, quota, network), run round --unreachable {report}; '
                    'otherwise this start counts against the budget.')
     inputs = {os.path.abspath(p) for p in [args.ledger, args.notes, *args.deliverables]}
-    if log_path in inputs or os.path.exists(report_path):
+    if os.path.realpath(log_path) in {os.path.realpath(p) for p in inputs} or os.path.lexists(log_path) \
+            or os.path.exists(report_path):
         print(f'ERROR: {os.path.basename(log_path)} or {report} is already taken; the verifier did not start. {unreachable}')
         return 3
     work = tempfile.mkdtemp(prefix='verify-')
@@ -2881,11 +2901,11 @@ def cmd_verify(args):
     cancelled = []
     def on_signal(signum, _frame):
         cancelled.append(signum)
-    previous, proc, outcome = {}, None, None
+    previous, proc, outcome, turn_done = {}, None, None, False
     try:
         for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             previous[s] = signal.signal(s, on_signal)
-        with open(log_path, 'w', encoding='utf-8') as log, open(prompt_path, encoding='utf-8') as prompt:
+        with open(log_path, 'x', encoding='utf-8') as log, open(prompt_path, encoding='utf-8') as prompt:
             try:
                 proc = subprocess.Popen(cmd, stdin=prompt, stdout=log, stderr=subprocess.STDOUT,
                                         start_new_session=True)
@@ -2894,7 +2914,8 @@ def cmd_verify(args):
                 return 3
         deadline_at = time.monotonic() + cfg['deadline_minutes'] * 60
         while outcome is None:
-            finished = _turn_done(done_path) or proc.poll() is not None
+            turn_done = _turn_done(done_path)
+            finished = turn_done or proc.poll() is not None
             now = time.monotonic()
             if cancelled:
                 outcome = 'cancelled'
@@ -2911,17 +2932,21 @@ def cmd_verify(args):
             signal.signal(s, h)
         shutil.rmtree(work, ignore_errors=True)
     if cancelled:
-        print(f'CANCELLED: signal {cancelled[0]} stopped the verifier; not a pass. {unreachable}')
+        moved = _quarantine(report_path, 'cancelled')
+        print(f'CANCELLED: signal {cancelled[0]} stopped the verifier; not a pass.{moved} {unreachable}')
         return 128 + cancelled[0]
     if outcome == 'timeout':
-        late = os.path.exists(report_path)
-        if late:
-            os.replace(report_path, report_path[:-len('.md')] + '.timeout.md')
+        moved = _quarantine(report_path, 'timeout')
         print(f'VERDICT: TIMEOUT: the verifier did not finish within {cfg["deadline_minutes"]:g} min and was '
-              'stopped. This is not a pass and the start counts.'
-              + (f' Its unfinished report was moved to {report[:-len(".md")]}.timeout.md, which no receipt accepts.'
-                 if late else '') + f' Output: {log_path}')
+              f'stopped. This is not a pass and the start counts.{moved} Output: {log_path}')
         return 4
+    if not turn_done and proc.returncode != 0:
+        moved = _quarantine(report_path, 'failed')
+        print(f'ERROR: the verifier failed (status {proc.returncode}) before finishing its turn.{moved} '
+              f'Its output is in {log_path}; last lines:')
+        print('\n'.join('  ' + line for line in _log_tail(log_path)))
+        print(unreachable)
+        return 3
     if not os.path.exists(report_path):
         print(f'ERROR: the verifier finished (status {proc.returncode}) without writing {report}. '
               f'Its output is in {log_path}; last lines:')

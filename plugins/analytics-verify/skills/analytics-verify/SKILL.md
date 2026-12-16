@@ -170,7 +170,7 @@ If you're unsure which loop a data claim needs, use the full loop.
    signal stopped it. None of these is a pass. verifier.json's `sandbox` is
    `danger-full-access` because the agent container is the boundary and the verifier
    needs the same data access as the author; outside an isolated container, set it to
-   `workspace-write` or `read-only`. A `verify` killed outright (SIGKILL) cannot stop
+   `workspace-write`. A `verify` killed outright (SIGKILL) cannot stop
    its verifier, which runs to its own end; that start still counts.
    Never start the verifier in the background, and never poll for it with `sleep`,
    `pgrep` or a loop: a `pgrep -f` pattern matches the polling shell's own command line,

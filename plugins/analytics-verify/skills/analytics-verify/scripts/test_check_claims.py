@@ -2607,6 +2607,9 @@ def finish_turn(write_report=True):
 if mode == 'no-report':
     print('stream error: usage limit reached', flush=True)
     sys.exit(1)
+if mode == 'crash-after-draft':
+    shutil.copy(os.environ['FAKE_REPORT'], report)
+    sys.exit(1)
 print('model: gpt-fake-sol', flush=True)
 print('reasoning effort: high', flush=True)
 if mode == 'done-then-linger':
@@ -2689,10 +2692,27 @@ class Verify(ReceiptCase):
     def test_a_verifier_that_exits_without_a_report_fails_loud(self):
         code, out, _ = self.verify('no-report')
         self.assertEqual(code, 3, out)
-        self.assertIn('finished (status 1) without writing verify-r1.md', out)
+        self.assertIn('failed (status 1) before finishing its turn', out)
         self.assertIn('usage limit reached', out)
         self.assertIn('round --unreachable verify-r1.md', out)
         self.assertNotIn('PASS', out)
+
+    def test_a_verifier_that_crashes_after_a_draft_is_not_a_pass(self):
+        code, out, _ = self.verify('crash-after-draft')
+        self.assertEqual(code, 3, out)
+        self.assertNotIn('PASS', out)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
+        code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.failed.md'), self.led, self.doc])
+        self.assertEqual(code, 2, out)
+
+    def test_an_existing_log_is_never_overwritten(self):
+        log = self.write('verify-r1.log', 'an earlier run')
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 3, out)
+        self.assertIn('already taken', out)
+        self.assertFalse(os.path.exists(self.record))
+        with open(log, encoding='utf-8') as fh:
+            self.assertEqual(fh.read(), 'an earlier run')
 
     def test_a_report_from_an_unfinished_turn_is_never_a_pass(self):
         self.config({'effort': 'high', 'sandbox': 'danger-full-access', 'deadline_minutes': 0.05})
@@ -2753,6 +2773,7 @@ class Verify(ReceiptCase):
         self.assertIn('CANCELLED', out)
         self.assertNotIn('PASS', out)
         self.assert_gone(self.launched()['pid'])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
 
     def test_nothing_launches_once_the_budget_is_spent(self):
         code, out = run(['round', self.led, '--cut'])
