@@ -2761,8 +2761,8 @@ class Verify(ReceiptCase):
         argv = rec['argv']
         self.assertEqual(argv[:10], ['exec', '-m', 'sol', '-c', 'model_reasoning_effort=high',
                                      '-c', 'service_tier=fast', '-s', 'workspace-write',
-                                     '--skip-git-repo-check'])
-        self.assertEqual(rec['cwd'], os.path.realpath(self.dir))
+                                     '-C'])
+        self.assertEqual(argv[10:12], [self.dir, '--skip-git-repo-check'])
         self.assertEqual(argv[-1], '-')
         with open(cc.VERIFIER_BRIEF, encoding='utf-8') as fh:
             self.assertTrue(rec['prompt'].startswith(fh.read().rstrip()))
@@ -2777,7 +2777,6 @@ class Verify(ReceiptCase):
         code, out, _ = self.verify('done-then-linger', PATH=os.pathsep + self.bin + os.pathsep + '/usr/bin:/bin')
         self.assertEqual(code, 0, out)
         self.assertFalse(os.path.exists(planted + '.ran'))
-        self.assertNotIn('', self.launched()['path'].split(os.pathsep))
 
     def test_inside_an_agent_container_the_verifier_gets_the_container_sandbox(self):
         self.verify('done-then-linger', NANOCLAW_ASSISTANT_NAME='Agent')

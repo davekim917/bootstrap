@@ -2903,8 +2903,6 @@ def cmd_verify(args):
     if codex is None:
         print(f'ERROR: no codex on PATH; the verifier did not start. {unreachable}')
         return 3
-    here = os.getcwd()
-    env = dict(os.environ, PATH=os.pathsep.join(os.path.join(here, d) for d in os.environ.get('PATH', '').split(os.pathsep)))
     work = tempfile.mkdtemp(prefix='verify-')
     prompt_path, done_path = os.path.join(work, 'prompt.md'), os.path.join(work, 'last-message.txt')
     with open(prompt_path, 'w', encoding='utf-8') as fh:
@@ -2913,7 +2911,7 @@ def cmd_verify(args):
     cmd = [os.path.abspath(codex), 'exec', '-m', cfg['model'], '-c', f'model_reasoning_effort={cfg["effort"]}']
     if cfg['service_tier']:
         cmd += ['-c', f'service_tier={cfg["service_tier"]}']
-    cmd += ['-s', cfg['sandbox'], '--skip-git-repo-check', '--output-last-message', done_path, '-']
+    cmd += ['-s', cfg['sandbox'], '-C', folder, '--skip-git-repo-check', '--output-last-message', done_path, '-']
 
     cancelled = []
     def on_signal(signum, _frame):
@@ -2924,7 +2922,7 @@ def cmd_verify(args):
             previous[s] = signal.signal(s, on_signal)
         with open(log_path, 'x', encoding='utf-8') as log, open(prompt_path, encoding='utf-8') as prompt:
             try:
-                proc = subprocess.Popen(cmd, cwd=folder, env=env, stdin=prompt, stdout=log, stderr=subprocess.STDOUT,
+                proc = subprocess.Popen(cmd, stdin=prompt, stdout=log, stderr=subprocess.STDOUT,
                                         start_new_session=True)
             except OSError as exc:
                 print(f'ERROR: the verifier could not start ({exc}). {unreachable}')
