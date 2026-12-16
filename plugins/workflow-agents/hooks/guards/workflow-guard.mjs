@@ -18142,6 +18142,13 @@ var SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 function sleepSync(ms) {
   Atomics.wait(SLEEP_BUFFER, 0, 0, ms);
 }
+function driveGate(steps) {
+  for (let step = steps.next();; step = steps.next()) {
+    if (step.done)
+      return step.value;
+    sleepSync(step.value);
+  }
+}
 var DESTRUCTIVE_GATE_ACTION = "request_destructive_gate";
 var PROD_GATE_ACTION = "request_prod_gate";
 var EMAIL_GATE_ACTION = "request_bash_gate";
@@ -18244,7 +18251,7 @@ function stagedRequest(requestId) {
   }
 }
 var RECEIPT_REFUSAL = "Refused: the host's approval does not name the request this hook staged (its receipt differs or is missing), so the command was not run. Ask for approval again.";
-function pollDeliveredTable(requestId, timeoutMs, receipt, onRefused) {
+function* pollDeliveredSteps(requestId, timeoutMs, receipt, onRefused) {
   const { Database } = __require("bun:sqlite");
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -18273,11 +18280,11 @@ function pollDeliveredTable(requestId, timeoutMs, receipt, onRefused) {
     }
     if (decision)
       return decision;
-    sleepSync(500);
+    yield 500;
   }
   return "timeout";
 }
-function runGateRequest(command, reason, opts) {
+function* gateRequestSteps(command, reason, opts) {
   const label = opts.label ?? reason;
   const summary = opts.summary ?? reason;
   const waitMs = namedGateWaitMs();
@@ -18290,7 +18297,7 @@ function runGateRequest(command, reason, opts) {
       const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
       const receipt = peerReceipt(stagedRequest(claim.requestId), own);
       if (receipt)
-        return pollDeliveredTable(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
+        return yield* pollDeliveredSteps(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
     }
   }
   let requestId;
@@ -18305,11 +18312,14 @@ function runGateRequest(command, reason, opts) {
   if (key)
     publishGateClaim(key, requestId);
   const receipt = gateReceiptOf(gateRequestContent(requestId, label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs));
-  return pollDeliveredTable(requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
+  return yield* pollDeliveredSteps(requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
 }
 function runNanoclawGate(command, reason, onStageError, toolUseId, cwd, onRefused) {
+  return driveGate(nanoclawGateSteps(command, reason, onStageError, toolUseId, cwd, onRefused));
+}
+function* nanoclawGateSteps(...[command, reason, onStageError, toolUseId, cwd, onRefused]) {
   const action = changesProduction(command, cwd) ? PROD_GATE_ACTION : DESTRUCTIVE_GATE_ACTION;
-  return runGateRequest(command, reason, { action, onStageError, toolUseId, ...describeGate(command, reason, cwd), onRefused });
+  return yield* gateRequestSteps(command, reason, { action, onStageError, toolUseId, ...describeGate(command, reason, cwd), onRefused });
 }
 var heldOnDev = (step) => step.cmd === step.outer && renderDevHeld(step.cmd) !== null;
 var heldRead = (step) => step.cmd.name === "render" && step.reason.includes(RENDER_READ_HOLD);
@@ -18325,7 +18335,10 @@ function changesProduction(command, cwd = currentWorkingDir()) {
   }
 }
 function runEmailGate(command, reason, onStageError, summary, toolUseId, card, draft) {
-  const decision = runGateRequest(command, reason, { action: EMAIL_GATE_ACTION, onStageError, summary, toolUseId, card, onRefused: draft?.onChanged });
+  return driveGate(emailGateSteps(command, reason, onStageError, summary, toolUseId, card, draft));
+}
+function* emailGateSteps(...[command, reason, onStageError, summary, toolUseId, card, draft]) {
+  const decision = yield* gateRequestSteps(command, reason, { action: EMAIL_GATE_ACTION, onStageError, summary, toolUseId, card, onRefused: draft?.onChanged });
   if (decision !== "approved" || !draft)
     return decision;
   const refusal = (draft.account ? accountChangedSince(draft.account) : null) ?? (draft.binding ? draftChangedSince(draft.binding, draft.gwsBin) : null);
@@ -18335,6 +18348,9 @@ function runEmailGate(command, reason, onStageError, summary, toolUseId, card, d
   return "denied";
 }
 function runSendGate(command, reason, onStageError, summary, toolUseId, send = {}, payload) {
+  return driveGate(sendGateSteps(command, reason, onStageError, summary, toolUseId, send, payload));
+}
+function* sendGateSteps(...[command, reason, onStageError, summary, toolUseId, send = {}, payload]) {
   const card = {
     ...send.sendParts ? { sendParts: send.sendParts, ...send.textFlattened ? { textFlattened: true } : {} } : {},
     ...send.pureSend ? { pureSend: true } : {},
@@ -18343,7 +18359,7 @@ function runSendGate(command, reason, onStageError, summary, toolUseId, send = {
     ...send.textInFile ? { textInFile: true } : {},
     ...send.postFields ? { postFields: send.postFields } : {}
   };
-  const decision = runGateRequest(command, reason, { action: SEND_GATE_ACTION, onStageError, summary, toolUseId, card, onRefused: payload?.onChanged });
+  const decision = yield* gateRequestSteps(command, reason, { action: SEND_GATE_ACTION, onStageError, summary, toolUseId, card, onRefused: payload?.onChanged });
   if (decision !== "approved" || !payload?.binding)
     return decision;
   const refusal = payloadChangedSince(payload.binding);

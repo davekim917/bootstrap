@@ -16,7 +16,7 @@ async function gate(named?: { seconds: number; startedAtMs: number }) {
             staged.push(JSON.parse((REAL.gateRequestContent as (...a: unknown[]) => string)('gate-1', ...args)));
             return 'gate-1';
         },
-        pollDeliveredTable: (_requestId: string, timeoutMs: number): 'approved' => {
+        pollDeliveredSteps: function* (_requestId: string, timeoutMs: number): Generator<number, 'approved', void> {
             waited.push(timeoutMs);
             return 'approved';
         },

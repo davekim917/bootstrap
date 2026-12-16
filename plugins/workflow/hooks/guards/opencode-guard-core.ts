@@ -10,9 +10,9 @@ import {
   evaluateSelfApproval,
   evaluateSlackPost,
   evaluateSnowflakeConnector,
-  runNanoclawGate,
-  runEmailGate,
-  runSendGate,
+  runNanoclawGateAsync,
+  runEmailGateAsync,
+  runSendGateAsync,
   IS_NANOCLAW,
 } from './block-destructive-core';
 import { evaluateEmailSend, evaluateEmailToolCall } from './email-gate-core';
@@ -91,11 +91,11 @@ const REQUIRED_CORE_FNS = [
   'evaluateGitCloneDestination',
   'evaluateSlackPost',
   // gate primitives / wrappers
-  'runEmailGate',
-  'runSendGate',
-  'runNanoclawGate',
-  'runGateRequest',
-  'pollDeliveredTable',
+  'runEmailGateAsync',
+  'runSendGateAsync',
+  'runNanoclawGateAsync',
+  'gateRequestSteps',
+  'pollDeliveredSteps',
 ] as const;
 
 export function assertCoreExports(
@@ -145,7 +145,7 @@ const refuse = (refusal: string): never => {
  *
  * No inline regex copies — every verdict comes from the shared core (B1).
  */
-export function gateBashOrThrow(command: string, cwd?: string): void {
+export async function gateBashOrThrow(command: string, cwd?: string): Promise<void> {
   if (!command) return;
 
   // 1. Self-approval block (shared core — parity with Claude/Codex). The agent
@@ -193,8 +193,8 @@ export function gateBashOrThrow(command: string, cwd?: string): void {
     // No gate-file shortcut: the /tmp marker was agent-writable and nothing ever
     // wrote it legitimately. The session-DB gate is the only path.
     if (IS_NANOCLAW) {
-      // session-DB approval gate: blocks until the host's approver decides (or the hook's wait ends).
-      const decision = runNanoclawGate(command, reason, undefined, undefined, cwd, refuse);
+      // session-DB approval gate: waits, without blocking the server, until the host's approver decides (or the hook's wait ends).
+      const decision = await runNanoclawGateAsync(command, reason, undefined, undefined, cwd, refuse);
       if (decision === 'approved') {
         // Re-check the rm tier that the gate short-circuited (matches the hook).
         const after = evaluateBashCommand(command, { skipGate: true, cwd });
@@ -227,8 +227,8 @@ export function gateBashOrThrow(command: string, cwd?: string): void {
     // label (S-QA2 parity). runEmailGate stages a request_bash_gate approval and
     // polls for the decision; it fail-closes to 'denied' if it cannot stage.
     const binding = emailVerdict.draft;
-    const decision = runEmailGate(command, reason, undefined, emailVerdict.summary, undefined,
-    { pureSend: emailVerdict.pureSend, fullSummary: emailVerdict.fullSummary, wholeEmail: emailVerdict.wholeEmail },
+    const decision = await runEmailGateAsync(command, reason, undefined, emailVerdict.summary, undefined,
+      { pureSend: emailVerdict.pureSend, fullSummary: emailVerdict.fullSummary, wholeEmail: emailVerdict.wholeEmail },
       { binding, account: emailVerdict.account, onChanged: refuse });
     if (decision !== 'approved') {
       const detail =
@@ -242,7 +242,7 @@ export function gateBashOrThrow(command: string, cwd?: string): void {
   // 6. A Slack post in a listed person's name: request_send_gate, which only an owner or admin answers.
   if (slack.action === 'gate') {
     const reason = slack.label ?? 'Slack post in your name';
-    const decision = runSendGate(command, reason, undefined, slack.summary, undefined, slack, { binding: slack.payload, onChanged: refuse });
+    const decision = await runSendGateAsync(command, reason, undefined, slack.summary, undefined, slack, { binding: slack.payload, onChanged: refuse });
     if (decision === 'approved') return;
     const detail =
       decision === 'denied'
@@ -253,17 +253,17 @@ export function gateBashOrThrow(command: string, cwd?: string): void {
 }
 
 /** Gate a native connector/MCP email action before OpenCode executes it. */
-export function gateNativeEmailToolOrThrow(
+export async function gateNativeEmailToolOrThrow(
   toolName: string,
   toolInput: Record<string, unknown> | undefined,
-): boolean {
+): Promise<boolean> {
   const verdict = evaluateEmailToolCall(toolName, toolInput, {
     isScheduledTask: process.env.NANOCLAW_IS_SCHEDULED_TASK === '1',
   });
   if (verdict.action === 'allow') return false;
 
   const reason = verdict.label ?? verdict.reason ?? 'Outbound email send requires approval.';
-  const decision = runEmailGate(`tool:${toolName}`, reason, undefined, verdict.summary, undefined, { wholeEmail: verdict.wholeEmail }, { onChanged: refuse });
+  const decision = await runEmailGateAsync(`tool:${toolName}`, reason, undefined, verdict.summary, undefined, { wholeEmail: verdict.wholeEmail }, { onChanged: refuse });
   if (decision === 'approved') return true;
   const detail = decision === 'denied'
     ? 'Cancelled by user. Do not retry — acknowledge briefly.'
@@ -296,19 +296,19 @@ export function fileProtectionMessage(blocked: string, tool: string, directory?:
   return `BLOCKED: ${reason} Set SKIP_FILE_PROTECTION=1 to bypass.`;
 }
 
-export function guardOpenCodeTool(
+export async function guardOpenCodeTool(
   tool: string,
   args: Record<string, unknown>,
   directory?: string,
   origin: ToolOrigin = 'local',
-): void {
+): Promise<void> {
   if (process.env.SKIP_FILE_PROTECTION !== '1') {
     const blocked = openCodeWriteBlock(tool, args, origin, directory);
     if (blocked) throw new Error(fileProtectionMessage(blocked, tool, directory));
   }
   if (EDIT_TOOLS.has(tool)) return;
-  if (gateNativeEmailToolOrThrow(tool, args)) return;
-  if (tool === 'bash') gateBashOrThrow(commandLineOf(args.command), bashCwdOf(args, directory));
+  if (await gateNativeEmailToolOrThrow(tool, args)) return;
+  if (tool === 'bash') await gateBashOrThrow(commandLineOf(args.command), bashCwdOf(args, directory));
 }
 
 export const NanoclawGuard = async (ctx?: GuardContext) => {
@@ -336,7 +336,7 @@ export const NanoclawGuard = async (ctx?: GuardContext) => {
       const mcpShaped = mcpPrefixes.some((prefix) => input.tool.startsWith(prefix));
       const local = mcpShaped ? await registeredLocalTools() : null;
       const origin = !mcpShaped ? 'local' : local && !local.has(input.tool) ? 'remote' : 'ambiguous';
-      guardOpenCodeTool(input.tool, output.args ?? {}, ctx?.directory, origin);
+      await guardOpenCodeTool(input.tool, output.args ?? {}, ctx?.directory, origin);
     },
   };
 };

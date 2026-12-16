@@ -124,6 +124,8 @@ describe('evaluateSnowflakeConnector', () => {
 // decision. Bun's mock.module redirects intra-module references, so the
 // run*Gate wrappers see the mocked writeGateRequest/pollDeliveredTable.
 const MODULE = './block-destructive-core';
+/** The real core, put back after each spy: `mock.restore()` does not undo `mock.module()`, and a leaked spy answers later files. */
+const REAL_MODULE = { ...(await import(MODULE)) };
 
 interface StagedCall {
     label: string;
@@ -149,7 +151,9 @@ async function loadWithSpies(opts: { stageThrows?: boolean; decision?: 'approved
             if (opts.stageThrows) throw new Error('session DBs broken');
             return 'gate-test-id';
         },
-        pollDeliveredTable: (): 'approved' | 'denied' | 'timeout' => opts.decision ?? 'approved',
+        pollDeliveredSteps: function* (): Generator<number, 'approved' | 'denied' | 'timeout', void> {
+            return opts.decision ?? 'approved';
+        },
     }));
     const mod = await import(MODULE);
     return { mod, staged };
@@ -272,6 +276,7 @@ describe('an approval releases only the request this hook staged', () => {
 describe('A2 runGateRequest action parameterization', () => {
     afterEach(() => {
         mock.restore();
+        mock.module(MODULE, () => REAL_MODULE);
     });
 
     test('test_runNanoclawGate_legacy_3arg_emits_destructive', async () => {
@@ -323,7 +328,7 @@ describe('A2 runGateRequest action parameterization', () => {
         mock.module(MODULE, () => ({
             ...real,
             writeGateRequest: (): string => 'gate-test-id',
-            pollDeliveredTable: (requestId: string, _ms: number, receipt: string, onRefused?: (refusal: string) => void): 'denied' => {
+                pollDeliveredSteps: function* (requestId: string, _ms: number, receipt: string, onRefused?: (refusal: string) => void): Generator<number, 'denied', void> {
                 waited.push({ requestId, receipt });
                 onRefused?.('receipt refused');
                 return 'denied';
