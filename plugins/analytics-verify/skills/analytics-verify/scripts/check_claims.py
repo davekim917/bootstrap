@@ -2890,12 +2890,37 @@ def _exited(pid):
         return True
 
 
+def _signal_tracked(pid, start, sig):
+    """Signal a tracked process through a pidfd, which stays bound to the process it was opened on, so a pid
+    reused after the start-time check can't receive it. False when this Python or kernel has no pidfd."""
+    import signal
+    pidfd_open = getattr(os, 'pidfd_open', None)
+    send = getattr(signal, 'pidfd_send_signal', None)
+    if pidfd_open is None or send is None:
+        return False
+    try:
+        fd = pidfd_open(pid)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    try:
+        if _start_time(pid) == start:
+            with contextlib.suppress(ProcessLookupError):
+                send(fd, sig)
+    finally:
+        os.close(fd)
+    return True
+
+
 def _stop(proc, seen):
     """Stop the verifier: its process group (the leader stays unreaped until the end, so the group id is still
     ours) plus every tracked descendant, which catches tool commands Codex starts in their own sessions. Waits
     a bounded time; returns the pids still alive."""
     import signal
     import time
+
+    unsignalled = set()
 
     def alive():
         table = _proc_table()
@@ -2911,9 +2936,8 @@ def _stop(proc, seen):
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, sig)
         for pid in left:
-            if pid in seen and _start_time(pid) == seen[pid]:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.kill(pid, sig)
+            if pid in seen and pid != proc.pid and not _signal_tracked(pid, seen[pid], sig):
+                unsignalled.add(pid)
         until = time.monotonic() + KILL_GRACE_SECONDS
         while time.monotonic() < until and alive()[0]:
             time.sleep(0.05)
@@ -2922,7 +2946,7 @@ def _stop(proc, seen):
     left, visible = alive()
     if proc.returncode is None:
         left = sorted(set(left) | {proc.pid})
-    return left
+    return left, sorted(unsignalled & set(left))
 
 
 _DRAFT = re.compile(r'verify-r\d+\.draft\.md$')
@@ -3005,7 +3029,7 @@ def cmd_verify(args):
     cancelled = []
     def on_signal(signum, _frame):
         cancelled.append(signum)
-    previous, proc, outcome, turn_done, seen, survivors = {}, None, None, False, {}, []
+    previous, proc, outcome, turn_done, seen, survivors, unsignalled = {}, None, None, False, {}, [], []
     try:
         for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             previous[s] = signal.signal(s, on_signal)
@@ -3033,10 +3057,13 @@ def cmd_verify(args):
                 time.sleep(max(0.0, min(POLL_SECONDS, deadline_at - now)))
     finally:
         if proc is not None:
-            survivors = _stop(proc, seen)
+            survivors, unsignalled = _stop(proc, seen)
         for s, h in previous.items():
             signal.signal(s, h)
         shutil.rmtree(work, ignore_errors=True)
+    if unsignalled:
+        print(f'WARNING: verifier tool processes {unsignalled} outside its process group could not be signalled '
+              'through a pidfd (no pidfd support here, or no permission); they may still be running.')
     if survivors:
         print(f'WARNING: verifier processes {survivors} did not exit after SIGKILL (likely stuck in I/O); they '
               'may still be running.')

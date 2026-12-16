@@ -2751,9 +2751,23 @@ class Verify(ReceiptCase):
                                 start_new_session=True)
         self.addCleanup(self.kill_quietly, proc.pid)
         with mock.patch.object(cc, '_proc_table', return_value={}), mock.patch.object(cc, 'KILL_GRACE_SECONDS', 0.5):
-            left = cc._stop(proc, {proc.pid: 'unknown'})
+            left, unsignalled = cc._stop(proc, {proc.pid: 'unknown'})
         self.assertEqual(left, [])
         self.assertIsNotNone(proc.returncode)
+
+    def test_tracked_tools_are_signalled_through_a_pidfd_never_by_bare_pid(self):
+        with mock.patch.object(cc.os, 'kill', side_effect=AssertionError('bare os.kill on a tracked pid')):
+            code, out, _ = self.verify('setsid-child')
+        self.assertEqual(code, 0, out)
+        self.assert_gone(self.launched()['child'])
+
+    def test_without_pidfd_tracked_tools_are_skipped_and_named(self):
+        with mock.patch.object(cc.os, 'pidfd_open', None, create=True):
+            code, out, _ = self.verify('setsid-child')
+        child = self.launched()['child']
+        self.addCleanup(self.kill_quietly, child)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'verifier tool processes [{child}] outside its process group could not be signalled', out)
 
     def test_a_recycled_pid_never_brings_its_children_into_cleanup(self):
         table = {100: (1, 'new-owner', 100), 101: (100, 'its-child', 100), 200: (1, 'new-owner', 200),
