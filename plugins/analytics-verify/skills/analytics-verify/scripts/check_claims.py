@@ -2831,7 +2831,8 @@ def _verifier_prompt(folder, report, ledger, deliverables, brief, author_notes, 
 
 
 def _proc_table():
-    """{pid: (parent pid, start time)} for live, non-zombie processes, from /proc; empty where there is no /proc."""
+    """{pid: (parent pid, start time, process group)} for live, non-zombie processes, from /proc; empty where
+    there is no /proc."""
     table = {}
     try:
         names = os.listdir('/proc')
@@ -2846,7 +2847,7 @@ def _proc_table():
         except (OSError, IndexError):
             continue
         if fields[0] != 'Z':
-            table[int(name)] = (int(fields[1]), fields[19])
+            table[int(name)] = (int(fields[1]), fields[19], int(fields[2]))
     return table
 
 
@@ -2862,8 +2863,8 @@ def _start_time(pid):
 def _descendants(root, table):
     """Every process below root in the table, by parent pid: (pid, start time) pairs."""
     children = {}
-    for pid, (ppid, _) in table.items():
-        children.setdefault(ppid, []).append(pid)
+    for pid, row in table.items():
+        children.setdefault(row[0], []).append(pid)
     out, todo = {}, [root]
     while todo:
         for pid in children.get(todo.pop(), []):
@@ -2876,42 +2877,49 @@ def _descendants(root, table):
 def _track(seen, table):
     """Add to seen every descendant of each tracked process that is still the same process (same start time).
     The leader is tracked from launch, so no recycled pid, the leader's included, has its children adopted."""
-    for root in [pid for pid, start in seen.items() if table.get(pid, (None, None))[1] == start]:
+    for root in [pid for pid, start in seen.items() if (table.get(pid) or (None, None))[1] == start]:
         seen.update(_descendants(root, table))
 
 
+def _exited(pid):
+    """Whether the leader has exited, without reaping it: an unreaped leader keeps its pid, and so its process
+    group id, from being reused while cleanup still signals them."""
+    try:
+        return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:
+        return True
+
+
 def _stop(proc, seen):
-    """Stop the verifier: its process group, plus every descendant seen while it ran (which catches tool commands
-    Codex starts in their own sessions). Waits a bounded time; returns the pids still alive."""
+    """Stop the verifier: its process group (the leader stays unreaped until the end, so the group id is still
+    ours) plus every tracked descendant, which catches tool commands Codex starts in their own sessions. Waits
+    a bounded time; returns the pids still alive."""
     import signal
     import time
 
     def alive():
-        proc.poll()
         table = _proc_table()
         _track(seen, table)
-        left = [pid for pid, start in seen.items() if table.get(pid, (None, None))[1] == start]
-        if proc.returncode is None:
-            left.append(proc.pid)
-        return sorted(set(left)), table
+        left = {pid for pid, start in seen.items() if (table.get(pid) or (None, None))[1] == start}
+        left |= {pid for pid, row in table.items() if row[2] == proc.pid}
+        return sorted(left)
 
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        left, table = alive()
+        left = alive()
         if not left:
             break
-        if proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, sig)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, sig)
         for pid in left:
-            if pid != proc.pid and _start_time(pid) == seen.get(pid):
+            if pid in seen and _start_time(pid) == seen[pid]:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.kill(pid, sig)
         until = time.monotonic() + KILL_GRACE_SECONDS
-        while time.monotonic() < until and alive()[0]:
+        while time.monotonic() < until and alive():
             time.sleep(0.05)
     with contextlib.suppress(subprocess.TimeoutExpired):
         proc.wait(timeout=KILL_GRACE_SECONDS)
-    return alive()[0]
+    return alive()
 
 
 _DRAFT = re.compile(r'verify-r\d+\.draft\.md$')
@@ -3010,7 +3018,7 @@ def cmd_verify(args):
         while outcome is None:
             _track(seen, _proc_table())
             turn_done = _turn_done(done_path)
-            finished = turn_done or proc.poll() is not None
+            finished = turn_done or _exited(proc.pid)
             now = time.monotonic()
             if cancelled:
                 outcome = 'cancelled'

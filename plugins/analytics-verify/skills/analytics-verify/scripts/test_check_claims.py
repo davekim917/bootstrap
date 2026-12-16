@@ -2590,6 +2590,10 @@ done = argv[argv.index('--output-last-message') + 1]
 open(done, 'w').close()
 record = {'argv': argv, 'prompt': prompt, 'pid': os.getpid(), 'cwd': os.getcwd(), 'path': os.environ['PATH']}
 mode = os.environ['FAKE_MODE']
+if mode == 'group-child-orphaned':
+    child = subprocess.Popen([sys.executable, '-c',
+        'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)'])
+    record['child'] = child.pid
 if mode == 'grandchild-after-exit':
     child = subprocess.Popen([sys.executable, '-c',
         'import signal, subprocess, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(4.0); '
@@ -2629,6 +2633,9 @@ elif mode == 'stubborn-child':
     sys.exit(0)
 elif mode == 'setsid-child':
     finish_turn()
+elif mode == 'group-child-orphaned':
+    finish_turn()
+    sys.exit(0)
 elif mode == 'grandchild-after-exit':
     time.sleep(1.5)
     finish_turn()
@@ -2733,8 +2740,15 @@ class Verify(ReceiptCase):
         self.addCleanup(self.kill_quietly, grandchild)
         self.assert_gone(grandchild)
 
+    def test_a_group_child_orphaned_before_any_scan_is_still_stopped(self):
+        with mock.patch.object(cc, '_track'):
+            code, out, _ = self.verify('group-child-orphaned')
+        self.assertEqual(code, 0, out)
+        self.assert_gone(self.launched()['child'])
+
     def test_a_recycled_pid_never_brings_its_children_into_cleanup(self):
-        table = {100: (1, 'new-owner'), 101: (100, 'its-child'), 200: (1, 'new-owner'), 201: (200, 'its-child')}
+        table = {100: (1, 'new-owner', 100), 101: (100, 'its-child', 100), 200: (1, 'new-owner', 200),
+                 201: (200, 'its-child', 200)}
         recycled = {100: 'old-leader', 200: 'old-tool'}
         cc._track(recycled, table)
         self.assertNotIn(101, recycled)
