@@ -2607,8 +2607,8 @@ _NOT_SENT = ('nothing with figures goes out: post the requester now, with an @-m
 
 def _mark_unreachable(log, folder, window, total, report):
     if (not window or window[-1]['report'] != report or window[-1]['unreachable']
-            or os.path.exists(os.path.join(folder, report))
-            or os.path.exists(os.path.join(folder, report[:-len('.md')] + '.draft.md'))):
+            or os.path.exists(os.path.join(folder, report[:-len('.md')] + '.draft.md'))
+            or os.path.exists(os.path.join(folder, report))):
         raise InputError(f'--unreachable {report} marks the last round started, by the report name round gave it, '
                          'before any report for it exists')
     with open(log, 'a', encoding='utf-8') as fh:
@@ -2954,6 +2954,11 @@ def cmd_verify(args):
         print('\n'.join('  ' + line for line in _log_tail(log_path)))
         print(unreachable)
         return 3
+    _, _, draft_fields = _read_report(draft_path)
+    family = 'same' if args.author_family == 'openai' else 'other'
+    if [f.lower() for f in draft_fields.get('family', [])] != [family]:
+        raise InputError(f'{os.path.basename(draft_path)} says family {draft_fields.get("family")}, but an '
+                         f'{args.author_family} author needs "family: {family}"; the draft stays unpublished')
     _publish(draft_path, report_path)
     for line in _log_tail(log_path, 10**6)[:40]:
         if re.match(r'(model|reasoning effort|service tier|provider):', line.strip(), re.I):

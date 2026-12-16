@@ -2705,11 +2705,14 @@ class Verify(ReceiptCase):
         code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.draft.md'), self.led, self.doc])
         self.assertEqual(code, 2, out)
 
-    def test_an_openai_author_gets_a_same_family_stamp(self):
+    def test_an_openai_author_needs_a_same_family_report(self):
         with mock.patch.dict(os.environ, self.env('done-then-linger'), clear=True), \
                 mock.patch.object(cc, 'VERIFIER_CONFIG', self.cfg):
-            run(['verify', self.led, self.doc, '--notes', self.notes, '--author-family', 'openai'])
+            code, out = run(['verify', self.led, self.doc, '--notes', self.notes, '--author-family', 'openai'])
         self.assertIn('Write `family: same` in your header.', self.launched()['prompt'])
+        self.assertEqual(code, 2, out)
+        self.assertIn('needs "family: same"', out)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
 
     def test_a_draft_that_cannot_be_published_atomically_stays_a_draft(self):
         with mock.patch.object(cc.os, 'link', side_effect=PermissionError('no hard links here')):
