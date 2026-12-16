@@ -13,8 +13,10 @@ import {
     gateReceiptOf,
     gateRequestContent,
     hostRefusal,
+    claimedPeerReceipt,
     peerReceipt,
     pollDeliveredTable,
+    shellCwdOf,
 } from './block-destructive-core';
 
 describe('commandLineOf', () => {
@@ -194,13 +196,32 @@ describe('an approval releases only the request this hook staged', () => {
         expect(gateReceiptOf(JSON.stringify(request))).toBe('gate-v1:ab6f1696f669456151c7439d24167dec07a70e4153c9352f4acc9501416985b0');
     });
 
+    const ownFor = (toolUseId?: string) => gateRequestContent('gate-2', 'Slack post in your name (chat.postMessage)', 's', 'curl -s --data @payload.json https://slack.com/api/chat.postMessage', 'request_send_gate', { sendParts: ['• Report is live'], textFlattened: true }, toolUseId);
+
     test.each([
         ["the same request under the peer's id, fields in another order", JSON.stringify({ requestId: 'gate-2', ...unflagged, textFlattened: true }), true],
         ["the peer's request without textFlattened", JSON.stringify({ ...unflagged, requestId: 'gate-2' }), false],
         ['a request that cannot be read', null, false],
     ] as Array<[string, string | null, boolean]>)("a peer's card is waited on for %s", (_label, stored, waits) => {
-        const own = gateRequestContent('gate-2', 'Slack post in your name (chat.postMessage)', 's', 'curl -s --data @payload.json https://slack.com/api/chat.postMessage', 'request_send_gate', { sendParts: ['• Report is live'], textFlattened: true });
-        expect(peerReceipt(stored, own)).toBe(waits ? hostReceipt(JSON.parse(stored!)) : null);
+        expect(peerReceipt(stored, ownFor())).toBe(waits ? hostReceipt(JSON.parse(stored!)) : null);
+    });
+
+    test.each([
+        ["the same request under the claimed id, fields in another order", JSON.stringify({ textFlattened: true, ...unflagged, toolUseId: 'call-1', requestId: 'gate-2' }), true],
+        ["the peer's request without textFlattened", JSON.stringify({ ...unflagged, requestId: 'gate-2', toolUseId: 'call-1' }), false],
+        ['a request that cannot be read', null, false],
+        ['a row other than the one the claim named', JSON.stringify({ ...unflagged, textFlattened: true, toolUseId: 'call-1', requestId: 'gate-3' }), false],
+        ['a request filed for another tool call', JSON.stringify({ ...unflagged, textFlattened: true, toolUseId: 'call-2', requestId: 'gate-2' }), false],
+    ] as Array<[string, string | null, boolean]>)("a claimed peer's card is waited on for %s", (_label, stored, waits) => {
+        expect(claimedPeerReceipt(stored, 'gate-2', ownFor('call-1'))).toBe(waits ? hostReceipt(JSON.parse(stored!)) : null);
+    });
+
+    test.each([
+        ['no tool call', JSON.parse(ownFor()) as Record<string, unknown>],
+        ['an empty tool call', { ...(JSON.parse(ownFor()) as Record<string, unknown>), toolUseId: '' }],
+    ])("a claimed peer's card is never joined by a request with %s, even one identical to it", (_label, request) => {
+        const own = JSON.stringify(request);
+        expect([peerReceipt(own, own) !== null, claimedPeerReceipt(own, 'gate-2', own)]).toEqual([true, null]);
     });
 
     test('a refusal the caller throws leaves the poll, rather than reading as a broken table', async () => {
@@ -859,5 +880,21 @@ describe('a shell write into a protected file', () => {
         } finally {
             delete process.env.SKIP_FILE_PROTECTION;
         }
+    });
+});
+
+describe('shellCwdOf', () => {
+    test.each<[string, { cwd?: unknown; tool_input?: Record<string, unknown> }, string]>([
+        ['the hook cwd when the tool names no workdir', { cwd: '/workspace/agent/proj', tool_input: { command: 'ls' } }, '/workspace/agent/proj'],
+        ['a relative workdir under the hook cwd', { cwd: '/workspace/agent/proj', tool_input: { workdir: 'sub' } }, '/workspace/agent/proj/sub'],
+        ['an absolute workdir as given', { cwd: '/workspace/agent/proj', tool_input: { workdir: '/tmp/x' } }, '/tmp/x'],
+        ['the hook cwd for an empty workdir', { cwd: '/workspace/agent/proj', tool_input: { workdir: '' } }, '/workspace/agent/proj'],
+        ['the hook cwd for a workdir that is not text', { cwd: '/workspace/agent/proj', tool_input: { workdir: ['sub'] } }, '/workspace/agent/proj'],
+    ])('%s', (_label, call, expected) => {
+        expect(shellCwdOf(call)).toBe(expected);
+    });
+
+    test("the process's own directory when the hook gives no cwd", () => {
+        expect(shellCwdOf({ tool_input: { workdir: 'sub' } })).toBe(join(process.cwd(), 'sub'));
     });
 });

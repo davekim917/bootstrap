@@ -42,7 +42,7 @@ import { endianness, homedir } from 'os';
 import { basename, dirname, join, normalize as pathNormalize, resolve as pathResolve } from 'path';
 import { parse } from 'unbash';
 import { fileURLToPath } from 'url';
-import { accountChangedSince, draftChangedSince, type AccountBinding, type DraftBinding, type EmailCard } from './email-gate-core';
+import { accountChangedSince, draftChangedSince, emailGateFields, type AccountBinding, type DraftBinding, type EmailCard, type EmailGateVerdict } from './email-gate-core';
 import { editRefusal, expandHome, filePathsFromPatch, firstProtectedPath, GATE_SETTING_FILES, GUARD_ROOTS, normalizeEditPath, realTarget } from './file-protection-core';
 import { BREAKS_CODE_BLOCK, CARD_LABEL_MAX_CHARS, CARD_SUMMARY_MAX_CHARS, clip, code, defuse, DOLLAR_QUOTE, evalWord, EXPANSION_QUOTE, fitLines, inline, messageBlock, oneLine, parseShell, plainSentence, readBodyFile, readConfigFile, ShellParseError, shellUnquote, substitutionClose, viewShell, type PlainEffect, withoutStoredHeredocs } from './gate-card-core';
 
@@ -12524,6 +12524,19 @@ export function sleepSync(ms: number): void {
  */
 export type GateAction = 'request_destructive_gate' | 'request_bash_gate' | 'request_prod_gate' | 'request_send_gate';
 
+/** The host-side handler each gate stages for. NanoClaw's in-tree hooks file the same actions through these names. */
+export const DESTRUCTIVE_GATE_ACTION = 'request_destructive_gate' satisfies GateAction;
+export const PROD_GATE_ACTION = 'request_prod_gate' satisfies GateAction;
+export const EMAIL_GATE_ACTION = 'request_bash_gate' satisfies GateAction;
+export const SEND_GATE_ACTION = 'request_send_gate' satisfies GateAction;
+
+/** Where a tool call's shell command runs: the tool's `workdir`, relative to the hook cwd, else the hook cwd. */
+export function shellCwdOf(call: { cwd?: unknown; tool_input?: Record<string, unknown> }): string {
+    const hookCwd = typeof call.cwd === 'string' ? call.cwd : process.cwd();
+    const workdir = call.tool_input?.workdir;
+    return typeof workdir === 'string' && workdir ? pathResolve(hookCwd, workdir) : hookCwd;
+}
+
 /** What the host is told beside the command: an email's card fields, or the exact text a Slack post delivers. */
 /** A Slack post's parts as the payload holds them, for a host card that describes the post instead of showing it. */
 export interface PostFields {
@@ -12569,6 +12582,18 @@ export function gateRequestContent(
         // The host keeps the card open no longer than this; a request without it gets the hour hooks used to wait.
         ...(waitMs !== undefined ? { waitMs } : {}),
     });
+}
+
+/** The email request a gate stages for `verdict`, byte for byte as runEmailGate writes it. */
+export function emailGateRequestContent(
+    requestId: string,
+    verdict: EmailGateVerdict,
+    command: string,
+    toolUseId?: string,
+    waitMs?: number,
+): string {
+    const { label, summary, card } = emailGateFields(verdict);
+    return gateRequestContent(requestId, label, summary, command, EMAIL_GATE_ACTION, card, toolUseId, waitMs);
 }
 
 export function writeGateRequest(
@@ -12668,6 +12693,22 @@ export function peerReceipt(stored: string | null, own: string): string | null {
     } catch {
         return null;
     }
+}
+
+/**
+ * peerReceipt for a peer named by a shared claim: also null unless the stored request is the row the claim named and
+ * this hook's request names its tool call, since the claim lives in a file any process in the session can write.
+ */
+export function claimedPeerReceipt(stored: string | null, requestId: string, own: string): string | null {
+    if (stored === null) return null;
+    try {
+        const { requestId: theirs } = JSON.parse(stored) as Record<string, unknown>;
+        const { toolUseId } = JSON.parse(own) as Record<string, unknown>;
+        if (theirs !== requestId || typeof toolUseId !== 'string' || !toolUseId) return null;
+    } catch {
+        return null;
+    }
+    return peerReceipt(stored, own);
 }
 
 /** The request a peer staged under `requestId`, as outbound.db holds it; null when it can't be read. */
@@ -12844,7 +12885,7 @@ export function runNanoclawGate(
     cwd?: string,
     onRefused?: (refusal: string) => void,
 ): GateDecision {
-    const action = changesProduction(command, cwd) ? 'request_prod_gate' : 'request_destructive_gate';
+    const action = changesProduction(command, cwd) ? PROD_GATE_ACTION : DESTRUCTIVE_GATE_ACTION;
     return runGateRequest(command, reason, { action, onStageError, toolUseId, ...describeGate(command, reason, cwd), onRefused });
 }
 
@@ -12896,7 +12937,7 @@ export function runEmailGate(
     card?: EmailCard,
     draft?: { binding?: DraftBinding; account?: AccountBinding; onChanged: (refusal: string) => void; gwsBin?: string },
 ): GateDecision {
-    const decision = runGateRequest(command, reason, { action: 'request_bash_gate', onStageError, summary, toolUseId, card, onRefused: draft?.onChanged });
+    const decision = runGateRequest(command, reason, { action: EMAIL_GATE_ACTION, onStageError, summary, toolUseId, card, onRefused: draft?.onChanged });
     if (decision !== 'approved' || !draft) return decision;
     const refusal = (draft.account ? accountChangedSince(draft.account) : null)
         ?? (draft.binding ? draftChangedSince(draft.binding, draft.gwsBin) : null);
@@ -12929,7 +12970,7 @@ export function runSendGate(
         ...(send.textInFile ? { textInFile: true } : {}),
         ...(send.postFields ? { postFields: send.postFields } : {}),
     };
-    const decision = runGateRequest(command, reason, { action: 'request_send_gate', onStageError, summary, toolUseId, card, onRefused: payload?.onChanged });
+    const decision = runGateRequest(command, reason, { action: SEND_GATE_ACTION, onStageError, summary, toolUseId, card, onRefused: payload?.onChanged });
     if (decision !== 'approved' || !payload?.binding) return decision;
     const refusal = payloadChangedSince(payload.binding);
     if (refusal === null) return 'approved';
