@@ -2734,13 +2734,14 @@ class Verify(ReceiptCase):
         self.assert_gone(grandchild)
 
     def test_a_recycled_pid_never_brings_its_children_into_cleanup(self):
-        table = {100: (1, 'leader'), 200: (1, 'new-owner'), 201: (200, 'its-child')}
-        recycled = {200: 'old-tool'}
-        cc._track(recycled, 100, table)
+        table = {100: (1, 'new-owner'), 101: (100, 'its-child'), 200: (1, 'new-owner'), 201: (200, 'its-child')}
+        recycled = {100: 'old-leader', 200: 'old-tool'}
+        cc._track(recycled, table)
+        self.assertNotIn(101, recycled)
         self.assertNotIn(201, recycled)
-        same = {200: 'new-owner'}
-        cc._track(same, 100, table)
-        self.assertIn(201, same)
+        same = {100: 'new-owner'}
+        cc._track(same, table)
+        self.assertIn(101, same)
 
     def test_stop_returns_on_time_when_the_verifier_cannot_be_reaped(self):
         proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)

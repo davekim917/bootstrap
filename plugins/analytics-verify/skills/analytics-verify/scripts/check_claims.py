@@ -2830,16 +2830,6 @@ def _verifier_prompt(folder, report, ledger, deliverables, brief, author_notes, 
     return brief.rstrip() + '\n' + '\n'.join(lines) + '\n'
 
 
-def _group_alive(pgid):
-    try:
-        os.killpg(pgid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def _proc_table():
     """{pid: (parent pid, start time)} for live, non-zombie processes, from /proc; empty where there is no /proc."""
     table = {}
@@ -2883,11 +2873,10 @@ def _descendants(root, table):
     return out
 
 
-def _track(seen, leader, table):
-    """Add to seen every descendant of the leader and of each tracked process that is still the same process
-    (same start time), so a recycled pid's children are never adopted."""
-    roots = [leader] + [pid for pid, start in seen.items() if table.get(pid, (None, None))[1] == start]
-    for root in roots:
+def _track(seen, table):
+    """Add to seen every descendant of each tracked process that is still the same process (same start time).
+    The leader is tracked from launch, so no recycled pid, the leader's included, has its children adopted."""
+    for root in [pid for pid, start in seen.items() if table.get(pid, (None, None))[1] == start]:
         seen.update(_descendants(root, table))
 
 
@@ -2898,11 +2887,11 @@ def _stop(proc, seen):
     import time
 
     def alive():
-        table = _proc_table()
-        _track(seen, proc.pid, table)
-        left = [pid for pid, start in seen.items() if table.get(pid, (None, None))[1] == start]
         proc.poll()
-        if proc.returncode is None or _group_alive(proc.pid):
+        table = _proc_table()
+        _track(seen, table)
+        left = [pid for pid, start in seen.items() if table.get(pid, (None, None))[1] == start]
+        if proc.returncode is None:
             left.append(proc.pid)
         return sorted(set(left)), table
 
@@ -2910,8 +2899,9 @@ def _stop(proc, seen):
         left, table = alive()
         if not left:
             break
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, sig)
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, sig)
         for pid in left:
             if pid != proc.pid and _start_time(pid) == seen.get(pid):
                 with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -3012,12 +3002,13 @@ def cmd_verify(args):
             try:
                 proc = subprocess.Popen(cmd, stdin=prompt, stdout=log, stderr=subprocess.STDOUT,
                                         start_new_session=True)
+                seen[proc.pid] = _start_time(proc.pid)
             except OSError as exc:
                 print(f'ERROR: the verifier could not start ({exc}). {unreachable}')
                 return 3
         deadline_at = time.monotonic() + cfg['deadline_minutes'] * 60
         while outcome is None:
-            _track(seen, proc.pid, _proc_table())
+            _track(seen, _proc_table())
             turn_done = _turn_done(done_path)
             finished = turn_done or proc.poll() is not None
             now = time.monotonic()
