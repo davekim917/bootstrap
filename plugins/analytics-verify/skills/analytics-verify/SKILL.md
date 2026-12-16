@@ -162,11 +162,16 @@ If you're unsure which loop a data claim needs, use the full loop.
    python3 -B <skill-dir>/scripts/check_claims.py verify claims.json <deliverable>... --notes <path to your notes for the verifier> [--cut]
    ```
    Every positional file after the ledger is a deliverable the receipt hashes. `verify`
-   starts the round, hands Codex the brief and your notes on stdin, and returns once the
-   verifier publishes its report, printing the verdict and the receipt. Exit 3 means the
-   verifier ended without a report (the log's last lines say why), exit 4 means
-   verifier.json's `deadline_minutes` (55) passed and the verifier was stopped, and an exit
-   above 128 means a signal stopped it. None of these is a pass.
+   starts the round, hands Codex the brief and your notes on stdin, returns when the
+   verifier's turn ends (even if its process lingers), stops everything the verifier
+   started, and prints the verdict and the receipt. Exit 3 means the verifier ended
+   without a report (the log's last lines say why), exit 4 means verifier.json's
+   `deadline_minutes` passed and the verifier was stopped, and an exit above 128 means a
+   signal stopped it. None of these is a pass. verifier.json's `sandbox` is
+   `danger-full-access` because the agent container is the boundary and the verifier
+   needs the same data access as the author; outside an isolated container, set it to
+   `workspace-write` or `read-only`. A `verify` killed outright (SIGKILL) cannot stop
+   its verifier, which runs to its own end; that start still counts.
    Never start the verifier in the background, and never poll for it with `sleep`,
    `pgrep` or a loop: a `pgrep -f` pattern matches the polling shell's own command line,
    so the loop runs to its cap after the report has landed. If your shell moves the call

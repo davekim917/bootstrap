@@ -2583,9 +2583,12 @@ class Rounds(ReceiptCase):
 
 
 FAKE_CODEX = r'''#!/usr/bin/env python3
-import json, os, re, shutil, signal, subprocess, sys, time
+import json, os, re, shutil, subprocess, sys, time
 prompt = sys.stdin.read()
-record = {'argv': sys.argv[1:], 'prompt': prompt, 'pid': os.getpid(), 'pgid': os.getpgid(0)}
+argv = sys.argv[1:]
+done = argv[argv.index('--output-last-message') + 1]
+open(done, 'w').close()
+record = {'argv': argv, 'prompt': prompt, 'pid': os.getpid()}
 mode = os.environ['FAKE_MODE']
 if mode == 'stubborn-child':
     child = subprocess.Popen([sys.executable, '-c',
@@ -2593,29 +2596,38 @@ if mode == 'stubborn-child':
     record['child'] = child.pid
 with open(os.environ['FAKE_RECORD'], 'w') as fh:
     json.dump(record, fh)
+report = re.search(r'Write your report to (\S+) and to no other', prompt).group(1)
+
+def finish_turn(write_report=True):
+    if write_report:
+        shutil.copy(os.environ['FAKE_REPORT'], report)
+    with open(done, 'w') as fh:
+        fh.write('Report written.')
+
 if mode == 'no-report':
     print('stream error: usage limit reached', flush=True)
     sys.exit(1)
-final = re.search(r'rename it to (\S+) \(one mv\)', prompt).group(1)
-if mode in ('report-then-linger', 'stubborn-child'):
-    print('model: gpt-fake-sol', flush=True)
-    print('reasoning effort: high', flush=True)
-    shutil.copy(os.environ['FAKE_REPORT'], final + '.partial')
-    os.replace(final + '.partial', final)
-if mode == 'partial-only':
-    shutil.copy(os.environ['FAKE_REPORT'], final + '.partial')
-if mode == 'late-report':
+print('model: gpt-fake-sol', flush=True)
+print('reasoning effort: high', flush=True)
+if mode == 'done-then-linger':
+    finish_turn()
+elif mode == 'stubborn-child':
+    finish_turn()
+    sys.exit(0)
+elif mode == 'draft-only':
+    shutil.copy(os.environ['FAKE_REPORT'], report)
+elif mode == 'late':
     time.sleep(float(os.environ['FAKE_DELAY']))
-    shutil.copy(os.environ['FAKE_REPORT'], final)
+    finish_turn()
     sys.exit(0)
 time.sleep(120)
 '''
 
 
 class Verify(ReceiptCase):
-    """verify runs one blocking round: it returns once the published report is final, never waits on a
-    verifier that lingers, stops the verifier's whole process group, and passes nothing at or after the
-    deadline; model, effort and tier come from verifier.json."""
+    """verify runs one blocking round: it returns when the verifier's turn ends, never waits on a verifier
+    that lingers after it, stops the whole process group, passes nothing from an unfinished or late run,
+    and takes model, effort and tier from verifier.json."""
 
     def setUp(self):
         super().setUp()
@@ -2626,7 +2638,8 @@ class Verify(ReceiptCase):
         os.chmod(os.path.join(self.bin, 'codex'), 0o755)
         self.record = os.path.join(self.dir, 'record.json')
         self.notes = self.write('notes.md', 'Round notes from the author.')
-        self.config({'effort': 'high', 'service_tier': 'fast', 'deadline_minutes': 1})
+        self.config({'effort': 'high', 'service_tier': 'fast', 'sandbox': 'danger-full-access',
+                     'deadline_minutes': 1})
         self.addCleanup(self.kill_leftovers)
 
     def kill_leftovers(self):
@@ -2639,12 +2652,14 @@ class Verify(ReceiptCase):
     def config(self, cfg):
         self.cfg = self.write('verifier.json', json.dumps(cfg))
 
+    def env(self, mode, **extra):
+        return {'PATH': self.bin + os.pathsep + '/usr/bin:/bin', 'HOME': self.dir,
+                'FAKE_MODE': mode, 'FAKE_RECORD': self.record,
+                'FAKE_REPORT': self.write('clear-report.md', self.header() + SECTIONS), **extra}
+
     def verify(self, mode, *extra, **env_extra):
-        env = {'PATH': self.bin + os.pathsep + '/usr/bin:/bin', 'HOME': self.dir,
-               'FAKE_MODE': mode, 'FAKE_RECORD': self.record,
-               'FAKE_REPORT': self.write('clear-report.md', self.header() + SECTIONS), **env_extra}
-        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(cc, 'VERIFIER_CONFIG', self.cfg), \
-                mock.patch.object(cc, 'EXIT_GRACE_SECONDS', 1):
+        with mock.patch.dict(os.environ, self.env(mode, **env_extra), clear=True), \
+                mock.patch.object(cc, 'VERIFIER_CONFIG', self.cfg):
             began = time.monotonic()
             code, out = run(['verify', self.led, self.doc, '--notes', self.notes, *extra])
             return code, out, time.monotonic() - began
@@ -2657,8 +2672,8 @@ class Verify(ReceiptCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
 
-    def test_returns_once_the_report_is_published_while_the_verifier_lingers(self):
-        code, out, took = self.verify('report-then-linger')
+    def test_returns_when_the_turn_ends_while_the_verifier_lingers(self):
+        code, out, took = self.verify('done-then-linger')
         self.assertEqual(code, 0, out)
         self.assertLess(took, 20, out)
         self.assertIn('VERDICT: CLEAR (verify-r1.md)', out)
@@ -2666,63 +2681,83 @@ class Verify(ReceiptCase):
         self.assertIn('verifier run model: gpt-fake-sol', out)
         self.assert_gone(self.launched()['pid'])
 
-    def test_a_descendant_that_ignores_sigterm_is_stopped_with_the_group(self):
+    def test_a_descendant_that_ignores_sigterm_dies_after_its_leader_exits(self):
         code, out, _ = self.verify('stubborn-child')
         self.assertEqual(code, 0, out)
-        rec = self.launched()
-        self.assertEqual(rec['pgid'], rec['pid'])
-        self.assert_gone(rec['child'])
+        self.assert_gone(self.launched()['child'])
 
     def test_a_verifier_that_exits_without_a_report_fails_loud(self):
         code, out, _ = self.verify('no-report')
         self.assertEqual(code, 3, out)
-        self.assertIn('exited (status 1) without writing verify-r1.md', out)
+        self.assertIn('finished (status 1) without writing verify-r1.md', out)
         self.assertIn('usage limit reached', out)
         self.assertIn('round --unreachable verify-r1.md', out)
         self.assertNotIn('PASS', out)
 
-    def test_a_staged_report_never_counts_and_the_deadline_stops_the_verifier(self):
-        self.config({'effort': 'high', 'deadline_minutes': 0.05})
-        code, out, took = self.verify('partial-only')
+    def test_a_report_from_an_unfinished_turn_is_never_a_pass(self):
+        self.config({'effort': 'high', 'sandbox': 'danger-full-access', 'deadline_minutes': 0.05})
+        code, out, took = self.verify('draft-only')
         self.assertEqual(code, 4, out)
         self.assertIn('VERDICT: TIMEOUT', out)
         self.assertNotIn('PASS', out)
         self.assertLess(took, 20, out)
         self.assert_gone(self.launched()['pid'])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
+        code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.timeout.md'), self.led, self.doc])
+        self.assertEqual(code, 2, out)
 
-    def test_a_report_that_lands_after_the_deadline_is_not_a_pass(self):
-        self.config({'effort': 'high', 'deadline_minutes': 0.02})
+    def test_a_turn_that_ends_after_the_deadline_is_not_a_pass(self):
+        self.config({'effort': 'high', 'sandbox': 'danger-full-access', 'deadline_minutes': 0.02})
         with mock.patch.object(cc, 'POLL_SECONDS', 5):
-            code, out, _ = self.verify('late-report', FAKE_DELAY='1.6')
+            code, out, _ = self.verify('late', FAKE_DELAY='1.6')
         self.assertEqual(code, 4, out)
         self.assertNotIn('PASS', out)
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
 
-    def test_model_effort_and_tier_come_from_verifier_json_and_the_prompt_arrives_on_stdin(self):
-        self.verify('report-then-linger')
+    def test_model_effort_tier_and_sandbox_come_from_verifier_json_and_the_prompt_arrives_on_stdin(self):
+        self.verify('done-then-linger')
         rec = self.launched()
-        self.assertEqual(rec['argv'], ['exec', '-m', 'sol', '-c', 'model_reasoning_effort=high',
-                                       '-c', 'service_tier=fast', '-s', 'danger-full-access',
-                                       '--skip-git-repo-check', '-'])
+        argv = rec['argv']
+        self.assertEqual(argv[:10], ['exec', '-m', 'sol', '-c', 'model_reasoning_effort=high',
+                                     '-c', 'service_tier=fast', '-s', 'danger-full-access',
+                                     '--skip-git-repo-check'])
+        self.assertEqual(argv[-1], '-')
         with open(cc.VERIFIER_BRIEF, encoding='utf-8') as fh:
             self.assertTrue(rec['prompt'].startswith(fh.read().rstrip()))
         self.assertIn('Round notes from the author.', rec['prompt'])
 
+    def test_a_config_without_a_sandbox_is_refused_before_any_round(self):
+        self.config({'effort': 'high', 'deadline_minutes': 1})
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 2, out)
+        self.assertIn('needs "sandbox"', out)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-rounds.log')))
+
     def test_a_signal_to_verify_stops_the_verifier_and_is_not_a_pass(self):
         import signal
-        import threading
-        threading.Timer(1.0, os.kill, (os.getpid(), signal.SIGTERM)).start()
-        code, out, took = self.verify('partial-only')
-        self.assertEqual(code, 128 + signal.SIGTERM, out)
+        skill = os.path.join(self.dir, 'skill')
+        os.makedirs(os.path.join(skill, 'scripts'))
+        os.makedirs(os.path.join(skill, 'references'))
+        shutil.copy(cc.__file__, os.path.join(skill, 'scripts', 'check_claims.py'))
+        shutil.copy(cc.VERIFIER_BRIEF, os.path.join(skill, 'references', 'verifier-brief.md'))
+        shutil.copy(self.cfg, os.path.join(skill, 'verifier.json'))
+        proc = subprocess.Popen([sys.executable, '-B', os.path.join(skill, 'scripts', 'check_claims.py'), 'verify',
+                                 self.led, self.doc, '--notes', self.notes], env=self.env('draft-only'),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for _ in range(100):
+            if os.path.exists(self.record):
+                break
+            time.sleep(0.1)
+        proc.send_signal(signal.SIGTERM)
+        out, _ = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 128 + signal.SIGTERM, out)
         self.assertIn('CANCELLED', out)
         self.assertNotIn('PASS', out)
-        self.assertLess(took, 20, out)
         self.assert_gone(self.launched()['pid'])
 
     def test_nothing_launches_once_the_budget_is_spent(self):
         code, out = run(['round', self.led, '--cut'])
         self.assertEqual(code, 0, out)
-        code, out, _ = self.verify('report-then-linger')
+        code, out, _ = self.verify('done-then-linger')
         self.assertEqual(code, 1, out)
         self.assertIn('END: the cut round has run', out)
         self.assertFalse(os.path.exists(self.record))
