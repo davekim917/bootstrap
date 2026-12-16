@@ -159,11 +159,11 @@ If you're unsure which loop a data claim needs, use the full loop.
    Run the Codex verifier with one blocking call, in the foreground with a 60-minute
    (`3600000` ms) shell timeout:
    ```
-   python3 -B <skill-dir>/scripts/check_claims.py verify claims.json <deliverable>... --notes <path to your notes for the verifier> [--cut]
+   python3 -B <skill-dir>/scripts/check_claims.py verify claims.json <deliverable>... --notes <path to your notes for the verifier> --author-family <anthropic|openai|google|other> [--cut]
    ```
    Every positional file after the ledger is a deliverable the receipt hashes. `verify`
-   starts the round, hands Codex the brief and your notes on stdin (name your own model
-   family in the notes, since the verifier's `family:` line depends on it), returns when the
+   starts the round, hands Codex the brief and your notes on stdin (your model family sets
+   the verifier's `family:` line), returns when the
    verifier's turn ends (even if its process lingers), stops everything the verifier
    started, and prints the verdict and the receipt. Exit 3 means the verifier ended
    without a report (the log's last lines say why), exit 4 means verifier.json's
@@ -173,7 +173,7 @@ If you're unsure which loop a data claim needs, use the full loop.
    needs the same data access as the author; outside an isolated container, set it to
    `workspace-write`. A `verify` killed outright (SIGKILL) cannot stop
    its verifier, which runs to its own end; its report stays at `verify-r<N>.draft.md`,
-   which no receipt accepts, and that start still counts.
+   which no receipt accepts (a run that wrote one cannot be marked unreachable), and that start still counts.
    Never start the verifier in the background, and never poll for it with `sleep`,
    `pgrep` or a loop: a `pgrep -f` pattern matches the polling shell's own command line,
    so the loop runs to its cap after the report has landed. If your shell moves the call

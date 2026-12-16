@@ -2607,7 +2607,8 @@ _NOT_SENT = ('nothing with figures goes out: post the requester now, with an @-m
 
 def _mark_unreachable(log, folder, window, total, report):
     if (not window or window[-1]['report'] != report or window[-1]['unreachable']
-            or os.path.exists(os.path.join(folder, report))):
+            or os.path.exists(os.path.join(folder, report))
+            or os.path.exists(os.path.join(folder, report[:-len('.md')] + '.draft.md'))):
         raise InputError(f'--unreachable {report} marks the last round started, by the report name round gave it, '
                          'before any report for it exists')
     with open(log, 'a', encoding='utf-8') as fh:
@@ -2785,7 +2786,8 @@ def _verifier_config():
     return {'effort': effort, 'model': model, 'service_tier': tier, 'sandbox': sandbox, 'deadline_minutes': deadline}
 
 
-def _verifier_prompt(folder, report, ledger, deliverables, brief, author_notes, cut):
+def _verifier_prompt(folder, report, ledger, deliverables, brief, author_notes, cut, author):
+    family = 'same' if author == 'openai' else 'other'
     lines = ['', '---', '## This verification', '',
              f'Working folder: {folder}',
              f'Deliverables: {", ".join(os.path.abspath(p) for p in deliverables)}. '
@@ -2793,8 +2795,7 @@ def _verifier_prompt(folder, report, ledger, deliverables, brief, author_notes, 
     if cut:
         lines.append('This is the cut round: check only that what remains is still true and not misleading.')
     lines += ['', author_notes, '',
-              'You are an OpenAI Codex verifier. Write `family: other` in your header unless the notes above '
-              'say the author is also an OpenAI model.',
+              f'The author is {author}. Write `family: {family}` in your header.',
               f'Write your report to {os.path.join(folder, report)} and to no other report file. '
               'Do not edit the deliverables or the ledger.']
     return brief.rstrip() + '\n' + '\n'.join(lines) + '\n'
@@ -2835,14 +2836,12 @@ _DRAFT = re.compile(r'verify-r\d+\.draft\.md$')
 
 
 def _publish(draft, final):
-    """Give a finished draft its report name without ever replacing a file already there."""
+    """Give a finished draft its report name in one step, never replacing a file already there."""
     try:
         os.link(draft, final)
-    except FileExistsError:
-        raise InputError(f'{os.path.basename(final)} appeared during the run; the draft stays at {draft}')
-    except OSError:
-        with open(draft, 'rb') as src, open(final, 'xb') as dst:
-            shutil.copyfileobj(src, dst)
+    except OSError as exc:
+        raise InputError(f'{os.path.basename(final)} could not be published ({exc}); the draft stays at {draft}, '
+                         'which no receipt accepts')
     os.unlink(draft)
 
 
@@ -2897,7 +2896,7 @@ def cmd_verify(args):
     prompt_path, done_path = os.path.join(work, 'prompt.md'), os.path.join(work, 'last-message.txt')
     with open(prompt_path, 'w', encoding='utf-8') as fh:
         fh.write(_verifier_prompt(folder, os.path.basename(draft_path), args.ledger, args.deliverables, brief,
-                                  author_notes, cut))
+                                  author_notes, cut, args.author_family))
     cmd = ['codex', 'exec', '-m', cfg['model'], '-c', f'model_reasoning_effort={cfg["effort"]}']
     if cfg['service_tier']:
         cmd += ['-c', f'service_tier={cfg["service_tier"]}']
@@ -3021,6 +3020,8 @@ def main(argv=None):
     p.add_argument('ledger')
     p.add_argument('deliverables', nargs='+')
     p.add_argument('--notes', required=True, help="the author's notes for this round; the brief is added for you")
+    p.add_argument('--author-family', required=True, choices=('anthropic', 'openai', 'google', 'other'),
+                   help="the model family that wrote the deliverable; the Codex verifier is OpenAI's")
     p.add_argument('--cut', action='store_true', help='this round checks a cut and is the last, at any round')
     p.set_defaults(fn=cmd_verify)
 

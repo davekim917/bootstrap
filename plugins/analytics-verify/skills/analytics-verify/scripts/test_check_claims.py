@@ -2664,7 +2664,7 @@ class Verify(ReceiptCase):
         with mock.patch.dict(os.environ, self.env(mode, **env_extra), clear=True), \
                 mock.patch.object(cc, 'VERIFIER_CONFIG', self.cfg):
             began = time.monotonic()
-            code, out = run(['verify', self.led, self.doc, '--notes', self.notes, *extra])
+            code, out = run(['verify', self.led, self.doc, '--notes', self.notes, '--author-family', 'anthropic', *extra])
             return code, out, time.monotonic() - began
 
     def launched(self):
@@ -2703,6 +2703,25 @@ class Verify(ReceiptCase):
         self.assertNotIn('PASS', out)
         self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
         code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.draft.md'), self.led, self.doc])
+        self.assertEqual(code, 2, out)
+
+    def test_an_openai_author_gets_a_same_family_stamp(self):
+        with mock.patch.dict(os.environ, self.env('done-then-linger'), clear=True), \
+                mock.patch.object(cc, 'VERIFIER_CONFIG', self.cfg):
+            run(['verify', self.led, self.doc, '--notes', self.notes, '--author-family', 'openai'])
+        self.assertIn('Write `family: same` in your header.', self.launched()['prompt'])
+
+    def test_a_draft_that_cannot_be_published_atomically_stays_a_draft(self):
+        with mock.patch.object(cc.os, 'link', side_effect=PermissionError('no hard links here')):
+            code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 2, out)
+        self.assertIn('could not be published', out)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
+        self.assertTrue(os.path.exists(os.path.join(self.dir, 'verify-r1.draft.md')))
+
+    def test_a_run_that_wrote_a_draft_cannot_be_marked_unreachable(self):
+        self.verify('crash-after-draft')
+        code, out = run(['round', self.led, '--unreachable', 'verify-r1.md'])
         self.assertEqual(code, 2, out)
 
     def test_an_existing_log_is_never_overwritten(self):
@@ -2744,6 +2763,7 @@ class Verify(ReceiptCase):
         with open(cc.VERIFIER_BRIEF, encoding='utf-8') as fh:
             self.assertTrue(rec['prompt'].startswith(fh.read().rstrip()))
         self.assertIn('Round notes from the author.', rec['prompt'])
+        self.assertIn('Write `family: other` in your header.', rec['prompt'])
 
     def test_a_config_without_a_sandbox_is_refused_before_any_round(self):
         self.config({'effort': 'high', 'deadline_minutes': 1})
@@ -2761,7 +2781,8 @@ class Verify(ReceiptCase):
         shutil.copy(cc.VERIFIER_BRIEF, os.path.join(skill, 'references', 'verifier-brief.md'))
         shutil.copy(self.cfg, os.path.join(skill, 'verifier.json'))
         proc = subprocess.Popen([sys.executable, '-B', os.path.join(skill, 'scripts', 'check_claims.py'), 'verify',
-                                 self.led, self.doc, '--notes', self.notes], env=self.env('draft-only'),
+                                 self.led, self.doc, '--notes', self.notes, '--author-family', 'anthropic'],
+                                env=self.env('draft-only'),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         for _ in range(100):
             if os.path.exists(self.record):
