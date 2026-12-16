@@ -7,11 +7,53 @@
  * exec there is no shell left to deny if a module fails to load.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { writeSync } from 'node:fs';
+import { readFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 
-/** Above the guard's one-hour approval wait, below the 3660 s timeout agy's registration sets for this hook. */
+/** agy's registration of this hook, which NanoClaw mounts read-only; its timeout is when agy kills the hook. */
+export const AGY_HOOKS_PATH = '/home/node/.gemini/config/hooks.json';
+/** The core's MAX_GATE_WAIT_SECONDS; check-plugin-boundaries.mjs holds the two equal, since this file imports no module. */
+export const MAX_GATE_WAIT_SECONDS = 4 * 60 * 60;
+/** The watchdog fires this long before agy's kill, and the guard's approval wait ends this long before the watchdog. */
+export const WATCHDOG_MARGIN_SECONDS = 30;
+/** The watchdog without a registration to read: under the 3660 s agy has always given this hook, above the hour's wait. */
 export const WATCHDOG_SECONDS = 3630;
+
+/** The timeout agy's registration gives this hook (the handler that runs agy-guard.sh); null when there is none to read. */
+export function registeredTimeoutSeconds(file: string = AGY_HOOKS_PATH): number | null {
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(readFileSync(file, 'utf-8'));
+    } catch {
+        return null;
+    }
+    for (const layer of [parsed, ...(parsed && typeof parsed === 'object' ? Object.values(parsed) : [])]) {
+        const groups = (layer as { PreToolUse?: unknown } | null)?.PreToolUse;
+        if (!Array.isArray(groups)) continue;
+        for (const group of groups) {
+            const handlers = (group as { hooks?: unknown } | null)?.hooks;
+            for (const handler of Array.isArray(handlers) ? handlers : []) {
+                const h = handler as { command?: unknown; timeout?: unknown } | null;
+                if (typeof h?.command !== 'string' || !h.command.includes('agy-guard.sh')) continue;
+                return Number.isSafeInteger(h.timeout) && (h.timeout as number) > 0 ? (h.timeout as number) : null;
+            }
+        }
+    }
+    return null;
+}
+
+/**
+ * When the watchdog denies and how long the guard may wait for an approval, both under agy's kill: agy 1.5.25 and later
+ * run the tool when a hook times out. Without a readable registration the guard names no wait and waits the hour.
+ */
+export function guardDeadlines(timeout: number | null): { watchdogSeconds: number; waitSeconds?: number } {
+    if (timeout === null) return { watchdogSeconds: WATCHDOG_SECONDS };
+    // A registration too short for both margins still gets a watchdog inside it, and a wait too short for any card.
+    return {
+        watchdogSeconds: Math.max(1, timeout - WATCHDOG_MARGIN_SECONDS),
+        waitSeconds: Math.max(1, Math.min(MAX_GATE_WAIT_SECONDS, timeout - 2 * WATCHDOG_MARGIN_SECONDS)),
+    };
+}
 const MINIMUM_BUN = [1, 3, 3];
 /** What a shell reads at startup; the guard's children must not inherit a caller's. */
 const SHELL_STARTUP_VARIABLES = ['BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'CDPATH', 'GLOBIGNORE'];
@@ -111,7 +153,8 @@ function main(): void {
         process.exit(0);
     };
 
-    setTimeout(() => reply(denial(`The tool guard did not finish within ${WATCHDOG_SECONDS} seconds, ${NOT_RUN}`)), WATCHDOG_SECONDS * 1000);
+    const { watchdogSeconds, waitSeconds } = guardDeadlines(registeredTimeoutSeconds());
+    setTimeout(() => reply(denial(`The tool guard did not finish within ${watchdogSeconds} seconds, ${NOT_RUN}`)), watchdogSeconds * 1000);
     for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
         process.on(signal, () => reply(denial(`The tool guard was cancelled (${signal}), ${NOT_RUN}`)));
     }
@@ -123,6 +166,8 @@ function main(): void {
         }
         const env = { ...process.env };
         for (const name of SHELL_STARTUP_VARIABLES) delete env[name];
+        delete env.NANOCLAW_GATE_WAIT_SECONDS;
+        if (waitSeconds !== undefined) env.NANOCLAW_GATE_WAIT_SECONDS = String(waitSeconds);
         const child = spawn(process.execPath, ['--no-env-file', '--config=/dev/null', join(import.meta.dir, 'guards/workflow-guard.mjs'), '--agy', ...process.argv.slice(2)], {
             detached: true,
             stdio: ['pipe', 'pipe', 'pipe'],
