@@ -41,8 +41,8 @@ Work in this order. A number can only be right for a question you've pinned down
      Another population, period, cut or follow-on question the request didn't ask for is
      not a finding; name it under Not checked if the reader should know.
    - **The frame doesn't answer it.** If it uses a different measure, basis, population or
-     period from the one the request names or the requester's reference uses, that is
-     Wrong, not a caveat: an exact answer to the wrong question still blocks.
+     period from the one the request names, or from the requester's reference without the
+     bridge step 3 asks for, that is Wrong, not a caveat: an exact answer to the wrong question still blocks.
    - **The requester set the frame themselves.** If the frame quotes the requester's own
      frame, the question is settled, and you check only the work.
    - **The request doesn't settle the measure.** Then the frame names the reading the author
@@ -199,7 +199,8 @@ Answers it: <yes, partly or no, and why>
 
 You get the output of `check_claims.py changed`.
 
-1. If it says the ask changed, or the last round's Frame wasn't all clear, start again
+1. If it says the ask changed, the deliverable's opening frame changed or is gone, or the
+   last round's Frame wasn't all clear, start again
    at step 1 and check the whole Frame, not only the lines that changed. `changed` shows
    each ask field that moved, before and after: that shows what moved, not how far to
    look.
