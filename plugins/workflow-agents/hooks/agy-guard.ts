@@ -2224,8 +2224,7 @@ export function decideAgyCall(payload: unknown, options: { home?: string; stateD
 }
 
 /** Names this process's gate wait from what agy-supervisor.ts derived from agy's registration; nothing else sets it. */
-export function nameAgyGateWait(env: NodeJS.ProcessEnv = process.env, startedAtMs: number = performance.timeOrigin): void {
-    const namedWait = env.NANOCLAW_GATE_WAIT_SECONDS;
+export function nameAgyGateWait(namedWait: string | undefined = process.env.NANOCLAW_GATE_WAIT_SECONDS, startedAtMs: number = performance.timeOrigin): void {
     if (namedWait !== undefined && /^[1-9][0-9]{0,8}$/.test(namedWait)) nameGateWait(Number(namedWait), startedAtMs);
 }
 

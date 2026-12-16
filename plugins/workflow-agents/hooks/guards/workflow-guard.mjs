@@ -23314,8 +23314,7 @@ function decideAgyCall(payload, options = {}) {
     recordUnknownTool(name, stateDir);
   return { action: "allow" };
 }
-function nameAgyGateWait(env = process.env, startedAtMs = performance.timeOrigin) {
-  const namedWait = env.NANOCLAW_GATE_WAIT_SECONDS;
+function nameAgyGateWait(namedWait = process.env.NANOCLAW_GATE_WAIT_SECONDS, startedAtMs = performance.timeOrigin) {
   if (namedWait !== undefined && /^[1-9][0-9]{0,8}$/.test(namedWait))
     nameGateWait(Number(namedWait), startedAtMs);
 }
