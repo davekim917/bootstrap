@@ -2902,11 +2902,13 @@ def _stop(proc, seen):
         _track(seen, table)
         left = {pid for pid, start in seen.items() if (table.get(pid) or (None, None))[1] == start}
         left |= {pid for pid, row in table.items() if row[2] == proc.pid}
-        return sorted(left)
+        if not _exited(proc.pid):
+            left.add(proc.pid)
+        return sorted(left), bool(table)
 
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        left = alive()
-        if not left:
+        left, visible = alive()
+        if not left and visible:
             break
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, sig)
@@ -2915,11 +2917,14 @@ def _stop(proc, seen):
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.kill(pid, sig)
         until = time.monotonic() + KILL_GRACE_SECONDS
-        while time.monotonic() < until and alive():
+        while time.monotonic() < until and alive()[0]:
             time.sleep(0.05)
     with contextlib.suppress(subprocess.TimeoutExpired):
         proc.wait(timeout=KILL_GRACE_SECONDS)
-    return alive()
+    left, visible = alive()
+    if proc.returncode is None:
+        left = sorted(set(left) | {proc.pid})
+    return left
 
 
 _DRAFT = re.compile(r'verify-r\d+\.draft\.md$')

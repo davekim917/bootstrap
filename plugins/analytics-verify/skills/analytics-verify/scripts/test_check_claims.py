@@ -2634,7 +2634,7 @@ elif mode == 'stubborn-child':
 elif mode == 'setsid-child':
     finish_turn()
 elif mode == 'group-child-orphaned':
-    finish_turn()
+    shutil.copy(os.environ['FAKE_REPORT'], report)
     sys.exit(0)
 elif mode == 'grandchild-after-exit':
     time.sleep(1.5)
@@ -2745,6 +2745,15 @@ class Verify(ReceiptCase):
             code, out, _ = self.verify('group-child-orphaned')
         self.assertEqual(code, 0, out)
         self.assert_gone(self.launched()['child'])
+
+    def test_without_proc_the_verifier_is_still_signalled(self):
+        proc = subprocess.Popen([sys.executable, '-c', 'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'],
+                                start_new_session=True)
+        self.addCleanup(self.kill_quietly, proc.pid)
+        with mock.patch.object(cc, '_proc_table', return_value={}), mock.patch.object(cc, 'KILL_GRACE_SECONDS', 0.5):
+            left = cc._stop(proc, {proc.pid: 'unknown'})
+        self.assertEqual(left, [])
+        self.assertIsNotNone(proc.returncode)
 
     def test_a_recycled_pid_never_brings_its_children_into_cleanup(self):
         table = {100: (1, 'new-owner', 100), 101: (100, 'its-child', 100), 200: (1, 'new-owner', 200),
