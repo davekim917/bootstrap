@@ -921,6 +921,9 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['an option curl does not have', `curl --not-an-option ${PROD_VAR}`],
         ['xargs adding words', `echo -XPUT | xargs curl ${PROD_VAR}`],
         ['the method in a variable inside a command substitution', `out=$(curl -X "$M" ${PROD_VAR})`],
+        ['-G turned off again by --no-get', `curl -G --no-get -d value=x ${PROD_VAR}`],
+        ['HTTPie fed from a pipe inside a command substitution', `out=$(echo '{"value":"x"}' | http ${PROD_VAR})`],
+        ['HTTPie GET fed from a pipe, which sends it as the body', `echo '{"value":"x"}' | http GET ${PROD_VAR}`],
         ['a header that can split inside a command substitution', `out=$(curl -H Authorization:$K ${PROD_VAR})`],
         ['a listed dev service', `curl -X PUT ${DEV_VAR} -d '{"value":"x"}'`],
     ])('%s is refused', (_name, command) => refusedRenderApi(command));

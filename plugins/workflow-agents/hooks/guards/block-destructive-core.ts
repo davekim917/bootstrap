@@ -2812,7 +2812,8 @@ function curlUnproven(parsed: ParsedOptions, words: ClientWord[]): string | null
         const method = options.filter(([name]) => name === 'request').at(-1);
         if (method && words[method[2]]?.unread) return 'its method is in a variable';
         if (method && !READ_METHOD.test(method[1] ?? '')) return `it sends ${method[1] ?? 'no method'}`;
-        const body = options.find(([name]) => CURL_BODY.has(name) || (CURL_QUERY_DATA.has(name) && !options.some(([n]) => n === 'get')));
+        const query = options.filter(([name]) => name === 'get' || name === 'no-get').at(-1)?.[0] === 'get';
+        const body = options.find(([name]) => CURL_BODY.has(name) || (CURL_QUERY_DATA.has(name) && !query));
         if (body) return `--${body[0]} sends a body`;
         if (parsed.operandAt.some(at => inside(at) && words[at].unread && !pinnedUnread(words[at].value))) return 'a variable can stand for an option';
     }
@@ -2851,9 +2852,10 @@ function httpieUnproven(cmd: ResolvedCommand, parsed: ParsedOptions, words: Clie
         if (!unread && value.includes('\\')) return `the guard does not read the escapes in ${value}`;
         if (!unread && BODY_ITEM_SEPARATORS.has(itemSeparator(value) ?? '')) return `${value} is a body field`;
     }
-    // With no method word, HTTPie and xh send what reaches their input as a body, and that makes the request a POST.
-    const fed = cmd.hasInputRedirect || !!cmd.stdinFiles?.length || cmd.pipedInput !== undefined || (cmd.pos !== undefined && !!cmd.script?.pipedInto.has(cmd.pos));
-    return !methodWord && fed && !parsed.options.some(([name]) => name === 'ignore-stdin') ? 'its input is sent as the body' : null;
+    // HTTPie and xh send what reaches their input as the body, whatever the method, and with no method word as a POST.
+    // A step inside $(...) has no place on the line to look its input up by, so what feeds it is unknown.
+    const fed = cmd.pos === undefined || cmd.hasInputRedirect || !!cmd.stdinFiles?.length || cmd.pipedInput !== undefined || !!cmd.script?.pipedInto.has(cmd.pos);
+    return fed && !parsed.options.some(([name]) => name === 'ignore-stdin') ? 'its input is sent as the body' : null;
 }
 
 /**
