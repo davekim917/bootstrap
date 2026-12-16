@@ -83,18 +83,18 @@ function stubGates(decision: Decision, refusal?: string) {
     // No real gate-file under /tmp/.claude-destructive-gate → keep the bypass off
     // so the chain takes the runNanoclawGate branch deterministically.
     consumeGateApproval: (): boolean => false,
-    runNanoclawGate: (
+    runNanoclawGateAsync: async (
       _command: string,
       _reason: string,
       _onStagingError?: (error: unknown) => void,
       _toolUseId?: string,
       _cwd?: string,
       onRefused?: (refusal: string) => void,
-    ): 'approved' | 'denied' | 'timeout' => {
+    ): Promise<'approved' | 'denied' | 'timeout'> => {
       stagedActions.push('request_destructive_gate');
       return refuse(onRefused);
     },
-    runEmailGate: (
+    runEmailGateAsync: async (
       _command: string,
       _reason: string,
       _onStagingError?: (error: unknown) => void,
@@ -102,12 +102,12 @@ function stubGates(decision: Decision, refusal?: string) {
       _toolUseId?: string,
       _card?: unknown,
       draft?: { onChanged: (refusal: string) => void },
-    ): 'approved' | 'denied' | 'timeout' => {
+    ): Promise<'approved' | 'denied' | 'timeout'> => {
       stagedActions.push('request_bash_gate');
       stagedSummaries.push(summary);
       return refuse(draft?.onChanged);
     },
-    runSendGate: (
+    runSendGateAsync: async (
       _command: string,
       _reason: string,
       _onStagingError?: (error: unknown) => void,
@@ -115,14 +115,16 @@ function stubGates(decision: Decision, refusal?: string) {
       _toolUseId?: string,
       send?: { sendParts?: string[]; pureSend?: boolean },
       payload?: { onChanged: (refusal: string) => void },
-    ): 'approved' | 'denied' | 'timeout' => {
+    ): Promise<'approved' | 'denied' | 'timeout'> => {
       stagedActions.push('request_send_gate');
       stagedSendParts.push(send?.sendParts);
       stagedCards.push(send);
       return refuse(payload?.onChanged);
     },
     // Belt-and-suspenders: never let a real DB poll run.
-    pollDeliveredTable: (): 'approved' | 'denied' | 'timeout' => decision,
+    pollDeliveredSteps: function* (): Generator<number, Decision, void> {
+      return decision;
+    },
   }));
   mock.module(EMAIL_CORE, () => withHostRecords(REAL_EMAIL));
   return { stagedActions, stagedSummaries, stagedSendParts, stagedCards };
@@ -514,12 +516,12 @@ describe('test_oc_dispatch_fail_closed_on_absent_core', () => {
     await expectEntrypointFailsClosed(broken, undefined, /evaluateSelfApproval/);
   });
 
-  test('a missing gate PRIMITIVE (runEmailGate) fails closed (the cycle-4 gap)', async () => {
+  test('a missing gate PRIMITIVE (runEmailGateAsync) fails closed (the cycle-4 gap)', async () => {
     // Verdict evaluators present, the gate primitive missing — a stale core that
     // would fail-open on email sends if the entrypoint didn't validate primitives.
     const broken = { ...REAL_CORE } as Record<string, unknown>;
-    delete broken.runEmailGate;
-    await expectEntrypointFailsClosed(broken, undefined, /runEmailGate/);
+    delete broken.runEmailGateAsync;
+    await expectEntrypointFailsClosed(broken, undefined, /runEmailGateAsync/);
   });
 
   test('a missing email-core evaluator (evaluateEmailSend) fails closed', async () => {
@@ -548,10 +550,10 @@ describe('test_oc_dispatch_fail_closed_on_malformed_core', () => {
   });
 
   test('a mis-typed required export (present but not a function) fails closed', async () => {
-    // "Present ≠ correct": runEmailGate exists but is a string. The entrypoint
+    // "Present ≠ correct": runEmailGateAsync exists but is a string. The entrypoint
     // must refuse to construct rather than throw an opaque error mid-tool-call.
-    const malformed = { ...REAL_CORE, runEmailGate: 'not a function' } as Record<string, unknown>;
-    await expectEntrypointFailsClosed(malformed, undefined, /runEmailGate/);
+    const malformed = { ...REAL_CORE, runEmailGateAsync: 'not a function' } as Record<string, unknown>;
+    await expectEntrypointFailsClosed(malformed, undefined, /runEmailGateAsync/);
   });
 
   test('a mis-typed pure evaluator (evaluateGitCloneDestination) fails closed', async () => {
@@ -837,5 +839,55 @@ describe('OpenCode 2 guard', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('a gate held for its answer leaves the OpenCode server running', () => {
+  afterEach(() => {
+    restoreModules();
+  });
+
+  /** Stages nothing real; the host answers after `polls` empty reads, each a 100 ms pause the guard must not block on. */
+  function slowHost(polls: number) {
+    mock.module(CORE, () => ({
+      ...REAL_CORE,
+      IS_NANOCLAW: true,
+      writeGateRequest: (): string => 'gate-held',
+      pollDeliveredSteps: function* (): Generator<number, Decision, void> {
+        for (let i = 0; i < polls; i++) yield 100;
+        return 'approved';
+      },
+    }));
+    mock.module(EMAIL_CORE, () => withHostRecords(REAL_EMAIL));
+  }
+
+  async function ticksWhile(run: () => Promise<void>): Promise<number> {
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 10);
+    try {
+      await run();
+    } finally {
+      clearInterval(timer);
+    }
+    return ticks;
+  }
+
+  test('through the OpenCode 1 hook', async () => {
+    slowHost(5);
+    const { NanoclawGuard } = await import('./opencode-guard-core');
+    const before = (await NanoclawGuard())['tool.execute.before'] as BeforeHook;
+    const ticks = await ticksWhile(() => before({ tool: 'bash', sessionID: 's', callID: 'c' }, { args: { command: 'terraform destroy' } }));
+    expect(ticks).toBeGreaterThan(20);
+  });
+
+  test('through the OpenCode 2 hook', async () => {
+    const flags = process.env.OPENCODE_FLAGS;
+    process.env.OPENCODE_FLAGS = '-codemode_agents';
+    const { dispatch } = await loadV2();
+    if (flags === undefined) delete process.env.OPENCODE_FLAGS;
+    else process.env.OPENCODE_FLAGS = flags;
+    slowHost(5);
+    const ticks = await ticksWhile(() => dispatch('shell', { command: 'terraform destroy' }));
+    expect(ticks).toBeGreaterThan(20);
   });
 });

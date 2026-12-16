@@ -12516,6 +12516,27 @@ export function sleepSync(ms: number): void {
 }
 
 /**
+ * A gate's wait written once, as steps: each `yield` is a pause in milliseconds. A hook that runs as its own process
+ * drives it with `driveGate`, blocking only itself. A plugin loaded into the agent's server drives it with
+ * `driveGateAsync`: a synchronous wait there freezes the server, whose runner stops hearing it and tears it down.
+ */
+export type GateSteps = Generator<number, GateDecision, void>;
+
+export function driveGate(steps: GateSteps): GateDecision {
+    for (let step = steps.next(); ; step = steps.next()) {
+        if (step.done) return step.value;
+        sleepSync(step.value);
+    }
+}
+
+export async function driveGateAsync(steps: GateSteps): Promise<GateDecision> {
+    for (let step = steps.next(); ; step = steps.next()) {
+        if (step.done) return step.value;
+        await new Promise((resolve) => setTimeout(resolve, step.value));
+    }
+}
+
+/**
  * Write a request_bash_gate system action to outbound.db. requestId === id,
  * so the container side can poll `delivered` with that same string to learn
  * whether the admin approved. seq must be odd (container-side convention —
@@ -12710,6 +12731,15 @@ export function pollDeliveredTable(
     receipt: string,
     onRefused?: (refusal: string) => void,
 ): GateDecision {
+    return driveGate(pollDeliveredSteps(requestId, timeoutMs, receipt, onRefused));
+}
+
+export function* pollDeliveredSteps(
+    requestId: string,
+    timeoutMs: number,
+    receipt: string,
+    onRefused?: (refusal: string) => void,
+): GateSteps {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
     const deadline = Date.now() + timeoutMs;
@@ -12740,7 +12770,7 @@ export function pollDeliveredTable(
             return 'denied';
         }
         if (decision) return decision;
-        sleepSync(500);
+        yield 500;
     }
     return 'timeout';
 }
@@ -12785,6 +12815,10 @@ export function runGateRequest(
         onRefused?: (refusal: string) => void;
     },
 ): GateDecision {
+    return driveGate(gateRequestSteps(command, reason, opts));
+}
+
+export function* gateRequestSteps(command: string, reason: string, opts: Parameters<typeof runGateRequest>[2]): GateSteps {
     const label = opts.label ?? reason;
     const summary = opts.summary ?? reason;
     const waitMs = namedGateWaitMs();
@@ -12797,7 +12831,7 @@ export function runGateRequest(
             // so the human answers once and both guards honour that one answer.
             const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs);
             const receipt = peerReceipt(stagedRequest(claim.requestId), own);
-            if (receipt) return pollDeliveredTable(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
+            if (receipt) return yield* pollDeliveredSteps(claim.requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
         }
         // Either we own the claim, or nobody published in time. Both stage
         // below; the second case is the fail-closed fallback (two cards beats
@@ -12817,7 +12851,7 @@ export function runGateRequest(
     if (key) publishGateClaim(key, requestId);
 
     const receipt = gateReceiptOf(gateRequestContent(requestId, label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs));
-    return pollDeliveredTable(requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
+    return yield* pollDeliveredSteps(requestId, waitMs ?? UNNAMED_GATE_WAIT_MS, receipt, opts.onRefused);
 }
 
 /**
@@ -12844,8 +12878,15 @@ export function runNanoclawGate(
     cwd?: string,
     onRefused?: (refusal: string) => void,
 ): GateDecision {
+    return driveGate(nanoclawGateSteps(command, reason, onStageError, toolUseId, cwd, onRefused));
+}
+
+export const runNanoclawGateAsync = (...args: Parameters<typeof runNanoclawGate>): Promise<GateDecision> =>
+    driveGateAsync(nanoclawGateSteps(...args));
+
+export function* nanoclawGateSteps(...[command, reason, onStageError, toolUseId, cwd, onRefused]: Parameters<typeof runNanoclawGate>): GateSteps {
     const action = changesProduction(command, cwd) ? 'request_prod_gate' : 'request_destructive_gate';
-    return runGateRequest(command, reason, { action, onStageError, toolUseId, ...describeGate(command, reason, cwd), onRefused });
+    return yield* gateRequestSteps(command, reason, { action, onStageError, toolUseId, ...describeGate(command, reason, cwd), onRefused });
 }
 
 const heldOnDev = (step: GatedStep): boolean => step.cmd === step.outer && renderDevHeld(step.cmd) !== null;
@@ -12896,7 +12937,14 @@ export function runEmailGate(
     card?: EmailCard,
     draft?: { binding?: DraftBinding; account?: AccountBinding; onChanged: (refusal: string) => void; gwsBin?: string },
 ): GateDecision {
-    const decision = runGateRequest(command, reason, { action: 'request_bash_gate', onStageError, summary, toolUseId, card, onRefused: draft?.onChanged });
+    return driveGate(emailGateSteps(command, reason, onStageError, summary, toolUseId, card, draft));
+}
+
+export const runEmailGateAsync = (...args: Parameters<typeof runEmailGate>): Promise<GateDecision> =>
+    driveGateAsync(emailGateSteps(...args));
+
+export function* emailGateSteps(...[command, reason, onStageError, summary, toolUseId, card, draft]: Parameters<typeof runEmailGate>): GateSteps {
+    const decision = yield* gateRequestSteps(command, reason, { action: 'request_bash_gate', onStageError, summary, toolUseId, card, onRefused: draft?.onChanged });
     if (decision !== 'approved' || !draft) return decision;
     const refusal = (draft.account ? accountChangedSince(draft.account) : null)
         ?? (draft.binding ? draftChangedSince(draft.binding, draft.gwsBin) : null);
@@ -12921,6 +12969,13 @@ export function runSendGate(
     send: { sendParts?: string[]; textFlattened?: boolean; textInFile?: boolean; postFields?: PostFields } & EmailCard = {},
     payload?: { binding?: PayloadBinding; onChanged: (refusal: string) => void },
 ): GateDecision {
+    return driveGate(sendGateSteps(command, reason, onStageError, summary, toolUseId, send, payload));
+}
+
+export const runSendGateAsync = (...args: Parameters<typeof runSendGate>): Promise<GateDecision> =>
+    driveGateAsync(sendGateSteps(...args));
+
+export function* sendGateSteps(...[command, reason, onStageError, summary, toolUseId, send = {}, payload]: Parameters<typeof runSendGate>): GateSteps {
     const card: GateRequestCard = {
         ...(send.sendParts ? { sendParts: send.sendParts, ...(send.textFlattened ? { textFlattened: true } : {}) } : {}),
         ...(send.pureSend ? { pureSend: true } : {}),
@@ -12929,7 +12984,7 @@ export function runSendGate(
         ...(send.textInFile ? { textInFile: true } : {}),
         ...(send.postFields ? { postFields: send.postFields } : {}),
     };
-    const decision = runGateRequest(command, reason, { action: 'request_send_gate', onStageError, summary, toolUseId, card, onRefused: payload?.onChanged });
+    const decision = yield* gateRequestSteps(command, reason, { action: 'request_send_gate', onStageError, summary, toolUseId, card, onRefused: payload?.onChanged });
     if (decision !== 'approved' || !payload?.binding) return decision;
     const refusal = payloadChangedSince(payload.binding);
     if (refusal === null) return 'approved';

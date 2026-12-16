@@ -115,7 +115,9 @@ async function stagedRequests(inNanoclaw = false) {
             staged.push(JSON.parse(real.gateRequestContent(REQUEST_ID, ...args)));
             return REQUEST_ID;
         },
-        pollDeliveredTable: (): 'approved' => 'approved',
+        pollDeliveredSteps: function* (): Generator<number, 'approved', void> {
+            return 'approved';
+        },
         claimGateRequest: (): { owner: true } => ({ owner: true }),
         publishGateClaim: (): void => {},
     }));

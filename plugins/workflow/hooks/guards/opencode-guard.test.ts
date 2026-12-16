@@ -13,98 +13,92 @@ import { gateBashOrThrow, assertCoreExports, bashCwdOf, NanoclawGuard } from './
 // in-container integration test, not here.
 
 describe('opencode-guard gateBashOrThrow — destructive/git-clone (existing contract)', () => {
-  test('throws on a hard-blocked command (eval)', () => {
-    expect(() => gateBashOrThrow("eval 'echo hi'")).toThrow(/eval is not allowed/);
+  test('throws on a hard-blocked command (eval)', async () => {
+    await expect(gateBashOrThrow("eval 'echo hi'")).rejects.toThrow(/eval is not allowed/);
   });
 
-  test('throws on a hard-blocked deletion (find -delete)', () => {
-    expect(() => gateBashOrThrow('find . -delete')).toThrow(/find -delete/);
+  test('throws on a hard-blocked deletion (find -delete)', async () => {
+    await expect(gateBashOrThrow('find . -delete')).rejects.toThrow(/find -delete/);
   });
 
-  test('throws on rm of a non-ephemeral path (trash redirect)', () => {
-    expect(() => gateBashOrThrow('rm important.txt', tmpdir())).toThrow(/trash/);
+  test('throws on rm of a non-ephemeral path (trash redirect)', async () => {
+    await expect(gateBashOrThrow('rm important.txt', tmpdir())).rejects.toThrow(/trash/);
   });
 
-  test('holds a raw Render API delete and passes a read', () => {
+  test('holds a raw Render API delete and passes a read', async () => {
     const url = 'https://api.render.com/v1/postgres/dpg-example';
-    expect(() => gateBashOrThrow(`curl -X DELETE ${url}`)).toThrow(/Render keeps no backup/);
-    expect(() => gateBashOrThrow(`curl ${url}`)).not.toThrow();
+    await expect(gateBashOrThrow(`curl -X DELETE ${url}`)).rejects.toThrow(/Render keeps no backup/);
+    await expect(gateBashOrThrow(`curl ${url}`)).resolves.toBeUndefined();
   });
 
-  test('allows a safe command (no throw)', () => {
-    expect(() => gateBashOrThrow('ls -la')).not.toThrow();
+  test('allows a safe command (no throw)', async () => {
+    await expect(gateBashOrThrow('ls -la')).resolves.toBeUndefined();
   });
 
-  test('allows rm of an ephemeral path (no throw)', () => {
-    expect(() => gateBashOrThrow('rm -rf node_modules', tmpdir())).not.toThrow();
+  test('allows rm of an ephemeral path (no throw)', async () => {
+    await expect(gateBashOrThrow('rm -rf node_modules', tmpdir())).resolves.toBeUndefined();
   });
 
-  test('empty command is a no-op', () => {
-    expect(() => gateBashOrThrow('')).not.toThrow();
+  test('empty command is a no-op', async () => {
+    await expect(gateBashOrThrow('')).resolves.toBeUndefined();
   });
 
-  test('throws on git clone into a managed dir (parity with Claude/Codex)', () => {
-    expect(() => gateBashOrThrow('git clone https://github.com/a/b /workspace/agent/repos/b')).toThrow(
+  test('throws on git clone into a managed dir (parity with Claude/Codex)', async () => {
+    await expect(gateBashOrThrow('git clone https://github.com/a/b /workspace/agent/repos/b')).rejects.toThrow(
       /blocked|clone_repo|create_worktree/,
     );
   });
 
-  test('allows git clone into /tmp (no throw)', () => {
-    expect(() => gateBashOrThrow('git clone https://github.com/a/b /tmp/scratch')).not.toThrow();
+  test('allows git clone into /tmp (no throw)', async () => {
+    await expect(gateBashOrThrow('git clone https://github.com/a/b /tmp/scratch')).resolves.toBeUndefined();
   });
 });
 
 // ── B1: self-approval + snowflake wired into the bash chain ──
 describe('B1 self-approval + snowflake + chain order', () => {
-  test('test_oc_blocks_self_approval', () => {
+  test('test_oc_blocks_self_approval', async () => {
     // Writing the .claude-destructive-gate marker yourself is a block.
-    expect(() => gateBashOrThrow('touch .claude-destructive-gate')).toThrow(/self-approval/i);
-    expect(() => gateBashOrThrow('echo ok > .claude-destructive-gate')).toThrow(/self-approval/i);
+    await expect(gateBashOrThrow('touch .claude-destructive-gate')).rejects.toThrow(/self-approval/i);
+    await expect(gateBashOrThrow('echo ok > .claude-destructive-gate')).rejects.toThrow(/self-approval/i);
   });
 
-  test('test_oc_blocks_snowflake_connector', () => {
-    expect(() => gateBashOrThrow("python -c 'import snowflake.connector'")).toThrow(
+  test('test_oc_blocks_snowflake_connector', async () => {
+    await expect(gateBashOrThrow("python -c 'import snowflake.connector'")).rejects.toThrow(
       /snowflake\.connector|snow sql/i,
     );
-    expect(() => gateBashOrThrow('python3 -c "from snowflake.connector import connect"')).toThrow(
+    await expect(gateBashOrThrow('python3 -c "from snowflake.connector import connect"')).rejects.toThrow(
       /snowflake\.connector|snow sql/i,
     );
   });
 
-  test('test_oc_allows_plain_bash', () => {
+  test('test_oc_allows_plain_bash', async () => {
     for (const cmd of ['ls -la', 'git status', 'echo hello', 'cat file.txt']) {
-      expect(() => gateBashOrThrow(cmd)).not.toThrow();
+      await expect(gateBashOrThrow(cmd)).resolves.toBeUndefined();
     }
   });
 
-  test('test_oc_chain_order', () => {
+  test('test_oc_chain_order', async () => {
     // The chain is self-approval → snowflake → git-clone → destructive → email.
     // Each assertion crafts a command that trips an EARLIER guard AND a later
     // one; the earlier guard's message must win, proving ordering.
 
     // self-approval BEFORE snowflake: a python snowflake.connector line that
     // also touches the gate marker → self-approval fires first.
-    expect(() =>
-      gateBashOrThrow("touch .claude-destructive-gate && python -c 'import snowflake.connector'"),
-    ).toThrow(/self-approval/i);
+    await expect(gateBashOrThrow("touch .claude-destructive-gate && python -c 'import snowflake.connector'")).rejects.toThrow(/self-approval/i);
 
     // snowflake BEFORE git-clone: a snowflake.connector line that also clones
     // into a managed dir → snowflake fires first.
-    expect(() =>
-      gateBashOrThrow(
+    await expect(gateBashOrThrow(
         "python -c 'import snowflake.connector' && git clone https://github.com/a/b /workspace/agent/x",
-      ),
-    ).toThrow(/snowflake\.connector|snow sql/i);
+      )).rejects.toThrow(/snowflake\.connector|snow sql/i);
 
     // git-clone BEFORE destructive: a managed-dir clone that also runs an rm of
     // a protected path → git-clone fires first.
-    expect(() =>
-      gateBashOrThrow('git clone https://github.com/a/b /workspace/agent/x && rm important.txt'),
-    ).toThrow(/clone_repo|create_worktree|managed/i);
+    await expect(gateBashOrThrow('git clone https://github.com/a/b /workspace/agent/x && rm important.txt')).rejects.toThrow(/clone_repo|create_worktree|managed/i);
 
     // destructive BEFORE email: a hard-blocked eval combined with an email send
     // → destructive (eval) fires first, never reaching the email gate.
-    expect(() => gateBashOrThrow("eval 'x' && gws gmail +send --to a@example.com")).toThrow(
+    await expect(gateBashOrThrow("eval 'x' && gws gmail +send --to a@example.com")).rejects.toThrow(
       /eval is not allowed/,
     );
   });
@@ -142,18 +136,20 @@ async function loadGuardWithEmailStub(decision: 'approved' | 'denied' | 'timeout
   const stagedActions: string[] = [];
   mock.module(CORE, () => ({
     ...REAL_CORE,
-    runEmailGate: (command: string, reason: string): 'approved' | 'denied' | 'timeout' => {
+    runEmailGateAsync: async (command: string, reason: string): Promise<'approved' | 'denied' | 'timeout'> => {
       stages.push({ command, reason });
       stagedActions.push('request_bash_gate');
       return decision;
     },
     // If the destructive path were (wrongly) taken for an email send, this fires.
-    runNanoclawGate: (): 'approved' | 'denied' | 'timeout' => {
+    runNanoclawGateAsync: async (): Promise<'approved' | 'denied' | 'timeout'> => {
       stagedActions.push('request_destructive_gate');
       return decision;
     },
     // Guard against the test accidentally hitting a real DB poll.
-    pollDeliveredTable: (): 'approved' | 'denied' | 'timeout' => decision,
+    pollDeliveredSteps: function* (): Generator<number, 'approved' | 'denied' | 'timeout', void> {
+      return decision;
+    },
   }));
   const guard = await import('./opencode-guard-core');
   return { guard, stages, stagedActions };
@@ -173,7 +169,7 @@ describe('B2 email gate', () => {
 
   test('test_oc_email_gates_with_bash_gate_action', async () => {
     const { guard, stages, stagedActions } = await loadGuardWithEmailStub('approved');
-    guard.gateBashOrThrow('gws gmail +send --to a@example.com --subject hi');
+    await guard.gateBashOrThrow('gws gmail +send --to a@example.com --subject hi');
     // The email send routed through runEmailGate (which stages request_bash_gate),
     // NOT the destructive runNanoclawGate path (request_destructive_gate).
     expect(stages).toHaveLength(1);
@@ -185,23 +181,23 @@ describe('B2 email gate', () => {
 
   test('test_oc_email_denied_throws', async () => {
     const { guard } = await loadGuardWithEmailStub('denied');
-    expect(() => guard.gateBashOrThrow('gws gmail +send --to a@example.com')).toThrow(/BLOCKED/);
+    await expect(guard.gateBashOrThrow('gws gmail +send --to a@example.com')).rejects.toThrow(/BLOCKED/);
   });
 
   test('test_oc_email_timeout_throws', async () => {
     const { guard } = await loadGuardWithEmailStub('timeout');
-    expect(() => guard.gateBashOrThrow('gws gmail +send --to a@example.com')).toThrow(/BLOCKED/);
+    await expect(guard.gateBashOrThrow('gws gmail +send --to a@example.com')).rejects.toThrow(/BLOCKED/);
   });
 
   test('test_oc_email_approved_proceeds', async () => {
     const { guard } = await loadGuardWithEmailStub('approved');
-    expect(() => guard.gateBashOrThrow('gws gmail +send --to a@example.com')).not.toThrow();
+    await expect(guard.gateBashOrThrow('gws gmail +send --to a@example.com')).resolves.toBeUndefined();
   });
 
   test('test_oc_non_email_no_gate', async () => {
     const { guard, stages } = await loadGuardWithEmailStub('approved');
     // A plain, safe command never reaches runEmailGate.
-    guard.gateBashOrThrow('ls -la');
+    await guard.gateBashOrThrow('ls -la');
     expect(stages).toHaveLength(0);
   });
 
@@ -210,7 +206,7 @@ describe('B2 email gate', () => {
     const { guard, stages } = await loadGuardWithEmailStub('denied');
     // Even with a denying gate, a scheduled task must not gate (evaluateEmailSend
     // returns allow), so it does not throw and never stages.
-    expect(() => guard.gateBashOrThrow('gws gmail +send --to a@example.com')).not.toThrow();
+    await expect(guard.gateBashOrThrow('gws gmail +send --to a@example.com')).resolves.toBeUndefined();
     expect(stages).toHaveLength(0);
   });
 });
@@ -224,18 +220,18 @@ describe('B3 export validation (present ≠ correct)', () => {
     evaluateSnowflakeConnector: () => ({ action: 'allow' }),
     evaluateGitCloneDestination: () => ({ action: 'allow' }),
     evaluateSlackPost: () => ({ action: 'allow' }),
-    runEmailGate: () => 'approved',
-    runSendGate: () => 'approved',
-    runNanoclawGate: () => 'approved',
-    runGateRequest: () => 'approved',
-    pollDeliveredTable: () => 'approved',
+    runEmailGateAsync: async () => 'approved',
+    runSendGateAsync: async () => 'approved',
+    runNanoclawGateAsync: async () => 'approved',
+    gateRequestSteps: () => undefined,
+    pollDeliveredSteps: () => undefined,
   });
   const completeEmail = (): Record<string, unknown> => ({
     evaluateEmailSend: () => ({ action: 'allow' }),
     evaluateEmailToolCall: () => ({ action: 'allow' }),
   });
 
-  test('test_oc_export_validation_throws_on_missing_evaluator', () => {
+  test('test_oc_export_validation_throws_on_missing_evaluator', async () => {
     const broken = completeCore();
     delete broken.evaluateSelfApproval; // a pure evaluator goes missing
     expect(() => assertCoreExports(broken, completeEmail())).toThrow(/evaluateSelfApproval/);
@@ -251,26 +247,26 @@ describe('B3 export validation (present ≠ correct)', () => {
     expect(() => assertCoreExports(noCommandReader, completeEmail())).toThrow(/commandLineOf/);
   });
 
-  test('test_oc_export_validation_throws_on_missing_gate_wrapper', () => {
+  test('test_oc_export_validation_throws_on_missing_gate_wrapper', async () => {
     // The cycle-4 gap: verdict evaluator present, gate PRIMITIVE missing.
-    for (const wrapper of ['runEmailGate', 'runNanoclawGate', 'runGateRequest', 'pollDeliveredTable']) {
+    for (const wrapper of ['runEmailGateAsync', 'runNanoclawGateAsync', 'gateRequestSteps', 'pollDeliveredSteps']) {
       const broken = completeCore();
       delete broken[wrapper];
       expect(() => assertCoreExports(broken, completeEmail())).toThrow(new RegExp(wrapper));
     }
   });
 
-  test('mis-typed export (present but not a function) throws', () => {
+  test('mis-typed export (present but not a function) throws', async () => {
     const broken = completeCore();
-    broken.runEmailGate = 'not a function' as unknown;
-    expect(() => assertCoreExports(broken, completeEmail())).toThrow(/runEmailGate/);
+    broken.runEmailGateAsync = 'not a function' as unknown;
+    expect(() => assertCoreExports(broken, completeEmail())).toThrow(/runEmailGateAsync/);
   });
 
-  test('test_oc_export_validation_passes_on_complete_core', () => {
+  test('test_oc_export_validation_passes_on_complete_core', async () => {
     expect(() => assertCoreExports(completeCore(), completeEmail())).not.toThrow();
   });
 
-  test('the REAL imported core passes validation (no default-arg drift)', () => {
+  test('the REAL imported core passes validation (no default-arg drift)', async () => {
     // Calling with no args validates the actually-imported modules.
     expect(() => assertCoreExports()).not.toThrow();
   });
@@ -295,12 +291,14 @@ describe('B4 full-chain composition', () => {
     const emailStages: string[] = [];
     mock.module(CORE, () => ({
       ...REAL_CORE,
-      runEmailGate: (command: string): 'approved' => {
+      runEmailGateAsync: async (command: string): Promise<'approved'> => {
         emailStages.push(command);
         return 'approved';
       },
-      runNanoclawGate: (): 'approved' => 'approved',
-      pollDeliveredTable: (): 'approved' => 'approved',
+      runNanoclawGateAsync: async (): Promise<'approved'> => 'approved',
+      pollDeliveredSteps: function* (): Generator<number, 'approved', void> {
+        return 'approved';
+      },
     }));
     const { NanoclawGuard } = await import('./opencode-guard-core');
     const hooks = await NanoclawGuard();
@@ -343,15 +341,15 @@ describe('B4 full-chain composition', () => {
 });
 
 describe('opencode-guard checks bash against its execution directory', () => {
-  test('resolves workdir against the session directory and blocks staging everything mid-merge there', () => {
+  test('resolves workdir against the session directory and blocks staging everything mid-merge there', async () => {
     const root = mkdtempSync(join(tmpdir(), 'opencode-conflict-'));
     try {
       mkdirSync(join(root, '.git', 'MERGE_HEAD'), { recursive: true });
       expect(bashCwdOf({ command: 'x' }, root)).toBe(root);
       expect(bashCwdOf({ command: 'x', workdir: '.' }, root)).toBe(root);
       expect(bashCwdOf({ command: 'x', workdir: root }, '/')).toBe(root);
-      expect(() => gateBashOrThrow('git add -A', bashCwdOf({ workdir: root }, '/'))).toThrow(/by name/);
-      expect(() => gateBashOrThrow('git add src/a.ts', root)).not.toThrow();
+      await expect(gateBashOrThrow('git add -A', bashCwdOf({ workdir: root }, '/'))).rejects.toThrow(/by name/);
+      await expect(gateBashOrThrow('git add src/a.ts', root)).resolves.toBeUndefined();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -402,7 +400,7 @@ describe('opencode-guard leaves a load receipt for the NanoClaw runner', () => {
 });
 
 describe('opencode-guard: a onecli command that prints a credential', () => {
-  test('throws, naming the safe listing', () => {
-    expect(() => gateBashOrThrow('onecli agents list | head -60')).toThrow(/onecli agents list --fields id,identifier,name/);
+  test('throws, naming the safe listing', async () => {
+    await expect(gateBashOrThrow('onecli agents list | head -60')).rejects.toThrow(/onecli agents list --fields id,identifier,name/);
   });
 });

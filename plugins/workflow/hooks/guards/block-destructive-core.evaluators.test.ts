@@ -147,7 +147,9 @@ async function loadWithSpies(opts: { stageThrows?: boolean; decision?: 'approved
             if (opts.stageThrows) throw new Error('session DBs broken');
             return 'gate-test-id';
         },
-        pollDeliveredTable: (): 'approved' | 'denied' | 'timeout' => opts.decision ?? 'approved',
+        pollDeliveredSteps: function* (): Generator<number, 'approved' | 'denied' | 'timeout', void> {
+            return opts.decision ?? 'approved';
+        },
     }));
     const mod = await import(MODULE);
     return { mod, staged };
@@ -302,7 +304,7 @@ describe('A2 runGateRequest action parameterization', () => {
         mock.module(MODULE, () => ({
             ...real,
             writeGateRequest: (): string => 'gate-test-id',
-            pollDeliveredTable: (requestId: string, _ms: number, receipt: string, onRefused?: (refusal: string) => void): 'denied' => {
+                pollDeliveredSteps: function* (requestId: string, _ms: number, receipt: string, onRefused?: (refusal: string) => void): Generator<number, 'denied', void> {
                 waited.push({ requestId, receipt });
                 onRefused?.('receipt refused');
                 return 'denied';
