@@ -2588,7 +2588,7 @@ prompt = sys.stdin.read()
 argv = sys.argv[1:]
 done = argv[argv.index('--output-last-message') + 1]
 open(done, 'w').close()
-record = {'argv': argv, 'prompt': prompt, 'pid': os.getpid(), 'cwd': os.getcwd()}
+record = {'argv': argv, 'prompt': prompt, 'pid': os.getpid(), 'cwd': os.getcwd(), 'path': os.environ['PATH']}
 mode = os.environ['FAKE_MODE']
 if mode == 'stubborn-child':
     child = subprocess.Popen([sys.executable, '-c',
@@ -2777,6 +2777,7 @@ class Verify(ReceiptCase):
         code, out, _ = self.verify('done-then-linger', PATH=os.pathsep + self.bin + os.pathsep + '/usr/bin:/bin')
         self.assertEqual(code, 0, out)
         self.assertFalse(os.path.exists(planted + '.ran'))
+        self.assertNotIn('', self.launched()['path'].split(os.pathsep))
 
     def test_inside_an_agent_container_the_verifier_gets_the_container_sandbox(self):
         self.verify('done-then-linger', NANOCLAW_ASSISTANT_NAME='Agent')
