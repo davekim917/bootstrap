@@ -2906,8 +2906,11 @@ def _signal_tracked(pid, start, sig):
         return False
     try:
         if _start_time(pid) == start:
-            with contextlib.suppress(ProcessLookupError):
-                send(fd, sig)
+            send(fd, sig)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        return False
     finally:
         os.close(fd)
     return True

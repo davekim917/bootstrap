@@ -2761,6 +2761,16 @@ class Verify(ReceiptCase):
         self.assertEqual(code, 0, out)
         self.assert_gone(self.launched()['child'])
 
+    def test_a_refused_pidfd_signal_is_named_and_cleanup_still_finishes(self):
+        import signal
+        with mock.patch.object(signal, 'pidfd_send_signal', side_effect=PermissionError('denied'), create=True):
+            code, out, _ = self.verify('setsid-child')
+        child = self.launched()['child']
+        self.addCleanup(self.kill_quietly, child)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'verifier tool processes [{child}] outside its process group could not be signalled', out)
+        self.assert_gone(self.launched()['pid'])
+
     def test_without_pidfd_tracked_tools_are_skipped_and_named(self):
         with mock.patch.object(cc.os, 'pidfd_open', None, create=True):
             code, out, _ = self.verify('setsid-child')
