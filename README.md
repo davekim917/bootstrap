@@ -13,7 +13,7 @@ receives security, rollback, and verification depth.
 
 | Runtime | Plugin | Version | What it provides |
 |---|---|---:|---|
-| Claude Code | `bootstrap-workflow` | 5.69.0 | The seven `team-*` skills, the safety gates, and the always-on operating-model directive |
+| Claude Code | `bootstrap-workflow` | 5.70.0 | The seven `team-*` skills, the safety gates, and the always-on operating-model directive |
 | Codex / OpenCode / agy | `bootstrap-workflow-agents` | 2.74.0 | The same, runtime-neutral |
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
 | Claude Code / Codex / agy | `wwbd` | 1.7.0 | Boris Cherny-inspired engineering-judgment advisory skill, invoked by name or description |
@@ -644,6 +644,10 @@ agent runner imports the committed `hooks/guards/guard-core.mjs`, which bundles 
 email-gate and file-protection cores. No package install is needed to run the plugin. To regenerate the bundle, use Bun 1.4.2 in a development checkout,
 install the build dependencies as below, and run `bun scripts/build-workflow-guard.mjs` without
 `--check`; it rewrites both bundles. Keep build dependencies out of the marketplace checkout used for installation.
+The bundle also exports the request contract these adapters stage under: the gate action names, `shellCwdOf`,
+`emailGateRequestContent`, `peerReceipt` and `claimedPeerReceipt`. NanoClaw containers load the bundle from the live
+checkout, so an export a runner reads cannot be renamed or removed until every container has restarted on a runner
+that no longer reads it.
 
 ```bash
 node --test scripts/retire-bootstrap-agents.test.mjs
