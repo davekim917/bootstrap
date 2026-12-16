@@ -266,9 +266,8 @@ describe("real settings arrive, the agent's working directory steers nothing", (
 
 describe("the guard's deadlines come from agy's registration of it", () => {
     test.each([
-        ['the four-hour registration', 14460, { watchdogSeconds: 14430, waitSeconds: 14400 }],
-        ['the hour registration agy had before', 3660, { watchdogSeconds: 3630, waitSeconds: 3600 }],
-        ['a day, the wait capped at four hours', 86400, { watchdogSeconds: 86370, waitSeconds: 14400 }],
+        ['the hour registration', 3660, { watchdogSeconds: 3630, waitSeconds: 3600 }],
+        ['a day, the wait capped at an hour', 86400, { watchdogSeconds: 86370, waitSeconds: 3600 }],
         ['no registration to read', null, { watchdogSeconds: 3630 }],
         ['a timeout too short for an approval card', 120, { watchdogSeconds: 90, waitSeconds: 60 }],
         ['a timeout shorter than the margins', 20, { watchdogSeconds: 1, waitSeconds: 1 }],
@@ -282,7 +281,7 @@ describe("the guard's deadlines come from agy's registration of it", () => {
     });
 
     test.each([
-        ['names the wait the registration leaves room for', registration(14460), '14400'],
+        ['names the wait the registration leaves room for', registration(3660), '3600'],
         ['names none without a registration, even one the caller set', undefined, 'undefined'],
     ] as Array<[string, unknown, string]>)('the supervisor %s', async (_what, reg, wait) => {
         const wrapper = withStandIn(echoWait, 30, reg);

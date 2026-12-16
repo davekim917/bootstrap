@@ -12277,7 +12277,7 @@ export function consumeGateApproval(_command: string): boolean {
 export const GATE_CLAIM_DIR = `${GATE_DIR}/claims`;
 
 /** The longest wait an adapter may name; the host never keeps a card open longer. */
-export const MAX_GATE_WAIT_SECONDS = 4 * 60 * 60;
+export const MAX_GATE_WAIT_SECONDS = 60 * 60;
 /** What a hook whose adapter names no wait holds out for, and what the host allows a request that names none. */
 const UNNAMED_GATE_WAIT_MS = 60 * 60 * 1000;
 /** What a hook that filed no wait waited, and so how long the host keeps its card. */

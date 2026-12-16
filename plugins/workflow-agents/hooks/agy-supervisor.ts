@@ -13,7 +13,7 @@ import { join } from 'node:path';
 /** agy's registration of this hook, which NanoClaw mounts read-only; its timeout is when agy kills the hook. */
 export const AGY_HOOKS_PATH = '/home/node/.gemini/config/hooks.json';
 /** The core's MAX_GATE_WAIT_SECONDS; check-plugin-boundaries.mjs holds the two equal, since this file imports no module. */
-export const MAX_GATE_WAIT_SECONDS = 4 * 60 * 60;
+export const MAX_GATE_WAIT_SECONDS = 60 * 60;
 /** The watchdog fires this long before agy's kill, and the guard's approval wait ends this long before the watchdog. */
 export const WATCHDOG_MARGIN_SECONDS = 30;
 /** The watchdog without a registration to read: under the 3660 s agy has always given this hook, above the hour's wait. */

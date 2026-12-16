@@ -46,14 +46,14 @@ describe('the wait a gate files and holds', () => {
     });
 
     test('staging that takes time is spent from the wait, not added to it', async () => {
-        const { staged, waited } = await gate({ seconds: 4 * 60 * 60, startedAtMs: Date.now() }, 150);
+        const { staged, waited } = await gate({ seconds: 60 * 60, startedAtMs: Date.now() }, 150);
         expect(waited).toEqual([staged[0].deadlineAt]);
     });
 
     test.each([
-        ['four hours, just started', 4 * 60 * 60, 0, 4 * HOUR],
-        ['four hours, three of them spent on an earlier gate', 4 * 60 * 60, 3 * HOUR, HOUR],
-        ['a day, capped at four hours', 24 * 60 * 60, 0, 4 * HOUR],
+        ['an hour, just started', 60 * 60, 0, HOUR],
+        ['an hour, 45 minutes of it spent on an earlier gate', 60 * 60, 45 * 60_000, 15 * 60_000],
+        ['a day, capped at an hour', 24 * 60 * 60, 0, HOUR],
     ])('named %s: files and waits only the time left', async (_what, seconds, startedAgoMs, most) => {
         const { decision, staged, waited } = await gate({ seconds, startedAtMs: Date.now() - startedAgoMs });
         const filed = staged[0].waitMs as number;
@@ -65,13 +65,13 @@ describe('the wait a gate files and holds', () => {
 
     test('named from the process clock the Claude adapter uses, it files a whole number of milliseconds', async () => {
         expect(Number.isInteger(performance.timeOrigin)).toBe(false);
-        const { staged, waited } = await gate({ seconds: 4 * 60 * 60, startedAtMs: performance.timeOrigin });
+        const { staged, waited } = await gate({ seconds: 60 * 60, startedAtMs: performance.timeOrigin });
         expect(Number.isSafeInteger(staged[0].waitMs)).toBe(true);
         expect(waited).toEqual([staged[0].deadlineAt]);
     });
 
     test('named, with under a minute left: posts no card and answers timeout', async () => {
-        const { decision, staged, waited } = await gate({ seconds: 4 * 60 * 60, startedAtMs: Date.now() - (4 * HOUR - 30_000) });
+        const { decision, staged, waited } = await gate({ seconds: 60 * 60, startedAtMs: Date.now() - (HOUR - 30_000) });
         expect([decision, staged, waited]).toEqual(['timeout', [], []]);
     });
 
@@ -91,7 +91,7 @@ describe('one deadline, filed with the request and kept by the waiter', () => {
 
     test('the request files the instant its wait ends, and the wait ends then', async () => {
         const before = Date.now();
-        const { staged, waited } = await gate({ seconds: 4 * 60 * 60, startedAtMs: before });
+        const { staged, waited } = await gate({ seconds: 60 * 60, startedAtMs: before });
         const deadlineAt = staged[0].deadlineAt as number;
         expect(deadlineAt).toBeGreaterThanOrEqual(before + (staged[0].waitMs as number));
         expect(deadlineAt).toBeLessThanOrEqual(Date.now() + (staged[0].waitMs as number));

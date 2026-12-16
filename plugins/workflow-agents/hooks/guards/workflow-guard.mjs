@@ -18045,7 +18045,7 @@ function evaluateBashLine(command, opts) {
 }
 var GATE_DIR = "/tmp/.claude-destructive-gate";
 var GATE_CLAIM_DIR = `${GATE_DIR}/claims`;
-var MAX_GATE_WAIT_SECONDS = 4 * 60 * 60;
+var MAX_GATE_WAIT_SECONDS = 60 * 60;
 var UNNAMED_GATE_WAIT_MS = 60 * 60 * 1000;
 var LEGACY_GATE_WAIT_MS = 60 * 60 * 1000;
 var MIN_GATE_WAIT_MS = 60 * 1000;

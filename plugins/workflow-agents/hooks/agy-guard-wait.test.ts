@@ -31,10 +31,10 @@ async function filedWait(namedWait: string | undefined): Promise<number | undefi
 }
 
 describe('the agy guard files the wait agy-supervisor derived from its registration', () => {
-    test('four hours, from a four-hour registration', async () => {
-        const waitMs = await filedWait('14400');
-        expect(waitMs).toBeLessThanOrEqual(4 * HOUR);
-        expect(waitMs).toBeGreaterThan(4 * HOUR - 5_000);
+    test('an hour, from the hour registration', async () => {
+        const waitMs = await filedWait('3600');
+        expect(waitMs).toBeLessThanOrEqual(HOUR);
+        expect(waitMs).toBeGreaterThan(HOUR - 5_000);
     });
 
     test.each([
