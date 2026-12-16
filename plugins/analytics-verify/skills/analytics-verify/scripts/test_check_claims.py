@@ -2590,10 +2590,12 @@ done = argv[argv.index('--output-last-message') + 1]
 open(done, 'w').close()
 record = {'argv': argv, 'prompt': prompt, 'pid': os.getpid(), 'cwd': os.getcwd(), 'path': os.environ['PATH']}
 mode = os.environ['FAKE_MODE']
-if mode == 'stubborn-child':
+if mode in ('stubborn-child', 'setsid-child'):
     child = subprocess.Popen([sys.executable, '-c',
-        'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)'])
+        'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)'],
+        start_new_session=(mode == 'setsid-child'))
     record['child'] = child.pid
+    time.sleep(1.5)
 with open(os.environ['FAKE_RECORD'], 'w') as fh:
     json.dump(record, fh)
 report = re.search(r'Write your report to (\S+) and to no other', prompt).group(1)
@@ -2617,6 +2619,8 @@ if mode == 'done-then-linger':
 elif mode == 'stubborn-child':
     finish_turn()
     sys.exit(0)
+elif mode == 'setsid-child':
+    finish_turn()
 elif mode == 'direct-then-hang':
     shutil.copy(os.environ['FAKE_REPORT'], report.replace('.draft.md', '.md'))
 elif mode == 'draft-only':
@@ -2690,6 +2694,27 @@ class Verify(ReceiptCase):
         code, out, _ = self.verify('stubborn-child')
         self.assertEqual(code, 0, out)
         self.assert_gone(self.launched()['child'])
+
+    def test_a_tool_child_in_its_own_session_is_stopped_too(self):
+        code, out, _ = self.verify('setsid-child')
+        self.assertEqual(code, 0, out)
+        child = self.launched()['child']
+        self.assertNotEqual(os.getpgid(os.getpid()), child)
+        self.assert_gone(child)
+
+    @staticmethod
+    def stuck_wait(timeout=None):
+        time.sleep(30 if timeout is None else timeout)
+        raise subprocess.TimeoutExpired('verifier', timeout)
+
+    def test_stop_returns_on_time_when_the_verifier_cannot_be_reaped(self):
+        proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+        self.addCleanup(proc.kill)
+        began = time.monotonic()
+        with mock.patch.object(cc, 'KILL_GRACE_SECONDS', 0.5), \
+                mock.patch.object(proc, 'wait', side_effect=self.stuck_wait):
+            cc._stop(proc, {})
+        self.assertLess(time.monotonic() - began, 5)
 
     def test_a_verifier_that_exits_without_a_report_fails_loud(self):
         code, out, _ = self.verify('no-report')

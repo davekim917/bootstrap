@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import ast
 import bisect
+import contextlib
 import csv
 import datetime as dt
 import difflib
@@ -2839,25 +2840,71 @@ def _group_alive(pgid):
     return True
 
 
-def _stop(proc):
-    """Stop the verifier's whole process group, whether or not its leader has exited, and reap the leader."""
+def _proc_table():
+    """{pid: (parent pid, start time)} for live, non-zombie processes, from /proc; empty where there is no /proc."""
+    table = {}
+    try:
+        names = os.listdir('/proc')
+    except OSError:
+        return table
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f'/proc/{name}/stat', encoding='utf-8', errors='replace') as fh:
+                fields = fh.read().rsplit(')', 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        if fields[0] != 'Z':
+            table[int(name)] = (int(fields[1]), fields[19])
+    return table
+
+
+def _descendants(root, table):
+    """Every process below root in the table, by parent pid: (pid, start time) pairs."""
+    children = {}
+    for pid, (ppid, _) in table.items():
+        children.setdefault(ppid, []).append(pid)
+    out, todo = {}, [root]
+    while todo:
+        for pid in children.get(todo.pop(), []):
+            if pid not in out:
+                out[pid] = table[pid][1]
+                todo.append(pid)
+    return out
+
+
+def _stop(proc, seen):
+    """Stop the verifier: its process group, plus every descendant seen while it ran (which catches tool commands
+    Codex starts in their own sessions). Waits a bounded time; returns the pids still alive."""
     import signal
     import time
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+
+    def alive():
+        table = _proc_table()
+        seen.update(_descendants(proc.pid, table))
+        left = [pid for pid, start in seen.items() if table.get(pid, (None, None))[1] == start]
         proc.poll()
-        if not _group_alive(proc.pid):
+        if proc.returncode is None or _group_alive(proc.pid):
+            left.append(proc.pid)
+        return sorted(set(left)), table
+
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        left, table = alive()
+        if not left:
             break
-        try:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, sig)
-        except ProcessLookupError:
-            break
+        for pid in left:
+            if pid != proc.pid and table.get(pid, (None, None))[1] == seen.get(pid):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, sig)
         until = time.monotonic() + KILL_GRACE_SECONDS
-        while time.monotonic() < until:
-            proc.poll()
-            if not _group_alive(proc.pid):
-                break
+        while time.monotonic() < until and alive()[0]:
             time.sleep(0.05)
-    proc.wait()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(timeout=KILL_GRACE_SECONDS)
+    return alive()[0]
 
 
 _DRAFT = re.compile(r'verify-r\d+\.draft\.md$')
@@ -2940,7 +2987,7 @@ def cmd_verify(args):
     cancelled = []
     def on_signal(signum, _frame):
         cancelled.append(signum)
-    previous, proc, outcome, turn_done = {}, None, None, False
+    previous, proc, outcome, turn_done, seen, survivors = {}, None, None, False, {}, []
     try:
         for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             previous[s] = signal.signal(s, on_signal)
@@ -2953,6 +3000,7 @@ def cmd_verify(args):
                 return 3
         deadline_at = time.monotonic() + cfg['deadline_minutes'] * 60
         while outcome is None:
+            seen.update(_descendants(proc.pid, _proc_table()))
             turn_done = _turn_done(done_path)
             finished = turn_done or proc.poll() is not None
             now = time.monotonic()
@@ -2966,10 +3014,13 @@ def cmd_verify(args):
                 time.sleep(max(0.0, min(POLL_SECONDS, deadline_at - now)))
     finally:
         if proc is not None:
-            _stop(proc)
+            survivors = _stop(proc, seen)
         for s, h in previous.items():
             signal.signal(s, h)
         shutil.rmtree(work, ignore_errors=True)
+    if survivors:
+        print(f'WARNING: verifier processes {survivors} did not exit after SIGKILL (likely stuck in I/O); they '
+              'may still be running.')
     if cancelled:
         print(f'CANCELLED: signal {cancelled[0]} stopped the verifier; not a pass.{_left(draft_path)} {unreachable}')
         return 128 + cancelled[0]
