@@ -18047,6 +18047,7 @@ var GATE_DIR = "/tmp/.claude-destructive-gate";
 var GATE_CLAIM_DIR = `${GATE_DIR}/claims`;
 var MAX_GATE_WAIT_SECONDS = 4 * 60 * 60;
 var UNNAMED_GATE_WAIT_MS = 60 * 60 * 1000;
+var LEGACY_GATE_WAIT_MS = 60 * 60 * 1000;
 var MIN_GATE_WAIT_MS = 60 * 1000;
 var gateDeadlineMs;
 function nameGateWait(seconds, startedAtMs) {
@@ -18238,13 +18239,31 @@ function peerReceipt(stored, own) {
     return null;
   }
 }
-function filedDeadline(stored) {
+function claimedPeerReceipt(stored, requestId, own) {
+  if (stored === null)
+    return null;
   try {
-    const { deadlineAt } = JSON.parse(stored ?? "null");
-    return typeof deadlineAt === "number" && Number.isFinite(deadlineAt) ? deadlineAt : undefined;
+    const { requestId: theirs } = JSON.parse(stored);
+    const { toolUseId } = JSON.parse(own);
+    if (theirs !== requestId || typeof toolUseId !== "string" || !toolUseId)
+      return null;
   } catch {
-    return;
+    return null;
   }
+  return peerReceipt(stored, own);
+}
+function filedDeadline(stored, requestId) {
+  let filed = {};
+  try {
+    filed = JSON.parse(stored ?? "null") ?? {};
+  } catch {}
+  if (typeof filed.deadlineAt === "number" && Number.isFinite(filed.deadlineAt))
+    return filed.deadlineAt;
+  const askedAt = Number(/^gate-(\d+)-/.exec(requestId)?.[1] ?? Number.NaN);
+  if (!Number.isFinite(askedAt))
+    return -Infinity;
+  const waitMs = typeof filed.waitMs === "number" && Number.isFinite(filed.waitMs) && filed.waitMs >= 1 ? Math.min(Math.floor(filed.waitMs), MAX_GATE_WAIT_SECONDS * 1000) : LEGACY_GATE_WAIT_MS;
+  return askedAt + waitMs;
 }
 function stagedRequest(requestId) {
   const { Database } = __require("bun:sqlite");
@@ -18263,9 +18282,8 @@ function stagedRequest(requestId) {
   }
 }
 var RECEIPT_REFUSAL = "Refused: the host's approval does not name the request this hook staged (its receipt differs or is missing), so the command was not run. Ask for approval again.";
-function* pollDeliveredSteps(requestId, timeoutMs, receipt, onRefused) {
+function* pollDeliveredSteps(requestId, deadline, receipt, onRefused) {
   const { Database } = __require("bun:sqlite");
-  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const db = new Database(NANOCLAW_INBOUND_DB, { readonly: true });
     db.exec("PRAGMA busy_timeout = 2000");
@@ -18311,9 +18329,9 @@ function* gateRequestSteps(command, reason, opts) {
     if (!claim.owner && claim.requestId && !gateRequestAlreadyDecided(claim.requestId)) {
       const own = gateRequestContent(claim.requestId, label, summary, command, opts.action, opts.card, opts.toolUseId, waitMs, deadlineAt);
       const stored = stagedRequest(claim.requestId);
-      const receipt = peerReceipt(stored, own);
+      const receipt = claimedPeerReceipt(stored, claim.requestId, own);
       if (receipt)
-        return yield* pollDeliveredSteps(claim.requestId, Math.min(deadlineAt, filedDeadline(stored) ?? deadlineAt) - Date.now(), receipt, opts.onRefused);
+        return yield* pollDeliveredSteps(claim.requestId, Math.min(deadlineAt, filedDeadline(stored, claim.requestId)), receipt, opts.onRefused);
     }
   }
   let requestId;
@@ -18328,7 +18346,7 @@ function* gateRequestSteps(command, reason, opts) {
   if (key)
     publishGateClaim(key, requestId);
   const receipt = gateReceiptOf(gateRequestContent(requestId, label, summary, command, opts.action, opts.card, key ? opts.toolUseId : undefined, waitMs, deadlineAt));
-  return yield* pollDeliveredSteps(requestId, deadlineAt - Date.now(), receipt, opts.onRefused);
+  return yield* pollDeliveredSteps(requestId, deadlineAt, receipt, opts.onRefused);
 }
 function runNanoclawGate(command, reason, onStageError, toolUseId, cwd, onRefused) {
   return driveGate(nanoclawGateSteps(command, reason, onStageError, toolUseId, cwd, onRefused));

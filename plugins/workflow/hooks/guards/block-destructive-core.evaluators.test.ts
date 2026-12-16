@@ -332,7 +332,7 @@ describe('A2 runGateRequest action parameterization', () => {
                 filedDeadline = args[7];
                 return 'gate-test-id';
             },
-                pollDeliveredSteps: function* (requestId: string, _ms: number, receipt: string, onRefused?: (refusal: string) => void): Generator<number, 'denied', void> {
+                pollDeliveredSteps: function* (requestId: string, _deadline: number, receipt: string, onRefused?: (refusal: string) => void): Generator<number, 'denied', void> {
                 waited.push({ requestId, receipt });
                 onRefused?.('receipt refused');
                 return 'denied';
