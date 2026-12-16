@@ -2590,6 +2590,14 @@ done = argv[argv.index('--output-last-message') + 1]
 open(done, 'w').close()
 record = {'argv': argv, 'prompt': prompt, 'pid': os.getpid(), 'cwd': os.getcwd(), 'path': os.environ['PATH']}
 mode = os.environ['FAKE_MODE']
+if mode == 'grandchild-after-exit':
+    child = subprocess.Popen([sys.executable, '-c',
+        'import signal, subprocess, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(4.0); '
+        'g = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)"]); '
+        'open(sys.argv[1], "w").write(str(g.pid)); time.sleep(120)', os.environ['FAKE_RECORD'] + '.grandchild'],
+        start_new_session=True)
+    record['child'] = child.pid
+    time.sleep(1.0)
 if mode in ('stubborn-child', 'setsid-child'):
     child = subprocess.Popen([sys.executable, '-c',
         'import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)'],
@@ -2621,6 +2629,10 @@ elif mode == 'stubborn-child':
     sys.exit(0)
 elif mode == 'setsid-child':
     finish_turn()
+elif mode == 'grandchild-after-exit':
+    time.sleep(1.5)
+    finish_turn()
+    sys.exit(0)
 elif mode == 'direct-then-hang':
     shutil.copy(os.environ['FAKE_REPORT'], report.replace('.draft.md', '.md'))
 elif mode == 'draft-only':
@@ -2650,6 +2662,11 @@ class Verify(ReceiptCase):
         self.config({'effort': 'high', 'service_tier': 'fast', 'sandbox': 'workspace-write',
                      'container_sandbox': 'danger-full-access', 'deadline_minutes': 1})
         self.addCleanup(self.kill_leftovers)
+
+    @staticmethod
+    def kill_quietly(pid):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, 9)
 
     def kill_leftovers(self):
         if os.path.exists(self.record):
@@ -2706,6 +2723,15 @@ class Verify(ReceiptCase):
     def stuck_wait(timeout=None):
         time.sleep(30 if timeout is None else timeout)
         raise subprocess.TimeoutExpired('verifier', timeout)
+
+    def test_a_tool_child_started_by_a_tracked_tool_after_the_launcher_exits_is_stopped(self):
+        code, out, _ = self.verify('grandchild-after-exit')
+        self.assertEqual(code, 0, out)
+        self.assert_gone(self.launched()['child'])
+        with open(self.record + '.grandchild', encoding='utf-8') as fh:
+            grandchild = int(fh.read())
+        self.addCleanup(self.kill_quietly, grandchild)
+        self.assert_gone(grandchild)
 
     def test_stop_returns_on_time_when_the_verifier_cannot_be_reaped(self):
         proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)

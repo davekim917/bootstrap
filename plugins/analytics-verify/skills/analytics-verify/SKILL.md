@@ -171,7 +171,9 @@ If you're unsure which loop a data claim needs, use the full loop.
    signal stopped it. None of these is a pass. The verifier works in the deliverable's folder (`-C`) with verifier.json's
    `sandbox` (`workspace-write`), or its `container_sandbox` (`danger-full-access`) inside a
    NanoClaw agent container (`NANOCLAW_ASSISTANT_NAME` set and `/.dockerenv` present), where the container is the boundary and the verifier needs
-   the author's data access. A `verify` killed outright (SIGKILL) cannot stop
+   the author's data access. Cleanup stops the verifier's process group and every
+   descendant it saw while polling; a tool that detaches and is orphaned between two polls can
+   escape it. A `verify` killed outright (SIGKILL) cannot stop
    its verifier, which runs to its own end; its report stays at `verify-r<N>.draft.md`,
    which no receipt accepts (a run that wrote one cannot be marked unreachable), and that start still counts.
    Never start the verifier in the background, and never poll for it with `sleep`,

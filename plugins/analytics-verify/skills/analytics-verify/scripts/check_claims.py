@@ -2860,6 +2860,15 @@ def _proc_table():
     return table
 
 
+def _start_time(pid):
+    """A process's start time, read just before signalling it, so a reused pid is never signalled."""
+    try:
+        with open(f'/proc/{pid}/stat', encoding='utf-8', errors='replace') as fh:
+            return fh.read().rsplit(')', 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
 def _descendants(root, table):
     """Every process below root in the table, by parent pid: (pid, start time) pairs."""
     children = {}
@@ -2882,7 +2891,8 @@ def _stop(proc, seen):
 
     def alive():
         table = _proc_table()
-        seen.update(_descendants(proc.pid, table))
+        for root in [proc.pid, *seen]:
+            seen.update(_descendants(root, table))
         left = [pid for pid, start in seen.items() if table.get(pid, (None, None))[1] == start]
         proc.poll()
         if proc.returncode is None or _group_alive(proc.pid):
@@ -2896,7 +2906,7 @@ def _stop(proc, seen):
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, sig)
         for pid in left:
-            if pid != proc.pid and table.get(pid, (None, None))[1] == seen.get(pid):
+            if pid != proc.pid and _start_time(pid) == seen.get(pid):
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.kill(pid, sig)
         until = time.monotonic() + KILL_GRACE_SECONDS
@@ -3000,7 +3010,9 @@ def cmd_verify(args):
                 return 3
         deadline_at = time.monotonic() + cfg['deadline_minutes'] * 60
         while outcome is None:
-            seen.update(_descendants(proc.pid, _proc_table()))
+            table = _proc_table()
+            for root in [proc.pid, *seen]:
+                seen.update(_descendants(root, table))
             turn_done = _turn_done(done_path)
             finished = turn_done or proc.poll() is not None
             now = time.monotonic()
