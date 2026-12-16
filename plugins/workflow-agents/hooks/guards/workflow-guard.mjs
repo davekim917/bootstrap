@@ -6881,6 +6881,8 @@ function firstProtectedPath(paths, cwd) {
 // plugins/workflow-agents/hooks/guards/block-destructive-core.ts
 var NANOCLAW_OUTBOUND_DB = "/workspace/outbound.db";
 var NANOCLAW_INBOUND_DB = "/workspace/inbound.db";
+var NANOCLAW_GATE_WAITERS_DIR = "/workspace/.gate-waiters";
+var GATE_WAITER_BEAT_MS = 1e4;
 var IS_NANOCLAW = existsSync2(NANOCLAW_OUTBOUND_DB) && existsSync2(NANOCLAW_INBOUND_DB);
 var SQL_WORD_BUDGET = 256;
 function flattenInput(root, script) {
@@ -18251,38 +18253,55 @@ function stagedRequest(requestId) {
   }
 }
 var RECEIPT_REFUSAL = "Refused: the host's approval does not name the request this hook staged (its receipt differs or is missing), so the command was not run. Ask for approval again.";
-function* pollDeliveredSteps(requestId, timeoutMs, receipt, onRefused) {
+function* pollDeliveredSteps(requestId, timeoutMs, receipt, onRefused, waitersDir = IS_NANOCLAW ? NANOCLAW_GATE_WAITERS_DIR : null) {
   const { Database } = __require("bun:sqlite");
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const db = new Database(NANOCLAW_INBOUND_DB, { readonly: true });
-    db.exec("PRAGMA busy_timeout = 2000");
-    let decision;
-    let refusedBeforeCard;
-    try {
-      const row = db.prepare("SELECT * FROM delivered WHERE message_out_id = ?").get(requestId);
-      decision = deliveredDecision(row, receipt);
-      refusedBeforeCard = hostRefusal(row);
-    } catch {
-      db.close();
-      return "denied";
-    } finally {
-      db.close();
-    }
-    if (decision === "refused" || refusedBeforeCard !== null) {
-      const refusal = refusedBeforeCard ?? RECEIPT_REFUSAL;
-      if (onRefused)
-        onRefused(refusal);
-      else
-        process.stderr.write(`${refusal}
+  const beat = waitersDir && /^[A-Za-z0-9-]+$/.test(requestId) ? `${waitersDir}/${requestId}` : null;
+  let beatAt = 0;
+  try {
+    while (Date.now() < deadline) {
+      if (beat && Date.now() - beatAt >= GATE_WAITER_BEAT_MS) {
+        beatAt = Date.now();
+        try {
+          mkdirSync(waitersDir, { recursive: true });
+          writeFileSync(beat, "");
+        } catch {}
+      }
+      const db = new Database(NANOCLAW_INBOUND_DB, { readonly: true });
+      db.exec("PRAGMA busy_timeout = 2000");
+      let decision;
+      let refusedBeforeCard;
+      try {
+        const row = db.prepare("SELECT * FROM delivered WHERE message_out_id = ?").get(requestId);
+        decision = deliveredDecision(row, receipt);
+        refusedBeforeCard = hostRefusal(row);
+      } catch {
+        db.close();
+        return "denied";
+      } finally {
+        db.close();
+      }
+      if (decision === "refused" || refusedBeforeCard !== null) {
+        const refusal = refusedBeforeCard ?? RECEIPT_REFUSAL;
+        if (onRefused)
+          onRefused(refusal);
+        else
+          process.stderr.write(`${refusal}
 `);
-      return "denied";
+        return "denied";
+      }
+      if (decision)
+        return decision;
+      yield 500;
     }
-    if (decision)
-      return decision;
-    yield 500;
+    return "timeout";
+  } finally {
+    if (beat) {
+      try {
+        unlinkSync(beat);
+      } catch {}
+    }
   }
-  return "timeout";
 }
 function* gateRequestSteps(command, reason, opts) {
   const label = opts.label ?? reason;
