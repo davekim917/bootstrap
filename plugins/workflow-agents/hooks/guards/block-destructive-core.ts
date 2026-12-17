@@ -2752,9 +2752,11 @@ function clientWords(cmd: ResolvedCommand, values: string[], oneWordFills = fals
 /**
  * The words xargs or find hands the command it runs, as the line wrote them: `inner`'s arguments found once, in order,
  * among `outer`'s (xargs's replace string read as FILLED, and FILLED words xargs appends past the end), or undefined.
+ * A wrapper such as `env -S` rewrites the words, so the match can be another clause's; it is used only when no word of
+ * `outer` can split, so whichever clause it is, its words read the same as the real ones.
  */
 function writtenInnerArgs(outer: string[], outerWritten: string[], inner: string[], replace: string | null): string[] | undefined {
-    if (!outerWritten.length || !inner.length) return undefined;
+    if (!outerWritten.length || !inner.length || outerWritten.some(splitsIntoWords)) return undefined;
     const values = replace === null ? outer : outer.map(a => a.split(replace).join(FILLED));
     const starts = values.map((_, k) => k).filter(k => inner.every((a, j) => (k + j < values.length ? values[k + j] === a : a === FILLED)));
     return starts.length === 1 ? inner.map((_, j) => outerWritten[starts[0] + j]) : undefined;

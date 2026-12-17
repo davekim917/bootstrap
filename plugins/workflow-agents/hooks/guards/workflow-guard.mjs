@@ -9252,7 +9252,7 @@ function clientWords(cmd, values, oneWordFills = false, written = writtenArgText
   return known ? values.map((value, i) => ({ value, unread: written[i] !== undefined && /[$\x60]/.test(value) && expands(written[i]) || filled(value) })) : null;
 }
 function writtenInnerArgs(outer, outerWritten, inner, replace) {
-  if (!outerWritten.length || !inner.length)
+  if (!outerWritten.length || !inner.length || outerWritten.some(splitsIntoWords))
     return;
   const values = replace === null ? outer : outer.map((a) => a.split(replace).join(FILLED));
   const starts = values.map((_, k) => k).filter((k) => inner.every((a, j) => k + j < values.length ? values[k + j] === a : a === FILLED));

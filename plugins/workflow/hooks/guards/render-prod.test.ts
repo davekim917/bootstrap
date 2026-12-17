@@ -1042,6 +1042,7 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['an xargs write with a quoted variable header', 'cat ids | xargs -I{} curl -X POST -H "Authorization: Bearer $RENDER_API_KEY" "https://api.render.com/v1/services/{}/deploys"'],
         ['a find write with a quoted variable header', `find . -name x -exec curl -X POST -H "Authorization: Bearer $RENDER_API_KEY" ${PROD_VAR} \\;`],
         ['an xargs read with an unquoted header variable', 'cat ids | xargs -I{} curl -s -H Authorization:$K "https://api.render.com/v1/services/{}"'],
+        ['a find whose quoted decoy clause matches the words env -S rewrote', `A='x -X POST'; find . -exec echo -s -H "a:$A" https://api.render.com/v1/services \\; -exec env -S 'curl -s' -H a:$A https://api.render.com/v1/services \\;`],
     ])('%s is refused', (_name, command) => refusedRenderApi(command));
 
     test.each([
