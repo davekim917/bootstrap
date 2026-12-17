@@ -9445,6 +9445,8 @@ function renderApiClientUnproven(cmd, line, oneWordFills = false) {
 function shellReadsInput(cmd) {
   if (!SHELLS.has(cmd.name) || shellScript(cmd.name, cmd.args))
     return false;
+  if (cmd.args.some((a) => a === "/dev/stdin" || a === "/dev/fd/0"))
+    return true;
   const spec = SHELL_VALUE_OPTIONS[cmd.name] ?? SHELL_VALUE_OPTIONS.bash;
   for (let i = 0;i < cmd.args.length; i++) {
     const a = cmd.args[i];
@@ -9466,7 +9468,7 @@ function clientHostEncoded(cmd) {
   const args = expandedEmitter(cmd)?.args ?? cmd.args;
   const parsed = parseOptions(args, table);
   const urls = cmd.name === "curl" || cmd.name === "wget" ? [...parsed.operandAt.map((at) => args[at]), ...parsed.options.filter(([name]) => name === "url" || name === "base").map(([, value]) => value ?? "")] : parsed.operandAt.slice(0, 2).map((at) => args[at]);
-  const host = (url) => url.replace(/^(?:[a-z][a-z0-9+.-]*)?:?\/\//i, "").replace(/^[^/?#@]*@/, "").split(/[/?#]/)[0];
+  const host = (url) => url.replace(/^(?:[a-z][a-z0-9+.-]*:|:)?\/*/i, "").replace(/^[^/?#@]*@/, "").split(/[/?#]/)[0];
   return urls.some((url) => /%|[^\x00-\x7f]/.test(host(url)));
 }
 function curlGlobsUrl(cmd) {
@@ -9487,7 +9489,7 @@ function curlGlobsUrl(cmd) {
   const nextAt = parsed.options.filter(([name]) => name === "next").map(([, , at]) => at);
   for (const at of parsed.operandAt)
     transfers[nextAt.filter((n) => n < at).length].urls.push(args[at]);
-  const written = (url) => cmd.pos === undefined ? url.split(FILLED).join("") : url;
+  const written = (url) => (cmd.pos === undefined ? url.split(FILLED).join("") : url).replace(/\$\{[A-Za-z_][A-Za-z0-9_]*\}/g, "");
   return transfers.some(({ globoff, urls }) => !globoff && urls.some((url) => /(?:^|[^\\])[{[]/.test(written(url))));
 }
 function renderApiLineReason(commands, line) {

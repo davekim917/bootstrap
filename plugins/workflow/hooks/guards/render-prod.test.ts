@@ -770,6 +770,12 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `curl --header -XDELETE ${URL}`,
         `curl --output -XDELETE ${URL}`,
         `wget -O method=delete ${URL}`,
+        `curl -X POST -d '{"a":1}' https://example-app.onrender.com/api/items`,
+        `curl -g -X POST -d x 'https://example.net/items/{1}'`,
+        'curl -X POST -d x https://example.net/items/a%20b',
+        'curl -X POST "${SLACK_WEBHOOK_URL}"',
+        'curl -X POST "http://localhost:${PORT}/x"',
+        'curl -X DELETE -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${OWNER}/${REPO}/git/refs/heads/x"',
     ])('%s needs no approval', command => {
         expect(verdict(command)).toBe('allow');
     });
@@ -947,6 +953,11 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['a host a curl range turns into api.render.com', `curl -X PUT -d x 'https://[a-a]pi.render.com/v1/services/x'`],
         ['a host with a percent-encoded dot', 'curl -X PUT -d x https://api%2Erender.com/v1/x'],
         ['a host with a percent-encoded letter', 'curl -X PUT -d x https://%61pi.render.com/v1/x'],
+        ['an encoded host after one slash', 'curl -X POST https:/api%2Erender.com/v1/x'],
+        ['an encoded host after three slashes', 'curl -X POST https:///api%2Erender.com/v1/x'],
+        ['a curl glob beside a shell variable', 'curl -X PUT -d x "https://{api}.render.com/${X}"'],
+        ['bash reading the line from /dev/stdin', `echo 'curl -X PUT ${PROD_VAR}' | bash /dev/stdin`],
+        ['sh reading the line from /dev/fd/0', `echo 'curl -X PUT ${PROD_VAR}' | sh /dev/fd/0`],
         ['a host with ideographic full stops, which IDNA maps to dots', 'curl -X PUT -d x https://api。render。com/v1/x'],
         ['a host xargs -I{} fills in', `echo api | xargs -I{} curl -X PUT -d x 'https://{}.render.com/v1/x'`],
         ['a host find -exec fills in', `find . -name x -exec curl -X PUT -d x 'https://{}.render.com/v1/x' \\;`],
@@ -1012,12 +1023,9 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `http GET --ignore-stdin ${PROD_VAR}`,
         `xh --ignore-stdin ${PROD_VAR}`,
         `http -I ${PROD_VAR}`,
-        `curl -X POST -d '{"a":1}' https://example-app.onrender.com/api/items`,
         `curl -s 'https://example.net/items/{1,2}.json'`,
-        `curl -g -X POST -d x 'https://example.net/items/{1}'`,
         `echo api | xargs -I{} curl -s 'https://{}.example.net/x'`,
         'curl -s https://api%2Erender.com/v1/services',
-        'curl -X POST -d x https://example.net/items/a%20b',
     ])('%s is a read, so it runs without a card', command => {
         expect(verdict(command)).toBe('allow');
     });

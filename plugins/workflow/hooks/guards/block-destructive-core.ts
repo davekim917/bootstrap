@@ -2935,6 +2935,7 @@ function renderApiClientUnproven(cmd: ResolvedCommand, line: string, oneWordFill
 /** Whether a shell, with no -c, takes the commands it runs from its input. */
 function shellReadsInput(cmd: ResolvedCommand): boolean {
     if (!SHELLS.has(cmd.name) || shellScript(cmd.name, cmd.args)) return false;
+    if (cmd.args.some(a => a === '/dev/stdin' || a === '/dev/fd/0')) return true;
     const spec = SHELL_VALUE_OPTIONS[cmd.name] ?? SHELL_VALUE_OPTIONS.bash;
     for (let i = 0; i < cmd.args.length; i++) {
         const a = cmd.args[i];
@@ -2958,7 +2959,8 @@ function clientHostEncoded(cmd: ResolvedCommand): boolean {
     const urls = cmd.name === 'curl' || cmd.name === 'wget'
         ? [...parsed.operandAt.map(at => args[at]), ...parsed.options.filter(([name]) => name === 'url' || name === 'base').map(([, value]) => value ?? '')]
         : parsed.operandAt.slice(0, 2).map(at => args[at]);
-    const host = (url: string) => url.replace(/^(?:[a-z][a-z0-9+.-]*)?:?\/\//i, '').replace(/^[^/?#@]*@/, '').split(/[/?#]/)[0];
+    // curl takes any number of slashes after the scheme, the :// shorthand included.
+    const host = (url: string) => url.replace(/^(?:[a-z][a-z0-9+.-]*:|:)?\/*/i, '').replace(/^[^/?#@]*@/, '').split(/[/?#]/)[0];
     return urls.some(url => /%|[^\x00-\x7f]/.test(host(url)));
 }
 
@@ -2976,8 +2978,9 @@ function curlGlobsUrl(cmd: ResolvedCommand): boolean {
     }
     const nextAt = parsed.options.filter(([name]) => name === 'next').map(([, , at]) => at);
     for (const at of parsed.operandAt) transfers[nextAt.filter(n => n < at).length].urls.push(args[at]);
-    // In an xargs or find step, {} stands for a word the input or a match fills in, not for a glob the line wrote.
-    const written = (url: string) => (cmd.pos === undefined ? url.split(FILLED).join('') : url);
+    // A shell ${NAME} the line doesn't set is gone before curl reads the URL, and in an xargs or find step {} stands for a
+    // word the input or a match fills in; neither is a glob the line wrote.
+    const written = (url: string) => (cmd.pos === undefined ? url.split(FILLED).join('') : url).replace(/\$\{[A-Za-z_][A-Za-z0-9_]*\}/g, '');
     return transfers.some(({ globoff, urls }) => !globoff && urls.some(url => /(?:^|[^\\])[{[]/.test(written(url))));
 }
 
