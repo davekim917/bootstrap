@@ -1039,6 +1039,9 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['an option last on the line with its value missing', `curl -d ${PROD_VAR} --url`],
         ['a header that can split inside a command substitution', `out=$(curl -H Authorization:$K ${PROD_VAR})`],
         ['a listed dev service', `curl -X PUT ${DEV_VAR} -d '{"value":"x"}'`],
+        ['an xargs write with a quoted variable header', 'cat ids | xargs -I{} curl -X POST -H "Authorization: Bearer $RENDER_API_KEY" "https://api.render.com/v1/services/{}/deploys"'],
+        ['a find write with a quoted variable header', `find . -name x -exec curl -X POST -H "Authorization: Bearer $RENDER_API_KEY" ${PROD_VAR} \\;`],
+        ['an xargs read with an unquoted header variable', 'cat ids | xargs -I{} curl -s -H Authorization:$K "https://api.render.com/v1/services/{}"'],
     ])('%s is refused', (_name, command) => refusedRenderApi(command));
 
     test.each([
@@ -1062,6 +1065,10 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `http -I ${PROD_VAR}`,
         `curl -s 'https://example.net/items/{1,2}.json'`,
         `echo api | xargs -I{} curl -s 'https://{}.example.net/x'`,
+        'cat ids | xargs -I{} curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/o/r/issues/{}"',
+        `find . -name '*.id' -exec curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/o/r/contents/{}" \\;`,
+        'cat ids | xargs -I{} curl -s -H "Authorization: Bearer $RENDER_API_KEY" "https://api.render.com/v1/services/{}"',
+        `find . -name x -exec curl -s -H "Authorization: Bearer $RENDER_API_KEY" ${PROD_VAR} \\;`,
         'curl -s https://api%2Erender.com/v1/services',
     ])('%s is a read, so it runs without a card', command => {
         expect(verdict(command)).toBe('allow');
