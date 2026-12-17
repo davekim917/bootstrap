@@ -2935,12 +2935,12 @@ function renderApiClientUnproven(cmd: ResolvedCommand, line: string, oneWordFill
 /** Whether a shell, with no -c, takes the commands it runs from its input. */
 function shellReadsInput(cmd: ResolvedCommand): boolean {
     if (!SHELLS.has(cmd.name) || shellScript(cmd.name, cmd.args)) return false;
-    if (cmd.args.some(a => a === '/dev/stdin' || a === '/dev/fd/0')) return true;
     const spec = SHELL_VALUE_OPTIONS[cmd.name] ?? SHELL_VALUE_OPTIONS.bash;
     for (let i = 0; i < cmd.args.length; i++) {
         const a = cmd.args[i];
-        if (a === '--') return i + 1 >= cmd.args.length;
-        if (!/^[-+]/.test(a)) return false;
+        // A script under /dev or /proc is a descriptor or the shell's own input, which the guard can't read.
+        if (a === '--') return i + 1 >= cmd.args.length || /^\/(?:dev|proc)\//.test(cmd.args[i + 1]);
+        if (!/^[-+]/.test(a)) return /^\/(?:dev|proc)\//.test(a);
         if (/^-[A-Za-z]*s/.test(a)) return true;
         if (a.startsWith('--') ? spec.long.has(a) : spec.short.includes(a[a.length - 1])) i++;
     }

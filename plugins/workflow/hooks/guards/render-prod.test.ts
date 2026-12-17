@@ -958,6 +958,8 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['a curl glob beside a shell variable', 'curl -X PUT -d x "https://{api}.render.com/${X}"'],
         ['bash reading the line from /dev/stdin', `echo 'curl -X PUT ${PROD_VAR}' | bash /dev/stdin`],
         ['sh reading the line from /dev/fd/0', `echo 'curl -X PUT ${PROD_VAR}' | sh /dev/fd/0`],
+        ['bash reading the line from /proc/self/fd/0', `echo 'curl -X PUT ${PROD_VAR}' | bash /proc/self/fd/0`],
+        ['sh reading a script from /dev/fd/3', `echo 'curl -X PUT ${PROD_VAR}' | sh /dev/fd/3`],
         ['a host with ideographic full stops, which IDNA maps to dots', 'curl -X PUT -d x https://api。render。com/v1/x'],
         ['a host xargs -I{} fills in', `echo api | xargs -I{} curl -X PUT -d x 'https://{}.render.com/v1/x'`],
         ['a host find -exec fills in', `find . -name x -exec curl -X PUT -d x 'https://{}.render.com/v1/x' \\;`],

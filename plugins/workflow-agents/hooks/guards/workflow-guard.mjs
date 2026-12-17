@@ -9448,15 +9448,13 @@ function renderApiClientUnproven(cmd, line, oneWordFills = false) {
 function shellReadsInput(cmd) {
   if (!SHELLS.has(cmd.name) || shellScript(cmd.name, cmd.args))
     return false;
-  if (cmd.args.some((a) => a === "/dev/stdin" || a === "/dev/fd/0"))
-    return true;
   const spec = SHELL_VALUE_OPTIONS[cmd.name] ?? SHELL_VALUE_OPTIONS.bash;
   for (let i = 0;i < cmd.args.length; i++) {
     const a = cmd.args[i];
     if (a === "--")
-      return i + 1 >= cmd.args.length;
+      return i + 1 >= cmd.args.length || /^\/(?:dev|proc)\//.test(cmd.args[i + 1]);
     if (!/^[-+]/.test(a))
-      return false;
+      return /^\/(?:dev|proc)\//.test(a);
     if (/^-[A-Za-z]*s/.test(a))
       return true;
     if (a.startsWith("--") ? spec.long.has(a) : spec.short.includes(a[a.length - 1]))
