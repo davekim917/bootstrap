@@ -820,6 +820,7 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['an encoded host after three slashes', 'curl -X POST https:///api%2Erender.com/v1/x'],
         ['a curl glob beside a shell variable', 'curl -X PUT -d x "https://{api}.render.com/${X}"'],
         ['a host with ideographic full stops, which IDNA maps to dots', 'curl -X PUT -d x https://api。render。com/v1/x'],
+        ['an encoded host beside a shell variable', 'curl -X POST -d x "https://${X}api%2Erender.com/v1/x"'],
     ])('%s runs: a host only curl\'s glob, percent-decoding or IDNA mapping turns into api.render.com is a residual left to the gateway hold', (_name, command) => {
         expect(verdict(command)).toBe('allow');
     });

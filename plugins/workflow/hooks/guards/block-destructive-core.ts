@@ -34,7 +34,8 @@
  *     line that never spells "api.render.com" goes through: a URL from a script, a file or a variable the line doesn't
  *     set, and a host only curl's URL glob, percent-decoding or IDNA mapping turns into it. So do the clients' default
  *     config files (~/.curlrc, ~/.wgetrc, HTTPie's and xh's), a client run by another program (busybox, an
- *     interpreter) or by a script file, and one a changed PATH finds. Render's own roles are the real control
+ *     interpreter) or by a script file, one a changed PATH finds, and an unquoted glob a file name fills in. Render's
+ *     own roles are the real control.
  *   - mv, cp /dev/null, and redirect-based truncation (> file) are not in scope
  */
 import { accessSync, closeSync, lstatSync, constants as fsConstants, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, existsSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs';
