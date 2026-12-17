@@ -779,6 +779,7 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `http -a delete GET ${URL}`,
         `http -a delete HEAD ${URL}`,
         `curl -X DELETE https://example.net/x --next ${URL}`,
+        'curl -d https://api.render.com/v1/services https://example.net/hook',
         `curl --header -XDELETE ${URL}`,
         `curl --output -XDELETE ${URL}`,
         `wget -O method=delete ${URL}`,
@@ -924,6 +925,14 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['-G turned off again by --no-get', `curl -G --no-get -d value=x ${PROD_VAR}`],
         ['HTTPie fed from a pipe inside a command substitution', `out=$(echo '{"value":"x"}' | http ${PROD_VAR})`],
         ['HTTPie GET fed from a pipe, which sends it as the body', `echo '{"value":"x"}' | http GET ${PROD_VAR}`],
+        ['a body option after -: in one cluster', `curl https://example.net/ -:dvalue=x ${PROD_VAR}`],
+        ['URLs read from a file in a transfer beside a Render one', `curl -X PUT --url @targets.txt --next ${PROD_VAR}`],
+        ['HTTPie in a group whose input is redirected', `{ http GET ${PROD_VAR}; } < body.json`],
+        ['HTTPie in a loop reading a file', `while read -r id; do http GET "https://api.render.com/v1/services/$id"; done < ids.txt`],
+        ['a curl config directory exported earlier on the line', `export CURL_HOME=/tmp/x; curl ${PROD_VAR}`],
+        ['HOME set earlier on the line', `HOME=/tmp/x; curl ${PROD_VAR}`],
+        ['a function named curl', `curl() { command curl -X PUT -d x "$@"; }; curl ${PROD_VAR}`],
+        ['a sourced file', `source env.sh; curl ${PROD_VAR}`],
         ['a header that can split inside a command substitution', `out=$(curl -H Authorization:$K ${PROD_VAR})`],
         ['a listed dev service', `curl -X PUT ${DEV_VAR} -d '{"value":"x"}'`],
     ])('%s is refused', (_name, command) => refusedRenderApi(command));
@@ -942,6 +951,9 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `xh get ${PROD_VAR} limit==20`,
         `http "https://api.render.com/v1/services/$SVC" "Authorization: Bearer $RENDER_API_KEY"`,
         `x=$(curl -s -H "Authorization: Bearer $RENDER_API_KEY" "${PROD_VAR}" | jq -r .value)`,
+        'curl -d limit=20 https://api.render.com/v1/services -G: https://api.render.com/v1/owners',
+        `curl -G --json '{"limit":20}' https://api.render.com/v1/services`,
+        `http GET --ignore-stdin ${PROD_VAR}`,
     ])('%s is a read, so it runs without a card', command => {
         expect(verdict(command)).toBe('allow');
     });

@@ -2723,12 +2723,13 @@ const CURL_VALUE_LETTERS = valueLetters(CURL_OPTIONS);
 // curl's long options whose value is free text, so a value can look like a flag. The list is the common ones, not all.
 const CURL_TEXT_OPTIONS = /^--(?:data(?:-\w+)?|json|form(?:-string)?|header|output|cookie|user-agent|referer)$/;
 const READ_METHOD = /^(?:GET|HEAD)$/i;
-// The data curl's -G sends as a query instead of a body; it does not move a form, a JSON body or an upload.
-const CURL_QUERY_DATA = new Set(['data', 'data-ascii', 'data-binary', 'data-raw', 'data-urlencode']);
-const CURL_BODY = new Set(['json', 'form', 'form-string', 'upload-file']);
+// The data curl's -G sends as a query instead of a body (curl 8.5.0 moves --json too); a form or an upload stays a body.
+const CURL_QUERY_DATA = new Set(['data', 'data-ascii', 'data-binary', 'data-raw', 'data-urlencode', 'json']);
+const CURL_BODY = new Set(['form', 'form-string', 'upload-file']);
 const WGET_BODY = new Set(['post-data', 'post-file', 'body-data', 'body-file']);
 // Where curl, wget, HTTPie and xh look for a config file, which can set a method or a body.
-const HTTP_CLIENT_CONFIG_ENV = /^(?:HOME|XDG_CONFIG_HOME|CURL_HOME|WGETRC|SYSTEM_WGETRC|HTTPIE_CONFIG_DIR|XH_CONFIG_DIR)=/;
+const HTTP_CLIENT_CONFIG_VARS = 'HOME|XDG_CONFIG_HOME|CURL_HOME|WGETRC|SYSTEM_WGETRC|HTTPIE_CONFIG_DIR|XH_CONFIG_DIR';
+const HTTP_CLIENT_CONFIG_SET = new RegExp(String.raw`(?:^|[^\w$])(${HTTP_CLIENT_CONFIG_VARS})\+?=|\b(?:read|mapfile|readarray|printf\s+-v)\b[^\n;&|]*?\b(${HTTP_CLIENT_CONFIG_VARS})\b`);
 // HTTPie's and xh's request item separators. The earliest in an item decides its kind, the longest of those starting there.
 const ITEM_SEPARATORS = ['==@', '=@', ':=@', ':@', '==', ':=', '=', '@', ':'];
 const BODY_ITEM_SEPARATORS = new Set(['=', '=@', ':=', ':=@', '@']);
@@ -2801,21 +2802,26 @@ function curlUnproven(parsed: ParsedOptions, words: ClientWord[]): string | null
     if (config) return config[0] === 'config' ? 'it reads options from a config file (--config)' : '--variable sets values the guard does not read';
     const expand = parsed.optionNames.find(n => n.startsWith('--expand-'));
     if (expand) return `${expand} fills in a value the guard does not read`;
-    // Each --next starts a transfer with its own method, body and URLs.
-    const cuts = [-1, ...parsed.options.filter(([name]) => name === 'next').map(([, , at]) => at), words.length];
-    for (let t = 1; t < cuts.length; t++) {
-        const inside = (at: number) => at > cuts[t - 1] && at < cuts[t];
-        const options = parsed.options.filter(([, , at]) => inside(at));
-        const urls = [...parsed.operandAt.filter(inside), ...options.filter(([name]) => name === 'url').map(([, , at]) => at)];
-        const render = words.some((w, at) => inside(at) && RENDER_API_URL.test(w.value));
-        if (!render && urls.length && urls.every(at => !words[at].unread)) continue;
+    // Each --next starts a transfer with its own method, body and URLs. Option order, not word index, places an option,
+    // since a short cluster can hold options on both sides of -:.
+    const transfers: ParsedOptions['options'][] = [[]];
+    for (const option of parsed.options) {
+        if (option[0] === 'next') transfers.push([]);
+        else transfers[transfers.length - 1].push(option);
+    }
+    const nextAt = parsed.options.filter(([name]) => name === 'next').map(([, , at]) => at);
+    for (const [t, options] of transfers.entries()) {
+        const operands = parsed.operandAt.filter(at => nextAt.filter(n => n < at).length === t);
+        const urls = [...operands, ...options.filter(([name]) => name === 'url').map(([, , at]) => at)];
+        // A transfer whose URLs are all written out, none of them Render's, is not a Render request; --url @file reads more.
+        if (!urls.some(at => words[at].unread || RENDER_API_URL.test(words[at].value) || /^(?:--url=)?@/.test(words[at].value))) continue;
         const method = options.filter(([name]) => name === 'request').at(-1);
         if (method && words[method[2]]?.unread) return 'its method is in a variable';
         if (method && !READ_METHOD.test(method[1] ?? '')) return `it sends ${method[1] ?? 'no method'}`;
         const query = options.filter(([name]) => name === 'get' || name === 'no-get').at(-1)?.[0] === 'get';
         const body = options.find(([name]) => CURL_BODY.has(name) || (CURL_QUERY_DATA.has(name) && !query));
         if (body) return `--${body[0]} sends a body`;
-        if (parsed.operandAt.some(at => inside(at) && words[at].unread && !pinnedUnread(words[at].value))) return 'a variable can stand for an option';
+        if (operands.some(at => words[at].unread && !pinnedUnread(words[at].value))) return 'a variable can stand for an option';
     }
     return null;
 }
@@ -2853,9 +2859,60 @@ function httpieUnproven(cmd: ResolvedCommand, parsed: ParsedOptions, words: Clie
         if (!unread && BODY_ITEM_SEPARATORS.has(itemSeparator(value) ?? '')) return `${value} is a body field`;
     }
     // HTTPie and xh send what reaches their input as the body, whatever the method, and with no method word as a POST.
-    // A step inside $(...) has no place on the line to look its input up by, so what feeds it is unknown.
-    const fed = cmd.pos === undefined || cmd.hasInputRedirect || !!cmd.stdinFiles?.length || cmd.pipedInput !== undefined || !!cmd.script?.pipedInto.has(cmd.pos);
-    return fed && !parsed.options.some(([name]) => name === 'ignore-stdin') ? 'its input is sent as the body' : null;
+    if (parsed.options.some(([name]) => name === 'ignore-stdin')) return null;
+    const fed = cmd.hasInputRedirect || !!cmd.stdinFiles?.length || cmd.pipedInput !== undefined || (cmd.pos !== undefined && !!cmd.script?.pipedInto.has(cmd.pos));
+    if (fed) return 'its input is sent as the body';
+    return inputKnown(cmd) ? null : "the guard can't tell what reaches its input, which it sends as the body; add --ignore-stdin";
+}
+
+/**
+ * Whether nothing but the step's own redirects and pipe can reach its input: it sits only in lists and pipelines, and
+ * none of those carries an input redirect. A step inside $(...), a group, a loop or a branch has no such proof.
+ */
+function inputKnown(cmd: ResolvedCommand): boolean {
+    if (cmd.pos === undefined || !cmd.script) return false;
+    let tree: any;
+    try {
+        tree = parseShell(cmd.script.command);
+    } catch {
+        return false;
+    }
+    const fromInput = (node: any) => (node.redirects ?? []).some((r: any) => String(r.operator ?? '').startsWith('<'));
+    const reach = (node: any, plain: boolean): boolean | null => {
+        if (!node || typeof node !== 'object') return null;
+        if (Array.isArray(node)) {
+            for (const child of node) {
+                const found = reach(child, plain);
+                if (found !== null) return found;
+            }
+            return null;
+        }
+        if (node.type === 'Command' && node.pos === cmd.pos) return plain;
+        const keeps = plain && (node.type === undefined || (PLAIN_LINE_NODES.has(node.type) && (node.type === 'Command' || !fromInput(node))));
+        for (const child of Object.values(node)) {
+            const found = reach(child, keeps);
+            if (found !== null) return found;
+        }
+        return null;
+    };
+    return reach(tree, true) === true;
+}
+
+/** What on the line can change which program runs under the client's name, or the config it reads, or null. */
+function clientContextUnproven(cmd: ResolvedCommand): string | null {
+    const line = cmd.script?.command ?? cmd.raw;
+    const config = HTTP_CLIENT_CONFIG_SET.exec(line);
+    if (config) return `the line sets ${config[1] ?? config[2]}, which can point it at another config file`;
+    let tree: any;
+    try {
+        tree = parseShell(line);
+    } catch {
+        return "the guard can't read the line around it";
+    }
+    const defines = (node: any): boolean => !!node && typeof node === 'object' && (Array.isArray(node) ? node.some(defines)
+        : (node.type === 'Function' && RENDER_API_CLIENTS.has(line.slice(node.name?.pos, node.name?.end))) || Object.values(node).some(defines));
+    if (defines(tree)) return `the line defines a function named ${cmd.name}`;
+    return extractCommands(line).some(c => c.name === 'source' || c.name === '.') ? 'the line sources a file, which can change it' : null;
 }
 
 /**
@@ -2869,10 +2926,10 @@ function renderApiWriteReason(cmd: ResolvedCommand): string | null {
     const emitted = expandedEmitter(cmd);
     if (!(emitted?.args ?? cmd.args).some(a => RENDER_API_URL.test(a))) return null;
     const words = emitted && clientWords(cmd, emitted.args);
-    const config = (cmd.env ?? []).find(e => HTTP_CLIENT_CONFIG_ENV.test(e));
     const parsed = words && parseOptions(words.map(w => w.value), table);
+    const context = clientContextUnproven(cmd);
     const why = !words ? 'a variable, or a word xargs or find fills in, can add options or a body to it'
-        : config ? `${config.split('=')[0]} on the command points it at a config file`
+        : context ? context
         : parsed!.unknown.length ? `the guard does not know its option ${parsed!.unknown[0]}`
         : cmd.name === 'curl' ? curlUnproven(parsed!, words)
         : cmd.name === 'wget' ? wgetUnproven(parsed!, words)
