@@ -2865,7 +2865,7 @@ function httpieUnproven(cmd: ResolvedCommand, parsed: ParsedOptions, words: Clie
     // HTTPie and xh send what reaches their input as the body, whatever the method. With no method word they send a POST
     // whenever their input is not a terminal, which an agent's shell input usually isn't.
     if (parsed.options.some(([name]) => name === 'ignore-stdin')) return null;
-    if (!methodWord) return 'it names no method, so it sends a POST when its input is not a terminal: write GET before the URL';
+    if (!methodWord) return 'it names no method, so it sends a POST when its input is not a terminal: write GET before the URL, or add --ignore-stdin';
     const fed = cmd.hasInputRedirect || !!cmd.stdinFiles?.length || cmd.pipedInput !== undefined || (cmd.pos !== undefined && !!cmd.script?.pipedInto.has(cmd.pos));
     if (fed) return 'its input is sent as the body';
     return inputKnown(cmd) ? null : "the guard can't tell what reaches its input, which it sends as the body; add --ignore-stdin";

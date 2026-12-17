@@ -809,10 +809,10 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `http ${URL} "Authorization: Bearer $KEY"`,
     ])('%s names no method, so HTTPie or xh posts when its input is not a terminal, and it is refused', refusedRenderApi);
 
-    test('the refusal for a request with no method word tells the agent to write GET', () => {
+    test('the refusal for a request with no method word tells the agent to write GET or add --ignore-stdin', () => {
         const { action, reason } = evaluateBashCommand(`http ${URL}`, { cwd: '/tmp' });
         expect(action).toBe('block');
-        expect(reason).toContain('write GET');
+        expect(reason).toContain('write GET before the URL, or add --ignore-stdin');
     });
 
     test('the refusal does not repeat a request item, which can hold a secret value', () => {
