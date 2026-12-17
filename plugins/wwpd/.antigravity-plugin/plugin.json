@@ -1,8 +1,8 @@
 {
   "name": "wwpd",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "displayName": "WWPD — What Would Poteto Do",
-  "description": "What Would Poteto Do — engineering judgment channeled from Lauren Tan's (poteto) published guidance, calibrated for a product-led, agent-maintained builder.",
+  "description": "What Would Poteto Do: the senior engineer beside a non-engineer builder. Answers 'what do I do?' with one plain-language call, the next step and the proof, and holds the work to a professional standard (root causes, real verification, no silent shortcuts).",
   "author": {
     "name": "David Kim"
   },
