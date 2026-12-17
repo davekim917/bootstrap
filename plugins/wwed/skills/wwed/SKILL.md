@@ -8,7 +8,7 @@ description: >
   the complaint, when deciding whether to automate something, and whenever someone asks
   "what would Elon do", "wwed", or wants the requirement-questioning / delete-first pass
   over a proposal. This is a subtraction and speed lens, not a product bar and not an
-  architecture bar (that is wwbd) — run it on scope, parts, processes, and cycle time.
+  architecture bar (that is wwpd) — run it on scope, parts, processes, and cycle time.
   It never overrides a human gate, a hold, or a consequence boundary.
 ---
 
@@ -159,9 +159,9 @@ challenge is exactly what step 1 is for.
 
 - **Is it worth building at all, for whom?** That is a product bar — a domain skill
   where the workgroup has one (its own product-judgment skill), else the operator's call.
-- **Is this the right way to build it?** That is `wwbd` — the engineering bar.
+- **Is this the right way to build it?** That is `wwpd` — the engineering bar.
 - **A trivial fix.** Running a subtraction framework over a one-line change is itself
   the bloat the framework exists to prevent.
 
 Natural pairing: the product bar decides it deserves to exist, `wwed` deletes what it
-can, `wwbd` chooses the boring mechanism for what is left.
+can, `wwpd` chooses how to build and verify what is left.

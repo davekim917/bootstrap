@@ -117,7 +117,7 @@ function sessionStartCommands(manifestRelativePath) {
  *      empty path and the session silently starts with no directive.
  *
  * `analytics-verify` and `test-audit` ship a directive today. `bootstrap-orchestrate`,
- * `wwbd` and `wwed` deliberately do not.
+ * `wwpd` and `wwed` deliberately do not.
  */
 function checkAlwaysOnDelivery() {
   const SKIP_DIRS = new Set(['.git', 'node_modules']);
@@ -249,8 +249,8 @@ const codexManifest = readJson('plugins/workflow-agents/.codex-plugin/plugin.jso
 const claudeManifest = readJson('plugins/workflow/.claude-plugin/plugin.json');
 const orchestrateClaudeManifest = readJson('plugins/orchestrate/.claude-plugin/plugin.json');
 const orchestrateCodexManifest = readJson('plugins/orchestrate/.codex-plugin/plugin.json');
-const wwbdClaudeManifest = readJson('plugins/wwbd/.claude-plugin/plugin.json');
-const wwbdCodexManifest = readJson('plugins/wwbd/.codex-plugin/plugin.json');
+const wwpdClaudeManifest = readJson('plugins/wwpd/.claude-plugin/plugin.json');
+const wwpdCodexManifest = readJson('plugins/wwpd/.codex-plugin/plugin.json');
 const wwedClaudeManifest = readJson('plugins/wwed/.claude-plugin/plugin.json');
 const wwedCodexManifest = readJson('plugins/wwed/.codex-plugin/plugin.json');
 const analyticsVerifyClaudeManifest = readJson('plugins/analytics-verify/.claude-plugin/plugin.json');
@@ -286,11 +286,11 @@ if (!codexWorkflowEntry) {
 // `bootstrap-orchestrate` sources the SAME directory on both sides now. It was a
 // Claude/Codex pair (plugins/orchestrate + plugins/orchestrate-agents) while it
 // shipped a generated skill copy and a mirrored helper script; with neither left,
-// the two manifests describe one skills-and-agents tree, the `wwbd` shape.
+// the two manifests describe one skills-and-agents tree, the `wwpd` shape.
 const codexRoster = new Map([
   ['bootstrap-workflow-agents', './plugins/workflow-agents'],
   ['bootstrap-orchestrate', './plugins/orchestrate'],
-  ['wwbd', './plugins/wwbd'],
+  ['wwpd', './plugins/wwpd'],
   ['wwed', './plugins/wwed'],
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
@@ -319,12 +319,12 @@ if (!codexOrchestrateEntry) {
   );
 }
 
-const codexWwbdEntry = codexEntries.find((entry) => entry.name === 'wwbd');
-if (!codexWwbdEntry) {
-  fail('.agents/plugins/marketplace.json must register wwbd');
-} else if (codexWwbdEntry.version !== wwbdCodexManifest?.version) {
+const codexWwpdEntry = codexEntries.find((entry) => entry.name === 'wwpd');
+if (!codexWwpdEntry) {
+  fail('.agents/plugins/marketplace.json must register wwpd');
+} else if (codexWwpdEntry.version !== wwpdCodexManifest?.version) {
   fail(
-    `wwbd version must match between .agents marketplace and .codex-plugin manifest (${codexWwbdEntry.version} !== ${wwbdCodexManifest?.version})`,
+    `wwpd version must match between .agents marketplace and .codex-plugin manifest (${codexWwpdEntry.version} !== ${wwpdCodexManifest?.version})`,
   );
 }
 
@@ -369,7 +369,7 @@ if (!claudeWorkflowEntry) {
 const claudeRoster = new Map([
   ['bootstrap-workflow', './plugins/workflow'],
   ['bootstrap-orchestrate', './plugins/orchestrate'],
-  ['wwbd', './plugins/wwbd'],
+  ['wwpd', './plugins/wwpd'],
   ['wwed', './plugins/wwed'],
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
@@ -399,12 +399,12 @@ if (!claudeOrchestrateEntry) {
   );
 }
 
-const claudeWwbdEntry = claudeEntries.find((entry) => entry.name === 'wwbd');
-if (!claudeWwbdEntry) {
-  fail('.claude-plugin/marketplace.json must register wwbd');
-} else if (claudeWwbdEntry.version !== wwbdClaudeManifest?.version) {
+const claudeWwpdEntry = claudeEntries.find((entry) => entry.name === 'wwpd');
+if (!claudeWwpdEntry) {
+  fail('.claude-plugin/marketplace.json must register wwpd');
+} else if (claudeWwpdEntry.version !== wwpdClaudeManifest?.version) {
   fail(
-    `wwbd version must match between .claude-plugin marketplace and plugin manifest (${claudeWwbdEntry.version} !== ${wwbdClaudeManifest?.version})`,
+    `wwpd version must match between .claude-plugin marketplace and plugin manifest (${claudeWwpdEntry.version} !== ${wwpdClaudeManifest?.version})`,
   );
 }
 
@@ -435,23 +435,23 @@ if (!claudeTestAuditEntry) {
   );
 }
 
-// wwbd is single-source: one directory serves Claude and Codex/OpenCode, so the
+// wwpd is single-source: one directory serves Claude and Codex/OpenCode, so the
 // two manifests must agree on identity and both point at the same skills tree.
-if (wwbdClaudeManifest?.name !== 'wwbd') {
-  fail('plugins/wwbd/.claude-plugin/plugin.json name must be wwbd');
+if (wwpdClaudeManifest?.name !== 'wwpd') {
+  fail('plugins/wwpd/.claude-plugin/plugin.json name must be wwpd');
 }
-if (wwbdCodexManifest?.name !== 'wwbd') {
-  fail('plugins/wwbd/.codex-plugin/plugin.json name must be wwbd');
+if (wwpdCodexManifest?.name !== 'wwpd') {
+  fail('plugins/wwpd/.codex-plugin/plugin.json name must be wwpd');
 }
-if (wwbdClaudeManifest?.version !== wwbdCodexManifest?.version) {
+if (wwpdClaudeManifest?.version !== wwpdCodexManifest?.version) {
   fail(
-    `wwbd Claude and Codex manifests must share one version (${wwbdClaudeManifest?.version} !== ${wwbdCodexManifest?.version})`,
+    `wwpd Claude and Codex manifests must share one version (${wwpdClaudeManifest?.version} !== ${wwpdCodexManifest?.version})`,
   );
 }
-if (!exists('plugins/wwbd/skills/wwbd/SKILL.md')) {
-  fail('plugins/wwbd must ship skills/wwbd/SKILL.md');
+if (!exists('plugins/wwpd/skills/wwpd/SKILL.md')) {
+  fail('plugins/wwpd must ship skills/wwpd/SKILL.md');
 }
-// wwed is the same shape as wwbd: single-source, both manifests.
+// wwed is the same shape as wwpd: single-source, both manifests.
 if (wwedClaudeManifest?.name !== 'wwed') {
   fail('plugins/wwed/.claude-plugin/plugin.json name must be wwed');
 }
@@ -466,9 +466,9 @@ if (wwedClaudeManifest?.version !== wwedCodexManifest?.version) {
 if (!exists('plugins/wwed/skills/wwed/SKILL.md')) {
   fail('plugins/wwed must ship skills/wwed/SKILL.md');
 }
-// wwbd and wwed are advisory skills loaded by name or description, never a standing nudge.
+// wwpd and wwed are advisory skills loaded by name or description, never a standing nudge.
 for (const [plugin, claudeM, codexM] of [
-  ['wwbd', wwbdClaudeManifest, wwbdCodexManifest],
+  ['wwpd', wwpdClaudeManifest, wwpdCodexManifest],
   ['wwed', wwedClaudeManifest, wwedCodexManifest],
 ]) {
   for (const activationPath of [`plugins/${plugin}/hooks`, `plugins/${plugin}/always-on.md`, `plugins/${plugin}/.nanoclaw-always-on.md`]) {
@@ -539,7 +539,7 @@ requireTextTokens(
 );
 // SHA-256 of pstack/LICENSE at the commit each NOTICE.md pins; the copies must be verbatim.
 const PSTACK_LICENSE_SHA256 = 'bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e';
-for (const plugin of ['test-audit', 'wwbd', 'workflow', 'workflow-agents']) {
+for (const plugin of ['test-audit', 'wwpd', 'workflow', 'workflow-agents']) {
   if (!exists(`plugins/${plugin}/NOTICE.md`)) fail(`plugins/${plugin} must ship NOTICE.md for its pstack-derived text`);
   const license = readText(`plugins/${plugin}/LICENSE-PSTACK`);
   if (license !== undefined && createHash('sha256').update(license).digest('hex') !== PSTACK_LICENSE_SHA256) {
@@ -1258,7 +1258,7 @@ for (const filePath of activeContractFiles) {
     fail('plugins/orchestrate/skills/shared must not exist; the orchestrate skill is self-contained and reads no shared contract');
   }
 
-  // Manifest shape. ONE directory, TWO manifests, one name — the `wwbd` shape.
+  // Manifest shape. ONE directory, TWO manifests, one name — the `wwpd` shape.
   // The name must match on both sides or `codex plugin add bootstrap-orchestrate`
   // and `/plugin install bootstrap-orchestrate` would install different things.
   for (const [label, manifestPath, manifest] of [
@@ -1331,7 +1331,7 @@ for (const filePath of activeContractFiles) {
 
 checkSkillMarkdownLinks(codexSkillsRoot);
 checkSkillMarkdownLinks(orchestrateSkillsRoot);
-checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwbd/skills'));
+checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwpd/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwed/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/test-audit/skills'));
 checkSkillMarkdownLinks(claudeSkillsRoot);
