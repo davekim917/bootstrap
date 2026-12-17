@@ -9462,6 +9462,30 @@ function shellReadsInput(cmd) {
   }
   return true;
 }
+function withoutExpansions(word) {
+  let out = "";
+  for (let i = 0;i < word.length; i++) {
+    if (word[i] === "$" && word[i + 1] === "{") {
+      let depth = 0;
+      let j = i + 1;
+      for (;j < word.length; j++) {
+        if (word[j] === "{")
+          depth++;
+        else if (word[j] === "}" && --depth === 0)
+          break;
+      }
+      i = j;
+      continue;
+    }
+    const name = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?!$-])/.exec(word.slice(i));
+    if (name) {
+      i += name[0].length - 1;
+      continue;
+    }
+    out += word[i];
+  }
+  return out;
+}
 function clientHostEncoded(cmd) {
   const table = RENDER_API_CLIENTS.get(cmd.name);
   if (!table)
@@ -9470,7 +9494,7 @@ function clientHostEncoded(cmd) {
   const parsed = parseOptions(args, table);
   const urls = cmd.name === "curl" || cmd.name === "wget" ? [...parsed.operandAt.map((at) => args[at]), ...parsed.options.filter(([name]) => name === "url" || name === "base").map(([, value]) => value ?? "")] : parsed.operandAt.slice(0, 2).map((at) => args[at]);
   const host = (url) => url.replace(/^(?:[a-z][a-z0-9+.-]*:|:)?\/*/i, "").replace(/^[^/?#@]*@/, "").split(/[/?#]/)[0];
-  return urls.some((url) => /%|[^\x00-\x7f]/.test(host(url)));
+  return urls.some((url) => /%|[^\x00-\x7f]/.test(host(withoutExpansions(url))));
 }
 function curlGlobsUrl(cmd) {
   if (cmd.name !== "curl")
@@ -9490,8 +9514,9 @@ function curlGlobsUrl(cmd) {
   const nextAt = parsed.options.filter(([name]) => name === "next").map(([, , at]) => at);
   for (const at of parsed.operandAt)
     transfers[nextAt.filter((n) => n < at).length].urls.push(args[at]);
-  const written = (url) => (cmd.pos === undefined ? url.split(FILLED).join("") : url).replace(/\$\{[A-Za-z_][A-Za-z0-9_]*\}/g, "");
-  return transfers.some(({ globoff, urls }) => !globoff && urls.some((url) => /(?:^|[^\\])[{[]/.test(written(url))));
+  const written = (url) => withoutExpansions(cmd.pos === undefined ? url.split(FILLED).join("") : url);
+  const rendersRender = (url) => /(?:^|[^\\])[{[]/.test(url) && /render/i.test(url.replace(/[{}[\],]/g, ""));
+  return transfers.some(({ globoff, urls }) => !globoff && urls.some((url) => rendersRender(written(url))));
 }
 function renderApiLineReason(commands, line) {
   const collect = (cmd, via, oneWordFills, depth) => {

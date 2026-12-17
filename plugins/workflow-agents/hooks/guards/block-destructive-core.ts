@@ -35,10 +35,11 @@
  *     shell may take its commands from its input; anything else, and anything the guard can't read (a variable, a
  *     config file or alias named on the line, a word xargs or find fills in, an HTTPie or xh call naming no method
  *     without --ignore-stdin), is refused and pointed at propose_render_change. A line that never writes
- *     "api.render.com" and holds no curl URL glob (a URL from a script, a file or a variable the line doesn't set),
- *     the clients' default config files (~/.curlrc, ~/.wgetrc, HTTPie's and xh's), a client run by
- *     another program (busybox, an interpreter) or by a script file, one a changed PATH finds, and an unquoted glob
- *     a file name fills in all go through. Render's own roles are the real control
+ *     "api.render.com" and holds no curl URL glob spelling "render" (a URL from a script, a file or a variable the
+ *     line doesn't set, a host built through a default word such as ${X:-api}), the clients' default config files
+ *     (~/.curlrc, ~/.wgetrc, HTTPie's and xh's), a client run by another program (busybox, an interpreter) or by a
+ *     script file, one a changed PATH finds, and an unquoted glob a file name fills in all go through. Render's own
+ *     roles are the real control
  *   - mv, cp /dev/null, and redirect-based truncation (> file) are not in scope
  */
 import { accessSync, closeSync, lstatSync, constants as fsConstants, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, existsSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs';
@@ -2951,6 +2952,30 @@ function shellReadsInput(cmd: ResolvedCommand): boolean {
     return true;
 }
 
+/** A word with each shell expansion the line doesn't set taken out: every ${…} up to its matching brace, and every $NAME. */
+function withoutExpansions(word: string): string {
+    let out = '';
+    for (let i = 0; i < word.length; i++) {
+        if (word[i] === '$' && word[i + 1] === '{') {
+            let depth = 0;
+            let j = i + 1;
+            for (; j < word.length; j++) {
+                if (word[j] === '{') depth++;
+                else if (word[j] === '}' && --depth === 0) break;
+            }
+            i = j;
+            continue;
+        }
+        const name = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?!$-])/.exec(word.slice(i));
+        if (name) {
+            i += name[0].length - 1;
+            continue;
+        }
+        out += word[i];
+    }
+    return out;
+}
+
 /**
  * Whether an HTTP client step has a URL whose host the guard can't read as written: a % or a non-ASCII character in it,
  * which curl's percent-decoding or IDNA mapping (U+3002 and the like to ".") can turn into any host.
@@ -2965,10 +2990,13 @@ function clientHostEncoded(cmd: ResolvedCommand): boolean {
         : parsed.operandAt.slice(0, 2).map(at => args[at]);
     // curl takes any number of slashes after the scheme, the :// shorthand included.
     const host = (url: string) => url.replace(/^(?:[a-z][a-z0-9+.-]*:|:)?\/*/i, '').replace(/^[^/?#@]*@/, '').split(/[/?#]/)[0];
-    return urls.some(url => /%|[^\x00-\x7f]/.test(host(url)));
+    return urls.some(url => /%|[^\x00-\x7f]/.test(host(withoutExpansions(url))));
 }
 
-/** Whether a curl step has a URL its own glob can rewrite: an unescaped { or [ in a transfer without --globoff. */
+/**
+ * Whether a curl step has a URL its own glob can rewrite into a Render host: an unescaped { or [ in a transfer without
+ * --globoff, in a URL that still spells "render" once its braces, brackets and commas are gone.
+ */
 function curlGlobsUrl(cmd: ResolvedCommand): boolean {
     if (cmd.name !== 'curl') return false;
     const args = expandedEmitter(cmd)?.args ?? cmd.args;
@@ -2982,10 +3010,10 @@ function curlGlobsUrl(cmd: ResolvedCommand): boolean {
     }
     const nextAt = parsed.options.filter(([name]) => name === 'next').map(([, , at]) => at);
     for (const at of parsed.operandAt) transfers[nextAt.filter(n => n < at).length].urls.push(args[at]);
-    // A shell ${NAME} the line doesn't set is gone before curl reads the URL, and in an xargs or find step {} stands for a
-    // word the input or a match fills in; neither is a glob the line wrote.
-    const written = (url: string) => (cmd.pos === undefined ? url.split(FILLED).join('') : url).replace(/\$\{[A-Za-z_][A-Za-z0-9_]*\}/g, '');
-    return transfers.some(({ globoff, urls }) => !globoff && urls.some(url => /(?:^|[^\\])[{[]/.test(written(url))));
+    // In an xargs or find step {} stands for a word the input or a match fills in, not for a glob the line wrote.
+    const written = (url: string) => withoutExpansions(cmd.pos === undefined ? url.split(FILLED).join('') : url);
+    const rendersRender = (url: string) => /(?:^|[^\\])[{[]/.test(url) && /render/i.test(url.replace(/[{}[\],]/g, ''));
+    return transfers.some(({ globoff, urls }) => !globoff && urls.some(url => rendersRender(written(url))));
 }
 
 /**
