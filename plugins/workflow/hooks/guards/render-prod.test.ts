@@ -1043,7 +1043,15 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['a find write with a quoted variable header', `find . -name x -exec curl -X POST -H "Authorization: Bearer $RENDER_API_KEY" ${PROD_VAR} \\;`],
         ['an xargs read with an unquoted header variable', 'cat ids | xargs -I{} curl -s -H Authorization:$K "https://api.render.com/v1/services/{}"'],
         ['a find whose quoted decoy clause matches the words env -S rewrote', `A='x -X POST'; find . -exec echo -s -H "a:$A" https://api.render.com/v1/services \\; -exec env -S 'curl -s' -H a:$A https://api.render.com/v1/services \\;`],
+        ['a find whose single-quoted decoy clause matches the words env -S rewrote', `E=-XPOST; find . -exec echo -s https://api.render.com/v1/services '$E' \\; -exec env -S 'curl -s' https://api.render.com/v1/services "$E" \\;`],
     ])('%s is refused', (_name, command) => refusedRenderApi(command));
+
+    test.each([
+        'cat ids | xargs -I{} curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/o/r/issues/{}"',
+        `find . -name '*.id' -exec curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/o/r/contents/{}" \\;`,
+        'cat ids | xargs -I{} curl -s -H "Authorization: Bearer $RENDER_API_KEY" "https://api.render.com/v1/services/{}"',
+        `find . -name x -exec curl -s -H "Authorization: Bearer $RENDER_API_KEY" ${PROD_VAR} \\;`,
+    ])('%s is an accepted over-block: under xargs or find a double-quoted variable can\'t be told from one that splits, so the read is refused', refusedRenderApi);
 
     test.each([
         `curl -sS -H "Authorization: Bearer $RENDER_API_KEY" "https://api.render.com/v1/services/$SVC/env-vars"`,
@@ -1066,10 +1074,6 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `http -I ${PROD_VAR}`,
         `curl -s 'https://example.net/items/{1,2}.json'`,
         `echo api | xargs -I{} curl -s 'https://{}.example.net/x'`,
-        'cat ids | xargs -I{} curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/o/r/issues/{}"',
-        `find . -name '*.id' -exec curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/o/r/contents/{}" \\;`,
-        'cat ids | xargs -I{} curl -s -H "Authorization: Bearer $RENDER_API_KEY" "https://api.render.com/v1/services/{}"',
-        `find . -name x -exec curl -s -H "Authorization: Bearer $RENDER_API_KEY" ${PROD_VAR} \\;`,
         'curl -s https://api%2Erender.com/v1/services',
     ])('%s is a read, so it runs without a card', command => {
         expect(verdict(command)).toBe('allow');

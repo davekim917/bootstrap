@@ -9243,17 +9243,11 @@ var HTTP_CLIENT_CONFIG_VARS = "HOME|XDG_CONFIG_HOME|CURL_HOME|WGETRC|SYSTEM_WGET
 var HTTP_CLIENT_CONFIG_SET = new RegExp(String.raw`(?:^|[^\w$])(${HTTP_CLIENT_CONFIG_VARS})\+?=|\b(?:read|mapfile|readarray|printf\s+-v)\b[^\n;&|]*?\b(${HTTP_CLIENT_CONFIG_VARS})\b`);
 var ITEM_SEPARATORS = ["==@", "=@", ":=@", ":@", "==", ":=", "=", "@", ":"];
 var BODY_ITEM_SEPARATORS = new Set(["=", "=@", ":=", ":=@", "@"]);
-function clientWords(cmd, values, oneWordFills = false, written = writtenArgTexts(cmd)) {
-  const known = values.every((value, i) => !(cmd.pos === undefined && value.includes(FILLED) && !oneWordFills) && (written[i] !== undefined ? !splitsIntoWords(written[i]) : !/[$\x60]/.test(value)));
+function clientWords(cmd, values, oneWordFills = false) {
+  const written = writtenArgTexts(cmd);
+  const known = values.every((value, i) => written[i] !== undefined ? !splitsIntoWords(written[i]) : !/[$\x60]/.test(value) && !(cmd.pos === undefined && value.includes(FILLED) && !oneWordFills));
   const filled = (value) => cmd.pos === undefined && value.includes(FILLED);
   return known ? values.map((value, i) => ({ value, unread: written[i] !== undefined && /[$\x60]/.test(value) && expands(written[i]) || filled(value) })) : null;
-}
-function writtenInnerArgs(outer, outerWritten, inner, replace) {
-  if (!outerWritten.length || !inner.length || outerWritten.some(splitsIntoWords))
-    return;
-  const values = replace === null ? outer : outer.map((a) => a.split(replace).join(FILLED));
-  const starts = values.map((_, k) => k).filter((k) => inner.every((a, j) => k + j < values.length ? values[k + j] === a : a === FILLED));
-  return starts.length === 1 ? inner.map((_, j) => outerWritten[starts[0] + j]) : undefined;
 }
 function writtenArgTexts(cmd) {
   const words = argumentWords(cmd);
@@ -9431,12 +9425,12 @@ function clientContextUnproven(cmd, line) {
     return `the line defines an alias named after an HTTP client`;
   return steps.some((c) => c.name === "source" || c.name === ".") ? "the line sources a file, which can change it" : null;
 }
-function renderApiClientUnproven(cmd, line, oneWordFills = false, written) {
+function renderApiClientUnproven(cmd, line, oneWordFills = false) {
   const table = RENDER_API_CLIENTS.get(cmd.name);
   if (!table)
     return null;
   const emitted = expandedEmitter(cmd);
-  const words = emitted && clientWords(cmd, emitted.args, oneWordFills, written);
+  const words = emitted && clientWords(cmd, emitted.args, oneWordFills);
   if (!words)
     return "a variable, or a word xargs or find fills in, can add options or a body to it";
   const context = clientContextUnproven(cmd, line);
@@ -9466,16 +9460,14 @@ function shellReadsInput(cmd) {
   return true;
 }
 function renderApiLineReason(commands, line) {
-  const collect = (cmd, via, oneWordFills, depth, written) => {
+  const collect = (cmd, via, oneWordFills, depth) => {
     const runs = execRuns(cmd);
     if (runs.length && depth >= EXEC_NESTING_MAX)
       return [{ cmd, via, oneWordFills, tooDeep: true }];
-    return [{ cmd, via, oneWordFills, written }, ...runs.flatMap(({ via: how, inner, tail }) => {
+    return [{ cmd, via, oneWordFills }, ...runs.flatMap(({ via: how, inner, tail }) => {
       const inside = innerSteps(inner, tail);
-      const replace = how === "xargs" ? xargsReplaceString(cmd.args) : null;
-      const fills = how.startsWith("find") || replace !== null;
-      const innerWritten = (step) => step === inner ? writtenInnerArgs(cmd.args, written ?? writtenArgTexts(cmd), step.args, replace) : undefined;
-      return inside === RUNS_VARIABLE ? [] : inside.flatMap((step) => collect(step, via ?? how, fills, depth + 1, innerWritten(step)));
+      const fills = how.startsWith("find") || how === "xargs" && xargsReplaceString(cmd.args) !== null;
+      return inside === RUNS_VARIABLE ? [] : inside.flatMap((step) => collect(step, via ?? how, fills, depth + 1));
     })];
   };
   const all = commands.flatMap((cmd) => collect(cmd, undefined, false, 0));
@@ -9483,8 +9475,8 @@ function renderApiLineReason(commands, line) {
   const mayName = ({ cmd, oneWordFills }) => cmd.args.some(names) || !!expandedEmitter(cmd)?.args.some(names) || oneWordFills && RENDER_API_CLIENTS.has(cmd.name) && cmd.args.some((a) => a.includes(FILLED));
   if (!names(line) && !all.some(mayName))
     return null;
-  for (const { cmd, via, oneWordFills, tooDeep, written } of all) {
-    const why = tooDeep ? "it nests xargs or find too deeply for the guard to follow" : shellReadsInput(cmd) ? "it runs commands from its input, which the guard can't read" : renderApiClientUnproven(cmd, line, oneWordFills, written);
+  for (const { cmd, via, oneWordFills, tooDeep } of all) {
+    const why = tooDeep ? "it nests xargs or find too deeply for the guard to follow" : shellReadsInput(cmd) ? "it runs commands from its input, which the guard can't read" : renderApiClientUnproven(cmd, line, oneWordFills);
     if (why)
       return via ? `${via} runs a refused request. ${renderApiRefusal(cmd.name, why)}` : renderApiRefusal(cmd.name, why);
   }

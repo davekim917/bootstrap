@@ -2742,24 +2742,12 @@ type ClientWord = { value: string; unread: boolean };
  * A client's words, or null when the shell can make them other words: an expansion outside double quotes splits on
  * IFS, which the line can set to any character, and an xargs or find step takes words from its input or its matches.
  */
-function clientWords(cmd: ResolvedCommand, values: string[], oneWordFills = false, written = writtenArgTexts(cmd)): ClientWord[] | null {
-    const known = values.every((value, i) => !(cmd.pos === undefined && value.includes(FILLED) && !oneWordFills)
-        && (written[i] !== undefined ? !splitsIntoWords(written[i]) : !/[$\x60]/.test(value)));
+function clientWords(cmd: ResolvedCommand, values: string[], oneWordFills = false): ClientWord[] | null {
+    const written = writtenArgTexts(cmd);
+    const known = values.every((value, i) => (written[i] !== undefined ? !splitsIntoWords(written[i])
+        : !/[$\x60]/.test(value) && !(cmd.pos === undefined && value.includes(FILLED) && !oneWordFills)));
     const filled = (value: string) => cmd.pos === undefined && value.includes(FILLED);
     return known ? values.map((value, i) => ({ value, unread: (written[i] !== undefined && /[$\x60]/.test(value) && expands(written[i])) || filled(value) })) : null;
-}
-
-/**
- * The words xargs or find hands the command it runs, as the line wrote them: `inner`'s arguments found once, in order,
- * among `outer`'s (xargs's replace string read as FILLED, and FILLED words xargs appends past the end), or undefined.
- * A wrapper such as `env -S` rewrites the words, so the match can be another clause's; it is used only when no word of
- * `outer` can split, so whichever clause it is, its words read the same as the real ones.
- */
-function writtenInnerArgs(outer: string[], outerWritten: string[], inner: string[], replace: string | null): string[] | undefined {
-    if (!outerWritten.length || !inner.length || outerWritten.some(splitsIntoWords)) return undefined;
-    const values = replace === null ? outer : outer.map(a => a.split(replace).join(FILLED));
-    const starts = values.map((_, k) => k).filter(k => inner.every((a, j) => (k + j < values.length ? values[k + j] === a : a === FILLED)));
-    return starts.length === 1 ? inner.map((_, j) => outerWritten[starts[0] + j]) : undefined;
 }
 
 /**
@@ -2934,11 +2922,11 @@ function clientContextUnproven(cmd: ResolvedCommand, line: string): string | nul
 }
 
 /** Why one HTTP client on a line naming api.render.com isn't proven to send only GET or HEAD requests with no body, or null. */
-function renderApiClientUnproven(cmd: ResolvedCommand, line: string, oneWordFills = false, written?: string[]): string | null {
+function renderApiClientUnproven(cmd: ResolvedCommand, line: string, oneWordFills = false): string | null {
     const table = RENDER_API_CLIENTS.get(cmd.name);
     if (!table) return null;
     const emitted = expandedEmitter(cmd);
-    const words = emitted && clientWords(cmd, emitted.args, oneWordFills, written);
+    const words = emitted && clientWords(cmd, emitted.args, oneWordFills);
     if (!words) return 'a variable, or a word xargs or find fills in, can add options or a body to it';
     const context = clientContextUnproven(cmd, line);
     if (context) return context;
@@ -2970,18 +2958,16 @@ function shellReadsInput(cmd: ResolvedCommand): boolean {
  * may take its commands from its input; the guard doesn't try to tell which client the name reaches.
  */
 function renderApiLineReason(commands: ResolvedCommand[], line: string): string | null {
-    type LineStep = { cmd: ResolvedCommand; via?: string; oneWordFills: boolean; tooDeep?: boolean; written?: string[] };
+    type LineStep = { cmd: ResolvedCommand; via?: string; oneWordFills: boolean; tooDeep?: boolean };
     // Each step with the xargs or find that runs it. Under xargs -I or find -exec, {} stands for one word the input or a
-    // match fills in, wherever in a word it sits. A command they run directly keeps its words as the line wrote them.
-    const collect = (cmd: ResolvedCommand, via: string | undefined, oneWordFills: boolean, depth: number, written?: string[]): LineStep[] => {
+    // match fills in, wherever in a word it sits.
+    const collect = (cmd: ResolvedCommand, via: string | undefined, oneWordFills: boolean, depth: number): LineStep[] => {
         const runs = execRuns(cmd);
         if (runs.length && depth >= EXEC_NESTING_MAX) return [{ cmd, via, oneWordFills, tooDeep: true }];
-        return [{ cmd, via, oneWordFills, written }, ...runs.flatMap(({ via: how, inner, tail }) => {
+        return [{ cmd, via, oneWordFills }, ...runs.flatMap(({ via: how, inner, tail }) => {
             const inside = innerSteps(inner, tail);
-            const replace = how === 'xargs' ? xargsReplaceString(cmd.args) : null;
-            const fills = how.startsWith('find') || replace !== null;
-            const innerWritten = (step: ResolvedCommand) => (step === inner ? writtenInnerArgs(cmd.args, written ?? writtenArgTexts(cmd), step.args, replace) : undefined);
-            return inside === RUNS_VARIABLE ? [] : inside.flatMap(step => collect(step, via ?? how, fills, depth + 1, innerWritten(step)));
+            const fills = how.startsWith('find') || (how === 'xargs' && xargsReplaceString(cmd.args) !== null);
+            return inside === RUNS_VARIABLE ? [] : inside.flatMap(step => collect(step, via ?? how, fills, depth + 1));
         })];
     };
     const all = commands.flatMap(cmd => collect(cmd, undefined, false, 0));
@@ -2991,10 +2977,10 @@ function renderApiLineReason(commands: ResolvedCommand[], line: string): string 
     const mayName = ({ cmd, oneWordFills }: LineStep) => cmd.args.some(names) || !!expandedEmitter(cmd)?.args.some(names)
         || (oneWordFills && RENDER_API_CLIENTS.has(cmd.name) && cmd.args.some(a => a.includes(FILLED)));
     if (!names(line) && !all.some(mayName)) return null;
-    for (const { cmd, via, oneWordFills, tooDeep, written } of all) {
+    for (const { cmd, via, oneWordFills, tooDeep } of all) {
         const why = tooDeep ? 'it nests xargs or find too deeply for the guard to follow'
             : shellReadsInput(cmd) ? 'it runs commands from its input, which the guard can\'t read'
-            : renderApiClientUnproven(cmd, line, oneWordFills, written);
+            : renderApiClientUnproven(cmd, line, oneWordFills);
         if (why) return via ? `${via} runs a refused request. ${renderApiRefusal(cmd.name, why)}` : renderApiRefusal(cmd.name, why);
     }
     return null;
