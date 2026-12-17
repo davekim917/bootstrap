@@ -1011,7 +1011,7 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['xh with a variable ahead of its operands, so which one is the URL is unknown', `xh "$X" value=1 ${PROD_VAR}`],
         ['xh with a data item', `xh ${PROD_VAR} value=x`],
         ['HTTPie GET with a JSON item', `http GET ${PROD_VAR} 'value:=1'`],
-        ['xh with a file item', `xh ${PROD_VAR} value@body.json`],
+        ['xh with a file item', `xh ${PROD_VAR} user@example.com`],
         ['HTTPie --raw', `http --raw x ${PROD_VAR}`],
         ['HTTPie fed from a pipe', `echo '{"value":"x"}' | http ${PROD_VAR}`],
         ['xh fed from a file', `xh ${PROD_VAR} < body.json`],
