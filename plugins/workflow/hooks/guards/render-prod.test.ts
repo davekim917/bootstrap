@@ -780,6 +780,8 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `http -a delete HEAD ${URL}`,
         `curl -X DELETE https://example.net/x --next ${URL}`,
         'curl -d https://api.render.com/v1/services https://example.net/hook',
+        'wget --post-data https://api.render.com/v1/services https://example.net/hook',
+        'http POST example.net/hook https://api.render.com/v1/services',
         `curl --header -XDELETE ${URL}`,
         `curl --output -XDELETE ${URL}`,
         `wget -O method=delete ${URL}`,
@@ -803,6 +805,12 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `wget --post-data 'method=delete' ${URL}`,
         `wget --method=POST --body-data method=delete ${URL}`,
     ])('%s may send something other than a GET or HEAD, so it is refused', refusedRenderApi);
+
+    test('the refusal does not repeat a request item, which can hold a secret value', () => {
+        const { action, reason } = evaluateBashCommand(`xh ${URL} value=example-value-123`, { cwd: '/tmp' });
+        expect(action).toBe('block');
+        expect(reason).not.toContain('example-value-123');
+    });
 
     test.each([
         `http -a delete PUT ${URL}`,

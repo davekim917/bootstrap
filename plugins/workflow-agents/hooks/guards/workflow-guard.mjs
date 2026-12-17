@@ -9332,6 +9332,9 @@ function curlUnproven(parsed, words) {
   return null;
 }
 function wgetUnproven(parsed, words) {
+  const urls = parsed.operandAt;
+  if (!urls.some((at) => words[at].unread || RENDER_API_URL.test(words[at].value)) && !parsed.options.some(([name]) => name === "input-file"))
+    return null;
   const startup = parsed.options.find(([name]) => name === "config" || name === "execute");
   if (startup)
     return `--${startup[0]} runs wgetrc commands, which can set a method or a body`;
@@ -9354,11 +9357,13 @@ function httpieUnproven(cmd, parsed, words) {
     return null;
   const { value: lead, unread: leadUnread } = words[first];
   const methodWord = rest.length > 0 && (leadUnread ? /^[A-Za-z]*$/.test(lead.slice(0, lead.search(/[$\x60]/))) : /^[A-Za-z]+$/.test(lead));
+  const [url, ...items] = methodWord ? rest : [first, ...rest];
+  if (!words[url].unread && !RENDER_API_URL.test(words[url].value))
+    return null;
   if (methodWord && leadUnread)
     return "its method is in a variable";
   if (methodWord && !READ_METHOD.test(lead))
     return `it sends ${lead.toUpperCase()}`;
-  const [url, ...items] = methodWord ? rest : [first, ...rest];
   if (words[url].unread && !pinnedUnread(words[url].value))
     return "a variable can stand for an option";
   for (const at of items) {
@@ -9366,9 +9371,9 @@ function httpieUnproven(cmd, parsed, words) {
     if (unread && !/^[^=:@\\]+(?::[^=@]|==)/.test(value.slice(0, value.search(/[$\x60]/))))
       return "a variable can make an item a body field";
     if (!unread && value.includes("\\"))
-      return `the guard does not read the escapes in ${value}`;
+      return "an item escapes a character, which the guard does not read";
     if (!unread && BODY_ITEM_SEPARATORS.has(itemSeparator(value) ?? ""))
-      return `${value} is a body field`;
+      return "a request item is a body field";
   }
   if (parsed.options.some(([name]) => name === "ignore-stdin"))
     return null;
