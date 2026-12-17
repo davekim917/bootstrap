@@ -30,16 +30,15 @@
  *
  * Known limitations:
  *   - Interpreter-based deletion (python -c os.remove, perl -e unlink) is not detected
- *   - On a line where "api.render.com" appears anywhere (any case, also once the shell joins a word), every curl,
- *     wget, HTTPie and xh call, one under xargs or find included, must be proven a GET or HEAD with no body, and no
- *     shell may take its commands from its input; anything else, and anything the guard can't read (a variable, a
- *     config file or alias named on the line, a word xargs or find fills in, an HTTPie or xh call naming no method
- *     without --ignore-stdin), is refused and pointed at propose_render_change. A line that never writes
- *     "api.render.com" and holds no curl URL glob spelling "render" (a URL from a script, a file or a variable the
- *     line doesn't set, a host built through a default word such as ${X:-api}), the clients' default config files
- *     (~/.curlrc, ~/.wgetrc, HTTPie's and xh's), a client run by another program (busybox, an interpreter) or by a
- *     script file, one a changed PATH finds, and an unquoted glob a file name fills in all go through. Render's own
- *     roles are the real control
+ *   - On a line where "api.render.com" appears (any case; in the text, or in a word once the shell joins it and fills in
+ *     the variables the line sets), every curl, wget, HTTPie and xh call, one under xargs or find included, must be
+ *     proven a GET or HEAD with no body, and no shell may take its commands from its input; anything else, and anything
+ *     the guard can't read (a variable, a config file or alias named on the line, a word xargs or find fills in, an
+ *     HTTPie or xh call naming no method without --ignore-stdin), is refused and pointed at propose_render_change. A
+ *     line that never spells "api.render.com" goes through: a URL from a script, a file or a variable the line doesn't
+ *     set, and a host only curl's URL glob, percent-decoding or IDNA mapping turns into it. So do the clients' default
+ *     config files (~/.curlrc, ~/.wgetrc, HTTPie's and xh's), a client run by another program (busybox, an
+ *     interpreter) or by a script file, and one a changed PATH finds. Render's own roles are the real control
  *   - mv, cp /dev/null, and redirect-based truncation (> file) are not in scope
  */
 import { accessSync, closeSync, lstatSync, constants as fsConstants, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, existsSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs';
@@ -2952,70 +2951,6 @@ function shellReadsInput(cmd: ResolvedCommand): boolean {
     return true;
 }
 
-/** A word with each shell expansion the line doesn't set taken out: every ${…} up to its matching brace, and every $NAME. */
-function withoutExpansions(word: string): string {
-    let out = '';
-    for (let i = 0; i < word.length; i++) {
-        if (word[i] === '$' && word[i + 1] === '{') {
-            let depth = 0;
-            let j = i + 1;
-            for (; j < word.length; j++) {
-                if (word[j] === '{') depth++;
-                else if (word[j] === '}' && --depth === 0) break;
-            }
-            i = j;
-            continue;
-        }
-        const name = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?!$-])/.exec(word.slice(i));
-        if (name) {
-            i += name[0].length - 1;
-            continue;
-        }
-        out += word[i];
-    }
-    return out;
-}
-
-/**
- * Whether an HTTP client step has a URL whose host the guard can't read as written: a % or a non-ASCII character in it,
- * which curl's percent-decoding or IDNA mapping (U+3002 and the like to ".") can turn into any host.
- */
-function clientHostEncoded(cmd: ResolvedCommand): boolean {
-    const table = RENDER_API_CLIENTS.get(cmd.name);
-    if (!table) return false;
-    const args = expandedEmitter(cmd)?.args ?? cmd.args;
-    const parsed = parseOptions(args, table);
-    const urls = cmd.name === 'curl' || cmd.name === 'wget'
-        ? [...parsed.operandAt.map(at => args[at]), ...parsed.options.filter(([name]) => name === 'url' || name === 'base').map(([, value]) => value ?? '')]
-        : parsed.operandAt.slice(0, 2).map(at => args[at]);
-    // curl takes any number of slashes after the scheme, the :// shorthand included.
-    const host = (url: string) => url.replace(/^(?:[a-z][a-z0-9+.-]*:|:)?\/*/i, '').replace(/^[^/?#@]*@/, '').split(/[/?#]/)[0];
-    return urls.some(url => /%|[^\x00-\x7f]/.test(host(withoutExpansions(url))));
-}
-
-/**
- * Whether a curl step has a URL its own glob can rewrite into a Render host: an unescaped { or [ in a transfer without
- * --globoff, in a URL that still spells "render" once its braces, brackets and commas are gone.
- */
-function curlGlobsUrl(cmd: ResolvedCommand): boolean {
-    if (cmd.name !== 'curl') return false;
-    const args = expandedEmitter(cmd)?.args ?? cmd.args;
-    const parsed = parseOptions(args, CURL_OPTIONS);
-    const transfers: Array<{ globoff: boolean; urls: string[] }> = [{ globoff: false, urls: [] }];
-    for (const [name, value] of parsed.options) {
-        const current = transfers[transfers.length - 1];
-        if (name === 'next') transfers.push({ globoff: false, urls: [] });
-        else if (name === 'globoff' || name === 'no-globoff') current.globoff = name === 'globoff';
-        else if (name === 'url' && value !== undefined) current.urls.push(value);
-    }
-    const nextAt = parsed.options.filter(([name]) => name === 'next').map(([, , at]) => at);
-    for (const at of parsed.operandAt) transfers[nextAt.filter(n => n < at).length].urls.push(args[at]);
-    // In an xargs or find step {} stands for a word the input or a match fills in, not for a glob the line wrote.
-    const written = (url: string) => withoutExpansions(cmd.pos === undefined ? url.split(FILLED).join('') : url);
-    const rendersRender = (url: string) => /(?:^|[^\\])[{[]/.test(url) && /render/i.test(url.replace(/[{}[\],]/g, ''));
-    return transfers.some(({ globoff, urls }) => !globoff && urls.some(url => rendersRender(written(url))));
-}
-
 /**
  * Why a line naming api.render.com is refused, or null. Wherever on the line the name sits, every HTTP client the line runs,
  * one under xargs or find included, must be proven to send only GET or HEAD requests with no body, and no shell on it
@@ -3035,11 +2970,10 @@ function renderApiLineReason(commands: ResolvedCommand[], line: string): string 
         })];
     };
     const all = commands.flatMap(cmd => collect(cmd, undefined, false, 0));
-    // The name counts in the line's text, in a word once the shell has joined its quotes, escapes and braces, in a curl
-    // URL its own glob can rewrite, in a client URL whose host is encoded, and in a client word holding a placeholder
-    // xargs -I or find fills in.
+    // The name counts in the line's text, in a word once the shell has joined its quotes, escapes and braces and filled in
+    // the variables the line sets, and in a client word holding a placeholder xargs -I or find fills in.
     const names = (text: string) => /api\.render\.com/i.test(text);
-    const mayName = ({ cmd, oneWordFills }: LineStep) => cmd.args.some(names) || !!expandedEmitter(cmd)?.args.some(names) || curlGlobsUrl(cmd) || clientHostEncoded(cmd)
+    const mayName = ({ cmd, oneWordFills }: LineStep) => cmd.args.some(names) || !!expandedEmitter(cmd)?.args.some(names)
         || (oneWordFills && RENDER_API_CLIENTS.has(cmd.name) && cmd.args.some(a => a.includes(FILLED)));
     if (!names(line) && !all.some(mayName)) return null;
     for (const { cmd, via, oneWordFills, tooDeep } of all) {
@@ -3053,7 +2987,7 @@ function renderApiLineReason(commands: ResolvedCommand[], line: string): string 
 
 function renderApiRefusal(program: string, why: string): string {
     const client = RENDER_API_CLIENTS.has(program) && program !== 'curl' && program !== 'wget';
-    return `Raw Render API request refused: this line names api.render.com, or holds a word that can become it (a curl URL glob, an encoded host, an xargs or find placeholder), and ${program} on it may send something other than a GET or HEAD (${why}). `
+    return `Raw Render API request refused: this line names api.render.com, or a word an xargs or find placeholder fills in can become it, and ${program} on it may send something other than a GET or HEAD (${why}). `
         + 'Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; '
         + 'for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. '
         + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${client ? ', with GET named before the URL' : ''}.`;

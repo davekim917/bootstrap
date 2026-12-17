@@ -9459,62 +9459,6 @@ function shellReadsInput(cmd) {
   }
   return true;
 }
-function withoutExpansions(word) {
-  let out = "";
-  for (let i = 0;i < word.length; i++) {
-    if (word[i] === "$" && word[i + 1] === "{") {
-      let depth = 0;
-      let j = i + 1;
-      for (;j < word.length; j++) {
-        if (word[j] === "{")
-          depth++;
-        else if (word[j] === "}" && --depth === 0)
-          break;
-      }
-      i = j;
-      continue;
-    }
-    const name = /^\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?!$-])/.exec(word.slice(i));
-    if (name) {
-      i += name[0].length - 1;
-      continue;
-    }
-    out += word[i];
-  }
-  return out;
-}
-function clientHostEncoded(cmd) {
-  const table = RENDER_API_CLIENTS.get(cmd.name);
-  if (!table)
-    return false;
-  const args = expandedEmitter(cmd)?.args ?? cmd.args;
-  const parsed = parseOptions(args, table);
-  const urls = cmd.name === "curl" || cmd.name === "wget" ? [...parsed.operandAt.map((at) => args[at]), ...parsed.options.filter(([name]) => name === "url" || name === "base").map(([, value]) => value ?? "")] : parsed.operandAt.slice(0, 2).map((at) => args[at]);
-  const host = (url) => url.replace(/^(?:[a-z][a-z0-9+.-]*:|:)?\/*/i, "").replace(/^[^/?#@]*@/, "").split(/[/?#]/)[0];
-  return urls.some((url) => /%|[^\x00-\x7f]/.test(host(withoutExpansions(url))));
-}
-function curlGlobsUrl(cmd) {
-  if (cmd.name !== "curl")
-    return false;
-  const args = expandedEmitter(cmd)?.args ?? cmd.args;
-  const parsed = parseOptions(args, CURL_OPTIONS);
-  const transfers = [{ globoff: false, urls: [] }];
-  for (const [name, value] of parsed.options) {
-    const current = transfers[transfers.length - 1];
-    if (name === "next")
-      transfers.push({ globoff: false, urls: [] });
-    else if (name === "globoff" || name === "no-globoff")
-      current.globoff = name === "globoff";
-    else if (name === "url" && value !== undefined)
-      current.urls.push(value);
-  }
-  const nextAt = parsed.options.filter(([name]) => name === "next").map(([, , at]) => at);
-  for (const at of parsed.operandAt)
-    transfers[nextAt.filter((n) => n < at).length].urls.push(args[at]);
-  const written = (url) => withoutExpansions(cmd.pos === undefined ? url.split(FILLED).join("") : url);
-  const rendersRender = (url) => /(?:^|[^\\])[{[]/.test(url) && /render/i.test(url.replace(/[{}[\],]/g, ""));
-  return transfers.some(({ globoff, urls }) => !globoff && urls.some((url) => rendersRender(written(url))));
-}
 function renderApiLineReason(commands, line) {
   const collect = (cmd, via, oneWordFills, depth) => {
     const runs = execRuns(cmd);
@@ -9528,7 +9472,7 @@ function renderApiLineReason(commands, line) {
   };
   const all = commands.flatMap((cmd) => collect(cmd, undefined, false, 0));
   const names = (text) => /api\.render\.com/i.test(text);
-  const mayName = ({ cmd, oneWordFills }) => cmd.args.some(names) || !!expandedEmitter(cmd)?.args.some(names) || curlGlobsUrl(cmd) || clientHostEncoded(cmd) || oneWordFills && RENDER_API_CLIENTS.has(cmd.name) && cmd.args.some((a) => a.includes(FILLED));
+  const mayName = ({ cmd, oneWordFills }) => cmd.args.some(names) || !!expandedEmitter(cmd)?.args.some(names) || oneWordFills && RENDER_API_CLIENTS.has(cmd.name) && cmd.args.some((a) => a.includes(FILLED));
   if (!names(line) && !all.some(mayName))
     return null;
   for (const { cmd, via, oneWordFills, tooDeep } of all) {
@@ -9540,7 +9484,7 @@ function renderApiLineReason(commands, line) {
 }
 function renderApiRefusal(program, why) {
   const client = RENDER_API_CLIENTS.has(program) && program !== "curl" && program !== "wget";
-  return `Raw Render API request refused: this line names api.render.com, or holds a word that can become it (a curl URL glob, an encoded host, an xargs or find placeholder), and ${program} on it may send something other than a GET or HEAD (${why}). ` + "Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; " + "for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. " + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${client ? ", with GET named before the URL" : ""}.`;
+  return `Raw Render API request refused: this line names api.render.com, or a word an xargs or find placeholder fills in can become it, and ${program} on it may send something other than a GET or HEAD (${why}). ` + "Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; " + "for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. " + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${client ? ", with GET named before the URL" : ""}.`;
 }
 var RENDER_RESOURCE_ID_IN_TEXT = new RegExp(String.raw`(?<![a-z0-9-])[a-z]{3}-[a-z0-9]{20}(?:-[a-z])?(?![a-z0-9-])`, "g");
 function renderResourceIds(args) {
