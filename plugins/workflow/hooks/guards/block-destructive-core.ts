@@ -2737,11 +2737,12 @@ type ClientWord = { value: string; unread: boolean };
  * A client's words, or null when the shell can make them other words: an expansion outside double quotes splits on
  * IFS, which the line can set to any character, and an xargs or find step takes words from its input or its matches.
  */
-function clientWords(cmd: ResolvedCommand, values: string[]): ClientWord[] | null {
+function clientWords(cmd: ResolvedCommand, values: string[], oneWordFills = false): ClientWord[] | null {
     const written = writtenArgTexts(cmd);
     const known = values.every((value, i) => (written[i] !== undefined ? !splitsIntoWords(written[i])
-        : !/[$\x60]/.test(value) && !(cmd.pos === undefined && value.includes(FILLED))));
-    return known ? values.map((value, i) => ({ value, unread: written[i] !== undefined && /[$\x60]/.test(value) && expands(written[i]) })) : null;
+        : !/[$\x60]/.test(value) && !(cmd.pos === undefined && value.includes(FILLED) && !oneWordFills)));
+    const filled = (value: string) => cmd.pos === undefined && value.includes(FILLED);
+    return known ? values.map((value, i) => ({ value, unread: (written[i] !== undefined && /[$\x60]/.test(value) && expands(written[i])) || filled(value) })) : null;
 }
 
 /**
@@ -2776,9 +2777,12 @@ function expands(word: string): boolean {
     return false;
 }
 
+/** Where the first part of a word the guard can't read starts: an expansion, or a placeholder xargs or find fills in. */
+const unreadAt = (value: string): number => value.search(/[$\x60]|\{\}/);
+
 /** Whether a word holding an expansion the guard can't read is still pinned to one role: its written start can't make it an option. */
 const pinnedUnread = (value: string): boolean => {
-    const start = value.slice(0, value.search(/[$\x60]/));
+    const start = value.slice(0, unreadAt(value));
     return start !== '' && !start.startsWith('-');
 };
 
@@ -2839,7 +2843,7 @@ function httpieUnproven(cmd: ResolvedCommand, parsed: ParsedOptions, words: Clie
     if (first === undefined) return null;
     // HTTPie and xh take the first of several operands as the method when it is all letters.
     const { value: lead, unread: leadUnread } = words[first];
-    const methodWord = rest.length > 0 && (leadUnread ? /^[A-Za-z]*$/.test(lead.slice(0, lead.search(/[$\x60]/))) : /^[A-Za-z]+$/.test(lead));
+    const methodWord = rest.length > 0 && (leadUnread ? /^[A-Za-z]*$/.test(lead.slice(0, unreadAt(lead))) : /^[A-Za-z]+$/.test(lead));
     const [url, ...items] = methodWord ? rest : [first, ...rest];
     if (methodWord && leadUnread) return 'its method is in a variable';
     if (methodWord && !READ_METHOD.test(lead)) return `it sends ${lead.toUpperCase()}`;
@@ -2847,7 +2851,7 @@ function httpieUnproven(cmd: ResolvedCommand, parsed: ParsedOptions, words: Clie
     for (const at of items) {
         const { value, unread } = words[at];
         // A literal header or query separator before the variable keeps the item one; anything else can become a field.
-        if (unread && !/^[^=:@\\]+(?::[^=@]|==)/.test(value.slice(0, value.search(/[$\x60]/)))) return 'a variable can make an item a body field';
+        if (unread && !/^[^=:@\\]+(?::[^=@]|==)/.test(value.slice(0, unreadAt(value)))) return 'a variable can make an item a body field';
         if (!unread && value.includes('\\')) return 'an item escapes a character, which the guard does not read';
         if (!unread && BODY_ITEM_SEPARATORS.has(itemSeparator(value) ?? '')) return 'a request item is a body field';
     }
@@ -2913,11 +2917,11 @@ function clientContextUnproven(cmd: ResolvedCommand, line: string): string | nul
 }
 
 /** Why one HTTP client on a line naming api.render.com isn't proven to send only GET or HEAD requests with no body, or null. */
-function renderApiClientUnproven(cmd: ResolvedCommand, line: string): string | null {
+function renderApiClientUnproven(cmd: ResolvedCommand, line: string, oneWordFills = false): string | null {
     const table = RENDER_API_CLIENTS.get(cmd.name);
     if (!table) return null;
     const emitted = expandedEmitter(cmd);
-    const words = emitted && clientWords(cmd, emitted.args);
+    const words = emitted && clientWords(cmd, emitted.args, oneWordFills);
     if (!words) return 'a variable, or a word xargs or find fills in, can add options or a body to it';
     const context = clientContextUnproven(cmd, line);
     if (context) return context;
@@ -2967,40 +2971,37 @@ function curlGlobsUrl(cmd: ResolvedCommand): boolean {
  * may take its commands from its input; the guard doesn't try to tell which client the name reaches.
  */
 function renderApiLineReason(commands: ResolvedCommand[], line: string): string | null {
-    // The name counts in the line's text, in a word once the shell has joined its quotes, escapes and braces, and in a
-    // curl URL its own glob can rewrite into any host.
-    const names = (text: string) => /api\.render\.com/i.test(text);
-    const steps = (cmd: ResolvedCommand, depth: number): ResolvedCommand[] => [cmd, ...(depth >= EXEC_NESTING_MAX ? [] : execRuns(cmd).flatMap(({ inner, tail }) => {
-        const inside = innerSteps(inner, tail);
-        return inside === RUNS_VARIABLE ? [] : inside.flatMap(step => steps(step, depth + 1));
-    }))];
-    const all = commands.flatMap(cmd => steps(cmd, 0));
-    if (!names(line) && !all.some(c => c.args.some(names) || !!expandedEmitter(c)?.args.some(names) || curlGlobsUrl(c))) return null;
-    const refusal = (cmd: ResolvedCommand, depth: number): string | null => {
-        const why = shellReadsInput(cmd) ? 'it runs commands from its input, which the guard can\'t read' : renderApiClientUnproven(cmd, line);
-        if (why) return renderApiRefusal(cmd.name, why);
+    type LineStep = { cmd: ResolvedCommand; via?: string; oneWordFills: boolean; tooDeep?: boolean };
+    // Each step with the xargs or find that runs it. Under xargs -I or find -exec, {} stands for one word the input or a
+    // match fills in, wherever in a word it sits.
+    const collect = (cmd: ResolvedCommand, via: string | undefined, oneWordFills: boolean, depth: number): LineStep[] => {
         const runs = execRuns(cmd);
-        if (runs.length && depth >= EXEC_NESTING_MAX) return renderApiRefusal(cmd.name, 'it nests xargs or find too deeply for the guard to follow');
-        for (const { via, inner, tail } of runs) {
-            const steps = innerSteps(inner, tail);
-            if (steps === RUNS_VARIABLE) continue;
-            for (const step of steps) {
-                const reason = refusal(step, depth + 1);
-                if (reason) return `${via} runs a refused request. ${reason}`;
-            }
-        }
-        return null;
+        if (runs.length && depth >= EXEC_NESTING_MAX) return [{ cmd, via, oneWordFills, tooDeep: true }];
+        return [{ cmd, via, oneWordFills }, ...runs.flatMap(({ via: how, inner, tail }) => {
+            const inside = innerSteps(inner, tail);
+            const fills = how.startsWith('find') || (how === 'xargs' && xargsReplaceString(cmd.args) !== null);
+            return inside === RUNS_VARIABLE ? [] : inside.flatMap(step => collect(step, via ?? how, fills, depth + 1));
+        })];
     };
-    for (const cmd of commands) {
-        const reason = refusal(cmd, 0);
-        if (reason) return reason;
+    const all = commands.flatMap(cmd => collect(cmd, undefined, false, 0));
+    // The name counts in the line's text, in a word once the shell has joined its quotes, escapes and braces, in a curl
+    // URL its own glob can rewrite, and in a client word holding a placeholder xargs -I or find fills in.
+    const names = (text: string) => /api\.render\.com/i.test(text);
+    const mayName = ({ cmd, oneWordFills }: LineStep) => cmd.args.some(names) || !!expandedEmitter(cmd)?.args.some(names) || curlGlobsUrl(cmd)
+        || (oneWordFills && RENDER_API_CLIENTS.has(cmd.name) && cmd.args.some(a => a.includes(FILLED)));
+    if (!names(line) && !all.some(mayName)) return null;
+    for (const { cmd, via, oneWordFills, tooDeep } of all) {
+        const why = tooDeep ? 'it nests xargs or find too deeply for the guard to follow'
+            : shellReadsInput(cmd) ? 'it runs commands from its input, which the guard can\'t read'
+            : renderApiClientUnproven(cmd, line, oneWordFills);
+        if (why) return via ? `${via} runs a refused request. ${renderApiRefusal(cmd.name, why)}` : renderApiRefusal(cmd.name, why);
     }
     return null;
 }
 
 function renderApiRefusal(program: string, why: string): string {
     const client = RENDER_API_CLIENTS.has(program) && program !== 'curl' && program !== 'wget';
-    return `Raw Render API request refused: this line names api.render.com, or a curl URL glob that can become it, and ${program} on it may send something other than a GET or HEAD (${why}). `
+    return `Raw Render API request refused: this line names api.render.com, or holds a word that can become it (a curl URL glob, an xargs or find placeholder), and ${program} on it may send something other than a GET or HEAD (${why}). `
         + 'Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; '
         + 'for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. '
         + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${client ? ', with GET named before the URL' : ''}.`;

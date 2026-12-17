@@ -945,6 +945,11 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['a host curl\'s URL glob turns into api.render.com', `curl -X PUT -d x 'https://{api}.render.com/v1/services/x'`],
         ['a host a curl brace set turns into api.render.com', `curl -X PUT -d x 'https://a{p,}i.render.com/v1/services/x'`],
         ['a host a curl range turns into api.render.com', `curl -X PUT -d x 'https://[a-a]pi.render.com/v1/services/x'`],
+        ['a host xargs -I{} fills in', `echo api | xargs -I{} curl -X PUT -d x 'https://{}.render.com/v1/x'`],
+        ['a host find -exec fills in', `find . -name x -exec curl -X PUT -d x 'https://{}.render.com/v1/x' \\;`],
+        ['a host xargs -I% fills in', `echo api | xargs -I% curl -X PUT -d x 'https://%.render.com/v1/x'`],
+        ['a host xargs -I{} fills in for HTTPie', `echo api | xargs -I{} http PUT 'https://{}.render.com/v1/x' v=1`],
+        ['a host find -exec fills in for wget', `find . -name x -exec wget --method=PUT --body-data x 'https://{}.render.com/v1/x' \\;`],
         ['a curl write with a globbed URL to another host, an accepted false refusal', `curl -X POST -d x 'https://example.net/items/{1,2}'`],
         ['a host spliced from quoted parts', `curl -X PUT https://api.ren''der.com/v1/services/x`],
         ['a host spliced from a variable the line sets', 'H=der; curl -X PUT "https://api.ren${H}.com/v1/services/x"'],
@@ -1007,6 +1012,7 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `curl -X POST -d '{"a":1}' https://example-app.onrender.com/api/items`,
         `curl -s 'https://example.net/items/{1,2}.json'`,
         `curl -g -X POST -d x 'https://example.net/items/{1}'`,
+        `echo api | xargs -I{} curl -s 'https://{}.example.net/x'`,
     ])('%s is a read, so it runs without a card', command => {
         expect(verdict(command)).toBe('allow');
     });
