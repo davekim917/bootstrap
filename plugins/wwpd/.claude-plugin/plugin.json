@@ -1,0 +1,20 @@
+{
+  "name": "wwpd",
+  "version": "1.0.0",
+  "description": "What Would Poteto Do — engineering judgment channeled from Lauren Tan's (poteto) published guidance, calibrated for a product-led, agent-maintained builder.",
+  "author": {
+    "name": "David Kim"
+  },
+  "repository": "https://github.com/davekim917/bootstrap",
+  "license": "MIT",
+  "keywords": [
+    "judgment",
+    "architecture",
+    "verification",
+    "advisory",
+    "poteto"
+  ],
+  "skills": [
+    "./skills"
+  ]
+}

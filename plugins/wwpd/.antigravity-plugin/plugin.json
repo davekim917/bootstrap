@@ -1,0 +1,10 @@
+{
+  "name": "wwpd",
+  "version": "1.0.0",
+  "displayName": "WWPD — What Would Poteto Do",
+  "description": "What Would Poteto Do — engineering judgment channeled from Lauren Tan's (poteto) published guidance, calibrated for a product-led, agent-maintained builder.",
+  "author": {
+    "name": "David Kim"
+  },
+  "repository": "https://github.com/davekim917/bootstrap"
+}

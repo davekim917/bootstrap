@@ -21,10 +21,10 @@
       "version": "3.8.3"
     },
     {
-      "name": "wwbd",
-      "source": "./plugins/wwbd",
-      "description": "What Would Boris Do \u2014 engineering-judgment advisory skill channeling Boris Cherny's published guidance, invoked by name or description.",
-      "version": "1.7.0"
+      "name": "wwpd",
+      "source": "./plugins/wwpd",
+      "description": "What Would Poteto Do \u2014 engineering-judgment advisory skill channeling Lauren Tan's (poteto) published guidance, invoked by name or description.",
+      "version": "1.0.0"
     },
     {
       "name": "instruction-audit",
@@ -35,8 +35,8 @@
     {
       "name": "wwed",
       "source": "./plugins/wwed",
-      "description": "What Would Elon Do \u2014 execution and simplification judgment run through Musk's five-step algorithm (question the requirement, delete, simplify, accelerate, automate), fenced off from human gates and irreversible surfaces. Complements wwbd; invoked by name or description.",
-      "version": "1.3.0"
+      "description": "What Would Elon Do \u2014 execution and simplification judgment run through Musk's five-step algorithm (question the requirement, delete, simplify, accelerate, automate), fenced off from human gates and irreversible surfaces. Complements wwpd; invoked by name or description.",
+      "version": "1.3.1"
     },
     {
       "name": "analytics-verify",

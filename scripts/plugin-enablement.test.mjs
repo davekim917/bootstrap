@@ -128,7 +128,7 @@ test('disabled: every team skill still loads and orchestrate is gone', () => {
 });
 
 test('/orchestrate resolves as a skill on both the Claude and the Codex side', () => {
-  // One directory, two manifests — the `wwbd` shape. There is no generated Codex
+  // One directory, two manifests — the `wwpd` shape. There is no generated Codex
   // copy to keep in sync, so what has to hold is that BOTH manifests point at the
   // same tree and each runtime reads the skill through its own declaration. Read
   // each side the way its own runtime does.
