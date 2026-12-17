@@ -9233,7 +9233,6 @@ var RENDER_API_CLIENTS = new Map([
   ["xhs", XH_OPTIONS],
   ["xhttps", XH_OPTIONS]
 ]);
-var RENDER_API_URL = /^(?:--url=)?(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/@]*@)?api\.render\.com\.?(?=[:/?#]|$)/i;
 var CURL_VALUE_LETTERS = valueLetters(CURL_OPTIONS);
 var CURL_TEXT_OPTIONS = /^--(?:data(?:-\w+)?|json|form(?:-string)?|header|output|cookie|user-agent|referer)$/;
 var READ_METHOD = /^(?:GET|HEAD)$/i;
@@ -9311,9 +9310,6 @@ function curlUnproven(parsed, words) {
   const nextAt = parsed.options.filter(([name]) => name === "next").map(([, , at]) => at);
   for (const [t, options] of transfers.entries()) {
     const operands = parsed.operandAt.filter((at) => nextAt.filter((n) => n < at).length === t);
-    const urls = [...operands, ...options.filter(([name]) => name === "url").map(([, , at]) => at)];
-    if (!urls.some((at) => words[at].unread || RENDER_API_URL.test(words[at].value) || /^(?:--url=)?@/.test(words[at].value)))
-      continue;
     const method = options.filter(([name]) => name === "request").at(-1);
     if (method && words[method[2]]?.unread)
       return "its method is in a variable";
@@ -9329,9 +9325,6 @@ function curlUnproven(parsed, words) {
   return null;
 }
 function wgetUnproven(parsed, words) {
-  const urls = parsed.operandAt;
-  if (!urls.some((at) => words[at].unread || RENDER_API_URL.test(words[at].value)) && !parsed.options.some(([name]) => name === "input-file"))
-    return null;
   const startup = parsed.options.find(([name]) => name === "config" || name === "execute");
   if (startup)
     return `--${startup[0]} runs wgetrc commands, which can set a method or a body`;
@@ -9357,8 +9350,6 @@ function httpieUnproven(cmd, parsed, words) {
   const [url, ...items] = methodWord ? rest : [first, ...rest];
   if (methodWord && leadUnread)
     return "its method is in a variable";
-  if (!words[url].unread && !RENDER_API_URL.test(words[url].value))
-    return null;
   if (methodWord && !READ_METHOD.test(lead))
     return `it sends ${lead.toUpperCase()}`;
   if (words[url].unread && !pinnedUnread(words[url].value))
@@ -9372,7 +9363,7 @@ function httpieUnproven(cmd, parsed, words) {
     if (!unread && BODY_ITEM_SEPARATORS.has(itemSeparator(value) ?? ""))
       return "a request item is a body field";
   }
-  if (parsed.options.some(([name]) => name === "ignore-stdin"))
+  if (parsed.options.filter(([name]) => name === "ignore-stdin" || name === "no-ignore-stdin").at(-1)?.[0] === "ignore-stdin")
     return null;
   if (!methodWord)
     return "it names no method, so it sends a POST when its input is not a terminal: write GET before the URL, or add --ignore-stdin";
@@ -9414,8 +9405,7 @@ function inputKnown(cmd) {
   };
   return reach(tree, true) === true;
 }
-function clientContextUnproven(cmd) {
-  const line = cmd.script?.command ?? cmd.raw;
+function clientContextUnproven(cmd, line) {
   const config = HTTP_CLIENT_CONFIG_SET.exec(line);
   if (config)
     return `the line sets ${config[1] ?? config[2]}, which can point it at another config file`;
@@ -9428,23 +9418,78 @@ function clientContextUnproven(cmd) {
   const defines = (node) => !!node && typeof node === "object" && (Array.isArray(node) ? node.some(defines) : node.type === "Function" && RENDER_API_CLIENTS.has(line.slice(node.name?.pos, node.name?.end)) || Object.values(node).some(defines));
   if (defines(tree))
     return `the line defines a function named ${cmd.name}`;
-  return extractCommands(line).some((c) => c.name === "source" || c.name === ".") ? "the line sources a file, which can change it" : null;
+  const steps = extractCommands(line);
+  if (steps.some((c) => c.name === "alias" && c.args.some((a) => RENDER_API_CLIENTS.has(a.split("=")[0]))))
+    return `the line defines an alias named after an HTTP client`;
+  return steps.some((c) => c.name === "source" || c.name === ".") ? "the line sources a file, which can change it" : null;
 }
-function renderApiWriteReason(cmd) {
+function renderApiClientUnproven(cmd, line) {
   const table = RENDER_API_CLIENTS.get(cmd.name);
   if (!table)
     return null;
   const emitted = expandedEmitter(cmd);
-  if (!(emitted?.args ?? cmd.args).some((a) => RENDER_API_URL.test(a)))
-    return null;
   const words = emitted && clientWords(cmd, emitted.args);
-  const parsed = words && parseOptions(words.map((w) => w.value), table);
-  const padded = words && [...words, { value: "", unread: true }];
-  const context = clientContextUnproven(cmd);
-  const why = !words ? "a variable, or a word xargs or find fills in, can add options or a body to it" : context ? context : parsed.unknown.length ? `the guard does not know its option ${parsed.unknown[0]}` : cmd.name === "curl" ? curlUnproven(parsed, padded) : cmd.name === "wget" ? wgetUnproven(parsed, padded) : httpieUnproven(cmd, parsed, padded);
-  if (!why)
+  if (!words)
+    return "a variable, or a word xargs or find fills in, can add options or a body to it";
+  const context = clientContextUnproven(cmd, line);
+  if (context)
+    return context;
+  const parsed = parseOptions(words.map((w) => w.value), table);
+  if (parsed.unknown.length)
+    return `the guard does not know its option ${parsed.unknown[0]}`;
+  const padded = [...words, { value: "", unread: true }];
+  return cmd.name === "curl" ? curlUnproven(parsed, padded) : cmd.name === "wget" ? wgetUnproven(parsed, padded) : httpieUnproven(cmd, parsed, padded);
+}
+function shellReadsInput(cmd) {
+  if (!SHELLS.has(cmd.name) || shellScript(cmd.name, cmd.args))
+    return false;
+  const spec = SHELL_VALUE_OPTIONS[cmd.name] ?? SHELL_VALUE_OPTIONS.bash;
+  for (let i = 0;i < cmd.args.length; i++) {
+    const a = cmd.args[i];
+    if (a === "--")
+      return i + 1 >= cmd.args.length;
+    if (!/^[-+]/.test(a))
+      return false;
+    if (/^-[A-Za-z]*s/.test(a))
+      return true;
+    if (a.startsWith("--") ? spec.long.has(a) : spec.short.includes(a[a.length - 1]))
+      i++;
+  }
+  return true;
+}
+function renderApiLineReason(commands, line) {
+  const names = (text) => /render\.com/i.test(text);
+  if (!names(line) && !commands.some((c) => c.args.some(names) || !!expandedEmitter(c)?.args.some(names)))
     return null;
-  return `Raw Render API request refused: ${cmd.name} may send api.render.com something other than a GET or HEAD here (${why}). ` + "Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; " + "for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. " + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${cmd.name === "curl" || cmd.name === "wget" ? "" : ", with GET named before the URL"}.`;
+  const refusal = (cmd, depth) => {
+    const why = shellReadsInput(cmd) ? "it runs commands from its input, which the guard can't read" : renderApiClientUnproven(cmd, line);
+    if (why)
+      return renderApiRefusal(cmd.name, why);
+    const runs = execRuns(cmd);
+    if (runs.length && depth >= EXEC_NESTING_MAX)
+      return renderApiRefusal(cmd.name, "it nests xargs or find too deeply for the guard to follow");
+    for (const { via, inner, tail } of runs) {
+      const steps = innerSteps(inner, tail);
+      if (steps === RUNS_VARIABLE)
+        continue;
+      for (const step of steps) {
+        const reason = refusal(step, depth + 1);
+        if (reason)
+          return `${via} runs a refused request. ${reason}`;
+      }
+    }
+    return null;
+  };
+  for (const cmd of commands) {
+    const reason = refusal(cmd, 0);
+    if (reason)
+      return reason;
+  }
+  return null;
+}
+function renderApiRefusal(program, why) {
+  const client = RENDER_API_CLIENTS.has(program) && program !== "curl" && program !== "wget";
+  return `Raw Render API request refused: this line names render.com, and ${program} on it may send something other than a GET or HEAD (${why}). ` + "Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; " + "for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. " + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${client ? ", with GET named before the URL" : ""}.`;
 }
 var RENDER_RESOURCE_ID_IN_TEXT = new RegExp(String.raw`(?<![a-z0-9-])[a-z]{3}-[a-z0-9]{20}(?:-[a-z])?(?![a-z0-9-])`, "g");
 function renderResourceIds(args) {
@@ -13594,9 +13639,6 @@ function checkHardBlock(cmd) {
   const onecliTokens = onecliTokenReason(cmd);
   if (onecliTokens)
     return onecliTokens;
-  const renderApi = renderApiWriteReason(cmd);
-  if (renderApi)
-    return renderApi;
   if (cmd.name === "find" && cmd.args.includes("-delete")) {
     return "find -delete permanently deletes files. Use trash instead.";
   }
@@ -18109,6 +18151,9 @@ function evaluateBashLine(command, opts) {
       return { action: "block", reason };
     }
   }
+  const renderApi = renderApiLineReason(commands, command);
+  if (renderApi)
+    return { action: "block", reason: renderApi };
   const redirectWrite = redirectProtectionReason(command, commands, cwd);
   if (redirectWrite)
     return { action: "block", reason: redirectWrite };
