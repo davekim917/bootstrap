@@ -821,7 +821,13 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['a curl glob beside a shell variable', 'curl -X PUT -d x "https://{api}.render.com/${X}"'],
         ['a host with ideographic full stops, which IDNA maps to dots', 'curl -X PUT -d x https://api。render。com/v1/x'],
         ['an encoded host beside a shell variable', 'curl -X POST -d x "https://${X}api%2Erender.com/v1/x"'],
-    ])('%s runs: a host only curl\'s glob, percent-decoding or IDNA mapping turns into api.render.com is a residual left to the gateway hold', (_name, command) => {
+        ['a host xargs -I{} fills in', `echo api | xargs -I{} curl -X PUT -d x 'https://{}.render.com/v1/x'`],
+        ['a host find -exec fills in', `find . -name x -exec curl -X PUT -d x 'https://{}.render.com/v1/x' \\;`],
+        ['a host xargs -I% fills in', `echo api | xargs -I% curl -X PUT -d x 'https://%.render.com/v1/x'`],
+        ['a host xargs -I{} fills in for HTTPie', `echo api | xargs -I{} http PUT 'https://{}.render.com/v1/x' v=1`],
+        ['a host find -exec fills in for wget', `find . -name x -exec wget --method=PUT --body-data x 'https://{}.render.com/v1/x' \\;`],
+        ['a URL xargs reads from a file', 'xargs -n1 curl -X PUT -d x < urls.txt'],
+    ])('%s runs: a host only curl\'s glob, percent-decoding, IDNA mapping, xargs input or a placeholder turns into api.render.com is a residual left to the gateway hold', (_name, command) => {
         expect(verdict(command)).toBe('allow');
     });
 
@@ -997,11 +1003,6 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['sh reading the line from /dev/fd/0', `echo 'curl -X PUT ${PROD_VAR}' | sh /dev/fd/0`],
         ['bash reading the line from /proc/self/fd/0', `echo 'curl -X PUT ${PROD_VAR}' | bash /proc/self/fd/0`],
         ['sh reading a script from /dev/fd/3', `echo 'curl -X PUT ${PROD_VAR}' | sh /dev/fd/3`],
-        ['a host xargs -I{} fills in', `echo api | xargs -I{} curl -X PUT -d x 'https://{}.render.com/v1/x'`],
-        ['a host find -exec fills in', `find . -name x -exec curl -X PUT -d x 'https://{}.render.com/v1/x' \\;`],
-        ['a host xargs -I% fills in', `echo api | xargs -I% curl -X PUT -d x 'https://%.render.com/v1/x'`],
-        ['a host xargs -I{} fills in for HTTPie', `echo api | xargs -I{} http PUT 'https://{}.render.com/v1/x' v=1`],
-        ['a host find -exec fills in for wget', `find . -name x -exec wget --method=PUT --body-data x 'https://{}.render.com/v1/x' \\;`],
         ['a host spliced from quoted parts', `curl -X PUT https://api.ren''der.com/v1/services/x`],
         ['a host spliced from a variable the line sets', 'H=der; curl -X PUT "https://api.ren${H}.com/v1/services/x"'],
         ['a write to a host assembled into api.render.com from quoted parts', 'curl -X PUT -d x https://a""pi.ren\'\'der.com/v1/services/x'],
@@ -1047,10 +1048,9 @@ describe('a raw request to the Render API runs only when the guard proves it a r
     ])('%s is refused', (_name, command) => refusedRenderApi(command));
 
     test.each([
-        'cat ids | xargs -I{} curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/o/r/issues/{}"',
-        `find . -name '*.id' -exec curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/o/r/contents/{}" \\;`,
         'cat ids | xargs -I{} curl -s -H "Authorization: Bearer $RENDER_API_KEY" "https://api.render.com/v1/services/{}"',
         `find . -name x -exec curl -s -H "Authorization: Bearer $RENDER_API_KEY" ${PROD_VAR} \\;`,
+        'cat ids | xargs -I{} curl -s "https://api.render.com/v1/services/{}?ownerId=$OWNER"',
     ])('%s is an accepted over-block: under xargs or find a double-quoted variable can\'t be told from one that splits, so the read is refused', refusedRenderApi);
 
     test.each([
@@ -1074,6 +1074,14 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `http -I ${PROD_VAR}`,
         `curl -s 'https://example.net/items/{1,2}.json'`,
         `echo api | xargs -I{} curl -s 'https://{}.example.net/x'`,
+        'cat ids | xargs -I{} curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/o/r/issues/{}"',
+        `find . -name '*.id' -exec curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/o/r/contents/{}" \\;`,
+        'cat ids | xargs -I{} curl -s "$BASE_URL/items/{}"',
+        'cat ids | xargs -I{} curl -s "http://localhost:$PORT/items/{}"',
+        'cat ids | xargs -I{} curl -s "https://api.github.com/repos/$OWNER/$REPO/issues/{}"',
+        'cat ids | xargs -I{} curl -s -o "$OUT/{}.json" https://example.net/items',
+        'cat ids | xargs -I{} curl -s -u "$USER:$PASS" https://example.net/{}',
+        `find . -name '*.id' -exec curl -s "$BASE_URL/items/{}" \\;`,
         'curl -s https://api%2Erender.com/v1/services',
     ])('%s is a read, so it runs without a card', command => {
         expect(verdict(command)).toBe('allow');

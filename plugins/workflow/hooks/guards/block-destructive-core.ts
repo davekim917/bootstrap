@@ -31,11 +31,11 @@
  *     proven a GET or HEAD with no body, and no shell may take its commands from its input; anything else, and anything
  *     the guard can't read (a variable, a config file or alias named on the line, a word xargs or find fills in, an
  *     HTTPie or xh call naming no method without --ignore-stdin), is refused and pointed at propose_render_change. A
- *     line that never spells "api.render.com" goes through: a URL from a script, a file or a variable the line doesn't
- *     set, and a host only curl's URL glob, percent-decoding or IDNA mapping turns into it. So do the clients' default
- *     config files (~/.curlrc, ~/.wgetrc, HTTPie's and xh's), a client run by another program (busybox, an
- *     interpreter) or by a script file, one a changed PATH finds, and an unquoted glob a file name fills in. Render's
- *     own roles are the real control.
+ *     line that never spells "api.render.com" goes through: a URL from a script, a file, xargs input or a variable the
+ *     line doesn't set, and a host only a placeholder, curl's URL glob, percent-decoding or IDNA mapping turns into
+ *     it. So do the clients' default config files (~/.curlrc, ~/.wgetrc, HTTPie's and xh's), a client run by another
+ *     program (busybox, an interpreter) or by a script file, one a changed PATH finds, and an unquoted glob a file name
+ *     fills in. Render's own roles are the real control.
  *   - mv, cp /dev/null, and redirect-based truncation (> file) are not in scope
  */
 import { accessSync, closeSync, lstatSync, constants as fsConstants, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, existsSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs';
@@ -2967,11 +2967,10 @@ function renderApiLineReason(commands: ResolvedCommand[], line: string): string 
         })];
     };
     const all = commands.flatMap(cmd => collect(cmd, undefined, false, 0));
-    // The name counts in the line's text, in a word once the shell has joined its quotes, escapes and braces and filled in
-    // the variables the line sets, and in a client word holding a placeholder xargs -I or find fills in.
+    // The name counts in the line's text, and in a word once the shell has joined its quotes, escapes and braces and filled
+    // in the variables the line sets.
     const names = (text: string) => /api\.render\.com/i.test(text);
-    const mayName = ({ cmd, oneWordFills }: LineStep) => cmd.args.some(names) || !!expandedEmitter(cmd)?.args.some(names)
-        || (oneWordFills && RENDER_API_CLIENTS.has(cmd.name) && cmd.args.some(a => a.includes(FILLED)));
+    const mayName = ({ cmd }: LineStep) => cmd.args.some(names) || !!expandedEmitter(cmd)?.args.some(names);
     if (!names(line) && !all.some(mayName)) return null;
     for (const { cmd, via, oneWordFills, tooDeep } of all) {
         const why = tooDeep ? 'it nests xargs or find too deeply for the guard to follow'
@@ -2984,7 +2983,7 @@ function renderApiLineReason(commands: ResolvedCommand[], line: string): string 
 
 function renderApiRefusal(program: string, why: string): string {
     const client = RENDER_API_CLIENTS.has(program) && program !== 'curl' && program !== 'wget';
-    return `Raw Render API request refused: this line names api.render.com, or a word an xargs or find placeholder fills in can become it, and ${program} on it may send something other than a GET or HEAD (${why}). `
+    return `Raw Render API request refused: this line names api.render.com, and ${program} on it may send something other than a GET or HEAD (${why}). `
         + 'Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; '
         + 'for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. '
         + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${client ? ', with GET named before the URL' : ''}.`;
