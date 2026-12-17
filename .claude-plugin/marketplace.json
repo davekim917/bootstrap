@@ -23,8 +23,8 @@
     {
       "name": "wwpd",
       "source": "./plugins/wwpd",
-      "description": "What Would Poteto Do \u2014 engineering-judgment advisory skill channeling Lauren Tan's (poteto) published guidance, invoked by name or description.",
-      "version": "1.0.0"
+      "description": "What Would Poteto Do: the senior engineer beside a non-engineer builder. Answers 'what do I do?' with one plain-language call, the next step and the proof, and holds the work to a professional standard (root causes, real verification, no silent shortcuts).",
+      "version": "1.1.0"
     },
     {
       "name": "instruction-audit",

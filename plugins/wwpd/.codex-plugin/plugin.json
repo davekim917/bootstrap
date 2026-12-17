@@ -1,7 +1,7 @@
 {
   "name": "wwpd",
-  "version": "1.0.0",
-  "description": "What Would Poteto Do — engineering judgment channeled from Lauren Tan's (poteto) published guidance, calibrated for a product-led, agent-maintained builder.",
+  "version": "1.1.0",
+  "description": "What Would Poteto Do: the senior engineer beside a non-engineer builder. Answers 'what do I do?' with one plain-language call, the next step and the proof, and holds the work to a professional standard (root causes, real verification, no silent shortcuts).",
   "author": {
     "name": "David Kim"
   },
@@ -17,8 +17,8 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "WWPD — What Would Poteto Do",
-    "shortDescription": "Engineering-judgment advisory skill",
-    "longDescription": "Channels Lauren Tan's (poteto) published agentic-engineering judgment: verdict-first consults weighed on verification, evidence over claims, deterministic checks and depth before breadth, and a from-scratch review test.",
+    "shortDescription": "Senior engineer beside a non-engineer",
+    "longDescription": "What Would Poteto Do: the senior engineer beside a non-engineer builder. Answers 'what do I do?' with one plain-language call, the next step and the proof, and holds the work to a professional standard (root causes, real verification, no silent shortcuts).",
     "developerName": "David Kim",
     "category": "Coding",
     "capabilities": [

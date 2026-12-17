@@ -16,7 +16,7 @@ receives security, rollback, and verification depth.
 | Claude Code | `bootstrap-workflow` | 5.74.0 | The seven `team-*` skills, the safety gates, and the always-on operating-model directive |
 | Codex / OpenCode / agy | `bootstrap-workflow-agents` | 2.78.0 | The same, runtime-neutral |
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
-| Claude Code / Codex / agy | `wwpd` | 1.0.0 | Lauren Tan (poteto)-inspired engineering-judgment advisory skill, invoked by name or description |
+| Claude Code / Codex / agy | `wwpd` | 1.1.0 | What Would Poteto Do: the senior engineer beside a non-engineer builder. Answers 'what do I do?' with one plain-language call, the next step and the proof, and holds the work to a professional standard (root causes, real verification, no silent shortcuts). |
 | Claude Code / Codex / agy | `wwed` | 1.3.1 | Musk's five-step algorithm as a subtraction and cycle-time advisory skill, invoked by name or description; pairs with `wwpd` |
 | Claude Code / Codex / agy | `analytics-verify` | 1.11.1 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
 | Claude Code / Codex / agy | `test-audit` | 1.4.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-audit` (named `ci-speed` before 1.4.0), loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
