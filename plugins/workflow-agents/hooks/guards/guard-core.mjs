@@ -9458,7 +9458,7 @@ function shellReadsInput(cmd) {
   return true;
 }
 function renderApiLineReason(commands, line) {
-  const names = (text) => /render\.com/i.test(text);
+  const names = (text) => /api\.render\.com/i.test(text);
   if (!names(line) && !commands.some((c) => c.args.some(names) || !!expandedEmitter(c)?.args.some(names)))
     return null;
   const refusal = (cmd, depth) => {
@@ -9489,7 +9489,7 @@ function renderApiLineReason(commands, line) {
 }
 function renderApiRefusal(program, why) {
   const client = RENDER_API_CLIENTS.has(program) && program !== "curl" && program !== "wget";
-  return `Raw Render API request refused: this line names render.com, and ${program} on it may send something other than a GET or HEAD (${why}). ` + "Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; " + "for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. " + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${client ? ", with GET named before the URL" : ""}.`;
+  return `Raw Render API request refused: this line names api.render.com, and ${program} on it may send something other than a GET or HEAD (${why}). ` + "Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; " + "for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. " + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${client ? ", with GET named before the URL" : ""}.`;
 }
 var RENDER_RESOURCE_ID_IN_TEXT = new RegExp(String.raw`(?<![a-z0-9-])[a-z]{3}-[a-z0-9]{20}(?:-[a-z])?(?![a-z0-9-])`, "g");
 function renderResourceIds(args) {

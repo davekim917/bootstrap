@@ -942,10 +942,10 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['an alias named curl', `shopt -s expand_aliases; alias curl='curl -X PUT -d x'; curl ${PROD_VAR}`],
         ['a pipe into a shell', `echo 'curl -X PUT ${PROD_VAR}' | sh`],
         ['a sourced file before a request elsewhere that names Render', 'source .env; curl -X POST -e https://api.render.com/ https://example.net'],
-        ['a disguised host', `curl -X PUT -d x 'https://{api}.render.com/v1/services/x'`],
         ['a host spliced from quoted parts', `curl -X PUT https://api.ren''der.com/v1/services/x`],
         ['a host spliced from a variable the line sets', 'H=der; curl -X PUT "https://api.ren${H}.com/v1/services/x"'],
-        ['a POST to an app on onrender.com, whose name holds "render.com"', `curl -X POST -d '{"a":1}' https://example-app.onrender.com/api/items`],
+        ['a write to a host assembled into api.render.com from quoted parts', 'curl -X PUT -d x https://a""pi.ren\'\'der.com/v1/services/x'],
+        ['a write to a host assembled into api.render.com from variables the line sets', 'A=api.ren; B=der.com; curl -X PUT -d x "https://$A$B/v1/services/x"'],
         ['HTTPie with a variable ahead of its operands, so which one is the URL is unknown', `http "$X" value=1 ${PROD_VAR}`],
         ['xh with a variable ahead of its operands, so which one is the URL is unknown', `xh "$X" value=1 ${PROD_VAR}`],
         ['xh with a data item', `xh ${PROD_VAR} value=x`],
@@ -1000,8 +1000,13 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `http GET --ignore-stdin ${PROD_VAR}`,
         `xh --ignore-stdin ${PROD_VAR}`,
         `http -I ${PROD_VAR}`,
+        `curl -X POST -d '{"a":1}' https://example-app.onrender.com/api/items`,
     ])('%s is a read, so it runs without a card', command => {
         expect(verdict(command)).toBe('allow');
+    });
+
+    test('a host only curl\'s URL glob assembles into api.render.com is not seen, a declared limitation', () => {
+        expect(verdict(`curl -X PUT -d x 'https://{api}.render.com/v1/services/x'`)).toBe('allow');
     });
 
     test.each([

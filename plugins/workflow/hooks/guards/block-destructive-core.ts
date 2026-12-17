@@ -26,14 +26,15 @@
  *
  * Known limitations:
  *   - Interpreter-based deletion (python -c os.remove, perl -e unlink) is not detected
- *   - On a line where "render.com" appears anywhere (any case), every curl, wget, HTTPie and xh call, one under xargs
- *     or find included, must be proven a GET or HEAD with no body, and no shell may take its commands from its input;
- *     anything else, and anything the guard can't read (a variable, a config file or alias named on the line, a word
- *     xargs or find fills in, an HTTPie or xh call naming no method without --ignore-stdin), is refused and pointed
- *     at propose_render_change. A line that never writes "render.com" (a URL from a script, a file or a variable the
- *     line doesn't set), the clients' default config files (~/.curlrc, ~/.wgetrc, HTTPie's and xh's), a client run
- *     by another program (busybox, an interpreter) or by a script file, one a changed PATH finds, and an unquoted
- *     glob a file name fills in all go through. Render's own roles are the real control
+ *   - On a line where "api.render.com" appears anywhere (any case, also once the shell joins a word), every curl,
+ *     wget, HTTPie and xh call, one under xargs or find included, must be proven a GET or HEAD with no body, and no
+ *     shell may take its commands from its input; anything else, and anything the guard can't read (a variable, a
+ *     config file or alias named on the line, a word xargs or find fills in, an HTTPie or xh call naming no method
+ *     without --ignore-stdin), is refused and pointed at propose_render_change. A line that never writes
+ *     "api.render.com" (a URL from a script, a file or a variable the line doesn't set, a host only curl's own URL
+ *     glob assembles), the clients' default config files (~/.curlrc, ~/.wgetrc, HTTPie's and xh's), a client run by
+ *     another program (busybox, an interpreter) or by a script file, one a changed PATH finds, and an unquoted glob
+ *     a file name fills in all go through. Render's own roles are the real control
  *   - mv, cp /dev/null, and redirect-based truncation (> file) are not in scope
  */
 import { accessSync, closeSync, lstatSync, constants as fsConstants, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, existsSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs';
@@ -2911,7 +2912,7 @@ function clientContextUnproven(cmd: ResolvedCommand, line: string): string | nul
     return steps.some(c => c.name === 'source' || c.name === '.') ? 'the line sources a file, which can change it' : null;
 }
 
-/** Why one HTTP client on a line naming render.com isn't proven to send only GET or HEAD requests with no body, or null. */
+/** Why one HTTP client on a line naming api.render.com isn't proven to send only GET or HEAD requests with no body, or null. */
 function renderApiClientUnproven(cmd: ResolvedCommand, line: string): string | null {
     const table = RENDER_API_CLIENTS.get(cmd.name);
     if (!table) return null;
@@ -2942,13 +2943,13 @@ function shellReadsInput(cmd: ResolvedCommand): boolean {
 }
 
 /**
- * Why a line naming render.com is refused, or null. Wherever on the line the name sits, every HTTP client the line runs,
+ * Why a line naming api.render.com is refused, or null. Wherever on the line the name sits, every HTTP client the line runs,
  * one under xargs or find included, must be proven to send only GET or HEAD requests with no body, and no shell on it
  * may take its commands from its input; the guard doesn't try to tell which client the name reaches.
  */
 function renderApiLineReason(commands: ResolvedCommand[], line: string): string | null {
     // The name counts in the line's text, or in a word once the shell has joined its quotes, escapes and braces.
-    const names = (text: string) => /render\.com/i.test(text);
+    const names = (text: string) => /api\.render\.com/i.test(text);
     if (!names(line) && !commands.some(c => c.args.some(names) || !!expandedEmitter(c)?.args.some(names))) return null;
     const refusal = (cmd: ResolvedCommand, depth: number): string | null => {
         const why = shellReadsInput(cmd) ? 'it runs commands from its input, which the guard can\'t read' : renderApiClientUnproven(cmd, line);
@@ -2974,7 +2975,7 @@ function renderApiLineReason(commands: ResolvedCommand[], line: string): string 
 
 function renderApiRefusal(program: string, why: string): string {
     const client = RENDER_API_CLIENTS.has(program) && program !== 'curl' && program !== 'wget';
-    return `Raw Render API request refused: this line names render.com, and ${program} on it may send something other than a GET or HEAD (${why}). `
+    return `Raw Render API request refused: this line names api.render.com, and ${program} on it may send something other than a GET or HEAD (${why}). `
         + 'Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; '
         + 'for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. '
         + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${client ? ', with GET named before the URL' : ''}.`;
