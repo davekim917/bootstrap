@@ -29,12 +29,12 @@
  *   - The Render API is seen only from curl, wget, HTTPie and xh, on a line whose words name api.render.com,
  *     written out or in a variable a plain assignment or export on the line sets outside $(...). Such a request
  *     runs only when the guard proves it a GET or HEAD with no body; any other, and any whose method, options or
- *     body it can't read (a variable, a config file named on the line, a word xargs or find fills in), is refused
- *     and pointed at propose_render_change. A URL the line doesn't name (a script, a file, a variable it doesn't
- *     set, a disguised host), the clients' default config files (~/.curlrc, ~/.wgetrc, HTTPie's and xh's), and the
- *     stdin HTTPie and xh send as a POST body when the line names no method and isn't run from a terminal all go
- *     through, as do a client named through a variable or run by another program (busybox), one a changed PATH
- *     finds, and an unquoted glob a file name fills in. Render's own roles are the real control
+ *     body it can't read (a variable, a config file named on the line, a word xargs or find fills in, an HTTPie or
+ *     xh call naming no method without --ignore-stdin), is refused and pointed at propose_render_change. A URL the
+ *     line doesn't name (a script, a file, a variable it doesn't set, a disguised host) and the clients' default
+ *     config files (~/.curlrc, ~/.wgetrc, HTTPie's and xh's) go through, as do a client named through a variable
+ *     or run by another program (busybox), one a changed PATH finds, and an unquoted glob a file name fills in.
+ *     Render's own roles are the real control
  *   - mv, cp /dev/null, and redirect-based truncation (> file) are not in scope
  */
 import { accessSync, closeSync, lstatSync, constants as fsConstants, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, existsSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs';
@@ -2858,8 +2858,10 @@ function httpieUnproven(cmd: ResolvedCommand, parsed: ParsedOptions, words: Clie
         if (!unread && value.includes('\\')) return 'an item escapes a character, which the guard does not read';
         if (!unread && BODY_ITEM_SEPARATORS.has(itemSeparator(value) ?? '')) return 'a request item is a body field';
     }
-    // HTTPie and xh send what reaches their input as the body, whatever the method, and with no method word as a POST.
+    // HTTPie and xh send what reaches their input as the body, whatever the method. With no method word they send a POST
+    // whenever their input is not a terminal, which an agent's shell input usually isn't.
     if (parsed.options.some(([name]) => name === 'ignore-stdin')) return null;
+    if (!methodWord) return 'it names no method, so it sends a POST when its input is not a terminal: write GET before the URL';
     const fed = cmd.hasInputRedirect || !!cmd.stdinFiles?.length || cmd.pipedInput !== undefined || (cmd.pos !== undefined && !!cmd.script?.pipedInto.has(cmd.pos));
     if (fed) return 'its input is sent as the body';
     return inputKnown(cmd) ? null : "the guard can't tell what reaches its input, which it sends as the body; add --ignore-stdin";

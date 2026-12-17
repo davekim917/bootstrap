@@ -760,21 +760,15 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `curl -X DELETE -X GET ${URL}`,
         `M=GET; curl -X "$M" ${URL}`,
         'curl -X DELETE localhost:3000/x && curl https://api.render.com/v1/services',
-        'http DELETE example.net/x; http api.render.com/v1/services',
         'curl -X DELETE "https://example.net/items/$ID"; curl https://api.render.com/v1/services',
         'BASE=https://api.render.com/v1; http GET "$BASE/services"',
-        'U=https://api.render.com/v1/services; xh "$U"',
-        `xh --bearer="$KEY" ${URL}`,
-        `http --auth="$KEY" ${URL}`,
         `http -A bearer --auth="$KEY" GET ${URL}`,
         `http --session="$S" GET ${URL}`,
         `wget ${URL}?method=delete`,
         'curl -X DELETE https://example.net/x; curl https://api.render.com/v1/services',
         `wget -qO- ${URL}`,
         `wget --method=GET ${URL}`,
-        `http ${URL}`,
         `http GET ${URL}`,
-        `http --auth "$KEY" ${URL}`,
         `http -A bearer -a "$KEY" GET ${URL}`,
         `http -a delete GET ${URL}`,
         `http -a delete HEAD ${URL}`,
@@ -785,8 +779,6 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `curl --header -XDELETE ${URL}`,
         `curl --output -XDELETE ${URL}`,
         `wget -O method=delete ${URL}`,
-        `http ${URL} -o delete`,
-        `http ${URL} "Authorization: Bearer $KEY"`,
     ])('%s needs no approval', command => {
         expect(verdict(command)).toBe('allow');
     });
@@ -805,6 +797,23 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `wget --post-data 'method=delete' ${URL}`,
         `wget --method=POST --body-data method=delete ${URL}`,
     ])('%s may send something other than a GET or HEAD, so it is refused', refusedRenderApi);
+
+    test.each([
+        'http DELETE example.net/x; http api.render.com/v1/services',
+        'U=https://api.render.com/v1/services; xh "$U"',
+        `xh --bearer="$KEY" ${URL}`,
+        `http --auth="$KEY" ${URL}`,
+        `http ${URL}`,
+        `http --auth "$KEY" ${URL}`,
+        `http ${URL} -o delete`,
+        `http ${URL} "Authorization: Bearer $KEY"`,
+    ])('%s names no method, so HTTPie or xh posts when its input is not a terminal, and it is refused', refusedRenderApi);
+
+    test('the refusal for a request with no method word tells the agent to write GET', () => {
+        const { action, reason } = evaluateBashCommand(`http ${URL}`, { cwd: '/tmp' });
+        expect(action).toBe('block');
+        expect(reason).toContain('write GET');
+    });
 
     test('the refusal does not repeat a request item, which can hold a secret value', () => {
         const { action, reason } = evaluateBashCommand(`xh ${URL} value=example-value-123`, { cwd: '/tmp' });
@@ -904,6 +913,7 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['curl --json', `curl --json '{"value":"x"}' ${PROD_VAR}`],
         ['curl -T, which puts a file', `curl -T body.json ${PROD_VAR}`],
         ['curl -F', `curl -F value=x ${PROD_VAR}`],
+        ['curl --form with no -X, a multipart POST', `curl --form file=@body.json ${PROD_VAR}`],
         ['curl -X PATCH', `curl -X PATCH ${PROD_VAR}`],
         ['curl -X put in lower case', `curl -X put ${PROD_VAR}`],
         ['curl -G with a form, which -G does not make a query', `curl -G -F value=x ${PROD_VAR}`],
@@ -913,6 +923,8 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['wget --body-file', `wget --body-file=body.json ${PROD_VAR}`],
         ['wget -e', `wget -e method=PUT ${PROD_VAR}`],
         ['HTTPie PUT', `http PUT ${PROD_VAR}`],
+        ['HTTPie with no method word', `http ${PROD_VAR}`],
+        ['xh with no method word', `xh ${PROD_VAR}`],
         ['xh with a data item', `xh ${PROD_VAR} value=x`],
         ['HTTPie GET with a JSON item', `http GET ${PROD_VAR} 'value:=1'`],
         ['xh with a file item', `xh ${PROD_VAR} value@body.json`],
@@ -958,11 +970,13 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `wget -qO- --header "Authorization: Bearer $RENDER_API_KEY" ${PROD_VAR}`,
         `http GET ${PROD_VAR} "Authorization: Bearer $RENDER_API_KEY"`,
         `xh get ${PROD_VAR} limit==20`,
-        `http "https://api.render.com/v1/services/$SVC" "Authorization: Bearer $RENDER_API_KEY"`,
+        `http --ignore-stdin "https://api.render.com/v1/services/$SVC" "Authorization: Bearer $RENDER_API_KEY"`,
         `x=$(curl -s -H "Authorization: Bearer $RENDER_API_KEY" "${PROD_VAR}" | jq -r .value)`,
         'curl -d limit=20 https://api.render.com/v1/services -G: https://api.render.com/v1/owners',
         `curl -G --json '{"limit":20}' https://api.render.com/v1/services`,
         `http GET --ignore-stdin ${PROD_VAR}`,
+        `xh --ignore-stdin ${PROD_VAR}`,
+        `http -I ${PROD_VAR}`,
     ])('%s is a read, so it runs without a card', command => {
         expect(verdict(command)).toBe('allow');
     });

@@ -9374,6 +9374,8 @@ function httpieUnproven(cmd, parsed, words) {
   }
   if (parsed.options.some(([name]) => name === "ignore-stdin"))
     return null;
+  if (!methodWord)
+    return "it names no method, so it sends a POST when its input is not a terminal: write GET before the URL";
   const fed = cmd.hasInputRedirect || !!cmd.stdinFiles?.length || cmd.pipedInput !== undefined || cmd.pos !== undefined && !!cmd.script?.pipedInto.has(cmd.pos);
   if (fed)
     return "its input is sent as the body";
