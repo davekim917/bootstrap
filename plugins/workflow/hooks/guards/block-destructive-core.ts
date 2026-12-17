@@ -33,7 +33,8 @@
  *     and pointed at propose_render_change. A URL the line doesn't name (a script, a file, a variable it doesn't
  *     set, a disguised host), the clients' default config files (~/.curlrc, ~/.wgetrc, HTTPie's and xh's), and the
  *     stdin HTTPie and xh send as a POST body when the line names no method and isn't run from a terminal all go
- *     through. Render's own roles are the real control
+ *     through, as do a client named through a variable or run by another program (busybox), one a changed PATH
+ *     finds, and an unquoted glob a file name fills in. Render's own roles are the real control
  *   - mv, cp /dev/null, and redirect-based truncation (> file) are not in scope
  */
 import { accessSync, closeSync, lstatSync, constants as fsConstants, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, existsSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs';
@@ -2926,13 +2927,15 @@ function renderApiWriteReason(cmd: ResolvedCommand): string | null {
     if (!(emitted?.args ?? cmd.args).some(a => RENDER_API_URL.test(a))) return null;
     const words = emitted && clientWords(cmd, emitted.args);
     const parsed = words && parseOptions(words.map(w => w.value), table);
+    // An option that takes a value, last on the line, names its value one past the last word: there is none to read.
+    const padded = words && [...words, { value: '', unread: true }];
     const context = clientContextUnproven(cmd);
     const why = !words ? 'a variable, or a word xargs or find fills in, can add options or a body to it'
         : context ? context
         : parsed!.unknown.length ? `the guard does not know its option ${parsed!.unknown[0]}`
-        : cmd.name === 'curl' ? curlUnproven(parsed!, words)
-        : cmd.name === 'wget' ? wgetUnproven(parsed!, words)
-        : httpieUnproven(cmd, parsed!, words);
+        : cmd.name === 'curl' ? curlUnproven(parsed!, padded!)
+        : cmd.name === 'wget' ? wgetUnproven(parsed!, padded!)
+        : httpieUnproven(cmd, parsed!, padded!);
     if (!why) return null;
     return `Raw Render API request refused: ${cmd.name} may send api.render.com something other than a GET or HEAD here (${why}). `
         + 'Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; '

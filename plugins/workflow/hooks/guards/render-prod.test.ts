@@ -941,6 +941,7 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['HOME set earlier on the line', `HOME=/tmp/x; curl ${PROD_VAR}`],
         ['a function named curl', `curl() { command curl -X PUT -d x "$@"; }; curl ${PROD_VAR}`],
         ['a sourced file', `source env.sh; curl ${PROD_VAR}`],
+        ['an option last on the line with its value missing', `curl -d ${PROD_VAR} --url`],
         ['a header that can split inside a command substitution', `out=$(curl -H Authorization:$K ${PROD_VAR})`],
         ['a listed dev service', `curl -X PUT ${DEV_VAR} -d '{"value":"x"}'`],
     ])('%s is refused', (_name, command) => refusedRenderApi(command));

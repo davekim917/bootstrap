@@ -9437,8 +9437,9 @@ function renderApiWriteReason(cmd) {
     return null;
   const words = emitted && clientWords(cmd, emitted.args);
   const parsed = words && parseOptions(words.map((w) => w.value), table);
+  const padded = words && [...words, { value: "", unread: true }];
   const context = clientContextUnproven(cmd);
-  const why = !words ? "a variable, or a word xargs or find fills in, can add options or a body to it" : context ? context : parsed.unknown.length ? `the guard does not know its option ${parsed.unknown[0]}` : cmd.name === "curl" ? curlUnproven(parsed, words) : cmd.name === "wget" ? wgetUnproven(parsed, words) : httpieUnproven(cmd, parsed, words);
+  const why = !words ? "a variable, or a word xargs or find fills in, can add options or a body to it" : context ? context : parsed.unknown.length ? `the guard does not know its option ${parsed.unknown[0]}` : cmd.name === "curl" ? curlUnproven(parsed, padded) : cmd.name === "wget" ? wgetUnproven(parsed, padded) : httpieUnproven(cmd, parsed, padded);
   if (!why)
     return null;
   return `Raw Render API request refused: ${cmd.name} may send api.render.com something other than a GET or HEAD here (${why}). ` + "Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; " + "for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. " + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${cmd.name === "curl" || cmd.name === "wget" ? "" : ", with GET named before the URL"}.`;
