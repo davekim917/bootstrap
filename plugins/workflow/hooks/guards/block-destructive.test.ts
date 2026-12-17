@@ -76,6 +76,7 @@ describe('hard blocks', () => {
         ['truncate -s 0 file.txt', 'truncate'],
         ['bash -c "echo hello"', 'shell -c'],
         ['echo EXAMPLE=1 > .env', 'file-protection'],
+        ['curl -X DELETE https://api.render.com/v1/postgres/dpg-example', 'raw Render API delete'],
     ])('%s → BLOCKED (%s)', async (cmd) => {
         const { exitCode, stderr } = await runHook(cmd);
         expect(exitCode).toBe(2);
@@ -132,7 +133,6 @@ describe('gated lead patterns (local native approval)', () => {
         ['helm uninstall my-release', 'helm uninstall'],
         // Platforms
         ['render services delete my-service', 'Render'],
-        ['curl -X DELETE https://api.render.com/v1/postgres/dpg-example', 'raw Render API delete'],
         ['railway delete', 'Railway'],
         ['flyctl apps destroy my-app', 'Fly.io'],
         ['fly destroy my-app', 'Fly.io (fly)'],

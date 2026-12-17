@@ -26,10 +26,16 @@
  *
  * Known limitations:
  *   - Interpreter-based deletion (python -c os.remove, perl -e unlink) is not detected
- *   - A DELETE to the Render API is seen only from curl, wget, HTTPie and xh, with the method and URL written on the
- *     client's own words or in a variable that a plain assignment or export on the line sets. Scripts, curl config
- *     files and --variable, flags in a variable, loop variables, function arguments, declare, variables under $(...),
- *     xargs or find, and disguised URLs all go through. Render's own roles are the real control
+ *   - On a line where "api.render.com" appears (any case; in the text, or in a word once the shell joins it and fills in
+ *     the variables the line sets), every curl, wget, HTTPie and xh call, one under xargs or find included, must be
+ *     proven a GET or HEAD with no body, and no shell may take its commands from its input; anything else, and anything
+ *     the guard can't read (a variable, a config file or alias named on the line, a word xargs or find fills in, an
+ *     HTTPie or xh call naming no method without --ignore-stdin), is refused and pointed at propose_render_change. A
+ *     line that never spells "api.render.com" goes through: a URL from a script, a file, xargs input or a variable the
+ *     line doesn't set, and a host only a placeholder, curl's URL glob, percent-decoding or IDNA mapping turns into
+ *     it. So do the clients' default config files (~/.curlrc, ~/.wgetrc, HTTPie's and xh's), a client run by another
+ *     program (busybox, an interpreter) or by a script file, one a changed PATH finds, and an unquoted glob a file name
+ *     fills in. Render's own roles are the real control.
  *   - mv, cp /dev/null, and redirect-based truncation (> file) are not in scope
  */
 import { accessSync, closeSync, lstatSync, constants as fsConstants, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, existsSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs';
@@ -2705,118 +2711,282 @@ function clientUrlSlots(client: string, args: string[]): number[] {
     return second !== undefined && /^[A-Za-z]+$|[$`]/.test(args[first]) ? [first, second] : [first];
 }
 
-const RENDER_API_CLIENTS = new Set(['curl', 'wget', 'http', 'https', 'xh', 'xhs', 'xhttps']);
-const RENDER_API_URL = /^(?:--url=)?(?:[a-z][a-z0-9+.-]*:\/\/)?(?:[^/@]*@)?api\.render\.com\.?(?=[:/?#]|$)/i;
+const RENDER_API_CLIENTS = new Map<string, OptionTable>([
+    ['curl', CURL_OPTIONS], ['wget', WGET_OPTIONS], ['http', HTTPIE_OPTIONS], ['https', HTTPIE_OPTIONS],
+    ['xh', XH_OPTIONS], ['xhs', XH_OPTIONS], ['xhttps', XH_OPTIONS],
+]);
 // curl's single-letter options that take a value: in a bundle like -sSXDELETE, the first one owns the rest of the word.
 const CURL_VALUE_LETTERS = valueLetters(CURL_OPTIONS);
 // curl's long options whose value is free text, so a value can look like a flag. The list is the common ones, not all.
 const CURL_TEXT_OPTIONS = /^--(?:data(?:-\w+)?|json|form(?:-string)?|header|output|cookie|user-agent|referer)$/;
-const HTTP_VERB = /^(?:get|head|post|put|patch|delete|options)$/i;
-const CURL_DEV_SWITCHES = /^(?:-[sSfi]+|-[sSfi]*XDELETE|--silent|--show-error|--fail|--include)$/;
-const CURL_DEV_HEADER = /^(?:Authorization: Bearer \S+|(?:Accept|Content-Type): [\w/.+-]+)$/;
-// The header as written: only one double-quoted word holding one variable can't split into a new argument.
-const CURL_DEV_VARIABLE_WORD = /^"Authorization: Bearer \$(?:\w+|\{\w+\})"$/;
-// A plain path on one service: anything unusual in it, such as a dot segment, an escape or a query, leaves its id unread.
-const RENDER_API_ANY_RESOURCE = /^(?:https:\/\/)?api\.render\.com\/v1\/[a-z-]+\/[a-z]{3}-[a-z0-9]{20}(?:-[a-z])?(?:\/(?!\.{1,2}(?:\/|$))[\w.-]+)*$/;
-const RENDER_API_RESOURCE = /^(?:https:\/\/)?api\.render\.com\/v1\/services\/((?:srv|crn)-[a-z0-9]{20})(?:\/(?!\.{1,2}(?:\/|$))[\w.-]+)*$/;
+const READ_METHOD = /^(?:GET|HEAD)$/i;
+// The data curl's -G sends as a query instead of a body (curl 8.5.0 moves --json too); a form or an upload stays a body.
+const CURL_QUERY_DATA = new Set(['data', 'data-ascii', 'data-binary', 'data-raw', 'data-urlencode', 'json']);
+const CURL_BODY = new Set(['form', 'form-string', 'upload-file']);
+const WGET_BODY = new Set(['post-data', 'post-file', 'body-data', 'body-file']);
+// Where curl, wget, HTTPie and xh look for a config file, which can set a method or a body.
+const HTTP_CLIENT_CONFIG_VARS = 'HOME|XDG_CONFIG_HOME|CURL_HOME|WGETRC|SYSTEM_WGETRC|HTTPIE_CONFIG_DIR|XH_CONFIG_DIR';
+const HTTP_CLIENT_CONFIG_SET = new RegExp(String.raw`(?:^|[^\w$])(${HTTP_CLIENT_CONFIG_VARS})\+?=|\b(?:read|mapfile|readarray|printf\s+-v)\b[^\n;&|]*?\b(${HTTP_CLIENT_CONFIG_VARS})\b`);
+// HTTPie's and xh's request item separators. The earliest in an item decides its kind, the longest of those starting there.
+const ITEM_SEPARATORS = ['==@', '=@', ':=@', ':@', '==', ':=', '=', '@', ':'];
+const BODY_ITEM_SEPARATORS = new Set(['=', '=@', ':=', ':=@', '@']);
 
-/** The method words a client's command line gives, in order; the last one wins. wget also takes its option cut short. */
-function httpMethodWords(name: string, args: string[], urlAt: number): string[] {
-    // HTTPie and xh read the method as a bare word ahead of the URL.
-    if (name !== 'curl' && name !== 'wget') return args.slice(0, urlAt).filter(a => HTTP_VERB.test(a));
-    const words: string[] = [];
-    for (let i = 0; i < args.length; i++) {
-        const a = args[i];
-        if (name === 'curl' && /^-[^-]/.test(a)) {
-            for (let c = 1; c < a.length; c++) {
-                if (!CURL_VALUE_LETTERS.includes(a[c])) continue;
-                const value = a.slice(c + 1) || args[++i];
-                if (a[c] === 'X' && value !== undefined) words.push(value);
-                break;
-            }
-            continue;
-        }
-        if (name === 'curl' && CURL_TEXT_OPTIONS.test(a)) {
-            i++;
-            continue;
-        }
-        const startup = name === 'wget' ? /^(?:-\w*?e|--ex\w*=?)(.*)$/.exec(a) : null;
-        if (startup) {
-            const command = /^\s*method\s*=\s*(\S+)\s*$/i.exec(startup[1] || args[++i] || '');
-            if (command) words.push(command[1]);
-            continue;
-        }
-        const [flag, inline] = a.startsWith('--') && a.includes('=') ? [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)] : [a, undefined];
-        if (!(name === 'curl' ? /^--(?:expand-)?request$/ : /^--me(?:t(?:h(?:od?)?)?)?$/).test(flag)) continue;
-        const value = inline ?? args[++i];
-        if (value !== undefined) words.push(value);
-    }
-    return words;
-}
+/** A client's word as it receives it; `unread` when it holds a double-quoted expansion the line doesn't set. */
+type ClientWord = { value: string; unread: boolean };
 
-/** The transfers a client's line makes: curl's --next starts a new one, with its own method and URLs. */
-function httpTransfers(name: string, args: string[]): string[][] {
-    if (name !== 'curl') return [args];
-    const transfers: string[][] = [[]];
-    for (const a of args) {
-        if (a === '--next' || a === '-:') transfers.push([]);
-        else transfers.at(-1)!.push(a);
-    }
-    return transfers;
-}
-
-/** The Render API URLs a raw HTTP client's line sends a DELETE to. */
-function renderApiDeleteUrls(cmd: ResolvedCommand): string[] {
-    return httpTransfers(cmd.name, expandedEmitter(cmd)?.args ?? cmd.args).flatMap(args => {
-        // The first Render word that isn't an option's value is the URL, so a host in --cert or --resolve doesn't move it.
-        const positional = args.findIndex((a, i) => RENDER_API_URL.test(a) && !args[i - 1]?.startsWith('-'));
-        const url = positional >= 0 ? positional : args.findLastIndex(a => RENDER_API_URL.test(a));
-        const deletes = url >= 0 && httpMethodWords(cmd.name, args, url).at(-1)?.toUpperCase() === 'DELETE';
-        return deletes ? args.filter(a => RENDER_API_URL.test(a)) : [];
-    });
+/**
+ * A client's words, or null when the shell can make them other words: an expansion outside double quotes splits on
+ * IFS, which the line can set to any character, and an xargs or find step takes words from its input or its matches.
+ */
+function clientWords(cmd: ResolvedCommand, values: string[], oneWordFills = false): ClientWord[] | null {
+    const written = writtenArgTexts(cmd);
+    const known = values.every((value, i) => (written[i] !== undefined ? !splitsIntoWords(written[i])
+        : !/[$\x60]/.test(value) && !(cmd.pos === undefined && value.includes(FILLED) && !oneWordFills)));
+    const filled = (value: string) => cmd.pos === undefined && value.includes(FILLED);
+    return known ? values.map((value, i) => ({ value, unread: (written[i] !== undefined && /[$\x60]/.test(value) && expands(written[i])) || filled(value) })) : null;
 }
 
 /**
- * Why a raw HTTP client's DELETE to the Render API stops for approval, or null. A variable counts only when the line
- * proves its value: a method or URL the guard can't read is left to run, since a wrongly held read is the worse failure.
+ * Each argument as written, where the guard can line the words up: from the parsed line, or from the step's own text
+ * for a step inside `$(…)`, which has no place on the line. Empty when no argument holds an expansion.
  */
-export function renderApiDeleteReason(cmd: ResolvedCommand): string | null {
-    if (!RENDER_API_CLIENTS.has(cmd.name) || !renderApiDeleteUrls(cmd).length) return null;
-    return `${RENDER_CHANGE_REASON} (DELETE to the Render API by ${cmd.name}).`;
+function writtenArgTexts(cmd: ResolvedCommand): string[] {
+    const words = argumentWords(cmd);
+    if (words.length || cmd.pos !== undefined || !cmd.script || cmd.argsAreValues || !cmd.args.some(a => /[$\x60]/.test(a))) return words.map(w => w.word);
+    let texts: string[];
+    try {
+        texts = viewShell(cmd.raw).commandAt(0)?.argTexts?.slice(-cmd.args.length) ?? [];
+    } catch {
+        return [];
+    }
+    const bare = (t: string) => t.replace(/['"\\]/g, '');
+    return texts.length === cmd.args.length && texts.every((t, i) => bare(t) === bare(cmd.args[i])) ? texts : [];
 }
 
-/** Whether every word is one a dev-listed curl DELETE may carry. curl has too many options that add a target to list them. */
-function curlWordsAreKnown(cmd: ResolvedCommand, resource = RENDER_API_RESOURCE): boolean {
-    const { args } = cmd;
-    const written = argumentWords(cmd);
-    if (args.some((a, i) => /[$`]/.test(a) && !CURL_DEV_VARIABLE_WORD.test(written[i]?.word ?? ''))) return false;
-    for (let i = 0; i < args.length; i++) {
-        const a = args[i];
-        if (CURL_DEV_SWITCHES.test(a) || resource.test(a)) continue;
-        const value = args[++i] ?? '';
-        const known = (/^(?:-[sSfi]*X|--request)$/.test(a) && value === 'DELETE')
-            || (/^(?:-H|--header)$/.test(a) && CURL_DEV_HEADER.test(value))
-            || (/^(?:-m|--max-time|--connect-timeout)$/.test(a) && /^\d+$/.test(value))
-            || (/^(?:-o|--output)$/.test(a) && value === '/dev/null')
-            || (/^(?:-w|--write-out)$/.test(a) && /^(?:[\w\\ :]|%\{\w+\})*$/.test(value));
-        if (!known) return false;
+/** Whether a written word expands anything: a `$` or backtick, unescaped and outside single quotes. */
+function expands(word: string): boolean {
+    let quote: string | null = null;
+    for (let i = 0; i < word.length; i++) {
+        const ch = word[i];
+        if (quote === "'") {
+            if (ch === "'") quote = null;
+        } else if (ch === '\\') i++;
+        else if (ch === '"') quote = quote ? null : '"';
+        else if (ch === "'" && !quote) quote = "'";
+        else if (ch === '$' || ch === '\x60') return true;
+    }
+    return false;
+}
+
+/** Where the first part of a word the guard can't read starts: an expansion, or a placeholder xargs or find fills in. */
+const unreadAt = (value: string): number => value.search(/[$\x60]|\{\}/);
+
+/** Whether a word holding an expansion the guard can't read is still pinned to one role: its written start can't make it an option. */
+const pinnedUnread = (value: string): boolean => {
+    const start = value.slice(0, unreadAt(value));
+    return start !== '' && !start.startsWith('-');
+};
+
+function itemSeparator(item: string): string | null {
+    let found: string | null = null;
+    let at = Infinity;
+    for (const sep of ITEM_SEPARATORS) {
+        const i = item.indexOf(sep);
+        if (i >= 0 && (i < at || (i === at && sep.length > found!.length))) [found, at] = [sep, i];
+    }
+    return found;
+}
+
+/** Why one curl line isn't proven to send only reads, or null. */
+function curlUnproven(parsed: ParsedOptions, words: ClientWord[]): string | null {
+    const config = parsed.options.find(([name]) => name === 'config' || name === 'variable');
+    if (config) return config[0] === 'config' ? 'it reads options from a config file (--config)' : '--variable sets values the guard does not read';
+    const expand = parsed.optionNames.find(n => n.startsWith('--expand-'));
+    if (expand) return `${expand} fills in a value the guard does not read`;
+    // Each --next starts a transfer with its own method, body and URLs. Option order, not word index, places an option,
+    // since a short cluster can hold options on both sides of -:.
+    const transfers: ParsedOptions['options'][] = [[]];
+    for (const option of parsed.options) {
+        if (option[0] === 'next') transfers.push([]);
+        else transfers[transfers.length - 1].push(option);
+    }
+    const nextAt = parsed.options.filter(([name]) => name === 'next').map(([, , at]) => at);
+    for (const [t, options] of transfers.entries()) {
+        const operands = parsed.operandAt.filter(at => nextAt.filter(n => n < at).length === t);
+        const method = options.filter(([name]) => name === 'request').at(-1);
+        if (method && words[method[2]]?.unread) return 'its method is in a variable';
+        if (method && !READ_METHOD.test(method[1] ?? '')) return `it sends ${method[1] ?? 'no method'}`;
+        const query = options.filter(([name]) => name === 'get' || name === 'no-get').at(-1)?.[0] === 'get';
+        const body = options.find(([name]) => CURL_BODY.has(name) || (CURL_QUERY_DATA.has(name) && !query));
+        if (body) return `--${body[0]} sends a body`;
+        if (operands.some(at => words[at].unread && !pinnedUnread(words[at].value))) return 'a variable can stand for an option';
+    }
+    return null;
+}
+
+/** Why one wget line isn't proven to send only a read, or null. */
+function wgetUnproven(parsed: ParsedOptions, words: ClientWord[]): string | null {
+    const startup = parsed.options.find(([name]) => name === 'config' || name === 'execute');
+    if (startup) return `--${startup[0]} runs wgetrc commands, which can set a method or a body`;
+    const body = parsed.options.find(([name]) => WGET_BODY.has(name));
+    if (body) return `--${body[0]} sends a body`;
+    const method = parsed.options.filter(([name]) => name === 'method').at(-1);
+    if (method && words[method[2]]?.unread) return 'its method is in a variable';
+    if (method && !READ_METHOD.test(method[1] ?? '')) return `it sends ${method[1] ?? 'no method'}`;
+    return parsed.operandAt.some(at => words[at].unread && !pinnedUnread(words[at].value)) ? 'a variable can stand for an option' : null;
+}
+
+/** Why one HTTPie or xh line isn't proven to send only a read, or null. A method word, if any, comes before the URL. */
+function httpieUnproven(cmd: ResolvedCommand, parsed: ParsedOptions, words: ClientWord[]): string | null {
+    const raw = parsed.options.find(([name]) => name === 'raw' || name === 'multipart');
+    if (raw) return `--${raw[0]} sends a body`;
+    const [first, ...rest] = parsed.operandAt;
+    if (first === undefined) return null;
+    // HTTPie and xh take the first of several operands as the method when it is all letters.
+    const { value: lead, unread: leadUnread } = words[first];
+    const methodWord = rest.length > 0 && (leadUnread ? /^[A-Za-z]*$/.test(lead.slice(0, unreadAt(lead))) : /^[A-Za-z]+$/.test(lead));
+    const [url, ...items] = methodWord ? rest : [first, ...rest];
+    if (methodWord && leadUnread) return 'its method is in a variable';
+    if (methodWord && !READ_METHOD.test(lead)) return `it sends ${lead.toUpperCase()}`;
+    if (words[url].unread && !pinnedUnread(words[url].value)) return 'a variable can stand for an option';
+    for (const at of items) {
+        const { value, unread } = words[at];
+        // A literal header or query separator before the variable keeps the item one; anything else can become a field.
+        if (unread && !/^[^=:@\\]+(?::[^=@]|==)/.test(value.slice(0, unreadAt(value)))) return 'a variable can make an item a body field';
+        if (!unread && value.includes('\\')) return 'an item escapes a character, which the guard does not read';
+        if (!unread && BODY_ITEM_SEPARATORS.has(itemSeparator(value) ?? '')) return 'a request item is a body field';
+    }
+    // HTTPie and xh send what reaches their input as the body, whatever the method. With no method word they send a POST
+    // whenever their input is not a terminal, which an agent's shell input usually isn't.
+    // xh takes the last of --ignore-stdin and --no-ignore-stdin; HTTPie is read the same way.
+    if (parsed.options.filter(([name]) => name === 'ignore-stdin' || name === 'no-ignore-stdin').at(-1)?.[0] === 'ignore-stdin') return null;
+    if (!methodWord) return 'it names no method, so it sends a POST when its input is not a terminal: write GET before the URL, or add --ignore-stdin';
+    const fed = cmd.hasInputRedirect || !!cmd.stdinFiles?.length || cmd.pipedInput !== undefined || (cmd.pos !== undefined && !!cmd.script?.pipedInto.has(cmd.pos));
+    if (fed) return 'its input is sent as the body';
+    return inputKnown(cmd) ? null : "the guard can't tell what reaches its input, which it sends as the body; add --ignore-stdin";
+}
+
+/**
+ * Whether nothing but the step's own redirects and pipe can reach its input: it sits only in lists and pipelines, and
+ * none of those carries an input redirect. A step inside $(...), a group, a loop or a branch has no such proof.
+ */
+function inputKnown(cmd: ResolvedCommand): boolean {
+    if (cmd.pos === undefined || !cmd.script) return false;
+    let tree: any;
+    try {
+        tree = parseShell(cmd.script.command);
+    } catch {
+        return false;
+    }
+    const fromInput = (node: any) => (node.redirects ?? []).some((r: any) => String(r.operator ?? '').startsWith('<'));
+    const reach = (node: any, plain: boolean): boolean | null => {
+        if (!node || typeof node !== 'object') return null;
+        if (Array.isArray(node)) {
+            for (const child of node) {
+                const found = reach(child, plain);
+                if (found !== null) return found;
+            }
+            return null;
+        }
+        if (node.type === 'Command' && node.pos === cmd.pos) return plain;
+        const keeps = plain && (node.type === undefined || (PLAIN_LINE_NODES.has(node.type) && (node.type === 'Command' || !fromInput(node))));
+        for (const child of Object.values(node)) {
+            const found = reach(child, keeps);
+            if (found !== null) return found;
+        }
+        return null;
+    };
+    return reach(tree, true) === true;
+}
+
+/** What on the line can change which program runs under the client's name, or the config it reads, or null. */
+function clientContextUnproven(cmd: ResolvedCommand, line: string): string | null {
+    const config = HTTP_CLIENT_CONFIG_SET.exec(line);
+    if (config) return `the line sets ${config[1] ?? config[2]}, which can point it at another config file`;
+    let tree: any;
+    try {
+        tree = parseShell(line);
+    } catch {
+        return "the guard can't read the line around it";
+    }
+    const defines = (node: any): boolean => !!node && typeof node === 'object' && (Array.isArray(node) ? node.some(defines)
+        : (node.type === 'Function' && RENDER_API_CLIENTS.has(line.slice(node.name?.pos, node.name?.end))) || Object.values(node).some(defines));
+    if (defines(tree)) return `the line defines a function named ${cmd.name}`;
+    const steps = extractCommands(line);
+    if (steps.some(c => c.name === 'alias' && c.args.some(a => RENDER_API_CLIENTS.has(a.split('=')[0])))) return `the line defines an alias named after an HTTP client`;
+    return steps.some(c => c.name === 'source' || c.name === '.') ? 'the line sources a file, which can change it' : null;
+}
+
+/** Why one HTTP client on a line naming api.render.com isn't proven to send only GET or HEAD requests with no body, or null. */
+function renderApiClientUnproven(cmd: ResolvedCommand, line: string, oneWordFills = false): string | null {
+    const table = RENDER_API_CLIENTS.get(cmd.name);
+    if (!table) return null;
+    const emitted = expandedEmitter(cmd);
+    const words = emitted && clientWords(cmd, emitted.args, oneWordFills);
+    if (!words) return 'a variable, or a word xargs or find fills in, can add options or a body to it';
+    const context = clientContextUnproven(cmd, line);
+    if (context) return context;
+    const parsed = parseOptions(words.map(w => w.value), table);
+    if (parsed.unknown.length) return `the guard does not know its option ${parsed.unknown[0]}`;
+    // An option that takes a value, last on the line, names its value one past the last word: there is none to read.
+    const padded = [...words, { value: '', unread: true }];
+    return cmd.name === 'curl' ? curlUnproven(parsed, padded) : cmd.name === 'wget' ? wgetUnproven(parsed, padded) : httpieUnproven(cmd, parsed, padded);
+}
+
+/** Whether a shell, with no -c, takes the commands it runs from its input. */
+function shellReadsInput(cmd: ResolvedCommand): boolean {
+    if (!SHELLS.has(cmd.name) || shellScript(cmd.name, cmd.args)) return false;
+    const spec = SHELL_VALUE_OPTIONS[cmd.name] ?? SHELL_VALUE_OPTIONS.bash;
+    for (let i = 0; i < cmd.args.length; i++) {
+        const a = cmd.args[i];
+        // A script under /dev or /proc is a descriptor or the shell's own input, which the guard can't read.
+        if (a === '--') return i + 1 >= cmd.args.length || /^\/(?:dev|proc)\//.test(cmd.args[i + 1]);
+        if (!/^[-+]/.test(a)) return /^\/(?:dev|proc)\//.test(a);
+        if (/^-[A-Za-z]*s/.test(a)) return true;
+        if (a.startsWith('--') ? spec.long.has(a) : spec.short.includes(a[a.length - 1])) i++;
     }
     return true;
 }
 
 /**
- * The listed dev resources a raw DELETE to the Render API acts on, or null. It reads only a line that is one curl command
- * of known words, and every id on it must be listed, so nothing on the line can add a target; the rest keeps the hold.
+ * Why a line naming api.render.com is refused, or null. Wherever on the line the name sits, every HTTP client the line runs,
+ * one under xargs or find included, must be proven to send only GET or HEAD requests with no body, and no shell on it
+ * may take its commands from its input; the guard doesn't try to tell which client the name reaches.
  */
-function renderApiDevTarget(cmd: ResolvedCommand, commands: ResolvedCommand[], command: string): string | null {
-    if (cmd.name !== 'curl' || !/^curl\s/.test(cmd.raw) || commands.length !== 1) return null;
-    if (changesShellState(command) || !curlWordsAreKnown(cmd)) return null;
-    const listed = new Set(currentDevScope()?.render?.resources ?? []);
-    const ids = renderApiDeleteUrls(cmd).map(url => RENDER_API_RESOURCE.exec(url)?.[1]);
-    if (!ids.length || !renderResourceIds(cmd.args).every(id => listed.has(id))) return null;
-    // curl sends a scheme-less URL over plain HTTP, bearer header included, before any redirect to HTTPS.
-    if (!renderApiDeleteUrls(cmd).every(url => /^https:\/\//i.test(url))) return null;
-    return `render resource ${[...new Set(ids)].join(', ')}`;
+function renderApiLineReason(commands: ResolvedCommand[], line: string): string | null {
+    type LineStep = { cmd: ResolvedCommand; via?: string; oneWordFills: boolean; tooDeep?: boolean };
+    // Each step with the xargs or find that runs it. Under xargs -I or find -exec, {} stands for one word the input or a
+    // match fills in, wherever in a word it sits.
+    const collect = (cmd: ResolvedCommand, via: string | undefined, oneWordFills: boolean, depth: number): LineStep[] => {
+        const runs = execRuns(cmd);
+        if (runs.length && depth >= EXEC_NESTING_MAX) return [{ cmd, via, oneWordFills, tooDeep: true }];
+        return [{ cmd, via, oneWordFills }, ...runs.flatMap(({ via: how, inner, tail }) => {
+            const inside = innerSteps(inner, tail);
+            const fills = how.startsWith('find') || (how === 'xargs' && xargsReplaceString(cmd.args) !== null);
+            return inside === RUNS_VARIABLE ? [] : inside.flatMap(step => collect(step, via ?? how, fills, depth + 1));
+        })];
+    };
+    const all = commands.flatMap(cmd => collect(cmd, undefined, false, 0));
+    // The name counts in the line's text, and in a word once the shell has joined its quotes, escapes and braces and filled
+    // in the variables the line sets.
+    const names = (text: string) => /api\.render\.com/i.test(text);
+    const mayName = ({ cmd }: LineStep) => cmd.args.some(names) || !!expandedEmitter(cmd)?.args.some(names);
+    if (!names(line) && !all.some(mayName)) return null;
+    for (const { cmd, via, oneWordFills, tooDeep } of all) {
+        const why = tooDeep ? 'it nests xargs or find too deeply for the guard to follow'
+            : shellReadsInput(cmd) ? 'it runs commands from its input, which the guard can\'t read'
+            : renderApiClientUnproven(cmd, line, oneWordFills);
+        if (why) return via ? `${via} runs a refused request. ${renderApiRefusal(cmd.name, why)}` : renderApiRefusal(cmd.name, why);
+    }
+    return null;
+}
+
+function renderApiRefusal(program: string, why: string): string {
+    const client = RENDER_API_CLIENTS.has(program) && program !== 'curl' && program !== 'wget';
+    return `Raw Render API request refused: this line names api.render.com, and ${program} on it may send something other than a GET or HEAD (${why}). `
+        + 'Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; '
+        + 'for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. '
+        + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${client ? ', with GET named before the URL' : ''}.`;
 }
 
 const RENDER_RESOURCE_ID_IN_TEXT = new RegExp(String.raw`(?<![a-z0-9-])[a-z]{3}-[a-z0-9]{20}(?:-[a-z])?(?![a-z0-9-])`, 'g');
@@ -5632,7 +5802,6 @@ function renderDevHeld(cmd: ResolvedCommand, psqlrcAllowed = false): string[] | 
         const shape = renderShape(cmd.args);
         return (shape ? shape.entry.kind === 'proof' && shape.operands.length === 1 : !RENDER_EXPANDS.test(cmd.args[0]) && listed.has(cmd.args[1])) ? ids : null;
     }
-    if (RENDER_API_CLIENTS.has(cmd.name)) return runsAlone(cmd) && curlWordsAreKnown(cmd, RENDER_API_ANY_RESOURCE) ? ids : null;
     return pgStaysOnListedHost(cmd, ids, psqlrcAllowed) ? ids : null;
 }
 
@@ -5661,7 +5830,7 @@ function pgStaysOnListedHost(cmd: ResolvedCommand, ids: string[], psqlrcAllowed:
 }
 
 const renderDeletesDatastore = (cmd: ResolvedCommand): boolean =>
-    cmd.name === 'dropdb' || RENDER_DATASTORE_DELETE.test(renderShape(cmd.args)?.command ?? '') || renderApiDeleteUrls(cmd).some(url => !RENDER_API_RESOURCE.test(url));
+    cmd.name === 'dropdb' || RENDER_DATASTORE_DELETE.test(renderShape(cmd.args)?.command ?? '');
 
 type GatedStep = { cmd: ResolvedCommand; reason: string; outer: ResolvedCommand };
 
@@ -6433,7 +6602,6 @@ function standingGrantOf(cmd: ResolvedCommand, commands: ResolvedCommand[], comm
 
 export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand[], command: string, topLevel = true, waive: SnowShapeWaiver = {}): string | null {
     if (cmd.name === 'render') return topLevel && renderEnvironmentProven(cmd, command) ? renderDevTarget(cmd) : null;
-    if (RENDER_API_CLIENTS.has(cmd.name)) return topLevel && renderEnvironmentProven(cmd, command) ? renderApiDevTarget(cmd, commands, command) : null;
     if (cmd.name !== 'snow' || cmd.args[0] !== 'sql' || cmd.snowConfigFile !== undefined) return null;
     const scope = currentDevScope();
     if (!scope) return null;
@@ -8444,8 +8612,6 @@ function gatedCommandReason(cmd: ResolvedCommand): string | { reason: string; co
         const change = renderChangeReason(args);
         if (change) return change;
     }
-    const renderDelete = renderApiDeleteReason(cmd);
-    if (renderDelete) return renderDelete;
 
     // Platform CLIs with custom logic
     if (name === 'heroku' && args.some(a => a === 'destroy' || a === 'pg:reset' || a.includes(':destroy'))) {
@@ -11309,10 +11475,6 @@ function awsStep(cmd: ResolvedCommand): StepCard {
 }
 
 const GENERIC_EFFECTS: Record<string, [effect: string, loss: string]> = {
-    ...Object.fromEntries([...RENDER_API_CLIENTS].map(client => [client, [
-        'Deletes the Render resource or setting named in the step below, calling the API directly.',
-        "some deletes can't be undone: Render keeps no backup of a deleted database",
-    ]])),
     'terraform destroy': ['Destroys every resource this Terraform state manages.', "the resources and the data in them can't be brought back"],
     'terraform apply': ['Applies changes without showing the plan first; it can create, change or destroy infrastructure.', "anything it destroys can't be brought back"],
     'pulumi destroy': ['Destroys every resource in the stack.', "the resources and the data in them can't be brought back"],
@@ -12157,6 +12319,8 @@ function evaluateBashLine(
             return { action: 'block', reason };
         }
     }
+    const renderApi = renderApiLineReason(commands, command);
+    if (renderApi) return { action: 'block', reason: renderApi };
     const redirectWrite = redirectProtectionReason(command, commands, cwd);
     if (redirectWrite) return { action: 'block', reason: redirectWrite };
     const onecliScriptTokens = onecliTokenInScripts(commands, command);

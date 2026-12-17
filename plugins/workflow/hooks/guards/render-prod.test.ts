@@ -57,6 +57,12 @@ afterAll(() => {
 
 const verdict = (command: string) => evaluateBashCommand(command, { cwd: '/tmp' }).action;
 
+const refusedRenderApi = (command: string) => {
+    const { action, reason } = evaluateBashCommand(command, { cwd: '/tmp' });
+    expect(action).toBe('block');
+    expect(reason).toContain('mcp__nanoclaw__propose_render_change');
+};
+
 describe('reading Render needs no approval', () => {
     test.each([
         'onecli agents list --fields id,identifier,name',
@@ -222,11 +228,8 @@ describe('a listed dev resource', () => {
         `render psql ${DEV_DB} -c "select '${PROD}'"`,
         `render ssh ${DEV} ${PROD} --help`,
         `render psql a-database-name -c 'select 1'`,
-        `curl -X DELETE https://api.render.com/v1/postgres/${DEV_DB} --config /tmp/requests.conf`,
-        `wget --method=DELETE https://api.render.com/v1/postgres/${DEV_DB}`,
         `echo ${PROD} | xargs render restart ${DEV}`,
         `render restart a-service-name ${DEV}`,
-        `curl -X DELETE https://api.render.com/v1/services/${DEV} https://api.render.com/v1/owners/example`,
     ])('%s stays a production gate', command => {
         expect(verdict(command)).toBe('gate');
         expect(changesProduction(command, '/tmp')).toBe(true);
@@ -251,8 +254,6 @@ describe('a listed dev resource', () => {
     test.each([
         [`render postgres delete ${DEV_DB}`, DEV_DB],
         [`render kv delete ${DEV_KV}`, DEV_KV],
-        [`curl -X DELETE https://api.render.com/v1/postgres/${DEV_DB}`, DEV_DB],
-        [`curl -X DELETE https://api.render.com/v1/redis/${DEV_KV}`, DEV_KV],
     ])('%s keeps the owner-or-admin gate while its card names the dev resource', (command, id) => {
         const { action, reason } = evaluateBashCommand(command, { cwd: '/tmp' });
         expect(action).toBe('gate');
@@ -261,6 +262,16 @@ describe('a listed dev resource', () => {
         const card = describeGate(command, reason!, '/tmp');
         expect(`${reason} ${card.label} ${card.summary}`).not.toMatch(/production/i);
     });
+
+    test.each([
+        `curl -X DELETE https://api.render.com/v1/postgres/${DEV_DB} --config /tmp/requests.conf`,
+        `wget --method=DELETE https://api.render.com/v1/postgres/${DEV_DB}`,
+        `curl -X DELETE https://api.render.com/v1/services/${DEV} https://api.render.com/v1/owners/example`,
+        `curl -X DELETE https://api.render.com/v1/postgres/${DEV_DB}`,
+        `curl -X DELETE https://api.render.com/v1/redis/${DEV_KV}`,
+        `curl -X DELETE https://api.render.com/v1/postgres/${PROD_DB}`,
+        `curl -X DELETE https://api.render.com/v1/services/${PROD}`,
+    ])('a raw API delete, %s, is refused rather than carded, listed dev resource or not', refusedRenderApi);
 
     test('help on a word the CLI does not know is not a read', () => {
         expect(verdict(`render not-a-command ${DEV} --help`)).not.toBe('allow');
@@ -418,10 +429,7 @@ describe('a listed dev resource', () => {
             ['an absolute program', `/tmp/x/curl -X DELETE ${URL}`],
             ['a changed path', `PATH=/tmp/x curl -X DELETE ${URL}`],
             ['a function named curl', `curl() { ./x; }; curl -X DELETE ${URL}`],
-        ])('%s keeps the production gate', (_label, command) => {
-            expect(evaluateBashCommand(command, { cwd: '/tmp' }).action).toBe('gate');
-            expect(changesProduction(command, '/tmp')).toBe(true);
-        });
+        ])('%s is refused', (_label, command) => refusedRenderApi(command));
     });
 
     test.each([
@@ -459,8 +467,6 @@ describe('a listed dev resource', () => {
     test.each([
         `dropdb -h ${PROD_DB}.example-postgres.render.com app`,
         `psql -h ${PROD_DB}.example-postgres.render.com -d app -c 'delete from accounts'`,
-        `curl -X DELETE https://api.render.com/v1/postgres/${PROD_DB}`,
-        `curl -X DELETE https://api.render.com/v1/services/${PROD}`,
         `dropdb -h ${PROD_DB}.example-postgres.render.com production`,
         `psql -h ${PROD_DB}.example-postgres.render.com -X -c 'drop table production'`,
     ])('the card for %s says production', command => {
@@ -469,7 +475,6 @@ describe('a listed dev resource', () => {
 
     test.each([
         `dropdb -h ${DEV_HOST} app`,
-        `curl -X DELETE https://api.render.com/v1/postgres/${DEV_DB}`,
         `psql -h ${DEV_HOST} -X -d app -c 'delete from accounts'`,
     ])('the card for %s never says production', command => {
         expect(describeGate(command, 'gated', '/tmp').summary).not.toMatch(/production/i);
@@ -687,7 +692,7 @@ describe('dev-scope render entries', () => {
     });
 });
 
-describe('a raw DELETE to the Render API', () => {
+describe('a raw request to the Render API runs only when the guard proves it a read', () => {
     const URL = `https://api.render.com/v1/postgres/${PROD_DB}`;
 
     test.each([
@@ -738,66 +743,152 @@ describe('a raw DELETE to the Render API', () => {
         `curl --expand-request DELETE ${URL}`,
         'BASE=https://api.render.com/v1; curl -x http://127.0.0.1:3128 -X DELETE "$BASE/postgres/x"',
         'BASE=https://api.render.com/v1; curl -X DELETE "$BASE/a" https://example.net/b',
-    ])('%s stops for a production approval', command => {
-        expect(verdict(command)).toBe('gate');
-        expect(changesProduction(command, '/tmp')).toBe(true);
-    });
+        `curl -sS -X DELETE ${URL}`,
+    ])('%s is refused, not carded', refusedRenderApi);
 
     test.each([
         `curl ${URL}`,
         `curl -X GET ${URL}`,
         `curl -sS -H "Authorization: Bearer $KEY" ${URL}`,
-        `curl -X POST ${URL}/suspend`,
         `curl -H "X-Note: -X DELETE" ${URL}`,
         `curl -HXDELETE ${URL}`,
-        `curl -d DELETE ${URL}`,
         `curl --request-target DELETE ${URL}`,
-        'curl -X DELETE https://api.render.com.example.net/v1/x',
-        'curl -X DELETE https://example.net/api.render.com/x',
         'curl -X DELETE https://example.net/x',
         'curl -X DELETE "$TARGET"',
-        `curl -X "$METHOD" ${URL}`,
         `curl -X DELETE -X GET ${URL}`,
         `M=GET; curl -X "$M" ${URL}`,
-        `M=POST; curl -X "$M" ${URL}/restart`,
-        `curl -X "\${M:-GET}" ${URL}`,
-        'curl -X DELETE localhost:3000/x && curl https://api.render.com/v1/services',
-        'http DELETE example.net/x; http api.render.com/v1/services',
-        'curl -X DELETE "https://example.net/items/$ID"; curl https://api.render.com/v1/services',
         'BASE=https://api.render.com/v1; http GET "$BASE/services"',
-        'BASE=https://api.render.com/v1; http POST "$BASE/services/x/deploys"',
-        'U=https://api.render.com/v1/services; xh "$U"',
-        `xh --bearer="$KEY" ${URL}`,
-        `http --auth="$KEY" ${URL}`,
         `http -A bearer --auth="$KEY" GET ${URL}`,
         `http --session="$S" GET ${URL}`,
         `wget ${URL}?method=delete`,
-        'curl -X DELETE https://example.net/x; curl https://api.render.com/v1/services',
         `wget -qO- ${URL}`,
         `wget --method=GET ${URL}`,
-        `http ${URL}`,
         `http GET ${URL}`,
-        `http --auth "$KEY" ${URL}`,
         `http -A bearer -a "$KEY" GET ${URL}`,
-        `http POST ${URL} name=delete`,
-        `http ${URL} note=DELETE`,
         `http -a delete GET ${URL}`,
-        `http -a delete PUT ${URL}`,
-        `http -a delete PATCH ${URL}`,
         `http -a delete HEAD ${URL}`,
-        `http -a delete OPTIONS ${URL}`,
-        `curl -X DELETE https://example.net/x --next ${URL}`,
-        `curl --data-raw -XDELETE ${URL}`,
         `curl --header -XDELETE ${URL}`,
         `curl --output -XDELETE ${URL}`,
+        `wget -O method=delete ${URL}`,
+        `curl -X POST -d '{"a":1}' https://example-app.onrender.com/api/items`,
+        `curl -g -X POST -d x 'https://example.net/items/{1}'`,
+        'curl -X POST -d x https://example.net/items/a%20b',
+        'curl -X POST "${SLACK_WEBHOOK_URL}"',
+        'curl -X POST "http://localhost:${PORT}/x"',
+        'curl -X DELETE -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${OWNER}/${REPO}/git/refs/heads/x"',
+        'curl -X POST -d x "http://localhost:${PORT:-3000}/api/items"',
+        'curl -X POST -d x "${BASE_URL:-http://localhost:3000}/x"',
+        'curl -X POST -d x "${URLS[0]}/x"',
+        'curl -X POST -d x "${URLS[$i]}"',
+        'curl -X POST -d x "${!NAME}"',
+        'curl -X POST -d x "https://example.net/${NAME^^}"',
+        'curl -X POST -d x "https://example.net/${PATH_PREFIX#/}"',
+        'curl -X POST "https://${GITHUB_SERVER_URL#https://}/api"',
+        'curl -X POST -d x "${BASE_URL%/}/x"',
+        'curl -X POST -d x "https://${HOST%:*}/x"',
+        `curl -X POST -d x 'https://example.net/items/{1,2}'`,
+        'curl -X POST -d x "http://localhost:3000/${RENDERER_PATH:-pdf}"',
+        'curl -X POST -d x "$BASE/a%20b"',
+        'curl -X POST -d x "${BASE_URL}/a%20b"',
+        'curl -X POST -d x "$BASE//a%20b"',
+        'curl -X POST -d x "https://${HOST}/a%2Fb/c"',
+        'curl -X POST -d x "$HOST:$PORT/a%20b"',
+        'curl -X PUT -T f "${ARTIFACT_URL}/my%20file.txt"',
+        'curl -X PUT -T "$f" "$NEXUS_URL/my%20repo/$f"',
+        'curl -X POST -d x "${ES_URL}/%3Clogs-%7Bnow%2Fd%7D%3E/_doc/1"',
+        'curl -X POST -d x "${GITLAB_API}/group%2Fproject/issues"',
+        'curl -X POST -d x "${BASE_URL}/café"',
+        'curl -X POST -d x "$BASE/日本"',
+        'wget --post-data x "$BASE/a%20b"',
+        'http POST "$BASE/a%20b" v=1',
+        'xh POST "$BASE/a%20b" v=1',
+        'curl -s "$BASE/a%20b"',
+        "curl -X POST -d x 'https://myapp.onrender.com/items?ids[]=1'",
+        'curl -X POST -d x "https://example.net/render/items/{1,2}"',
+    ])('%s needs no approval', command => {
+        expect(verdict(command)).toBe('allow');
+    });
+
+    test.each([
+        ['a host curl\'s URL glob turns into api.render.com', `curl -X PUT -d x 'https://{api}.render.com/v1/services/x'`],
+        ['a host a curl brace set turns into api.render.com', `curl -X PUT -d x 'https://a{p,}i.render.com/v1/services/x'`],
+        ['a host a curl range turns into api.render.com', `curl -X PUT -d x 'https://[a-a]pi.render.com/v1/services/x'`],
+        ['a host two curl brace sets spell out', `curl -X PUT -d x 'https://{api}.ren{der}.com/v1/services/x'`],
+        ['a host with a percent-encoded dot', 'curl -X PUT -d x https://api%2Erender.com/v1/x'],
+        ['a host with a percent-encoded letter', 'curl -X PUT -d x https://%61pi.render.com/v1/x'],
+        ['an encoded host after one slash', 'curl -X POST https:/api%2Erender.com/v1/x'],
+        ['an encoded host after three slashes', 'curl -X POST https:///api%2Erender.com/v1/x'],
+        ['a curl glob beside a shell variable', 'curl -X PUT -d x "https://{api}.render.com/${X}"'],
+        ['a host with ideographic full stops, which IDNA maps to dots', 'curl -X PUT -d x https://api。render。com/v1/x'],
+        ['an encoded host beside a shell variable', 'curl -X POST -d x "https://${X}api%2Erender.com/v1/x"'],
+        ['a host xargs -I{} fills in', `echo api | xargs -I{} curl -X PUT -d x 'https://{}.render.com/v1/x'`],
+        ['a host find -exec fills in', `find . -name x -exec curl -X PUT -d x 'https://{}.render.com/v1/x' \\;`],
+        ['a host xargs -I% fills in', `echo api | xargs -I% curl -X PUT -d x 'https://%.render.com/v1/x'`],
+        ['a host xargs -I{} fills in for HTTPie', `echo api | xargs -I{} http PUT 'https://{}.render.com/v1/x' v=1`],
+        ['a host find -exec fills in for wget', `find . -name x -exec wget --method=PUT --body-data x 'https://{}.render.com/v1/x' \\;`],
+        ['a URL xargs reads from a file', 'xargs -n1 curl -X PUT -d x < urls.txt'],
+    ])('%s runs: a host only curl\'s glob, percent-decoding, IDNA mapping, xargs input or a placeholder turns into api.render.com is a residual left to the gateway hold', (_name, command) => {
+        expect(verdict(command)).toBe('allow');
+    });
+
+    test.each([
+        `curl -X POST ${URL}/suspend`,
+        `curl -d DELETE ${URL}`,
+        `curl -X "$METHOD" ${URL}`,
+        `M=POST; curl -X "$M" ${URL}/restart`,
+        `curl -X "\${M:-GET}" ${URL}`,
+        'BASE=https://api.render.com/v1; http POST "$BASE/services/x/deploys"',
+        `http POST ${URL} name=delete`,
+        `http ${URL} note=DELETE`,
+        `curl --data-raw -XDELETE ${URL}`,
         `curl --data method=delete ${URL}`,
         `wget --post-data 'method=delete' ${URL}`,
         `wget --method=POST --body-data method=delete ${URL}`,
-        `wget -O method=delete ${URL}`,
+    ])('%s may send something other than a GET or HEAD, so it is refused', refusedRenderApi);
+
+    test.each([
+        'http DELETE example.net/x; http api.render.com/v1/services',
+        'U=https://api.render.com/v1/services; xh "$U"',
+        `xh --bearer="$KEY" ${URL}`,
+        `http --auth="$KEY" ${URL}`,
+        `http ${URL}`,
+        `http --auth "$KEY" ${URL}`,
         `http ${URL} -o delete`,
         `http ${URL} "Authorization: Bearer $KEY"`,
-    ])('%s needs no approval', command => {
-        expect(verdict(command)).toBe('allow');
+    ])('%s names no method, so HTTPie or xh posts when its input is not a terminal, and it is refused', refusedRenderApi);
+
+    test.each([
+        'curl -X DELETE https://api.render.com.example.net/v1/x',
+        'curl -X DELETE https://example.net/api.render.com/x',
+        'curl -X DELETE localhost:3000/x && curl https://api.render.com/v1/services',
+        'curl -X DELETE "https://example.net/items/$ID"; curl https://api.render.com/v1/services',
+        'curl -X DELETE https://example.net/x; curl https://api.render.com/v1/services',
+        `curl -X DELETE https://example.net/x --next ${URL}`,
+        'curl -d https://api.render.com/v1/services https://example.net/hook',
+        'wget --post-data https://api.render.com/v1/services https://example.net/hook',
+        'http POST example.net/hook https://api.render.com/v1/services',
+    ])('%s writes "render.com", so every client on the line must prove a read, and a write elsewhere is refused', refusedRenderApi);
+
+    test('the refusal for a request with no method word tells the agent to write GET or add --ignore-stdin', () => {
+        const { action, reason } = evaluateBashCommand(`http ${URL}`, { cwd: '/tmp' });
+        expect(action).toBe('block');
+        expect(reason).toContain('write GET before the URL, or add --ignore-stdin');
+    });
+
+    test('the refusal does not repeat a request item, which can hold a secret value', () => {
+        const { action, reason } = evaluateBashCommand(`xh ${URL} value=example-value-123`, { cwd: '/tmp' });
+        expect(action).toBe('block');
+        expect(reason).not.toContain('example-value-123');
+    });
+
+    test.each([
+        `http -a delete PUT ${URL}`,
+        `http -a delete PATCH ${URL}`,
+        `http -a delete OPTIONS ${URL}`,
+    ])('%s is refused, its literal password named before the method', command => {
+        const { action, reason } = evaluateBashCommand(command, { cwd: '/tmp' });
+        expect(action).toBe('block');
+        expect(reason).toContain('literal credential');
     });
 
     const DEV_VAR = `https://api.render.com/v1/services/${DEV}/env-vars/FOO`;
@@ -818,9 +909,7 @@ describe('a raw DELETE to the Render API', () => {
         `curl -X DELETE https://api.render.com/v1/services/${DEV}`,
         `curl -X DELETE https://api.render.com/v1/services/${DEV_CRON}`,
         `curl -X DELETE https://api.render.com/v1/services/${DEV}/custom-domains/www.example.net`,
-    ])('%s is on a listed dev resource, so it runs', command => {
-        expect(verdict(command)).toBe('allow');
-    });
+    ])('%s is on a listed dev resource, and is still refused', refusedRenderApi);
 
     test.each([
         ['a production id', `curl -X DELETE ${PROD_VAR}`],
@@ -877,9 +966,127 @@ describe('a raw DELETE to the Render API', () => {
         ['xargs', `echo x | xargs curl -X DELETE ${DEV_VAR}`],
         ['find', `find . -name x -exec curl -X DELETE ${DEV_VAR} \\;`],
         ['a write-out that picks a file', `curl -X DELETE ${DEV_VAR} -w '%output{Makefile}oops'`],
-    ])('%s stays held', (_name, command) => {
-        expect(verdict(command)).toBe('gate');
+    ])('%s is refused', (_name, command) => refusedRenderApi(command));
+
+    test.each([
+        ['a PUT with a body, its answer saved to a file', `cd /tmp && curl -s -o /workspace/agent/out.json -w "%{http_code}\\n" -X PUT "${PROD_VAR}" -H "Authorization: Bearer $RENDER_API_KEY" -H "Content-Type: application/json" -d '{"value":"x"}'`],
+        ['curl --json', `curl --json '{"value":"x"}' ${PROD_VAR}`],
+        ['curl -T, which puts a file', `curl -T body.json ${PROD_VAR}`],
+        ['curl -F', `curl -F value=x ${PROD_VAR}`],
+        ['curl --form with no -X, a multipart POST', `curl --form file=@body.json ${PROD_VAR}`],
+        ['curl -X PATCH', `curl -X PATCH ${PROD_VAR}`],
+        ['curl -X put in lower case', `curl -X put ${PROD_VAR}`],
+        ['curl -G with a form, which -G does not make a query', `curl -G -F value=x ${PROD_VAR}`],
+        ['a later transfer that posts', `curl ${PROD_VAR} --next -d value=x ${PROD_VAR}`],
+        ['wget --method=PUT', `wget --method=PUT ${PROD_VAR}`],
+        ['wget --post-data', `wget --post-data 'value=x' ${PROD_VAR}`],
+        ['wget --body-file', `wget --body-file=body.json ${PROD_VAR}`],
+        ['wget -e', `wget -e method=PUT ${PROD_VAR}`],
+        ['HTTPie PUT', `http PUT ${PROD_VAR}`],
+        ['HTTPie with no method word', `http ${PROD_VAR}`],
+        ['xh with no method word', `xh ${PROD_VAR}`],
+        ['a host followed by a loop variable', `for p in /v1/services/a; do curl -X DELETE "https://api.render.com$p"; done`],
+        ['a host followed by a variable, with a body', `curl -X PUT -d '{"value":"x"}' "https://api.render.com$ENDPOINT"`],
+        ['wget with a host followed by a variable', `wget --method=PUT --body-data x "https://api.render.com$p"`],
+        ['HTTPie with a host followed by a variable', `http PUT "https://api.render.com$p" v=1`],
+        ['a host followed by a curl URL glob', `curl -X PUT -d x 'https://api.render.com{/v1/services/x}'`],
+        ['HTTPie with the :// shorthand', `http PUT ://api.render.com/v1/x v=1`],
+        ['https with the :// shorthand', `https PUT ://api.render.com/v1/x v=1`],
+        ['xh with the :// shorthand', `xh PUT ://api.render.com/v1/x v=1`],
+        ['xh with --no-ignore-stdin after --ignore-stdin', `echo x | xh --ignore-stdin --no-ignore-stdin https://api.render.com/v1/services/${PROD}/restart`],
+        ['a URL xargs supplies', 'echo https://api.render.com/v1/s | xargs -n1 curl -X PUT -d x'],
+        ['wget with a --base URL', 'wget --base=https://api.render.com/v1/ -i rel.txt --method=PUT'],
+        ['an alias named curl', `shopt -s expand_aliases; alias curl='curl -X PUT -d x'; curl ${PROD_VAR}`],
+        ['a pipe into a shell', `echo 'curl -X PUT ${PROD_VAR}' | sh`],
+        ['a sourced file before a request elsewhere that names Render', 'source .env; curl -X POST -e https://api.render.com/ https://example.net'],
+        ['bash reading the line from /dev/stdin', `echo 'curl -X PUT ${PROD_VAR}' | bash /dev/stdin`],
+        ['sh reading the line from /dev/fd/0', `echo 'curl -X PUT ${PROD_VAR}' | sh /dev/fd/0`],
+        ['bash reading the line from /proc/self/fd/0', `echo 'curl -X PUT ${PROD_VAR}' | bash /proc/self/fd/0`],
+        ['sh reading a script from /dev/fd/3', `echo 'curl -X PUT ${PROD_VAR}' | sh /dev/fd/3`],
+        ['a host spliced from quoted parts', `curl -X PUT https://api.ren''der.com/v1/services/x`],
+        ['a host spliced from a variable the line sets', 'H=der; curl -X PUT "https://api.ren${H}.com/v1/services/x"'],
+        ['a write to a host assembled into api.render.com from quoted parts', 'curl -X PUT -d x https://a""pi.ren\'\'der.com/v1/services/x'],
+        ['a write to a host assembled into api.render.com from variables the line sets', 'A=api.ren; B=der.com; curl -X PUT -d x "https://$A$B/v1/services/x"'],
+        ['HTTPie with a variable ahead of its operands, so which one is the URL is unknown', `http "$X" value=1 ${PROD_VAR}`],
+        ['xh with a variable ahead of its operands, so which one is the URL is unknown', `xh "$X" value=1 ${PROD_VAR}`],
+        ['xh with a data item', `xh ${PROD_VAR} value=x`],
+        ['HTTPie GET with a JSON item', `http GET ${PROD_VAR} 'value:=1'`],
+        ['xh with a file item', `xh ${PROD_VAR} user@example.com`],
+        ['HTTPie --raw', `http --raw x ${PROD_VAR}`],
+        ['HTTPie fed from a pipe', `echo '{"value":"x"}' | http ${PROD_VAR}`],
+        ['xh fed from a file', `xh ${PROD_VAR} < body.json`],
+        ['options in a variable', `curl $OPTS ${PROD_VAR}`],
+        ['options set on the line in an unquoted variable', `OPTS="-s -X PUT"; curl $OPTS ${PROD_VAR}`],
+        ['a variable as a whole operand', `curl ${PROD_VAR} "$EXTRA"`],
+        ['the HTTPie method in a variable', `http "$M" ${PROD_VAR}`],
+        ['a curl config file', `curl -K request.cfg ${PROD_VAR}`],
+        ['a curl variable', `curl --variable M=PUT --expand-request '{{M}}' ${PROD_VAR}`],
+        ['a wget config file', `wget --config=request.rc ${PROD_VAR}`],
+        ['a curl config directory set on the command', `CURL_HOME=/tmp/x curl ${PROD_VAR}`],
+        ['an option curl does not have', `curl --not-an-option ${PROD_VAR}`],
+        ['xargs adding words', `echo -XPUT | xargs curl ${PROD_VAR}`],
+        ['the method in a variable inside a command substitution', `out=$(curl -X "$M" ${PROD_VAR})`],
+        ['-G turned off again by --no-get', `curl -G --no-get -d value=x ${PROD_VAR}`],
+        ['HTTPie fed from a pipe inside a command substitution', `out=$(echo '{"value":"x"}' | http ${PROD_VAR})`],
+        ['HTTPie GET fed from a pipe, which sends it as the body', `echo '{"value":"x"}' | http GET ${PROD_VAR}`],
+        ['a body option after -: in one cluster', `curl https://example.net/ -:dvalue=x ${PROD_VAR}`],
+        ['URLs read from a file in a transfer beside a Render one', `curl -X PUT --url @targets.txt --next ${PROD_VAR}`],
+        ['HTTPie in a group whose input is redirected', `{ http GET ${PROD_VAR}; } < body.json`],
+        ['HTTPie in a loop reading a file', `while read -r id; do http GET "https://api.render.com/v1/services/$id"; done < ids.txt`],
+        ['a curl config directory exported earlier on the line', `export CURL_HOME=/tmp/x; curl ${PROD_VAR}`],
+        ['HOME set earlier on the line', `HOME=/tmp/x; curl ${PROD_VAR}`],
+        ['a function named curl', `curl() { command curl -X PUT -d x "$@"; }; curl ${PROD_VAR}`],
+        ['a sourced file', `source env.sh; curl ${PROD_VAR}`],
+        ['an option last on the line with its value missing', `curl -d ${PROD_VAR} --url`],
+        ['a header that can split inside a command substitution', `out=$(curl -H Authorization:$K ${PROD_VAR})`],
+        ['a listed dev service', `curl -X PUT ${DEV_VAR} -d '{"value":"x"}'`],
+        ['an xargs write with a quoted variable header', 'cat ids | xargs -I{} curl -X POST -H "Authorization: Bearer $RENDER_API_KEY" "https://api.render.com/v1/services/{}/deploys"'],
+        ['a find write with a quoted variable header', `find . -name x -exec curl -X POST -H "Authorization: Bearer $RENDER_API_KEY" ${PROD_VAR} \\;`],
+        ['an xargs read with an unquoted header variable', 'cat ids | xargs -I{} curl -s -H Authorization:$K "https://api.render.com/v1/services/{}"'],
+        ['a find whose quoted decoy clause matches the words env -S rewrote', `A='x -X POST'; find . -exec echo -s -H "a:$A" https://api.render.com/v1/services \\; -exec env -S 'curl -s' -H a:$A https://api.render.com/v1/services \\;`],
+        ['a find whose single-quoted decoy clause matches the words env -S rewrote', `E=-XPOST; find . -exec echo -s https://api.render.com/v1/services '$E' \\; -exec env -S 'curl -s' https://api.render.com/v1/services "$E" \\;`],
+    ])('%s is refused', (_name, command) => refusedRenderApi(command));
+
+    test.each([
+        'cat ids | xargs -I{} curl -s -H "Authorization: Bearer $RENDER_API_KEY" "https://api.render.com/v1/services/{}"',
+        `find . -name x -exec curl -s -H "Authorization: Bearer $RENDER_API_KEY" ${PROD_VAR} \\;`,
+        'cat ids | xargs -I{} curl -s "https://api.render.com/v1/services/{}?ownerId=$OWNER"',
+    ])('%s is an accepted over-block: under xargs or find a double-quoted variable can\'t be told from one that splits, so the read is refused', refusedRenderApi);
+
+    test.each([
+        `curl -sS -H "Authorization: Bearer $RENDER_API_KEY" "https://api.render.com/v1/services/$SVC/env-vars"`,
+        'curl -G -d limit=20 https://api.render.com/v1/services',
+        'curl -G --data-urlencode name=x https://api.render.com/v1/services',
+        `curl -I ${PROD_VAR}`,
+        `curl -X HEAD ${PROD_VAR}`,
+        `curl --request get ${PROD_VAR}`,
+        `curl -o "$OUT" ${PROD_VAR}`,
+        `curl -s ${DEV_VAR}`,
+        `wget -qO- --header "Authorization: Bearer $RENDER_API_KEY" ${PROD_VAR}`,
+        `http GET ${PROD_VAR} "Authorization: Bearer $RENDER_API_KEY"`,
+        `xh get ${PROD_VAR} limit==20`,
+        `http --ignore-stdin "https://api.render.com/v1/services/$SVC" "Authorization: Bearer $RENDER_API_KEY"`,
+        `x=$(curl -s -H "Authorization: Bearer $RENDER_API_KEY" "${PROD_VAR}" | jq -r .value)`,
+        'curl -d limit=20 https://api.render.com/v1/services -G: https://api.render.com/v1/owners',
+        `curl -G --json '{"limit":20}' https://api.render.com/v1/services`,
+        `http GET --ignore-stdin ${PROD_VAR}`,
+        `xh --ignore-stdin ${PROD_VAR}`,
+        `http -I ${PROD_VAR}`,
+        `curl -s 'https://example.net/items/{1,2}.json'`,
+        `echo api | xargs -I{} curl -s 'https://{}.example.net/x'`,
+        'cat ids | xargs -I{} curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/o/r/issues/{}"',
+        `find . -name '*.id' -exec curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/o/r/contents/{}" \\;`,
+        'cat ids | xargs -I{} curl -s "$BASE_URL/items/{}"',
+        'cat ids | xargs -I{} curl -s "http://localhost:$PORT/items/{}"',
+        'cat ids | xargs -I{} curl -s "https://api.github.com/repos/$OWNER/$REPO/issues/{}"',
+        'cat ids | xargs -I{} curl -s -o "$OUT/{}.json" https://example.net/items',
+        'cat ids | xargs -I{} curl -s -u "$USER:$PASS" https://example.net/{}',
+        `find . -name '*.id' -exec curl -s "$BASE_URL/items/{}" \\;`,
+        'curl -s https://api%2Erender.com/v1/services',
+    ])('%s is a read, so it runs without a card', command => {
+        expect(verdict(command)).toBe('allow');
     });
+
 
     test.each([
         `xh --resolve api.render.com:10.0.0.1 delete ${URL}`,
@@ -888,15 +1095,16 @@ describe('a raw DELETE to the Render API', () => {
         `xh DELETE --follow ${URL} --output GET`,
         `xh --cert=api.render.com/c.pem delete ${URL}`,
         `xh --cert api.render.com/c.pem delete --follow ${URL}`,
-    ])('%s reads the method ahead of the real URL', command => {
-        expect(verdict(command)).toBe('gate');
-    });
+    ])('%s reads the method ahead of the real URL, and is refused', refusedRenderApi);
 
     test.each([
         `curl -X DELETE https://api.render.com/v1/postgres/${DEV_DB}`,
         `curl -X DELETE https://api.render.com/v1/key-value/${DEV_KV}`,
         `curl -X DELETE https://api.render.com/v1/redis/${DEV_KV}`,
         `curl -X DELETE https://api.render.com/v1/cron-jobs/${DEV_CRON}`,
+    ])('%s deletes a listed dev datastore, and is refused', refusedRenderApi);
+
+    test.each([
         `render postgres delete ${DEV_DB}`,
         `render pg delete ${DEV_DB}`,
         `render keyvalues delete ${DEV_KV}`,
@@ -910,10 +1118,6 @@ describe('a raw DELETE to the Render API', () => {
         `render postgres suspend ${DEV_DB}`,
     ])('%s is on a listed dev resource, so it runs', command => {
         expect(verdict(command)).toBe('allow');
-    });
-
-    test('the card says what a delete can lose', () => {
-        expect(describeGate(`curl -sS -X DELETE ${URL}`, 'gated', '/tmp').summary).toContain("some deletes can't be undone: Render keeps no backup of a deleted database");
     });
 });
 
@@ -1068,7 +1272,6 @@ describe('a listed dev resource keeps its card when the line can change which re
         ['a restart under timeout, after cd', `cd /tmp && timeout 60 render restart ${DEV}`],
         ['help on ssh, which starts no ssh', `render ssh ${DEV} --help`],
         ['one line of SQL', `render psql ${DEV_DB} -c 'select 1' -o text`],
-        ['an API delete', `curl -X DELETE ${URL_DEV}`],
         ['a restart in a subshell that changes directory first', `(cd /tmp && render restart ${DEV})`],
         ['a restart inside an if', `if true; then render restart ${DEV}; fi`],
         ['a restart after set -euo pipefail', `set -euo pipefail; render restart ${DEV}`],
@@ -1084,7 +1287,6 @@ describe('a listed dev resource keeps its card when the line can change which re
         ['hash repointing render', `hash -p /tmp/evil render; render restart ${DEV}`],
         ['a coprocess named PATH', `coproc PATH { true; }; render restart ${DEV}`],
         ['a [[ ]] comparison assigning HOME', `[[ HOME=10 -eq 1 ]]; render restart ${DEV}`],
-        ['an API delete after a redirect storing a number in PATH', `true {PATH}>/dev/null; curl -X DELETE ${URL_DEV}`],
         ['an assignment pointing render at another API host', `RENDER_HOST=https://api.example.com render restart ${DEV}`],
         ['env setting the API host', `env RENDER_HOST=https://api.example.com render restart ${DEV}`],
         ['an assignment giving render another API key', `RENDER_API_KEY="$OTHER_RENDER_KEY" render restart ${DEV}`],
@@ -1101,6 +1303,11 @@ describe('a listed dev resource keeps its card when the line can change which re
         expect(verdict(command)).toBe('gate');
         expect(changesProduction(command, '/tmp')).toBe(true);
     });
+
+    test.each([
+        ['an API delete', `curl -X DELETE ${URL_DEV}`],
+        ['an API delete after a redirect storing a number in PATH', `true {PATH}>/dev/null; curl -X DELETE ${URL_DEV}`],
+    ])('%s is refused, not carded', (_name, command) => refusedRenderApi(command));
 });
 
 describe('a listed dev step needs the forms that run only what the guard read', () => {
@@ -1112,7 +1319,6 @@ describe('a listed dev step needs the forms that run only what the guard read', 
         ['a quoted string test before a restart', `[ -n "$X" ] && render restart ${DEV}`],
         ['a quoted comparison before a restart', `if [ "$a" = "b" ]; then render restart ${DEV}; fi`],
         ['an integer comparison before a restart', `if test "$a" -eq "$b"; then render restart ${DEV}; fi`],
-        ['an API delete over HTTPS', `curl -X DELETE https://api.render.com/v1/services/${DEV}/env-vars/FOO`],
         ['one line of SQL with plain output', `render psql ${DEV_DB} -c 'select 1' -o text`],
         ['one line of SQL with no output format, as on main', `render psql ${DEV_DB} -c "UPDATE orders SET note = 'x' WHERE id = 1"`],
         ['a printf status line before a restart', `printf 'Restarting %s\\n' "$service"; render restart ${DEV}`],
@@ -1133,10 +1339,13 @@ describe('a listed dev step needs the forms that run only what the guard read', 
         ['an echo whose word assigns', `echo "${'$'}{PATH:=/tmp/x}"; render restart ${DEV}`],
         ['a [[ ]] substitution in the operand', `[[ -f "$(touch x)" ]] && render restart ${DEV}`],
         ['a [[ ]] test whose redirect assigns PATH', `[[ -f x ]] >/tmp/o$[PATH=1]; render restart ${DEV}`],
-        ['an API delete with no scheme, which curl sends over HTTP', `curl -X DELETE api.render.com/v1/services/${DEV}/env-vars/FOO`],
     ])('%s gates', (_name, command) => {
         expect(verdict(command)).toBe('gate');
     });
+    test.each([
+        ['an API delete over HTTPS', `curl -X DELETE https://api.render.com/v1/services/${DEV}/env-vars/FOO`],
+        ['an API delete with no scheme, which curl sends over HTTP', `curl -X DELETE api.render.com/v1/services/${DEV}/env-vars/FOO`],
+    ])('%s is refused, not carded', (_name, command) => refusedRenderApi(command));
 });
 
 describe('a status line keeps a held dev change described as dev', () => {
