@@ -9459,6 +9459,16 @@ function shellReadsInput(cmd) {
   }
   return true;
 }
+function clientHostEncoded(cmd) {
+  const table = RENDER_API_CLIENTS.get(cmd.name);
+  if (!table)
+    return false;
+  const args = expandedEmitter(cmd)?.args ?? cmd.args;
+  const parsed = parseOptions(args, table);
+  const urls = cmd.name === "curl" || cmd.name === "wget" ? [...parsed.operandAt.map((at) => args[at]), ...parsed.options.filter(([name]) => name === "url" || name === "base").map(([, value]) => value ?? "")] : parsed.operandAt.slice(0, 2).map((at) => args[at]);
+  const host = (url) => url.replace(/^(?:[a-z][a-z0-9+.-]*)?:?\/\//i, "").replace(/^[^/?#@]*@/, "").split(/[/?#]/)[0];
+  return urls.some((url) => /%|[^\x00-\x7f]/.test(host(url)));
+}
 function curlGlobsUrl(cmd) {
   if (cmd.name !== "curl")
     return false;
@@ -9493,7 +9503,7 @@ function renderApiLineReason(commands, line) {
   };
   const all = commands.flatMap((cmd) => collect(cmd, undefined, false, 0));
   const names = (text) => /api\.render\.com/i.test(text);
-  const mayName = ({ cmd, oneWordFills }) => cmd.args.some(names) || !!expandedEmitter(cmd)?.args.some(names) || curlGlobsUrl(cmd) || oneWordFills && RENDER_API_CLIENTS.has(cmd.name) && cmd.args.some((a) => a.includes(FILLED));
+  const mayName = ({ cmd, oneWordFills }) => cmd.args.some(names) || !!expandedEmitter(cmd)?.args.some(names) || curlGlobsUrl(cmd) || clientHostEncoded(cmd) || oneWordFills && RENDER_API_CLIENTS.has(cmd.name) && cmd.args.some((a) => a.includes(FILLED));
   if (!names(line) && !all.some(mayName))
     return null;
   for (const { cmd, via, oneWordFills, tooDeep } of all) {
@@ -9505,7 +9515,7 @@ function renderApiLineReason(commands, line) {
 }
 function renderApiRefusal(program, why) {
   const client = RENDER_API_CLIENTS.has(program) && program !== "curl" && program !== "wget";
-  return `Raw Render API request refused: this line names api.render.com, or holds a word that can become it (a curl URL glob, an xargs or find placeholder), and ${program} on it may send something other than a GET or HEAD (${why}). ` + "Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; " + "for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. " + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${client ? ", with GET named before the URL" : ""}.`;
+  return `Raw Render API request refused: this line names api.render.com, or holds a word that can become it (a curl URL glob, an encoded host, an xargs or find placeholder), and ${program} on it may send something other than a GET or HEAD (${why}). ` + "Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; " + "for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. " + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${client ? ", with GET named before the URL" : ""}.`;
 }
 var RENDER_RESOURCE_ID_IN_TEXT = new RegExp(String.raw`(?<![a-z0-9-])[a-z]{3}-[a-z0-9]{20}(?:-[a-z])?(?![a-z0-9-])`, "g");
 function renderResourceIds(args) {

@@ -945,6 +945,9 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['a host curl\'s URL glob turns into api.render.com', `curl -X PUT -d x 'https://{api}.render.com/v1/services/x'`],
         ['a host a curl brace set turns into api.render.com', `curl -X PUT -d x 'https://a{p,}i.render.com/v1/services/x'`],
         ['a host a curl range turns into api.render.com', `curl -X PUT -d x 'https://[a-a]pi.render.com/v1/services/x'`],
+        ['a host with a percent-encoded dot', 'curl -X PUT -d x https://api%2Erender.com/v1/x'],
+        ['a host with a percent-encoded letter', 'curl -X PUT -d x https://%61pi.render.com/v1/x'],
+        ['a host with ideographic full stops, which IDNA maps to dots', 'curl -X PUT -d x https://api。render。com/v1/x'],
         ['a host xargs -I{} fills in', `echo api | xargs -I{} curl -X PUT -d x 'https://{}.render.com/v1/x'`],
         ['a host find -exec fills in', `find . -name x -exec curl -X PUT -d x 'https://{}.render.com/v1/x' \\;`],
         ['a host xargs -I% fills in', `echo api | xargs -I% curl -X PUT -d x 'https://%.render.com/v1/x'`],
@@ -1013,6 +1016,8 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         `curl -s 'https://example.net/items/{1,2}.json'`,
         `curl -g -X POST -d x 'https://example.net/items/{1}'`,
         `echo api | xargs -I{} curl -s 'https://{}.example.net/x'`,
+        'curl -s https://api%2Erender.com/v1/services',
+        'curl -X POST -d x https://example.net/items/a%20b',
     ])('%s is a read, so it runs without a card', command => {
         expect(verdict(command)).toBe('allow');
     });

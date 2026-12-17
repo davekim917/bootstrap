@@ -2950,6 +2950,22 @@ function shellReadsInput(cmd: ResolvedCommand): boolean {
     return true;
 }
 
+/**
+ * Whether an HTTP client step has a URL whose host the guard can't read as written: a % or a non-ASCII character in it,
+ * which curl's percent-decoding or IDNA mapping (U+3002 and the like to ".") can turn into any host.
+ */
+function clientHostEncoded(cmd: ResolvedCommand): boolean {
+    const table = RENDER_API_CLIENTS.get(cmd.name);
+    if (!table) return false;
+    const args = expandedEmitter(cmd)?.args ?? cmd.args;
+    const parsed = parseOptions(args, table);
+    const urls = cmd.name === 'curl' || cmd.name === 'wget'
+        ? [...parsed.operandAt.map(at => args[at]), ...parsed.options.filter(([name]) => name === 'url' || name === 'base').map(([, value]) => value ?? '')]
+        : parsed.operandAt.slice(0, 2).map(at => args[at]);
+    const host = (url: string) => url.replace(/^(?:[a-z][a-z0-9+.-]*)?:?\/\//i, '').replace(/^[^/?#@]*@/, '').split(/[/?#]/)[0];
+    return urls.some(url => /%|[^\x00-\x7f]/.test(host(url)));
+}
+
 /** Whether a curl step has a URL its own glob can rewrite: an unescaped { or [ in a transfer without --globoff. */
 function curlGlobsUrl(cmd: ResolvedCommand): boolean {
     if (cmd.name !== 'curl') return false;
@@ -2989,9 +3005,10 @@ function renderApiLineReason(commands: ResolvedCommand[], line: string): string 
     };
     const all = commands.flatMap(cmd => collect(cmd, undefined, false, 0));
     // The name counts in the line's text, in a word once the shell has joined its quotes, escapes and braces, in a curl
-    // URL its own glob can rewrite, and in a client word holding a placeholder xargs -I or find fills in.
+    // URL its own glob can rewrite, in a client URL whose host is encoded, and in a client word holding a placeholder
+    // xargs -I or find fills in.
     const names = (text: string) => /api\.render\.com/i.test(text);
-    const mayName = ({ cmd, oneWordFills }: LineStep) => cmd.args.some(names) || !!expandedEmitter(cmd)?.args.some(names) || curlGlobsUrl(cmd)
+    const mayName = ({ cmd, oneWordFills }: LineStep) => cmd.args.some(names) || !!expandedEmitter(cmd)?.args.some(names) || curlGlobsUrl(cmd) || clientHostEncoded(cmd)
         || (oneWordFills && RENDER_API_CLIENTS.has(cmd.name) && cmd.args.some(a => a.includes(FILLED)));
     if (!names(line) && !all.some(mayName)) return null;
     for (const { cmd, via, oneWordFills, tooDeep } of all) {
@@ -3005,7 +3022,7 @@ function renderApiLineReason(commands: ResolvedCommand[], line: string): string 
 
 function renderApiRefusal(program: string, why: string): string {
     const client = RENDER_API_CLIENTS.has(program) && program !== 'curl' && program !== 'wget';
-    return `Raw Render API request refused: this line names api.render.com, or holds a word that can become it (a curl URL glob, an xargs or find placeholder), and ${program} on it may send something other than a GET or HEAD (${why}). `
+    return `Raw Render API request refused: this line names api.render.com, or holds a word that can become it (a curl URL glob, an encoded host, an xargs or find placeholder), and ${program} on it may send something other than a GET or HEAD (${why}). `
         + 'Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; '
         + 'for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. '
         + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${client ? ', with GET named before the URL' : ''}.`;
