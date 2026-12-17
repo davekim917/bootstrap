@@ -31,8 +31,8 @@
  *     shell may take its commands from its input; anything else, and anything the guard can't read (a variable, a
  *     config file or alias named on the line, a word xargs or find fills in, an HTTPie or xh call naming no method
  *     without --ignore-stdin), is refused and pointed at propose_render_change. A line that never writes
- *     "api.render.com" (a URL from a script, a file or a variable the line doesn't set, a host only curl's own URL
- *     glob assembles), the clients' default config files (~/.curlrc, ~/.wgetrc, HTTPie's and xh's), a client run by
+ *     "api.render.com" and holds no curl URL glob (a URL from a script, a file or a variable the line doesn't set),
+ *     the clients' default config files (~/.curlrc, ~/.wgetrc, HTTPie's and xh's), a client run by
  *     another program (busybox, an interpreter) or by a script file, one a changed PATH finds, and an unquoted glob
  *     a file name fills in all go through. Render's own roles are the real control
  *   - mv, cp /dev/null, and redirect-based truncation (> file) are not in scope
@@ -2942,15 +2942,40 @@ function shellReadsInput(cmd: ResolvedCommand): boolean {
     return true;
 }
 
+/** Whether a curl step has a URL its own glob can rewrite: an unescaped { or [ in a transfer without --globoff. */
+function curlGlobsUrl(cmd: ResolvedCommand): boolean {
+    if (cmd.name !== 'curl') return false;
+    const args = expandedEmitter(cmd)?.args ?? cmd.args;
+    const parsed = parseOptions(args, CURL_OPTIONS);
+    const transfers: Array<{ globoff: boolean; urls: string[] }> = [{ globoff: false, urls: [] }];
+    for (const [name, value] of parsed.options) {
+        const current = transfers[transfers.length - 1];
+        if (name === 'next') transfers.push({ globoff: false, urls: [] });
+        else if (name === 'globoff' || name === 'no-globoff') current.globoff = name === 'globoff';
+        else if (name === 'url' && value !== undefined) current.urls.push(value);
+    }
+    const nextAt = parsed.options.filter(([name]) => name === 'next').map(([, , at]) => at);
+    for (const at of parsed.operandAt) transfers[nextAt.filter(n => n < at).length].urls.push(args[at]);
+    // In an xargs or find step, {} stands for a word the input or a match fills in, not for a glob the line wrote.
+    const written = (url: string) => (cmd.pos === undefined ? url.split(FILLED).join('') : url);
+    return transfers.some(({ globoff, urls }) => !globoff && urls.some(url => /(?:^|[^\\])[{[]/.test(written(url))));
+}
+
 /**
  * Why a line naming api.render.com is refused, or null. Wherever on the line the name sits, every HTTP client the line runs,
  * one under xargs or find included, must be proven to send only GET or HEAD requests with no body, and no shell on it
  * may take its commands from its input; the guard doesn't try to tell which client the name reaches.
  */
 function renderApiLineReason(commands: ResolvedCommand[], line: string): string | null {
-    // The name counts in the line's text, or in a word once the shell has joined its quotes, escapes and braces.
+    // The name counts in the line's text, in a word once the shell has joined its quotes, escapes and braces, and in a
+    // curl URL its own glob can rewrite into any host.
     const names = (text: string) => /api\.render\.com/i.test(text);
-    if (!names(line) && !commands.some(c => c.args.some(names) || !!expandedEmitter(c)?.args.some(names))) return null;
+    const steps = (cmd: ResolvedCommand, depth: number): ResolvedCommand[] => [cmd, ...(depth >= EXEC_NESTING_MAX ? [] : execRuns(cmd).flatMap(({ inner, tail }) => {
+        const inside = innerSteps(inner, tail);
+        return inside === RUNS_VARIABLE ? [] : inside.flatMap(step => steps(step, depth + 1));
+    }))];
+    const all = commands.flatMap(cmd => steps(cmd, 0));
+    if (!names(line) && !all.some(c => c.args.some(names) || !!expandedEmitter(c)?.args.some(names) || curlGlobsUrl(c))) return null;
     const refusal = (cmd: ResolvedCommand, depth: number): string | null => {
         const why = shellReadsInput(cmd) ? 'it runs commands from its input, which the guard can\'t read' : renderApiClientUnproven(cmd, line);
         if (why) return renderApiRefusal(cmd.name, why);
@@ -2975,7 +3000,7 @@ function renderApiLineReason(commands: ResolvedCommand[], line: string): string 
 
 function renderApiRefusal(program: string, why: string): string {
     const client = RENDER_API_CLIENTS.has(program) && program !== 'curl' && program !== 'wget';
-    return `Raw Render API request refused: this line names api.render.com, and ${program} on it may send something other than a GET or HEAD (${why}). `
+    return `Raw Render API request refused: this line names api.render.com, or a curl URL glob that can become it, and ${program} on it may send something other than a GET or HEAD (${why}). `
         + 'Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; '
         + 'for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. '
         + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${client ? ', with GET named before the URL' : ''}.`;

@@ -9457,9 +9457,35 @@ function shellReadsInput(cmd) {
   }
   return true;
 }
+function curlGlobsUrl(cmd) {
+  if (cmd.name !== "curl")
+    return false;
+  const args = expandedEmitter(cmd)?.args ?? cmd.args;
+  const parsed = parseOptions(args, CURL_OPTIONS);
+  const transfers = [{ globoff: false, urls: [] }];
+  for (const [name, value] of parsed.options) {
+    const current = transfers[transfers.length - 1];
+    if (name === "next")
+      transfers.push({ globoff: false, urls: [] });
+    else if (name === "globoff" || name === "no-globoff")
+      current.globoff = name === "globoff";
+    else if (name === "url" && value !== undefined)
+      current.urls.push(value);
+  }
+  const nextAt = parsed.options.filter(([name]) => name === "next").map(([, , at]) => at);
+  for (const at of parsed.operandAt)
+    transfers[nextAt.filter((n) => n < at).length].urls.push(args[at]);
+  const written = (url) => cmd.pos === undefined ? url.split(FILLED).join("") : url;
+  return transfers.some(({ globoff, urls }) => !globoff && urls.some((url) => /(?:^|[^\\])[{[]/.test(written(url))));
+}
 function renderApiLineReason(commands, line) {
   const names = (text) => /api\.render\.com/i.test(text);
-  if (!names(line) && !commands.some((c) => c.args.some(names) || !!expandedEmitter(c)?.args.some(names)))
+  const steps = (cmd, depth) => [cmd, ...depth >= EXEC_NESTING_MAX ? [] : execRuns(cmd).flatMap(({ inner, tail }) => {
+    const inside = innerSteps(inner, tail);
+    return inside === RUNS_VARIABLE ? [] : inside.flatMap((step) => steps(step, depth + 1));
+  })];
+  const all = commands.flatMap((cmd) => steps(cmd, 0));
+  if (!names(line) && !all.some((c) => c.args.some(names) || !!expandedEmitter(c)?.args.some(names) || curlGlobsUrl(c)))
     return null;
   const refusal = (cmd, depth) => {
     const why = shellReadsInput(cmd) ? "it runs commands from its input, which the guard can't read" : renderApiClientUnproven(cmd, line);
@@ -9489,7 +9515,7 @@ function renderApiLineReason(commands, line) {
 }
 function renderApiRefusal(program, why) {
   const client = RENDER_API_CLIENTS.has(program) && program !== "curl" && program !== "wget";
-  return `Raw Render API request refused: this line names api.render.com, and ${program} on it may send something other than a GET or HEAD (${why}). ` + "Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; " + "for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. " + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${client ? ", with GET named before the URL" : ""}.`;
+  return `Raw Render API request refused: this line names api.render.com, or a curl URL glob that can become it, and ${program} on it may send something other than a GET or HEAD (${why}). ` + "Make a Render change with the mcp__nanoclaw__propose_render_change tool, which shows an approval card, instead of retrying it in another form; " + "for one that tool does not take, such as deleting, suspending or creating a service or database, ask the operator. " + `A read runs when it is a GET or HEAD with no body, no config file, and no variable in its method or outside double quotes${client ? ", with GET named before the URL" : ""}.`;
 }
 var RENDER_RESOURCE_ID_IN_TEXT = new RegExp(String.raw`(?<![a-z0-9-])[a-z]{3}-[a-z0-9]{20}(?:-[a-z])?(?![a-z0-9-])`, "g");
 function renderResourceIds(args) {
