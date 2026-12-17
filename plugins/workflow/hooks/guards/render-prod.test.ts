@@ -925,6 +925,8 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         ['HTTPie PUT', `http PUT ${PROD_VAR}`],
         ['HTTPie with no method word', `http ${PROD_VAR}`],
         ['xh with no method word', `xh ${PROD_VAR}`],
+        ['HTTPie with a variable ahead of its operands, so which one is the URL is unknown', `http "$X" value=1 ${PROD_VAR}`],
+        ['xh with a variable ahead of its operands, so which one is the URL is unknown', `xh "$X" value=1 ${PROD_VAR}`],
         ['xh with a data item', `xh ${PROD_VAR} value=x`],
         ['HTTPie GET with a JSON item', `http GET ${PROD_VAR} 'value:=1'`],
         ['xh with a file item', `xh ${PROD_VAR} value@body.json`],

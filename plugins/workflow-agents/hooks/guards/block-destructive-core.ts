@@ -2851,8 +2851,8 @@ function httpieUnproven(cmd: ResolvedCommand, parsed: ParsedOptions, words: Clie
     const { value: lead, unread: leadUnread } = words[first];
     const methodWord = rest.length > 0 && (leadUnread ? /^[A-Za-z]*$/.test(lead.slice(0, lead.search(/[$\x60]/))) : /^[A-Za-z]+$/.test(lead));
     const [url, ...items] = methodWord ? rest : [first, ...rest];
-    if (!words[url].unread && !RENDER_API_URL.test(words[url].value)) return null;
     if (methodWord && leadUnread) return 'its method is in a variable';
+    if (!words[url].unread && !RENDER_API_URL.test(words[url].value)) return null;
     if (methodWord && !READ_METHOD.test(lead)) return `it sends ${lead.toUpperCase()}`;
     if (words[url].unread && !pinnedUnread(words[url].value)) return 'a variable can stand for an option';
     for (const at of items) {
