@@ -636,8 +636,8 @@ if (!codexHookManifest?.hooks?.PreToolUse) {
 }
 
 // The approval gates wait up to an hour for a decision, or as long as a hook's registration names in
-// NANOCLAW_GATE_WAIT_SECONDS, capped at the core's maximum. Claude Code lets a command hook that times out run the tool unless
-// it sets onFailure: block, so a hook timeout at or below the wait lets a rejected command run.
+// NANOCLAW_GATE_WAIT_SECONDS, capped at the core's maximum. A hook timeout at or below the wait ends a pending approval as a
+// failure, which onFailure: block (checkPreToolUseFailsClosed) turns into a refusal the operator never decided.
 const GATE_WAIT_SECONDS = 60 * 60;
 // The core's own cap, read from its source so the two cannot drift.
 const MAX_NAMED_GATE_WAIT_SECONDS = (() => {
@@ -653,8 +653,8 @@ const claudeGateHook = readJson('plugins/workflow/hooks/workflow-hooks.json')?.h
   .find((hook) => hook.command?.includes('guards/block-destructive.ts'));
 const claudeNamedWait = /^NANOCLAW_GATE_WAIT_SECONDS=([1-9][0-9]{0,8}) /.exec(claudeGateHook?.command ?? '')?.[1];
 const claudeGateWait = claudeNamedWait === undefined ? GATE_WAIT_SECONDS : Math.min(Number(claudeNamedWait), MAX_NAMED_GATE_WAIT_SECONDS);
-if (!(claudeGateHook?.timeout > claudeGateWait) || claudeGateHook?.onFailure !== 'block') {
-  fail(`the Claude block-destructive hook needs a timeout above its ${claudeGateWait}s approval wait and onFailure: block`);
+if (!(claudeGateHook?.timeout > claudeGateWait)) {
+  fail(`the Claude block-destructive hook needs a timeout above its ${claudeGateWait}s approval wait`);
 }
 // Codex has no onFailure: a hook that times out or crashes lets the tool run. codex-guard.sh denies on both, so its
 // watchdog must fire after the approval wait and before Codex's own timeout.
@@ -717,8 +717,8 @@ for (const retiredScript of [
 if (claudeManifest?.name !== 'bootstrap-workflow') {
   fail('plugins/workflow/.claude-plugin/plugin.json name must be bootstrap-workflow');
 }
-if (claudeManifest?.version !== '5.74.0') {
-  fail(`bootstrap-workflow release must be version 5.74.0 (found ${claudeManifest?.version})`);
+if (claudeManifest?.version !== '5.75.0') {
+  fail(`bootstrap-workflow release must be version 5.75.0 (found ${claudeManifest?.version})`);
 }
 if (codexManifest?.version !== '2.78.0') {
   fail(`bootstrap-workflow-agents release must be version 2.78.0 (found ${codexManifest?.version})`);
@@ -1423,6 +1423,107 @@ const codexClaudeMetadata = findFiles(
 if (codexClaudeMetadata.length > 0) {
   fail(`Codex plugin contains Claude metadata: ${codexClaudeMetadata.map((p) => path.relative(repoRoot, p)).join(', ')}`);
 }
+
+// Every PreToolUse hook a bootstrap manifest registers must fail closed: a hook that crashes, times out or cannot
+// start must stop the tool call, not let it through. Claude Code does that only for a handler with onFailure: block.
+// Codex and agy have no such field, so each command there must be a wrapper that turns its own failure into a deny.
+// A handler that fails open on purpose is exempt only by its manifest, matcher and script, with a reason; an exemption
+// that matches no registered handler is an error, so the map cannot outlive the hook it excuses.
+const PRE_TOOL_USE_FAIL_OPEN = [
+  {
+    entry: 'plugins/orchestrate/hooks/orchestrate-hooks.json Agent|Task',
+    script: '/hooks/route-spawn.mjs',
+    reason: "it only rewrites a spawn's model and effort and never denies; a broken router must not stop every sub-agent spawn",
+  },
+  {
+    entry: 'plugins/orchestrate/hooks/orchestrate-hooks.json ^SendMessage$',
+    script: '/hooks/revive-guard.mjs',
+    reason: 'it refuses only a costly revive of a stale helper; a broken guard must not stop every SendMessage',
+  },
+  {
+    entry: 'plugins/orchestrate/hooks/orchestrate-codex-hooks.json ^(spawn_agent|collaborationspawn_agent)$',
+    script: '/hooks/require-codex-context.mjs',
+    reason: 'it exits 2 on a malformed event, but Codex runs the tool when it times out or node cannot start; it enforces spawn hygiene, not a safety boundary',
+  },
+];
+const PRE_TOOL_USE_FAIL_CLOSED_WRAPPERS = {
+  codex: [{ command: 'bash "${PLUGIN_ROOT}/hooks/codex-guard.sh"', minTimeout: codexWatchdog + 1 }],
+  agy: [],
+};
+
+function hookManifestSources() {
+  const sources = [];
+  const add = (runtime, label, manifest) => {
+    if (!sources.some((s) => s.runtime === runtime && s.label === label)) sources.push({ runtime, label, manifest });
+  };
+  const fromField = (field, base, runtime, owner) => {
+    for (const item of Array.isArray(field) ? field : field === undefined ? [] : [field]) {
+      if (typeof item === 'string') {
+        const file = path.posix.normalize(path.posix.join(base, item));
+        add(runtime, file, readJson(file));
+      } else if (item && typeof item === 'object') {
+        add(runtime, `${owner} (inline hooks)`, { hooks: item });
+      } else {
+        fail(`${owner}: hooks entry ${JSON.stringify(item)} is neither a path nor an inline hooks object`);
+      }
+    }
+  };
+  for (const dir of pluginDirs()) {
+    const runtimes = [];
+    for (const [metaDir, runtime] of [['.claude-plugin', 'claude'], ['.codex-plugin', 'codex'], ['.antigravity-plugin', 'agy']]) {
+      const metaPath = `${dir}/${metaDir}/plugin.json`;
+      if (!exists(metaPath)) continue;
+      runtimes.push(runtime);
+      fromField(readJson(metaPath)?.hooks, dir, runtime, metaPath);
+    }
+    const defaultFile = `${dir}/hooks/hooks.json`;
+    if (exists(defaultFile)) {
+      for (const runtime of new Set(['claude', ...runtimes])) add(runtime, defaultFile, readJson(defaultFile));
+    }
+  }
+  for (const [marketplacePath, runtime] of [['.claude-plugin/marketplace.json', 'claude'], ['.agents/plugins/marketplace.json', 'codex']]) {
+    for (const entry of pluginEntries(readJson(marketplacePath))) {
+      const base = normalizeSource(sourcePath(entry)).replace(/^\.\//, '');
+      fromField(entry.hooks, base, runtime, `${marketplacePath} entry ${entry.name}`);
+    }
+  }
+  return sources;
+}
+
+function checkPreToolUseFailsClosed() {
+  const used = new Set();
+  let handlers = 0;
+  for (const { runtime, label, manifest } of hookManifestSources()) {
+    for (const group of Array.isArray(manifest?.hooks?.PreToolUse) ? manifest.hooks.PreToolUse : []) {
+      const entry = `${label} ${group?.matcher ?? '(every tool)'}`;
+      for (const hook of Array.isArray(group?.hooks) ? group.hooks : []) {
+        handlers++;
+        const command = String(hook?.command ?? '');
+        const shown = JSON.stringify(hook?.command ?? hook?.type);
+        const exemption = PRE_TOOL_USE_FAIL_OPEN.find((e) => e.entry === entry && command.includes(e.script));
+        if (exemption) {
+          used.add(exemption);
+          continue;
+        }
+        if (runtime === 'claude') {
+          if (hook?.onFailure !== 'block') fail(`${entry}: PreToolUse hook ${shown} must set onFailure: "block", or carry a reason in PRE_TOOL_USE_FAIL_OPEN`);
+          continue;
+        }
+        const wrapper = PRE_TOOL_USE_FAIL_CLOSED_WRAPPERS[runtime].find((w) => command.startsWith(w.command));
+        if (!wrapper) {
+          fail(`${entry}: ${runtime} has no onFailure, so PreToolUse hook ${shown} must run through a wrapper that denies on its own failure (${PRE_TOOL_USE_FAIL_CLOSED_WRAPPERS[runtime].map((w) => w.command).join(', ') || 'none exists'}), or carry a reason in PRE_TOOL_USE_FAIL_OPEN`);
+        } else if (hook?.async === true || !(hook?.timeout >= wrapper.minTimeout)) {
+          fail(`${entry}: PreToolUse hook ${shown} must run synchronously with a timeout of at least ${wrapper.minTimeout}s, so the wrapper's watchdog denies before the runtime gives up on it`);
+        }
+      }
+    }
+  }
+  if (handlers === 0) fail('found no PreToolUse hook in any plugin manifest; the fail-closed walk discovered nothing');
+  for (const exemption of PRE_TOOL_USE_FAIL_OPEN) {
+    if (!used.has(exemption)) fail(`PRE_TOOL_USE_FAIL_OPEN names ${exemption.script} under ${exemption.entry}, which no manifest registers; remove the exemption`);
+  }
+}
+checkPreToolUseFailsClosed();
 
 if (errors.length > 0) {
   console.error('Plugin boundary check failed:');
