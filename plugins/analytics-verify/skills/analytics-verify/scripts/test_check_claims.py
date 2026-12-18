@@ -653,7 +653,7 @@ class ReceiptParsing(ReceiptCase):
             self.assertIn('no "Blocking" section', out)
 
     def test_clear_with_notes_passes_and_prints_them_after_the_result(self):
-        notes = ('- N1 "soared" is stronger than a 3% rise needs; "rose" reads plainer.',
+        notes = ('- N1 "soared" at reply.md:3 is stronger than the rise needs; "rose" reads plainer.',
                  '- N2 a split by region, which the request did not ask for, could follow.')
         code, out = self.receipt(self.header() + with_notes(*notes))
         self.assertEqual(code, 0, out)
@@ -1473,7 +1473,9 @@ class ReceiptFrame(ReceiptCase):
         self.assertIn('CLEAR, but the Frame says "Answers it: no"', out)
 
     def test_clear_refuses_an_unbridged_reference(self):
-        for ref in ('unbridged: -0.5 vs +0.2.', 'Unbridged.', '**unbridged** gap of 3 points', '`unbridged`: see step 3'):
+        for ref in ('unbridged: -0.5 vs +0.2.', 'Unbridged.', '**unbridged** gap of 3 points', '`unbridged`: see step 3',
+                    'the unbridged gap: -0.5 vs +0.2.', 'gap of 3 points to the dashboard, not bridged',
+                    'contradicts the dashboard figure', 'not bridged.'):
             code, out = self.receipt(self.header() + re.sub(r'^Reference:.*$', 'Reference: ' + ref, SECTIONS, flags=re.M))
             self.assertEqual(code, 1, ref)
             self.assertIn('CLEAR, but the Frame says "Reference:', out)
@@ -1481,6 +1483,26 @@ class ReceiptFrame(ReceiptCase):
                     'none exists (looked at the dashboard and the metric registry).'):
             code, out = self.receipt(self.header() + re.sub(r'^Reference:.*$', 'Reference: ' + ref, SECTIONS, flags=re.M))
             self.assertEqual(code, 0, ref + out)
+
+    def test_clear_refuses_any_answers_it_but_yes_or_partly(self):
+        for answer in ('not really: the channel split the request asked for is missing', 'Not fully.',
+                       'mostly', 'unclear: the measure differs from the request'):
+            code, out = self.receipt(self.header() + swap(SECTIONS, 'Answers it: yes.', 'Answers it: ' + answer))
+            self.assertEqual(code, 1, answer)
+            self.assertIn('CLEAR, but the Frame says "Answers it:', out)
+
+    def test_a_note_that_states_a_figure_fails_the_receipt(self):
+        for note in ('- N1 the 12% growth figure in line 3 is actually 9% per the source.',
+                     '- N1 the total at reply.md:4 should read $1,250.', '- N2 about 3 in 10 orders are unlinked.'):
+            code, out = self.receipt(self.header() + with_notes(note))
+            self.assertEqual(code, 1, note)
+            self.assertIn('a Note states a figure', out)
+
+    def test_a_note_may_point_at_lines_and_ids(self):
+        for note in ('- N1 bind the measure at reply.md:3-5 to the registry.', '- N2 reply:11, 14 and notes:7 need their source.',
+                     '- **N3** see B2 from round 2 and lines 4 and 6.', '- N4 the claim in verify-r2.md at step 6 needs a binding.'):
+            code, out = self.receipt(self.header() + with_notes(note))
+            self.assertEqual(code, 0, note + out)
 
     def test_clear_allows_answers_it_partly_or_yes_with_an_empty_blocking_table(self):
         for answer in ('partly: the regional follow-up, which the request did not ask for, is left out.', 'Partly',
@@ -1493,7 +1515,7 @@ class ReceiptFrame(ReceiptCase):
         nothing back."""
         for line, value in (('Answers it', 'partly: the regional follow-up, which the request did not ask for, is left out.'),
                             ('Choices', 'the author picked the calendar year; the trailing year gives the same answer.'),
-                            ('Reference', 'agrees with the finance dashboard to the shown precision.')):
+                            ('Reference', 'reconciled: agrees with the finance dashboard to the shown precision.')):
             text = re.sub(rf'^{line}:.*$', f'{line}: {value}', SECTIONS, flags=re.M)
             self.assertIn(f'{line}: {value}', text)
             code, out = self.receipt(self.header() + text)

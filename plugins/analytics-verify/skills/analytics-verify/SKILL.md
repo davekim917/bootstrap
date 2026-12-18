@@ -197,8 +197,8 @@ If you're unsure which loop a data claim needs, use the full loop.
    `verifier:` line of its own report, not from your request.
 
    A same-family round can't clear a deliverable the latest cross-family round left open:
-   not CLEAR, a report the receipt can't read, Blocking rows, "Answers it: no" or an
-   unbridged Reference (the receipt refuses it). When the verifier can't be reached (after `codex-exec`'s
+   not CLEAR, a report the receipt can't read, Blocking rows, or a Frame whose "Answers it:"
+   isn't yes or partly or whose Reference isn't reconciled, bridged or none (the receipt refuses it). When the verifier can't be reached (after `codex-exec`'s
    fallback account, or a missed deadline above), run `round --unreachable <report>`,
    naming the report that start was given: it doesn't count against the budget. Retry
    silently: post nothing to the requester, schedule the retry yourself (`wait` or
@@ -269,7 +269,8 @@ If you're unsure which loop a data claim needs, use the full loop.
 
    Below the stamp, paste the receipt's "Notes for the requester" as they are, under
    "Notes from the check (not blocking):". They are the verifier's points on framing, scope
-   and wording; the requester decides what to do with them. Paste them word for word: add
+   and wording, and carry no figure (the receipt refuses a Note that does); the requester
+   decides what to do with them. Paste them word for word: add
    nothing and restate none of them in your own words, since a retyped Note is no longer the verifier's.
 
    Name the verifier's actual model and reasoning effort, from its output header or the

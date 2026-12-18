@@ -46,7 +46,9 @@ Every problem you find is one of two kinds, and only one holds the deliverable b
   conclusion, an alternative framing that leaves the answer standing, process and format.
   Notes go to the requester beside the deliverable. They never hold it back, so don't
   inflate one into Blocking to get it fixed, and don't drop a real Blocking problem into
-  Notes to get the deliverable out.
+  Notes to get the deliverable out. A Note states no figure and never disputes a shown
+  number: point at the line instead ("reply.md:3"). A number you think is wrong is
+  Blocking. The receipt refuses a report whose Notes carry a figure.
 
 These are Blocking even when the deliverable's conclusion survives them:
 - a false statement of fact, or one you can't establish is true;
@@ -122,7 +124,8 @@ Work in this order. A number can only be right for a question you've pinned down
 5. **Check that it answers all of the question.** Every period, segment and channel the
    request covers is answered, or left out with a reason the requester would accept; a part
    the request asked for and the deliverable silently drops is Blocking. Analyses, cuts,
-   precision or follow-ups the request didn't ask for are Notes, never Blocking.
+   precision or follow-ups the request didn't ask for are Notes, unless leaving them out
+   changes the answer the deliverable leads with (step 2): then they are Blocking.
 6. **List the claims from the deliverable alone:** every one that
    [needs a ledger entry](#what-needs-a-ledger-entry). Only then open the ledger's
    claims (you've already read its `ask`). A claim with no ledger entry that `check` doesn't
@@ -206,14 +209,14 @@ verdict: CLEAR | CHANGES
 Question: <the request in your own words, and what the requester will do with it>
 Measure: <what is counted or summed, on what basis, for which population, grain and period>
 Choices: <ok, or which choice was unlisted, unrun, or flips the answer>
-Reference: <reconciled, bridged, none exists (where you looked), or the unbridged gap>
-Answers it: <yes, partly or no, and why>
+Reference: <starts with reconciled, bridged or none (where you looked); otherwise the gap, which blocks>
+Answers it: <starts with yes, partly or no, and why>
 
 ## Blocking
 | ID | Where | Deliverable says | Actually | Evidence | Fix |
 
 ## Notes
-- <N1> <one line each: what, where, and what would improve it>
+- <N1> <one line each: what, where (file:line), and what would improve it; no figures>
 
 ## Confirmed
 ## Not checked, and why
@@ -226,9 +229,9 @@ Answers it: <yes, partly or no, and why>
   "cut"). Keep a fix to the smallest change that removes the problem. Writing a fix doesn't
   clear the item: the next round checks the replacement.
 - The Frame records the question you checked against. A frame problem that is Blocking goes
-  in the Blocking table too. A CLEAR whose Frame says `Answers it: no` or an `unbridged`
-  Reference contradicts itself, and the receipt refuses it; the other Frame lines hold nothing
-  back.
+  in the Blocking table too. The receipt refuses a CLEAR unless `Reference:` starts
+  with reconciled, bridged or none and `Answers it:` starts with yes or partly; the other
+  Frame lines hold nothing back.
 - `verdict: CLEAR` when the Blocking table is empty (write "none" under it). Notes don't
   change the verdict.
 - In `verifier:`, name the model and reasoning effort you're actually running on. Write

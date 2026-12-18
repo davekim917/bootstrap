@@ -2492,13 +2492,30 @@ def _report_shape(lines, i, fields):
 
 def _frame_refusal(frame):
     """Why a CLEAR contradicts its own Frame, or None."""
-    if re.match(r'no\b', frame.get('answers it', ''), re.I):
-        return (f'CLEAR, but the Frame says "Answers it: {frame["answers it"][:40]}": a deliverable that does not '
-                'answer the question cannot clear')
-    if re.match(r'[\W_]*unbridged\b', frame.get('reference', ''), re.I):
-        return (f'CLEAR, but the Frame says "Reference: {frame["reference"][:40]}": a gap to the reference that the '
-                'deliverable does not bridge cannot clear')
+    if not re.match(r'[\W_]*(yes|partly)\b', frame.get('answers it', ''), re.I):
+        return (f'CLEAR, but the Frame says "Answers it: {frame["answers it"][:40]}": only "yes" or "partly" '
+                'can clear; a deliverable that does not answer the question cannot')
+    if not re.match(r'[\W_]*(reconciled|bridged|none)\b', frame.get('reference', ''), re.I):
+        return (f'CLEAR, but the Frame says "Reference: {frame["reference"][:40]}": only "reconciled", "bridged" '
+                'or "none" can clear; a gap to the reference that the deliverable does not bridge cannot')
     return None
+
+
+_NOT_FIGURES = tuple(re.compile(p, re.I) for p in (
+    r'^\s*(?:[-*+]|\d+[.)])?\s*[*_]*N\d+[*_]*[.:)]?',
+    r'\b[\w./-]+\.(?:md|json|csv|sql|py|html|txt|ya?ml)(?::\d+(?:\s*[-–,]\s*\d+)*)?',
+    r'\b[\w-]+:\d+(?:\s*[-–,]\s*\d+)*',
+    r'\blines?\s+\d+(?:\s*(?:[-–,]|and)\s*\d+)*',
+    r'\b[BN]\d+\b', r'\bverify-r\d+', r'\brounds?\s+\d+', r'\bsteps?\s+\d+[a-z]?',
+))
+
+
+def _note_figure(line):
+    """The first number a Note states once its ID and line references are set aside, or None."""
+    for pattern in _NOT_FIGURES:
+        line = pattern.sub(' ', line)
+    m = re.search(r'\d[\d,.]*%?', line)
+    return m.group(0) if m else None
 
 
 def _open_cross_family_round(report):
@@ -2794,6 +2811,10 @@ def cmd_receipt(args):
     present, rows = _blocking(lines[i:])
     if present and rows and verdict == 'CLEAR':
         f.fail('receipt', f'CLEAR with {len(rows)} open row(s) under "Blocking"')
+    for note in _notes(lines[i:]):
+        if (figure := _note_figure(note)):
+            f.fail('receipt', f'a Note states a figure ("{figure}" in "{note.strip()[:60]}"): Notes carry no figure, '
+                              'and a number the verifier thinks is wrong is Blocking. Run the verifier again')
     for line in f.fails:
         print(line)
     if f.fails:
