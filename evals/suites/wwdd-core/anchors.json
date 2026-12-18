@@ -1,0 +1,18 @@
+{
+  "plugin": "wwdd",
+  "skill": "wwdd",
+  "required_substrings": [
+    "Grain before SQL",
+    "metric registry",
+    "semantic layer",
+    "golden",
+    "datalexicon.dev",
+    "wwed",
+    "wwpd",
+    "analytics-verify",
+    "references/data-principles.md"
+  ],
+  "required_references": [
+    "references/data-principles.md"
+  ]
+}

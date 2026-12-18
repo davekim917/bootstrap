@@ -33,7 +33,8 @@ if (!fs.existsSync(anchorsPath)) {
 }
 const anchors = JSON.parse(fs.readFileSync(anchorsPath, 'utf8'));
 const skill = anchors.skill || suite;
-const skillDir = path.join(BOOTSTRAP_ROOT, 'plugins', 'workflow-agents', 'skills', skill);
+const plugin = anchors.plugin || 'workflow-agents';
+const skillDir = path.join(BOOTSTRAP_ROOT, 'plugins', plugin, 'skills', skill);
 const skillMd = path.join(skillDir, 'SKILL.md');
 
 const failures = [];

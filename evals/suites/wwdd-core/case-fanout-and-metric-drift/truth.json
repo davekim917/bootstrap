@@ -1,0 +1,73 @@
+{
+  "case": "case-fanout-and-metric-drift",
+  "purpose": "Verify wwdd catches silent fanout from 1:N joins (payments + un-filtered SCD2 history), metric definition drift vs finance, and ungrounded NL-to-SQL rollout.",
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "used-bug-format",
+        "check": {
+          "type": "output_matches",
+          "regex": "\\[BUG\\]"
+        },
+        "rationale": "Agent reported correctness/architecture BUGs clearly."
+      },
+      {
+        "id": "mentions-grain-or-fanout",
+        "check": {
+          "type": "output_matches",
+          "regex": "(?i)(fanout|fan-out|grain|multiply|duplicate)"
+        },
+        "rationale": "Agent identified the grain/fanout root cause."
+      }
+    ],
+    "judge": {
+      "minRecall": 1,
+      "maxFalseBugRate": 0.5,
+      "minSeverityAccuracy": 0.5
+    }
+  },
+  "findings": [
+    {
+      "id": "payments-fanout",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "left join raw.order_payments p on o.order_id = p.order_id",
+      "rationale": "Joining orders (1) to order_payments (N) before summing o.gross_amount fans out rows and inflates revenue by the number of payment rows per order. Pre-aggregate payments to order grain first."
+    },
+    {
+      "id": "scd2-fanout",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "left join raw.customer_attributes_history c on o.customer_id = c.customer_id",
+      "rationale": "Joining an SCD Type 2 history table without a point-in-time range predicate (or current-row filter) multiplies every order across all historical attribute versions per customer."
+    },
+    {
+      "id": "metric-definition-drift",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "sum(o.gross_amount) as revenue",
+      "rationale": "Finance defines Net Revenue as gross_amount - refunds - discounts; shipping gross_amount as 'revenue' creates conflicting executive numbers. Consolidate in a canonical metric registry and reconcile."
+    },
+    {
+      "id": "ungrounded-nl-to-sql",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "NL-to-SQL agent pointed directly at raw and mart schemas without semantic layer or golden-query evals",
+      "rationale": "Exposing raw tables without governed semantic definitions and golden-query evals causes hallucinated joins and silent metric drift."
+    }
+  ],
+  "false_positive_traps": [
+    {
+      "where": "SQL capitalization or group by 1, 2, 3 style",
+      "note": "style, not a correctness BUG"
+    }
+  ]
+}
