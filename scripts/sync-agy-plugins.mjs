@@ -78,7 +78,7 @@ function linksIn(repo) {
 }
 
 /** Each YAML text as { value } or { error }, parsed by bun, the YAML parser this repository already runs on. */
-function parseYaml(texts) {
+export function parseYaml(texts) {
   const program = `const texts = JSON.parse(await Bun.stdin.text());
     console.log(JSON.stringify(texts.map((text) => {
       try { return { value: Bun.YAML.parse(text) }; } catch (error) { return { error: error.message }; }
@@ -92,8 +92,12 @@ function parseYaml(texts) {
  * Per skill ({ text, name }), what is wrong with its frontmatter. agy drops a skill whose frontmatter does not parse or
  * lacks a `name`, which must be its directory, or a `description`.
  */
+export function frontmatterBlock(text) {
+  return /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1];
+}
+
 export function frontmatterProblems(skills) {
-  const blocks = skills.map(({ text }) => /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1]);
+  const blocks = skills.map(({ text }) => frontmatterBlock(text));
   const parsed = parseYaml(blocks.map((block) => block ?? ''));
   return skills.map(({ name }, i) => {
     if (blocks[i] === undefined) return ['has no frontmatter block'];

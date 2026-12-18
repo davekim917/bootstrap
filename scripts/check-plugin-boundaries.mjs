@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RETIRED_AGENT_NAMES, discoverRetiredAgents } from './retire-bootstrap-agents.mjs';
+import { frontmatterBlock, parseYaml } from './sync-agy-plugins.mjs';
 
 /** The five effort shims the orchestrate plugin dispatches to, one per level. */
 const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -1579,7 +1580,8 @@ function checkPreToolUseFailsClosed() {
 checkPreToolUseFailsClosed();
 
 // Claude Code also runs hooks declared in a plugin skill's frontmatter, which the walk above does not read. Rather than
-// parse a second hook surface, a skill or agent file under plugins/ may not declare hooks at all.
+// walk a second hook surface, no Markdown file under plugins/ may declare a top-level hooks key in its frontmatter, as
+// the YAML parser reads it, so a skill or agent at any path is covered.
 function checkNoFrontmatterHooks() {
   const files = [];
   const visit = (dir) => {
@@ -1587,19 +1589,23 @@ function checkNoFrontmatterHooks() {
       if (entry.name === 'node_modules' || entry.name === '.git') continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) visit(full);
-      else if (entry.name === 'SKILL.md' || (entry.name.endsWith('.md') && full.split(path.sep).includes('agents'))) files.push(full);
+      else if (entry.name.endsWith('.md')) files.push(full);
     }
   };
   visit(path.join(repoRoot, 'plugins'));
-  for (const full of files) {
-    const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
-    if (lines[0] !== '---') continue;
-    const end = lines.indexOf('---', 1);
-    const frontmatter = lines.slice(1, end === -1 ? lines.length : end);
-    if (frontmatter.some((line) => /^["']?hooks["']?\s*:/.test(line))) {
-      fail(`${path.relative(repoRoot, full)} must not declare hooks in its frontmatter; register hooks in a plugin hooks manifest, where the PreToolUse walk checks them`);
+  const withoutBom = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+  const withFrontmatter = files
+    .map((full) => ({ relative: path.relative(repoRoot, full), block: frontmatterBlock(withoutBom(fs.readFileSync(full, 'utf8'))) }))
+    .filter(({ block }) => block !== undefined);
+  const parsed = parseYaml(withFrontmatter.map(({ block }) => block));
+  withFrontmatter.forEach(({ relative }, i) => {
+    const { value, error } = parsed[i];
+    if (error !== undefined) {
+      fail(`${relative}: its frontmatter does not parse, so it cannot be shown to declare no hooks: ${error}`);
+    } else if (value !== null && typeof value === 'object' && Object.keys(value).some((key) => key.toLowerCase() === 'hooks')) {
+      fail(`${relative} must not declare hooks in its frontmatter; register hooks in a plugin hooks manifest, where the PreToolUse walk checks them`);
     }
-  }
+  });
 }
 checkNoFrontmatterHooks();
 
