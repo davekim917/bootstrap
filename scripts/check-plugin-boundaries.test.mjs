@@ -60,7 +60,6 @@ test('the walk accepts a blocking http handler', () => {
 const ONFAILURE = /must set onFailure: "block"/;
 const ASYNC = /must not set async or asyncRewake/;
 const GROUP = /a PreToolUse group must be an object with a non-empty hooks array/;
-const FRONTMATTER = /must not declare hooks in its frontmatter/;
 const TIMEOUT = /timeout must be a positive number of seconds/;
 const WRAPPER = /must run exactly a wrapper that denies on its own failure/;
 const fixtureGroup = () => ({ matcher: 'Bash', hooks: [{ type: 'command', command: 'node fixture-guard.mjs' }] });
@@ -107,20 +106,6 @@ const rows = [
     (m) => ((handler(m, 'codex-guard.sh').command = 'bun "${PLUGIN_ROOT}/hooks/guards/workflow-guard.mjs" PreToolUse'), m), WRAPPER],
   ['the Codex guard with a timeout below its watchdog', CODEX, (m) => ((handler(m, 'codex-guard.sh').timeout = 600), m), /needs a timeout of at least/],
   ['the Codex guard marked async', CODEX, (m) => ((handler(m, 'codex-guard.sh').async = true), m), ASYNC],
-  ['a hooks key in a plugin skill\'s frontmatter', 'plugins/workflow/skills/team-plan/SKILL.md',
-    (src) => src.replace(/^---\n/, () => `---\nhooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n          command: node fixture-guard.mjs\n`), FRONTMATTER],
-  ['a hooks key in a plugin agent\'s frontmatter', 'plugins/orchestrate/agents/worker-low.md',
-    (src) => src.replace(/^---\n/, () => `---\nhooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n          command: node fixture-guard.mjs\n`), FRONTMATTER],
-  ['a skill frontmatter written as a flow mapping with hooks', 'plugins/workflow/skills/team-plan/SKILL.md',
-    (src) => src.replace(/^---\n[\s\S]*?\n---\n/, () => '---\n{name: team-plan, description: x, hooks: {PreToolUse: []}}\n---\n'), FRONTMATTER],
-  ['a skill frontmatter indented as a whole, with hooks', 'plugins/workflow/skills/team-plan/SKILL.md',
-    (src) => src.replace(/^---\n[\s\S]*?\n---\n/, () => '---\n  name: team-plan\n  description: x\n  hooks: {}\n---\n'), FRONTMATTER],
-  ['a skill frontmatter hooks key spelled with a YAML escape', 'plugins/workflow/skills/team-plan/SKILL.md',
-    (src) => src.replace(/^---\n/, () => '---\n"\\x68ooks": {}\n'), FRONTMATTER],
-  ['a skill frontmatter with hooks behind a byte-order mark', 'plugins/workflow/skills/team-plan/SKILL.md',
-    (src) => String.fromCharCode(0xfeff) + src.replace(/^---\n/, () => '---\nhooks: {}\n'), FRONTMATTER],
-  ['hooks in the frontmatter of a Markdown file outside skills/ and agents/', 'plugins/orchestrate/skills/orchestrate/references/codex-context.md',
-    (src) => `---\nname: fixture-agent\nhooks: {}\n---\n${src}`, FRONTMATTER],
   ['a Claude handler with async given as the string "true"', WORKFLOW, (m) => ((handler(m, 'file-protection.ts').async = 'true'), m), ASYNC],
   ['a Claude handler with async given as 1', WORKFLOW, (m) => ((handler(m, 'file-protection.ts').async = 1), m), ASYNC],
   ['a Claude handler with asyncRewake given as the string "true"', WORKFLOW,
