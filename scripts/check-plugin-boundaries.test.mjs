@@ -60,6 +60,8 @@ test('the walk accepts a blocking http handler', () => {
 const ONFAILURE = /must set onFailure: "block"/;
 const ASYNC = /must not set async or asyncRewake/;
 const GROUP = /a PreToolUse group must be an object with a non-empty hooks array/;
+const FRONTMATTER = /must not declare hooks in its frontmatter/;
+const TIMEOUT = /timeout must be a positive number of seconds/;
 const WRAPPER = /must run exactly a wrapper that denies on its own failure/;
 const fixtureGroup = () => ({ matcher: 'Bash', hooks: [{ type: 'command', command: 'node fixture-guard.mjs' }] });
 
@@ -105,6 +107,17 @@ const rows = [
     (m) => ((handler(m, 'codex-guard.sh').command = 'bun "${PLUGIN_ROOT}/hooks/guards/workflow-guard.mjs" PreToolUse'), m), WRAPPER],
   ['the Codex guard with a timeout below its watchdog', CODEX, (m) => ((handler(m, 'codex-guard.sh').timeout = 600), m), /needs a timeout of at least/],
   ['the Codex guard marked async', CODEX, (m) => ((handler(m, 'codex-guard.sh').async = true), m), ASYNC],
+  ['a hooks key in a plugin skill\'s frontmatter', 'plugins/workflow/skills/team-plan/SKILL.md',
+    (src) => src.replace(/^---\n/, () => `---\nhooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n          command: node fixture-guard.mjs\n`), FRONTMATTER],
+  ['a hooks key in a plugin agent\'s frontmatter', 'plugins/orchestrate/agents/worker-low.md',
+    (src) => src.replace(/^---\n/, () => `---\nhooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n          command: node fixture-guard.mjs\n`), FRONTMATTER],
+  ['a Claude handler with async given as the string "true"', WORKFLOW, (m) => ((handler(m, 'file-protection.ts').async = 'true'), m), ASYNC],
+  ['a Claude handler with async given as 1', WORKFLOW, (m) => ((handler(m, 'file-protection.ts').async = 1), m), ASYNC],
+  ['a Claude handler with asyncRewake given as the string "true"', WORKFLOW,
+    (m) => ((handler(m, 'block-askuser-during-auto.ts').asyncRewake = 'true'), m), ASYNC],
+  ['the Codex guard with async given as the string "true"', CODEX, (m) => ((handler(m, 'codex-guard.sh').async = 'true'), m), ASYNC],
+  ['the Codex guard with its timeout given as a string', CODEX, (m) => ((handler(m, 'codex-guard.sh').timeout = '99999'), m), TIMEOUT],
+  ['a Claude handler with its timeout given as a string', WORKFLOW, (m) => ((handler(m, 'block-destructive.ts').timeout = '3660'), m), TIMEOUT],
   ['an exemption removed from the map', 'scripts/check-plugin-boundaries.mjs',
     (src) => src.replace(/\n  \{\n    manifest: 'plugins\/orchestrate\/hooks\/orchestrate-hooks\.json',\n    matcher: '\^SendMessage\$',[\s\S]*?\n  \},/, ''),
     /revive-guard\.mjs\\?".* must set onFailure/],

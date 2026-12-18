@@ -1542,8 +1542,12 @@ function checkPreToolUseFailsClosed() {
         }
         handlers++;
         const shown = JSON.stringify(hook.command ?? hook.url);
-        if (hook.async === true || hook.asyncRewake === true) {
-          fail(`${entry}: PreToolUse hook ${shown} must not set async or asyncRewake; a background hook cannot block`);
+        if (![undefined, false].includes(hook.async) || ![undefined, false].includes(hook.asyncRewake)) {
+          fail(`${entry}: PreToolUse hook ${shown} must not set async or asyncRewake (absent or false only); a background hook cannot block`);
+          continue;
+        }
+        if (hook.timeout !== undefined && !(typeof hook.timeout === 'number' && Number.isFinite(hook.timeout) && hook.timeout > 0)) {
+          fail(`${entry}: PreToolUse hook ${shown} timeout must be a positive number of seconds`);
           continue;
         }
         const exemption = PRE_TOOL_USE_FAIL_OPEN.find((e) => e.manifest === label && e.matcher === matcher && e.command === hook.command);
@@ -1573,6 +1577,31 @@ function checkPreToolUseFailsClosed() {
   }
 }
 checkPreToolUseFailsClosed();
+
+// Claude Code also runs hooks declared in a plugin skill's frontmatter, which the walk above does not read. Rather than
+// parse a second hook surface, a skill or agent file under plugins/ may not declare hooks at all.
+function checkNoFrontmatterHooks() {
+  const files = [];
+  const visit = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === '.git') continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) visit(full);
+      else if (entry.name === 'SKILL.md' || (entry.name.endsWith('.md') && full.split(path.sep).includes('agents'))) files.push(full);
+    }
+  };
+  visit(path.join(repoRoot, 'plugins'));
+  for (const full of files) {
+    const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+    if (lines[0] !== '---') continue;
+    const end = lines.indexOf('---', 1);
+    const frontmatter = lines.slice(1, end === -1 ? lines.length : end);
+    if (frontmatter.some((line) => /^["']?hooks["']?\s*:/.test(line))) {
+      fail(`${path.relative(repoRoot, full)} must not declare hooks in its frontmatter; register hooks in a plugin hooks manifest, where the PreToolUse walk checks them`);
+    }
+  }
+}
+checkNoFrontmatterHooks();
 
 if (errors.length > 0) {
   console.error('Plugin boundary check failed:');
