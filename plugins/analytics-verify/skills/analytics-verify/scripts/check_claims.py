@@ -2474,9 +2474,35 @@ def _unfinished(report):
         return True
 
 
+_REPORT_HEADING = re.compile(r'^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$')
+_FENCE = re.compile(r'^ {0,3}(```|~~~)')
+
+
+def _headings(lines):
+    """Every Markdown heading outside fenced code, as "<hashes> <text>" with closing hashes dropped."""
+    out, fence = [], False
+    for line in lines:
+        if _FENCE.match(line):
+            fence = not fence
+        elif not fence and (m := _REPORT_HEADING.match(line)):
+            out.append(f'{m.group(1)} {re.sub(r"[ \t]+#+$", "", m.group(2) or "").strip()}'.rstrip())
+    return out
+
+
+def _template_headings():
+    """The report's headings, in order, read from the verifier brief's own report template: the one list the
+    brief and this script share."""
+    with open(VERIFIER_BRIEF, encoding='utf-8') as fh:
+        text = fh.read()
+    section = text.split('\n## Report\n', 1)[1]
+    template = section.split('```', 2)[1]
+    return _headings(template.splitlines())
+
+
 def _report_shape(lines, i, fields):
     """Why a report can't be read as one, the structural part of the receipt: header fields outside the
-    header, a header without exactly one of each required field, no opening Frame, no Blocking section."""
+    header, a header without exactly one of each required field, no opening Frame, no Blocking section,
+    headings other than the template's, in its order, at any level."""
     problems = [f'"{line.strip()[:60]}" is outside the header block at the top of the report'
                 for line in lines[i:] if _META.match(line)]
     problems += [f'the header needs exactly one "{key}:" line (found {len(fields.get(key, []))})'
@@ -2487,12 +2513,10 @@ def _report_shape(lines, i, fields):
                         'against; missing: ' + ', '.join(gaps))
     if not _blocking(lines[i:])[0]:
         problems.append('the report has no "Blocking" section')
-    named = [re.sub(r'[*_`]', '', m.group(2)).strip() for line in lines[i:]
-             if (m := re.match(r'^\s*(#{1,2})(?!#)\s*(.*)$', line))]
-    if sum(name.lower() == 'notes' for name in named) != 1:
-        problems.append('the report needs exactly one "## Notes" section')
-    problems += [f'"{name[:40]}" is a heading for notes other than "## Notes": Notes go only under that heading'
-                 for name in named if name.lower() != 'notes' and re.search(r'note|comment|remark', name, re.I)]
+    found = _headings(lines[i:])
+    if found != (want := _template_headings()):
+        problems.append(f'the report\'s headings must be exactly {" / ".join(want)}, in that order, at every level '
+                        f'(found {" / ".join(found) or "none"})')
     return problems
 
 

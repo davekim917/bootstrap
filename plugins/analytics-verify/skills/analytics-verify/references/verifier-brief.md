@@ -196,7 +196,9 @@ Work in this order. A number can only be right for a question you've pinned down
 Write `verify-r<N>.md` next to the deliverable, under the name the author gives you (`round`
 printed it), and never over an existing report. Don't edit the deliverable or the ledger.
 The header lines go at the very top of the file, not in a code block, and appear
-nowhere else in it. `## Frame` comes right after them, before any other heading.
+nowhere else in it. `## Frame` comes right after them. The report's headings are exactly the
+five in this template, in this order, and no others at any level (none for subsections):
+`receipt` reads this list from the template and refuses a report with any other heading.
 
 ```
 artifact-sha256: <check_claims.py hash <deliverable>; one line per file>

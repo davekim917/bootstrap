@@ -266,7 +266,8 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   verification. `changed` validates prior reports against both the old deliverable and
   old ledger and fails closed when the baseline is missing or ambiguous.
   `family:` is `other` or `same`. It fails a report
-  that doesn't open with a `## Frame` section right after the header giving `Question:`,
+  whose headings, at any level, are not exactly the five in the brief's report template in
+  that order (it reads them from the template), or that doesn't open with a `## Frame` section right after the header giving `Question:`,
   `Measure:`, `Choices:`, `Reference:` and `Answers it:` once each. A CLEAR report fails
   if its Blocking table still has rows, if its `Answers it:` doesn't start with yes or
   partly, if its `Reference:` doesn't start with reconciled, bridged or none, if its Notes are

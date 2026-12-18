@@ -664,8 +664,8 @@ class ReceiptParsing(ReceiptCase):
                       '- a split by region, which the request did not ask for, could follow.\n', after)
         self.assertNotIn('reply.md', after)
 
-    def test_notes_end_at_the_next_section_whatever_their_heading_level(self):
-        for heading in ('## Notes', '# Notes'):
+    def test_notes_end_at_the_next_section(self):
+        for heading in ('## Notes',):
             text = swap(with_notes('| ID | Where | Note |', '|---|---|---|', '| N1 | reply.md | a footnote naming the source table would help. |',
                                    '| N2 | reply.md:2 | "rose" reads plainer than "soared". |'),
                         '## Notes\n', heading + '\n')
@@ -1504,6 +1504,22 @@ class ReceiptFrame(ReceiptCase):
             self.assertEqual(code, 1, note)
             self.assertIn('a Note holds a digit', out)
 
+    def test_any_heading_but_the_templates_fails_the_receipt(self):
+        table = '| ID | Where | Note |\n|---|---|---|\n| N1 | reply.md:3 | growth is actually 9% per the source. |\n'
+        for text in (swap(SECTIONS, '## Confirmed\n', '### Notes\n' + table + '\n## Confirmed\n'),
+                     swap(SECTIONS, '## Confirmed\n', '#### Comments\n' + table + '\n## Confirmed\n'),
+                     swap(SECTIONS, '## Confirmed\n', '## Confirmed\n### Extra\n'),
+                     SECTIONS.replace('## Frame', '##  frame '),
+                     swap(SECTIONS, '## Notes\n', '# Notes\n'),
+                     SECTIONS + '\n## Appendix\nmore\n'):
+            code, out = self.receipt(self.header() + text)
+            self.assertEqual(code, 1, text)
+            self.assertIn("the report's headings must be exactly", out)
+
+    def test_the_heading_list_is_read_from_the_brief_template(self):
+        self.assertEqual(cc._template_headings(),
+                         ['## Frame', '## Blocking', '## Notes', '## Confirmed', '## Not checked, and why'])
+
     def test_an_empty_notes_section_in_any_template_form_passes(self):
         for rows in (('none',), ('| ID | Where | Note |',), ('| ID | Where | Note |', 'none'),
                      ('| ID | Where | Note |', '|---|---|---|'), ('| ID | Where | Note |', '|---|---|---|', 'none')):
@@ -1568,7 +1584,7 @@ class ReceiptFrame(ReceiptCase):
 
     def test_a_complete_frame_passes(self):
         variants = (SECTIONS,
-                    '\n\n' + SECTIONS.replace('## Frame', '##  frame '),
+                    '\n\n' + SECTIONS,
                     SECTIONS.replace('Question:', '- **Question:**').replace('Measure:', '- **Measure:**')
                             .replace('Answers it:', '- **Answers it:**'),
                     SECTIONS.replace('Question:', '> question :'),
