@@ -83,8 +83,8 @@ If you're unsure which loop a data claim needs, use the full loop.
 3. **Keep a ledger as you work:** `claims.json` next to the deliverable, in the format
    in [references/ledger.md](references/ledger.md). Every claim in
    [What needs a ledger entry](references/verifier-brief.md#what-needs-a-ledger-entry)
-   gets one: the verifier lists exactly those and reports any without an entry as
-   Unsupported.
+   gets one: the verifier lists exactly those, blocks any it can't establish, and notes any
+   it confirmed but you didn't bind.
    - Numbers are read from result files, never typed. `scaffold` turns a result CSV
      into claims that point at their cells. Name each result column for what it counts
      (`AS new_customers`, not `value` or `col1`): the verifier reads every number against
@@ -196,8 +196,9 @@ If you're unsure which loop a data claim needs, use the full loop.
    settings can override what you asked for, so take its model and effort from the
    `verifier:` line of its own report, not from your request.
 
-   A same-family round can't clear a Frame that a cross-family round left open (the
-   receipt refuses it). When the verifier can't be reached (after `codex-exec`'s
+   A same-family round can't clear a deliverable the latest cross-family round left open:
+   not CLEAR, a report the receipt can't read, Blocking rows, "Answers it: no" or an
+   unbridged Reference (the receipt refuses it). When the verifier can't be reached (after `codex-exec`'s
    fallback account, or a missed deadline above), run `round --unreachable <report>`,
    naming the report that start was given: it doesn't count against the budget. Retry
    silently: post nothing to the requester, schedule the retry yourself (`wait` or
@@ -205,9 +206,10 @@ If you're unsure which loop a data claim needs, use the full loop.
    work. If you can't schedule the retry, or the retries run out (`round` prints END),
    post the figure-free "Not sent: blocked by" the unreachable verifier, with an
    @-mention, and close.
-6. **Fix in one pass.** Change only what the findings name. When a finding's Fix gives
-   exact replacement text, use it, or say in your note to the verifier why not; either
-   way the next round checks it. A new sentence or number goes into the ledger first. Re-run step 4, then send the verifier what changed:
+6. **Fix the Blocking items in one pass.** Change only what the Blocking items name. When
+   one's Fix gives exact replacement text, use it, or say in your note to the verifier why
+   not; either way the next round checks it. Don't edit the deliverable for Notes: every
+   edit is a chance to add an error, and Notes go to the requester as they are (step 7). A new sentence or number goes into the ledger first. Re-run step 4, then send the verifier what changed:
    ```
    python3 -B <skill-dir>/scripts/check_claims.py changed old.md new.md --old-ledger old.json --new-ledger claims.json
    ```
@@ -217,8 +219,8 @@ If you're unsure which loop a data claim needs, use the full loop.
    `"code"` and `"diagnostics"` SHA-256 digests against it so in-place edits cannot skip
    domain review.
    It re-checks those lines, evidence files, and claims, then the whole final file; run it
-   once per changed file. Run another round while any finding is open, cosmetic wording
-   included: nothing with figures goes out until a round is CLEAR. A number that
+   once per changed file. Run another round while any Blocking item is open: nothing with figures goes out
+   until a round is CLEAR. A number that
    moved only because live data refreshed is drift to report, not a finding.
 
    Each deliverable gets ten verifier rounds, counted from the round log alone and never
@@ -231,7 +233,7 @@ If you're unsure which loop a data claim needs, use the full loop.
 
    When round 9 doesn't end CLEAR, `round` makes round 10 the cut round. You can make
    any round the cut round sooner with `round --cut`. To cut, remove every claim with an
-   open finding and everything that rests on it, re-run step 4, and run the cut round,
+   open Blocking item and everything that rests on it, re-run step 4, and run the cut round,
    which checks only that what remains is still true and not misleading. Every cut, for
    any reason, goes through this one gate:
    - **A receipt PASS**, and what is left still answers the request: send it. Tell the
@@ -265,21 +267,27 @@ If you're unsure which loop a data claim needs, use the full loop.
    > by <verifier model id> at high effort in a fresh Codex session, CLEAR after 2 rounds. Not checked: store
    > shelf stock.
 
+   Below the stamp, paste the receipt's "Notes for the requester" as they are, under
+   "Notes from the check (not blocking):". They are the verifier's points on framing, scope
+   and wording; the requester decides what to do with them. Paste them word for word: add
+   nothing and restate none of them in your own words, since a retyped Note is no longer the verifier's.
+
    Name the verifier's actual model and reasoning effort, from its output header or the
    subagent's own report, never from memory. If the verifier turned out to be the author's
    own family (quota fallback, no CLI), say "same-family check".
 
-   The message carries the verified file and the stamp, nothing new. Caveats, open
+   The message carries the verified file, the stamp and the verifier's Notes, nothing new. Caveats, open
    questions and next steps that state a figure, date or fact go in a file before the
    check, and so does any headline or summary you want in the message. When the
    deliverable is for someone other than the requester (a reply they'll post, a deck),
    it holds only what that person receives, so the bytes posted are the bytes verified.
-   Notes for the requester alone go in a second file, checked alongside it (one
+   Your own notes for the requester alone go in a second file, checked alongside it (one
    `artifact-sha256` line per file), and you paste that file's text into your message
    to the requester. A note left only in a file never reaches them: they read the
    conversation, not this machine. After the receipt, whatever you say about the analysis
    may only paste a verified file, point at one, or ask for a decision it already raises,
-   and states no other figure or finding from it; the stamp is the one exception.
+   and states no other figure or finding from it; the stamp, and the verifier's Notes pasted
+   word for word under their heading, are the only exceptions.
    A restated figure can be retyped wrong, and the receipt can't see it. Anything that
    states a figure, comparison or claim from the analysis, in this message or a later
    one, goes back to step 6.

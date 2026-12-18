@@ -268,10 +268,11 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   `family:` is `other` or `same`. It fails a report
   that doesn't open with a `## Frame` section right after the header giving `Question:`,
   `Measure:`, `Choices:`, `Reference:` and `Answers it:` once each. A CLEAR report fails
-  if it still lists items under Wrong, Stale or Unsupported, or if its Frame doesn't say
-  `Choices: ok`, `Reference: reconciled`, `bridged` or `none`, and `Answers it: yes`. A
+  if its Blocking table still has rows, or its Frame says `Answers it: no` or gives a
+  `Reference:` that begins `unbridged`; Notes and the other Frame lines don't gate it. A
   same-family CLEAR also fails when the highest-numbered cross-family `verify-r<k>.md`
-  beside it left its Frame open: one folder holds one deliverable's ledger and its
+  beside it was not CLEAR, can't be read as a report, had Blocking rows, or has a Frame that
+  refuses CLEAR: one folder holds one deliverable's ledger and its
   verification rounds. It shows the Frame was filled in, not that it's
   right.
 - `changed` with both ledgers also lists, as advice, each `+` line that shares no four
