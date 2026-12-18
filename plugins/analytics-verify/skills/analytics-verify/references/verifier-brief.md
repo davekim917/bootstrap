@@ -218,6 +218,7 @@ Answers it: <starts with yes, partly or no, and why>
 
 ## Notes
 | ID | Where | Note |
+|---|---|---|
 
 ## Confirmed
 ## Not checked, and why
@@ -226,7 +227,8 @@ Answers it: <starts with yes, partly or no, and why>
 - **ID:** B1, B2, … in round 1; a later round keeps an open item's ID and numbers new ones
   after the highest used so far. Notes are N1, N2, …. A Note's Where cell holds a claim ID
   or file:line; its Note cell is the text the requester reads, one line with no digit and no
-  "|". Keep exactly these three columns: the receipt refuses any other Notes shape.
+  "|". Keep exactly these three columns, under exactly one "## Notes" heading: the receipt
+  refuses any other Notes shape or heading. With no Notes, write "none" under the heading.
 - **Fix**, on each Blocking row: the exact replacement text, in quotes, when the evidence
   settles it; otherwise what to recompute, re-source or cut ("rerun on the YTD window",
   "cut"). Keep a fix to the smallest change that removes the problem. Writing a fix doesn't

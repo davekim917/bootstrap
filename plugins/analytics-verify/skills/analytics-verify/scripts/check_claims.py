@@ -2404,7 +2404,7 @@ def _notes(lines):
         if heading and len(heading.group(1)) <= 2:
             if inside:
                 break
-            inside = heading.group(2).strip().lower().startswith('notes')
+            inside = re.sub(r'[*_`]', '', heading.group(2)).strip().lower() == 'notes'
         elif inside and line.strip() and not _NONE_LINE.fullmatch(line.strip()):
             out.append(line.rstrip())
     return out
@@ -2487,6 +2487,12 @@ def _report_shape(lines, i, fields):
                         'against; missing: ' + ', '.join(gaps))
     if not _blocking(lines[i:])[0]:
         problems.append('the report has no "Blocking" section')
+    named = [re.sub(r'[*_`]', '', m.group(2)).strip() for line in lines[i:]
+             if (m := re.match(r'^\s*(#{1,2})(?!#)\s*(.*)$', line))]
+    if sum(name.lower() == 'notes' for name in named) != 1:
+        problems.append('the report needs exactly one "## Notes" section')
+    problems += [f'"{name[:40]}" is a heading for notes other than "## Notes": Notes go only under that heading'
+                 for name in named if name.lower() != 'notes' and re.search(r'note|comment|remark', name, re.I)]
     return problems
 
 
@@ -2517,6 +2523,8 @@ def _note_table(lines):
     head = cells(rows[0])
     if head is None or [re.sub(r'[*_`]', '', cell).strip().lower() for cell in head] != _NOTE_HEADER:
         return [], f'the Notes section must open with "| ID | Where | Note |" (found "{rows[0][:50]}")'
+    if len(rows) == 1:
+        return [], None
     if len(rows) < 2 or (rule := cells(rows[1])) is None or len(rule) != 3 \
             or not all(re.fullmatch(r':?-+:?', cell) for cell in rule):
         return [], 'the Notes table needs its "|---|---|---|" rule under the header'

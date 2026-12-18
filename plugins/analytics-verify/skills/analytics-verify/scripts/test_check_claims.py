@@ -1504,6 +1504,25 @@ class ReceiptFrame(ReceiptCase):
             self.assertEqual(code, 1, note)
             self.assertIn('a Note holds a digit', out)
 
+    def test_an_empty_notes_section_in_any_template_form_passes(self):
+        for rows in (('none',), ('| ID | Where | Note |',), ('| ID | Where | Note |', 'none'),
+                     ('| ID | Where | Note |', '|---|---|---|'), ('| ID | Where | Note |', '|---|---|---|', 'none')):
+            code, out = self.receipt(self.header() + with_notes(*rows))
+            self.assertEqual(code, 0, rows + (out,))
+            self.assertIn('Notes for the requester (non-blocking): none', out)
+
+    def test_notes_under_any_heading_but_one_notes_section_fail_the_receipt(self):
+        dispute = '| N1 | reply.md:3 | growth is actually 9% per the source. |'
+        table = '| ID | Where | Note |\n|---|---|---|\n' + dispute + '\n'
+        for text in (swap(SECTIONS, '## Notes\nnone\n', '## Note\n' + table),
+                     swap(SECTIONS, '## Notes\nnone\n', '## Remarks\n' + table),
+                     swap(SECTIONS, '## Notes\nnone\n', '## Notes\nnone\n\n## Non-blocking notes\n' + table),
+                     swap(SECTIONS, '## Notes\nnone\n', '## Notes\nnone\n\n## Notes\n' + table),
+                     swap(SECTIONS, '## Notes\nnone\n', '## Notes\nnone\n\n## Comments\n' + table)):
+            code, out = self.receipt(self.header() + text)
+            self.assertEqual(code, 1, text)
+            self.assertNotIn('RESULT: PASS', out)
+
     def test_notes_in_any_shape_but_the_table_fail_the_receipt(self):
         dispute = 'growth is actually 9% per the source.'
         for rows in ((f'- {dispute}',),
@@ -1735,6 +1754,13 @@ class SameFamilyClear(ReceiptCase):
 
     def test_a_cross_family_round_that_did_not_end_clear_stays_open_without_blocking_rows(self):
         self.prior(1, 'other', verdict='CHANGES')
+        code, out = self.receipt(*self.round(2, 'same'))
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)
+
+    def test_a_cross_family_clear_with_notes_under_another_heading_stays_open(self):
+        self.write('verify-r1.md', self.header() + swap(SECTIONS, '## Notes\nnone\n', '## Remarks\n| ID | Where | Note |\n'
+                                                              '|---|---|---|\n| N1 | reply.md:3 | growth is actually 9%. |\n'))
         code, out = self.receipt(*self.round(2, 'same'))
         self.assertEqual(code, 1, out)
         self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)
