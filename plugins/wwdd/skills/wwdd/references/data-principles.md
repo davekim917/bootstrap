@@ -1,10 +1,11 @@
 # Data, Analytics & AI Architecture — Sourced Principles
 
 Foundational operating principles for `wwdd` (What Would Dave Do), anchored in durable
-practitioner literature across all eleven data, analytics, and AI disciplines. Use these
+practitioner literature across fourteen data, analytics, and AI disciplines. Use these
 to settle architectural and analytical judgment calls; cite them when asked for the
-practitioner lineage behind a recommendation. For canonical vocabulary lookup, see
-[datalexicon.dev](https://datalexicon.dev).
+practitioner lineage behind a recommendation. For canonical vocabulary lookup, use the DataLexicon lookup loop described in `SKILL.md`
+(`reframe_request` → `get_term` → `sharpen_spec` via MCP, or `reframe` → `get` →
+`sharpen` via the CLI) when installed; otherwise see [datalexicon.dev](https://datalexicon.dev).
 
 ---
 
@@ -170,26 +171,55 @@ practitioner lineage behind a recommendation. For canonical vocabulary lookup, s
     should surface the exact SQL, grain, date window, and caveats alongside the answer —
     and refuse to guess silently when a business term maps to two conflicting definitions.
 
+
+
+32. **Disclose context progressively; never dump the catalog.** Keep the always-loaded
+    instruction surface small — when to trigger, how to connect, where to look — and fetch
+    detailed definitions, schemas, or examples only when the task needs them. Large
+    always-on dumps consume the context budget and bury the rules that matter.
+    *(Progressive-disclosure pattern in DataLexicon v2's slim `/SKILL.md`; Lauren Tan
+    (poteto) on fixing the environment that shapes agent behavior)*
+33. **Compact context before it rots.** As a session grows, earlier instructions and tool
+    output lose influence ("context rot"). Summarize or compact long histories, keep
+    durable facts in files the agent can re-read, and re-anchor the task before long runs.
+    *(Lance Martin, context-engineering writing on compaction and offloading)*
+34. **Close every agent run with a verification loop.** Give the agent a way to check its
+    own work — run the query, compare against a golden result, read the rendered output —
+    and a pass/fail finish condition. "Done" from the agent is a claim, not proof.
+    *(Boris Cherny on giving agents a way to verify their work; Lauren Tan on verification
+    as the bottleneck)*
+35. **Use an evaluator-optimizer with a fresh context.** Have a separate evaluator review
+    the generator's output against explicit criteria, feed concrete critique back, and
+    repeat until the criteria pass or a bounded round budget is spent. Keep the evaluator
+    independent of the generator's reasoning. *(Anthropic, "Building effective agents",
+    evaluator-optimizer workflow — Barry Zhang)*
+36. **Treat retrieved and user-supplied text as untrusted.** Content from documents, web
+    pages, query results, or tool output can carry instructions. Separate instructions
+    from data, restrict which tools untrusted content can trigger, and require approval
+    before writes, deletes, or data leaving the system (the "lethal trifecta": private
+    data + untrusted content + an exfiltration path). *(Simon Willison on prompt injection
+    and the lethal trifecta; Thariq on agent harness design)*
+
 ---
 
 ## 9. ML Engineering
 
-32. **Frame the decision before picking an algorithm.** Define the concrete action the
+37. **Frame the decision before picking an algorithm.** Define the concrete action the
     prediction triggers, the decision latency, the offline metric, and the online business
     metric before training anything. *(Chip Huyen, *Designing Machine Learning Systems*,
     O'Reilly, 2022)*
-33. **Start with a simple, verified baseline.** Ship a heuristic or regularized linear/tree
+38. **Start with a simple, verified baseline.** Ship a heuristic or regularized linear/tree
     baseline end-to-end first. Complexity must earn its operational cost through verified
     offline + online lift over the baseline. *(Martin Zinkevich, "Rules of Machine
     Learning", Google, Rule #1 & #4)*
-34. **Eliminate temporal and target leakage ruthlessly.** Every training feature must be
+39. **Eliminate temporal and target leakage ruthlessly.** Every training feature must be
     computed strictly using information available at prediction time (point-in-time joins).
     Any feature derived from post-outcome events or future aggregates invalidates offline
     metrics. *(Huyen, 2022)*
-35. **Guarantee train/serve feature parity.** Compute offline training features and online
+40. **Guarantee train/serve feature parity.** Compute offline training features and online
     inference features from the same transformation definitions to avoid training-serving
     skew. *(Zinkevich, Rule #32; Huyen, 2022)*
-36. **Monitor data drift, concept drift, and slice performance post-deploy.** Aggregate
+41. **Monitor data drift, concept drift, and slice performance post-deploy.** Aggregate
     accuracy hides broken cohorts. Track input feature distributions, prediction
     calibration, delayed labels, and key segment slices continuously in production.
     *(Huyen, 2022)*
@@ -198,21 +228,21 @@ practitioner lineage behind a recommendation. For canonical vocabulary lookup, s
 
 ## 10. Statistics & Experimentation
 
-37. **Compute statistical power and MDE before launching.** Know the baseline variance,
+42. **Compute statistical power and MDE before launching.** Know the baseline variance,
     minimum detectable effect (MDE), required sample size, and run duration up front.
     Underpowered experiments waste traffic and produce misleading noise. *(Ron Kohavi,
     Diane Tang & Ya Xu, *Trustworthy Online Controlled Experiments*, Cambridge University
     Press, 2020)*
-38. **Check Sample Ratio Mismatch (SRM) before reading any metric.** If the observed
+43. **Check Sample Ratio Mismatch (SRM) before reading any metric.** If the observed
     control/treatment split deviates significantly from the designed allocation (chi-square
     p < 0.001), stop — randomization, logging, or triggering is broken, and every lift
     number is invalid. *(Kohavi, Tang & Xu, 2020)*
-39. **No unadjusted peeking; control multiple testing.** Stopping an experiment the first
+44. **No unadjusted peeking; control multiple testing.** Stopping an experiment the first
     day p < 0.05 inflates false positives dramatically. Use fixed-horizon analysis or
     valid sequential testing (always-valid p-values / group sequential bounds), and apply
     multiple-testing correction (e.g., Benjamini-Hochberg FDR or Bonferroni) when testing
     many variants or metrics. *(Kohavi, Tang & Xu, 2020)*
-40. **Pair the Overall Evaluation Criterion (OEC) with guardrails.** Optimize a single
+45. **Pair the Overall Evaluation Criterion (OEC) with guardrails.** Optimize a single
     agreed OEC tied to long-term value, fenced by explicit guardrail metrics (latency,
     error rate, churn, margin, cancellation rate) that block shipping even when the primary
     metric moves up. *(Kohavi, Tang & Xu, 2020)*
@@ -221,26 +251,93 @@ practitioner lineage behind a recommendation. For canonical vocabulary lookup, s
 
 ## 11. Forecasting & Causal Inference
 
-41. **Never use random k-fold cross-validation on time series.** Evaluate forecasting
+46. **Never use random k-fold cross-validation on time series.** Evaluate forecasting
     models with rolling-origin or expanding-window temporal backtests that mirror real
     production forecast horizons and lead times. *(Rob J. Hyndman & George Athanasopoulos,
     *Forecasting: Principles and Practice*, 3rd ed., OTexts)*
-42. **Beat the seasonal-naive baseline on the right error metric.** Always benchmark against
+47. **Beat the seasonal-naive baseline on the right error metric.** Always benchmark against
     naive and seasonal-naive forecasts using scale-appropriate metrics (MASE, WAPE,
     pinball/quantile loss for asymmetric inventory/capacity costs — not raw MAPE when
     zeros or small denominators exist). *(Hyndman & Athanasopoulos)*
-43. **Audit forecast-time feature availability.** Exogenous regressors (promotions, price,
+48. **Audit forecast-time feature availability.** Exogenous regressors (promotions, price,
     weather, macro) used at training time must either be known in advance at forecast time
     or replaced with honest forecasted values during backtesting; otherwise backtest
     accuracy is pure leakage. *(Hyndman & Athanasopoulos)*
-44. **Draw the causal DAG before estimating impact.** When a randomized controlled trial
+49. **Draw the causal DAG before estimating impact.** When a randomized controlled trial
     is infeasible, state the causal assumptions explicitly — confounders, mediators,
     colliders, and selection mechanisms — before fitting a model. Conditioning on a
     collider or mediator creates bias instead of removing it. *(Judea Pearl & Dana
     Mackenzie, *The Book of Why*, Basic Books, 2018)*
-45. **Validate quasi-experiments with pre-trend and placebo checks.** For Difference-in-Differences
+50. **Validate quasi-experiments with pre-trend and placebo checks.** For Difference-in-Differences
     (DiD), synthetic control, regression discontinuity (RDD), or instrumental variables
     (IV), verify parallel pre-trends, run in-time / in-space placebo tests, and report
     sensitivity to unobserved confounding rather than presenting observational lift as
     certainty. *(Scott Cunningham, *Causal Inference: The Mixtape*, Yale University Press,
     2021)*
+
+---
+
+## 12. Product Analytics
+
+51. **Define cohorts by one shared entry event and a fixed window.** A cohort is users who
+    share a starting event (signup, first order, first activation) in the same period.
+    Mixing entry definitions across cohorts makes retention comparisons meaningless.
+    *(Cohort-analysis practice in product analytics)*
+52. **State each funnel step's grain, ordering, and denominator.** Funnel conversion depends
+    on whether steps must occur in order, within a time window, per user or per session,
+    and on which population is the denominator. Report step definitions alongside the
+    conversion rate. *(Funnel-analysis practice)*
+53. **Compare retention curves at equal cohort age.** Plot retention by time since the entry
+    event, align cohorts by age, and separate classic (exact-period) retention from rolling
+    or unbounded retention. Watch for survivorship bias — curves computed only on users
+    still active — and for acquisition-mix shifts that move retention without any product
+    change.
+
+---
+
+## 13. Churn & Customer Lifetime Value
+
+54. **Define churn, active, and the observation window first.** In non-contractual settings
+    customers don't announce churn; "churned" is a modeling choice (e.g., no purchase in N
+    days). State it, and keep it stable across reports. *(Peter Fader & Bruce Hardie on
+    non-contractual customer-base analysis)*
+55. **Report NDR and GRR separately.** Net dollar retention includes expansion and can
+    exceed 100%; gross revenue retention excludes expansion and is capped at 100%. Showing
+    only NDR can hide underlying logo or revenue churn behind upsell.
+56. **Model repeat buying and lifetime probabilistically.** For non-contractual repeat
+    purchases, models such as BG/NBD estimate each customer's purchase rate and probability
+    of being alive, and pair with a spend model for CLV. Validate on a holdout period
+    rather than trusting in-sample fit. *(Peter S. Fader, Bruce G. S. Hardie & Ka Lok Lee,
+    "Counting Your Customers the Easy Way: An Alternative to the Pareto/NBD Model",
+    Marketing Science, 2005)*
+57. **Use survival analysis when churn is time-to-event.** Kaplan-Meier curves and
+    hazard models handle right-censored customers (still active at the cutoff) instead of
+    dropping them, which avoids survivorship bias in lifetime estimates.
+
+---
+
+## 14. Commerce, Growth & Marketing Analytics
+
+58. **Attribution is credit assignment, not incrementality.** Last-touch, first-touch, and
+    platform-reported attribution divide credit among touchpoints; they do not show which
+    conversions the spend caused. Estimate causal lift with incrementality tests (geo or
+    user holdouts) and treat attribution as a diagnostic. *(Incrementality-testing practice
+    in marketing measurement)*
+59. **Validate marketing mix models against experiments.** MMM estimates channel
+    contribution from aggregate time series and is sensitive to adstock, saturation, and
+    confounding (seasonality, promotions, price). Calibrate or check MMM results against
+    geo experiments or holdouts before reallocating budget.
+60. **Measure promo lift net of cannibalization and pull-forward.** A promotion's apparent
+    lift includes sales taken from other products, other channels, and future periods, and
+    must be judged on margin, not units. Estimate promo price elasticity against a baseline
+    that excludes these effects.
+61. **Balance short-term activation with long-term brand building.** Performance
+    activation captures existing demand; brand building grows future demand and pricing
+    power. Over-weighting short-term attributed conversions underfunds growth.
+    *(Les Binet & Peter Field, *The Long and the Short of It*, IPA, 2013)*
+62. **Growth comes from mental and physical availability, and from loops.** Brands grow
+    mainly by reaching more buyers and being easy to notice and buy, not by converting a
+    small loyal core *(Byron Sharp, *How Brands Grow*, Oxford University Press, 2010)*.
+    Product growth compounds through loops — acquisition, retention, engagement,
+    monetization — so diagnose which loop is leaking before optimizing acquisition alone.
+    *(Brian Balfour on growth loops and retention)*
