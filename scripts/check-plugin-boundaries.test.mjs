@@ -11,12 +11,12 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pretooluse-walk-'));
 const repo = path.join(root, 'repo');
 const home = path.join(root, 'home');
+test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 fs.mkdirSync(home);
 fs.cpSync(REPO, repo, {
   recursive: true,
   filter: (src) => !['.git', 'node_modules'].includes(path.basename(src)),
 });
-test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 function check() {
   const r = spawnSync(process.execPath, ['scripts/check-plugin-boundaries.mjs'], {
@@ -52,6 +52,11 @@ test('the shipped manifests pass the walk', () => {
   assert.equal(status, 0, out);
 });
 
+test('the walk accepts a blocking http handler', () => {
+  const { status, out } = mutate(WORKFLOW, (m) => (group(m, 'AskUserQuestion').hooks.push({ type: 'http', url: 'https://hooks.example.invalid/check', onFailure: 'block' }), m));
+  assert.equal(status, 0, out);
+});
+
 const ONFAILURE = /must set onFailure: "block"/;
 const ASYNC = /must not set async or asyncRewake/;
 const GROUP = /a PreToolUse group must be an object with a non-empty hooks array/;
@@ -70,14 +75,21 @@ const rows = [
   ['a group that is itself a handler', WORKFLOW,
     (m) => (m.hooks.PreToolUse.push({ type: 'command', command: 'node fixture-guard.mjs' }), m), GROUP],
   ['a handler that is not an object', WORKFLOW, (m) => (group(m, 'AskUserQuestion').hooks.push('node fixture-guard.mjs'), m),
-    /must be an object with type "command" and a command string/],
+    /must be an object of type "command" or "http"/],
+  ['a prompt handler, which onFailure cannot block', WORKFLOW,
+    (m) => (group(m, 'AskUserQuestion').hooks.push({ type: 'prompt', prompt: 'Is this allowed?', onFailure: 'block' }), m), /must be an object of type "command" or "http"/],
+  ['an mcp_tool handler, whose onFailure the pinned CLI ignores', WORKFLOW,
+    (m) => (group(m, 'AskUserQuestion').hooks.push({ type: 'mcp_tool', server: 'fixture', tool: 'check', onFailure: 'block' }), m), /must be an object of type "command" or "http"/],
   ['a misspelled PreToolUse key', WORKFLOW, (m) => ((m.hooks.preToolUse = [fixtureGroup()]), m), /did you mean PreToolUse/],
   ['a hooks file without its top-level hooks wrapper', 'plugins/test-audit/hooks/test-audit-hooks.json',
     (m) => ({ ...m.hooks, PreToolUse: [fixtureGroup()] }), /must wrap its event map in a top-level "hooks" object/],
   ['an inline hooks object wrapped in hooks', 'plugins/test-audit/.claude-plugin/plugin.json',
     (m) => ((m.hooks = [m.hooks, { hooks: { PreToolUse: [fixtureGroup()] } }]), m), /an inline hooks object is the event map itself/],
   ['an inline PreToolUse handler without onFailure: block', 'plugins/test-audit/.claude-plugin/plugin.json',
-    (m) => ((m.hooks = [m.hooks, { PreToolUse: [fixtureGroup()] }]), m), /\(inline hooks\) Bash: PreToolUse hook .* must set onFailure/],
+    (m) => ((m.hooks = [m.hooks, { PreToolUse: [fixtureGroup()] }]), m), /\(inline hooks #2\) Bash: PreToolUse hook .* must set onFailure/],
+  ['a second inline hooks object after a valid one', 'plugins/test-audit/.claude-plugin/plugin.json',
+    (m) => ((m.hooks = [m.hooks, { PreToolUse: [{ matcher: 'Read', hooks: [{ type: 'command', command: 'node fixture-ok.mjs', onFailure: 'block' }] }] }, { PreToolUse: [fixtureGroup()] }]), m),
+    /\(inline hooks #3\) Bash: PreToolUse hook .* must set onFailure/],
   ['a second command that only mentions an exempt script', ORCHESTRATE,
     (m) => (group(m, 'Agent|Task').hooks.push({ type: 'command', command: 'node fixture-guard.mjs # /hooks/route-spawn.mjs' }), m), ONFAILURE],
   ['an exempt command wrapped in other shell', ORCHESTRATE,

@@ -1450,6 +1450,9 @@ const PRE_TOOL_USE_FAIL_OPEN = [
     reason: 'it exits 2 on a malformed event, but Codex runs the tool when it times out or node cannot start; it enforces spawn hygiene, not a safety boundary',
   },
 ];
+// Handler types whose failure the runtime can turn into a block. Claude Code honours onFailure on mcp_tool hooks only
+// from 2.1.328, above the CLI the fleet pins, and never on prompt or agent hooks.
+const PRE_TOOL_USE_HANDLER_TYPES = { claude: ['command', 'http'], codex: ['command'], agy: ['command'] };
 const PRE_TOOL_USE_FAIL_CLOSED_WRAPPERS = {
   codex: [{ command: 'bash "${PLUGIN_ROOT}/hooks/codex-guard.sh" PreToolUse', minTimeout: codexWatchdog + 1 }],
   agy: [],
@@ -1474,11 +1477,11 @@ function hookManifestSources() {
     add(runtime, file, manifest.hooks);
   };
   const fromField = (field, base, runtime, owner) => {
-    for (const item of Array.isArray(field) ? field : field === undefined ? [] : [field]) {
+    for (const [index, item] of (Array.isArray(field) ? field : field === undefined ? [] : [field]).entries()) {
       if (typeof item === 'string') {
         fromFile(runtime, path.posix.normalize(path.posix.join(base, item)));
       } else if (isPlainObject(item) && !Object.hasOwn(item, 'hooks')) {
-        add(runtime, `${owner} (inline hooks)`, item);
+        add(runtime, `${owner} (inline hooks #${index + 1})`, item);
       } else if (isPlainObject(item)) {
         fail(`${owner}: an inline hooks object is the event map itself, without a "hooks" wrapper`);
       } else {
@@ -1529,12 +1532,16 @@ function checkPreToolUseFailsClosed() {
         continue;
       }
       for (const hook of group.hooks) {
-        if (!isPlainObject(hook) || hook.type !== 'command' || typeof hook.command !== 'string' || hook.command === '') {
-          fail(`${entry}: PreToolUse handler ${JSON.stringify(hook)} must be an object with type "command" and a command string`);
+        const handlerTypes = PRE_TOOL_USE_HANDLER_TYPES[runtime];
+        const valid = isPlainObject(hook) && handlerTypes.includes(hook.type)
+          && (hook.type !== 'command' || (typeof hook.command === 'string' && hook.command !== ''))
+          && (hook.type !== 'http' || (typeof hook.url === 'string' && hook.url !== ''));
+        if (!valid) {
+          fail(`${entry}: PreToolUse handler ${JSON.stringify(hook)} must be an object of type ${handlerTypes.map((t) => `"${t}"`).join(' or ')} with its command or url`);
           continue;
         }
         handlers++;
-        const shown = JSON.stringify(hook.command);
+        const shown = JSON.stringify(hook.command ?? hook.url);
         if (hook.async === true || hook.asyncRewake === true) {
           fail(`${entry}: PreToolUse hook ${shown} must not set async or asyncRewake; a background hook cannot block`);
           continue;
