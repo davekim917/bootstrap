@@ -197,7 +197,11 @@ Answers it: <yes, partly or no, and why>
 
 ## Re-check rounds
 
-You get the output of `check_claims.py changed`.
+If this round continues your own earlier session, your earlier report and your own queries
+are already in your context; reuse them rather than rediscovering the data or re-deriving
+what hasn't changed. If you don't have your earlier report and work in context, do the full
+check (steps 1-12), then the steps below, before writing the report. You get the output of
+`check_claims.py changed`.
 
 1. If it says the ask changed, the deliverable's opening frame changed or is gone, or the
    last round's Frame wasn't all clear, start again
