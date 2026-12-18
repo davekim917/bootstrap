@@ -52,6 +52,7 @@ const CHECKS = [
   { name: 'revive   (stale-helper guard tests)', argv: ['--test', 'plugins/orchestrate/skills/orchestrate/scripts/revive-lib.test.mjs'] },
   { name: 'skills:contract (parity-lint --all)', argv: ['evals/harness/parity-lint.mjs', '--all'] },
   { name: 'bounds   (check-plugin-boundaries)', argv: ['scripts/check-plugin-boundaries.mjs'] },
+  { name: 'bounds   (PreToolUse fail-closed walk mutations)', argv: ['--test', 'scripts/check-plugin-boundaries.test.mjs'] },
 ];
 
 let failed = 0;

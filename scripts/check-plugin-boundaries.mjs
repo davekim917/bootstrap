@@ -1425,44 +1425,62 @@ if (codexClaudeMetadata.length > 0) {
 }
 
 // Every PreToolUse hook a bootstrap manifest registers must fail closed: a hook that crashes, times out or cannot
-// start must stop the tool call, not let it through. Claude Code does that only for a handler with onFailure: block.
-// Codex and agy have no such field, so each command there must be a wrapper that turns its own failure into a deny.
-// A handler that fails open on purpose is exempt only by its manifest, matcher and script, with a reason; an exemption
-// that matches no registered handler is an error, so the map cannot outlive the hook it excuses.
+// start must stop the tool call, not let it through. Claude Code does that only for a synchronous handler with
+// onFailure: block; an async hook runs in the background and cannot block. Codex and agy have no onFailure, so each
+// command there must be exactly a wrapper that turns its own failure into a deny. A shape the walk does not recognise
+// fails rather than being skipped. A handler that fails open on purpose is exempt only by its manifest, matcher and
+// exact command, with a reason, and each exemption must match exactly one registered handler.
 const PRE_TOOL_USE_FAIL_OPEN = [
   {
-    entry: 'plugins/orchestrate/hooks/orchestrate-hooks.json Agent|Task',
-    script: '/hooks/route-spawn.mjs',
+    manifest: 'plugins/orchestrate/hooks/orchestrate-hooks.json',
+    matcher: 'Agent|Task',
+    command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/route-spawn.mjs"',
     reason: "it only rewrites a spawn's model and effort and never denies; a broken router must not stop every sub-agent spawn",
   },
   {
-    entry: 'plugins/orchestrate/hooks/orchestrate-hooks.json ^SendMessage$',
-    script: '/hooks/revive-guard.mjs',
+    manifest: 'plugins/orchestrate/hooks/orchestrate-hooks.json',
+    matcher: '^SendMessage$',
+    command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/revive-guard.mjs"',
     reason: 'it refuses only a costly revive of a stale helper; a broken guard must not stop every SendMessage',
   },
   {
-    entry: 'plugins/orchestrate/hooks/orchestrate-codex-hooks.json ^(spawn_agent|collaborationspawn_agent)$',
-    script: '/hooks/require-codex-context.mjs',
+    manifest: 'plugins/orchestrate/hooks/orchestrate-codex-hooks.json',
+    matcher: '^(spawn_agent|collaborationspawn_agent)$',
+    command: 'node "${PLUGIN_ROOT}/hooks/require-codex-context.mjs"',
     reason: 'it exits 2 on a malformed event, but Codex runs the tool when it times out or node cannot start; it enforces spawn hygiene, not a safety boundary',
   },
 ];
 const PRE_TOOL_USE_FAIL_CLOSED_WRAPPERS = {
-  codex: [{ command: 'bash "${PLUGIN_ROOT}/hooks/codex-guard.sh"', minTimeout: codexWatchdog + 1 }],
+  codex: [{ command: 'bash "${PLUGIN_ROOT}/hooks/codex-guard.sh" PreToolUse', minTimeout: codexWatchdog + 1 }],
   agy: [],
 };
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 function hookManifestSources() {
   const sources = [];
-  const add = (runtime, label, manifest) => {
-    if (!sources.some((s) => s.runtime === runtime && s.label === label)) sources.push({ runtime, label, manifest });
+  const add = (runtime, label, events) => {
+    if (!sources.some((s) => s.runtime === runtime && s.label === label)) sources.push({ runtime, label, events });
+  };
+  const fromFile = (runtime, file) => {
+    const manifest = readJson(file);
+    if (manifest === undefined) return;
+    if (!isPlainObject(manifest) || !isPlainObject(manifest.hooks)) {
+      fail(`${file}: a hooks file must wrap its event map in a top-level "hooks" object`);
+      return;
+    }
+    add(runtime, file, manifest.hooks);
   };
   const fromField = (field, base, runtime, owner) => {
     for (const item of Array.isArray(field) ? field : field === undefined ? [] : [field]) {
       if (typeof item === 'string') {
-        const file = path.posix.normalize(path.posix.join(base, item));
-        add(runtime, file, readJson(file));
-      } else if (item && typeof item === 'object') {
-        add(runtime, `${owner} (inline hooks)`, { hooks: item });
+        fromFile(runtime, path.posix.normalize(path.posix.join(base, item)));
+      } else if (isPlainObject(item) && !Object.hasOwn(item, 'hooks')) {
+        add(runtime, `${owner} (inline hooks)`, item);
+      } else if (isPlainObject(item)) {
+        fail(`${owner}: an inline hooks object is the event map itself, without a "hooks" wrapper`);
       } else {
         fail(`${owner}: hooks entry ${JSON.stringify(item)} is neither a path nor an inline hooks object`);
       }
@@ -1478,7 +1496,7 @@ function hookManifestSources() {
     }
     const defaultFile = `${dir}/hooks/hooks.json`;
     if (exists(defaultFile)) {
-      for (const runtime of new Set(['claude', ...runtimes])) add(runtime, defaultFile, readJson(defaultFile));
+      for (const runtime of new Set(['claude', ...runtimes])) fromFile(runtime, defaultFile);
     }
   }
   for (const [marketplacePath, runtime] of [['.claude-plugin/marketplace.json', 'claude'], ['.agents/plugins/marketplace.json', 'codex']]) {
@@ -1491,36 +1509,60 @@ function hookManifestSources() {
 }
 
 function checkPreToolUseFailsClosed() {
-  const used = new Set();
+  const matched = new Map(PRE_TOOL_USE_FAIL_OPEN.map((exemption) => [exemption, 0]));
   let handlers = 0;
-  for (const { runtime, label, manifest } of hookManifestSources()) {
-    for (const group of Array.isArray(manifest?.hooks?.PreToolUse) ? manifest.hooks.PreToolUse : []) {
-      const entry = `${label} ${group?.matcher ?? '(every tool)'}`;
-      for (const hook of Array.isArray(group?.hooks) ? group.hooks : []) {
+  for (const { runtime, label, events } of hookManifestSources()) {
+    for (const key of Object.keys(events)) {
+      if (key !== 'PreToolUse' && /^pre[-_ ]?tool[-_ ]?use$/i.test(key)) fail(`${label}: event "${key}" is not a hook event; did you mean PreToolUse?`);
+    }
+    if (events.PreToolUse === undefined) continue;
+    if (!Array.isArray(events.PreToolUse)) {
+      fail(`${label}: PreToolUse must be an array of matcher groups`);
+      continue;
+    }
+    for (const group of events.PreToolUse) {
+      const matcher = isPlainObject(group) && typeof group.matcher === 'string' ? group.matcher : undefined;
+      const entry = `${label} ${matcher ?? '(every tool)'}`;
+      if (!isPlainObject(group) || !(group.matcher === undefined || typeof group.matcher === 'string')
+        || !Array.isArray(group.hooks) || group.hooks.length === 0) {
+        fail(`${entry}: a PreToolUse group must be an object with a non-empty hooks array`);
+        continue;
+      }
+      for (const hook of group.hooks) {
+        if (!isPlainObject(hook) || hook.type !== 'command' || typeof hook.command !== 'string' || hook.command === '') {
+          fail(`${entry}: PreToolUse handler ${JSON.stringify(hook)} must be an object with type "command" and a command string`);
+          continue;
+        }
         handlers++;
-        const command = String(hook?.command ?? '');
-        const shown = JSON.stringify(hook?.command ?? hook?.type);
-        const exemption = PRE_TOOL_USE_FAIL_OPEN.find((e) => e.entry === entry && command.includes(e.script));
+        const shown = JSON.stringify(hook.command);
+        if (hook.async === true || hook.asyncRewake === true) {
+          fail(`${entry}: PreToolUse hook ${shown} must not set async or asyncRewake; a background hook cannot block`);
+          continue;
+        }
+        const exemption = PRE_TOOL_USE_FAIL_OPEN.find((e) => e.manifest === label && e.matcher === matcher && e.command === hook.command);
         if (exemption) {
-          used.add(exemption);
+          matched.set(exemption, matched.get(exemption) + 1);
           continue;
         }
         if (runtime === 'claude') {
-          if (hook?.onFailure !== 'block') fail(`${entry}: PreToolUse hook ${shown} must set onFailure: "block", or carry a reason in PRE_TOOL_USE_FAIL_OPEN`);
+          if (hook.onFailure !== 'block') fail(`${entry}: PreToolUse hook ${shown} must set onFailure: "block", or carry a reason in PRE_TOOL_USE_FAIL_OPEN`);
           continue;
         }
-        const wrapper = PRE_TOOL_USE_FAIL_CLOSED_WRAPPERS[runtime].find((w) => command.startsWith(w.command));
+        const wrappers = PRE_TOOL_USE_FAIL_CLOSED_WRAPPERS[runtime];
+        const wrapper = wrappers.find((w) => hook.command === w.command);
         if (!wrapper) {
-          fail(`${entry}: ${runtime} has no onFailure, so PreToolUse hook ${shown} must run through a wrapper that denies on its own failure (${PRE_TOOL_USE_FAIL_CLOSED_WRAPPERS[runtime].map((w) => w.command).join(', ') || 'none exists'}), or carry a reason in PRE_TOOL_USE_FAIL_OPEN`);
-        } else if (hook?.async === true || !(hook?.timeout >= wrapper.minTimeout)) {
-          fail(`${entry}: PreToolUse hook ${shown} must run synchronously with a timeout of at least ${wrapper.minTimeout}s, so the wrapper's watchdog denies before the runtime gives up on it`);
+          fail(`${entry}: ${runtime} has no onFailure, so PreToolUse hook ${shown} must run exactly a wrapper that denies on its own failure (${wrappers.map((w) => w.command).join(', ') || 'none exists'}), or carry a reason in PRE_TOOL_USE_FAIL_OPEN`);
+        } else if (!(hook.timeout >= wrapper.minTimeout)) {
+          fail(`${entry}: PreToolUse hook ${shown} needs a timeout of at least ${wrapper.minTimeout}s, so the wrapper's watchdog denies before the runtime gives up on it`);
         }
       }
     }
   }
   if (handlers === 0) fail('found no PreToolUse hook in any plugin manifest; the fail-closed walk discovered nothing');
-  for (const exemption of PRE_TOOL_USE_FAIL_OPEN) {
-    if (!used.has(exemption)) fail(`PRE_TOOL_USE_FAIL_OPEN names ${exemption.script} under ${exemption.entry}, which no manifest registers; remove the exemption`);
+  for (const [exemption, count] of matched) {
+    if (count !== 1) {
+      fail(`PRE_TOOL_USE_FAIL_OPEN exempts ${exemption.command} under ${exemption.manifest} ${exemption.matcher}, which matches ${count} handlers; it must match exactly one`);
+    }
   }
 }
 checkPreToolUseFailsClosed();
