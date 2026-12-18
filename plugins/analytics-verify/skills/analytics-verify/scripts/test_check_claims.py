@@ -666,8 +666,8 @@ class ReceiptParsing(ReceiptCase):
 
     def test_notes_end_at_the_next_section_whatever_their_heading_level(self):
         for heading in ('## Notes', '# Notes'):
-            text = swap(with_notes('- a footnote naming the source table would help.', '### On wording',
-                                   '- "rose" reads plainer than "soared".'),
+            text = swap(with_notes('| ID | Where | Note |', '|---|---|---|', '| N1 | reply.md | a footnote naming the source table would help. |',
+                                   '| N2 | reply.md:2 | "rose" reads plainer than "soared". |'),
                         '## Notes\n', heading + '\n')
             code, out = self.receipt(self.header() + text)
             self.assertEqual(code, 0, out)
@@ -696,7 +696,7 @@ class ReceiptParsing(ReceiptCase):
             self.assertIn(f'CLEAR with {rows.count("| B")} open row(s) under "Blocking"', out)
 
     def test_notes_reach_an_ascii_stream_escaped(self):
-        report = self.write('verify.md', self.header() + with_notes('- the caf\N{LATIN SMALL LETTER E WITH ACUTE} chart could use a title'))
+        report = self.write('verify.md', self.header() + with_notes('| ID | Where | Note |', '|---|---|---|', '| N1 | chart | the caf\N{LATIN SMALL LETTER E WITH ACUTE} chart could use a title |'))
         stream = io.TextIOWrapper(io.BytesIO(), encoding='ascii')
         with contextlib.redirect_stdout(stream):
             code = cc.main(['receipt', report, self.led, self.doc])
@@ -1496,14 +1496,29 @@ class ReceiptFrame(ReceiptCase):
             self.assertIn('CLEAR, but the Frame says "Answers it:', out)
 
     def test_a_note_that_states_a_figure_fails_the_receipt(self):
-        for note in ('- N1 the 12% growth figure in line 3 is actually 9% per the source.',
-                     '- the total at reply.md:4 should read $1,250.', '- about 3 in 10 orders are unlinked.',
-                     '- rate:9% in reply.md', '- step 12% of the base', '- a ratio of 3:1 is not supported',
-                     '- x.csv:12, 9', '- name the Q3 window explicitly.',
-                     '| N1 | reply.md:3 | growth is actually 9% per the source. |'):
-            code, out = self.receipt(self.header() + with_notes(note))
+        for note in ('the 12% growth figure in line 3 is actually 9% per the source.',
+                     'the total should read $1,250.', 'about 3 in 10 orders are unlinked.',
+                     'rate:9% in reply.md', 'step 12% of the base', 'a ratio of 3:1 is not supported',
+                     'x.csv:12, 9', 'name the Q3 window explicitly.'):
+            code, out = self.receipt(self.header() + with_notes('| ID | Where | Note |', '|---|---|---|', f'| N1 | reply.md:3 | {note} |'))
             self.assertEqual(code, 1, note)
             self.assertIn('a Note holds a digit', out)
+
+    def test_notes_in_any_shape_but_the_table_fail_the_receipt(self):
+        dispute = 'growth is actually 9% per the source.'
+        for rows in ((f'- {dispute}',),
+                     ('| ID | Where | Note | Severity |', '|---|---|---|---|', f'| N1 | reply.md:3 | {dispute} | low |'),
+                     ('| ID | Note | Where |', '|---|---|---|', f'| N1 | {dispute} | reply.md:3 |'),
+                     ('| ID | Where | Note |', '|---|---|---|', f'| N1 | reply.md:3 | {dispute} | |'),
+                     ('| ID | Where | Note |', '|---|---|---|', '| N1 | reply.md:3 | growth is | actually 9% |'),
+                     ('| ID | Where | Note |', '|---|---|---|', '| N1 | reply.md:3 | growth is \\| actually 9% |'),
+                     ('| ID | Where | Note |', '|---|---|---|', '| N1 | reply.md:3 | |'),
+                     ('| N1 | reply.md:3 | the wording could be plainer. |',),
+                     ('| ID | Where | Note |', '|---|---|---|', '| N1 | reply.md:3 | the wording could be plainer. |', '### More'),
+                     ('| ID | Where | Note |', f'| N1 | reply.md:3 | the wording could be plainer. |')):
+            code, out = self.receipt(self.header() + with_notes(*rows))
+            self.assertEqual(code, 1, rows)
+            self.assertNotIn('RESULT: PASS', out)
 
     def test_a_note_may_point_at_lines_and_ids(self):
         for note in ('| N1 | reply.md:3-5 | bind the measure to the registry. |',
@@ -1724,8 +1739,15 @@ class SameFamilyClear(ReceiptCase):
         self.assertEqual(code, 1, out)
         self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)
 
+    def test_a_cross_family_clear_with_notes_in_another_shape_stays_open(self):
+        self.write('verify-r1.md', self.header() + with_notes('| ID | Where | Note | Severity |', '|---|---|---|---|',
+                                                              '| N1 | reply.md:3 | growth is actually 9% per the source. | low |'))
+        code, out = self.receipt(*self.round(2, 'same'))
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)
+
     def test_a_cross_family_clear_whose_note_holds_a_digit_stays_open(self):
-        self.write('verify-r1.md', self.header() + with_notes('- the 12% growth figure in line 3 is actually 9% per the source.'))
+        self.write('verify-r1.md', self.header() + with_notes('| ID | Where | Note |', '|---|---|---|', '| N1 | reply.md:3 | the growth figure is actually 9% per the source. |'))
         code, out = self.receipt(*self.round(2, 'same'))
         self.assertEqual(code, 1, out)
         self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)

@@ -2501,29 +2501,32 @@ def _frame_refusal(frame):
     return None
 
 
-_NOTE_HEADER = {'id', 'where', 'note'}
+_NOTE_HEADER = ['id', 'where', 'note']
 
 
-def _note_texts(lines):
-    """The text of each Note, the part the requester reads: the last cell of a Notes table row (its ID and
-    Where cells stay behind), or a whole line written outside a table."""
-    out = []
-    for line in _notes(lines):
-        s = line.strip()
-        if s.startswith('#'):
-            continue
-        if s.startswith('|'):
-            cells = [cell.strip() for cell in s.strip('|').split('|')]
-            if all(re.fullmatch(r':?-+:?', cell) for cell in cells if cell):
-                continue
-            if {re.sub(r'[*_`]', '', cell).strip().lower() for cell in cells} <= _NOTE_HEADER:
-                continue
-            text = cells[-1]
-        else:
-            text = re.sub(r'^(?:[-*+]|\d+[.)])\s+', '', s)
-        if text and not _NONE_LINE.fullmatch(text):
-            out.append(text)
-    return out
+def _note_table(lines):
+    """(the text of each Note, why the Notes section can't be read, or None). The section is "none" or exactly
+    the table the brief sets: a header row "| ID | Where | Note |", its rule, then rows of exactly three
+    cells with a non-empty Note. Any other shape is refused rather than guessed at, since the receipt pastes
+    the Note cell and checks it for digits."""
+    rows = [line.strip() for line in _notes(lines)]
+    if not rows:
+        return [], None
+    def cells(row):
+        return [cell.strip() for cell in row[1:-1].split('|')] if len(row) > 1 and row[0] == row[-1] == '|' else None
+    head = cells(rows[0])
+    if head is None or [re.sub(r'[*_`]', '', cell).strip().lower() for cell in head] != _NOTE_HEADER:
+        return [], f'the Notes section must open with "| ID | Where | Note |" (found "{rows[0][:50]}")'
+    if len(rows) < 2 or (rule := cells(rows[1])) is None or len(rule) != 3 \
+            or not all(re.fullmatch(r':?-+:?', cell) for cell in rule):
+        return [], 'the Notes table needs its "|---|---|---|" rule under the header'
+    texts = []
+    for row in rows[2:]:
+        got = cells(row)
+        if got is None or len(got) != 3 or not got[2]:
+            return [], f'every Notes row has exactly three cells, ID, Where and a non-empty Note (found "{row[:50]}")'
+        texts.append(got[2])
+    return texts, None
 
 
 def _note_figure(text):
@@ -2534,8 +2537,9 @@ def _note_figure(text):
 
 def _open_cross_family_round(report):
     """The highest-numbered finished cross-family round (verify-r<k>.md) beside this report, if it left
-    the deliverable open: a verdict other than CLEAR, a report the receipt can't read, Blocking rows, or a
-    Frame that refuses CLEAR. The current report's own name plays no part."""
+    the deliverable open: a verdict other than CLEAR, a report the receipt can't read, Blocking rows, a
+    Frame that refuses CLEAR, or a Notes section that is not the table or holds a digit. The current report's
+    own name plays no part."""
     folder = os.path.dirname(os.path.abspath(report))
     rounds = sorted(((int(m.group(1)), name) for name in os.listdir(folder)
                      if (m := _ROUND.fullmatch(name)) and not os.path.samefile(os.path.join(folder, name), report)),
@@ -2548,7 +2552,7 @@ def _open_cross_family_round(report):
             continue
         verdict = (fields.get('verdict') or [''])[0].upper()
         open_ = (verdict != 'CLEAR' or _report_shape(lines, i, fields) or _blocking(lines[i:])[1]
-                 or _frame_refusal(_frame(lines[i:])[1]) or any(_note_figure(n) for n in _note_texts(lines[i:])))
+                 or _frame_refusal(_frame(lines[i:])[1]) or _note_table(lines[i:])[1] or any(_note_figure(n) for n in _note_table(lines[i:])[0]))
         return name if open_ else None
     return None
 
@@ -2817,7 +2821,8 @@ def cmd_receipt(args):
         f.fail('receipt', '"family:" is other or same: whether the verifier is a different model family from the author')
     elif family == 'same' and verdict == 'CLEAR' and (earlier := _open_cross_family_round(args.report)):
         f.fail('receipt', f'{earlier}, a cross-family round, left the deliverable open (not CLEAR, unreadable, '
-                          'Blocking rows, or a Frame that refuses CLEAR); a same-family round can\'t clear it. Send '
+                          'Blocking rows, a Frame that refuses CLEAR, or Notes that aren\'t the table or hold a '
+                          'digit); a same-family round can\'t clear it. Send '
                           'the re-check back to a different model family')
     gaps, frame = _frame(lines[i:])
     if verdict == 'CLEAR' and not gaps and (refusal := _frame_refusal(frame)):
@@ -2825,7 +2830,10 @@ def cmd_receipt(args):
     present, rows = _blocking(lines[i:])
     if present and rows and verdict == 'CLEAR':
         f.fail('receipt', f'CLEAR with {len(rows)} open row(s) under "Blocking"')
-    for note in _note_texts(lines[i:]):
+    notes, notes_problem = _note_table(lines[i:])
+    if notes_problem:
+        f.fail('receipt', notes_problem)
+    for note in notes:
         if (figure := _note_figure(note)):
             f.fail('receipt', f'a Note holds a digit ("{figure}" in "{note[:60]}"): a Note\'s text has no digit at all '
                               '(a location goes in its Where cell), and a number the verifier thinks is wrong is '
@@ -2836,7 +2844,6 @@ def cmd_receipt(args):
         print('RESULT: FAIL: this receipt does not cover these exact files with a clean verdict.')
     else:
         print(f'RESULT: PASS: verified as-is by {who}. A receipt shows what a verifier wrote, not who wrote it.')
-    notes = _note_texts(lines[i:])
     print('Notes for the requester (non-blocking):' + ('' if notes else ' none'))
     for note in notes:
         print(_printable('- ' + note))
