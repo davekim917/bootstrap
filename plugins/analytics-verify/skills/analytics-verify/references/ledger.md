@@ -266,12 +266,16 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   verification. `changed` validates prior reports against both the old deliverable and
   old ledger and fails closed when the baseline is missing or ambiguous.
   `family:` is `other` or `same`. It fails a report
-  that doesn't open with a `## Frame` section right after the header giving `Question:`,
+  whose headings, at any level, are not exactly the five in the brief's report template in
+  that order (it reads them from the template), or that doesn't open with a `## Frame` section right after the header giving `Question:`,
   `Measure:`, `Choices:`, `Reference:` and `Answers it:` once each. A CLEAR report fails
-  if it still lists items under Wrong, Stale or Unsupported, or if its Frame doesn't say
-  `Choices: ok`, `Reference: reconciled`, `bridged` or `none`, and `Answers it: yes`. A
-  same-family CLEAR also fails when the highest-numbered cross-family `verify-r<k>.md`
-  beside it left its Frame open: one folder holds one deliverable's ledger and its
+  if its Blocking table still has rows, if its `Answers it:` doesn't start with yes or
+  partly, if its `Reference:` doesn't start with reconciled, bridged or none, if its Notes are
+  anything but "none" or the exact `| ID | Where | Note |` table with three cells a row, or
+  if a Note's text holds a digit; the other Frame lines don't gate it. A same-family CLEAR
+  also fails when the highest-numbered cross-family `verify-r<k>.md` beside it was not
+  CLEAR, can't be read as a report, had Blocking rows, has a Frame that refuses CLEAR, or has
+  Notes that fail either rule: one folder holds one deliverable's ledger and its
   verification rounds. It shows the Frame was filled in, not that it's
   right.
 - `changed` with both ledgers also lists, as advice, each `+` line that shares no four

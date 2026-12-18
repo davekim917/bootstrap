@@ -96,19 +96,35 @@ Choices: ok, the request fixes the period and the population.
 Reference: none exists; the finance dashboard has no new-customer count.
 Answers it: yes.
 
-## Wrong
-| Where | Deliverable says | Actually | Evidence |
-|---|---|---|---|
+## Blocking
+| ID | Where | Deliverable says | Actually | Evidence | Fix |
+|---|---|---|---|---|---|
 
-## Stale or overstated
-none
-
-## Unsupported
+## Notes
 none
 
 ## Confirmed
 - every number
+
+## Not checked, and why
+- nothing left unchecked
 '''
+BLOCKING_HEAD = '| ID | Where | Deliverable says | Actually | Evidence | Fix |\n|---|---|---|---|---|---|\n'
+ROW = '| B1 | line 3 | "Revenue rose 12%" | 9% | q1.csv row 3 | "Revenue rose 9%" |\n'
+
+
+def swap(text, old, new):
+    """text with old replaced, failing loudly when old is not there (a silent no-op would test nothing)."""
+    assert old in text, old
+    return text.replace(old, new)
+
+
+def with_blocking(*rows, text=SECTIONS):
+    return swap(text, BLOCKING_HEAD, BLOCKING_HEAD + ''.join(rows))
+
+
+def with_notes(*notes, text=SECTIONS):
+    return swap(text, '## Notes\nnone\n', '## Notes\n' + ''.join(n + '\n' for n in notes))
 
 
 def run(argv):
@@ -623,16 +639,71 @@ class ReceiptParsing(ReceiptCase):
         self.assertEqual(code, 1)
         self.assertIn('outside the header block', out)
 
-    def test_clear_with_open_findings_fails(self):
-        body = SECTIONS.replace('## Stale or overstated\nnone', '## Stale or overstated\n- El Patio menu is undated')
-        code, out = self.receipt(self.header() + body)
+    def test_clear_with_a_blocking_row_fails(self):
+        code, out = self.receipt(self.header() + with_blocking(ROW))
         self.assertEqual(code, 1)
-        self.assertIn('CLEAR with 1 open item(s) under "Stale"', out)
+        self.assertIn('CLEAR with 1 open row(s) under "Blocking"', out)
+        self.assertIn('Notes for the requester (non-blocking): none', out.split('RESULT: FAIL', 1)[1])
 
-    def test_missing_sections_fail(self):
-        code, out = self.receipt(self.header() + '## Confirmed\n- all\n')
-        self.assertEqual(code, 1)
-        self.assertIn('no "Wrong" section', out)
+    def test_missing_blocking_section_fails(self):
+        for body in (SECTIONS.split('## Blocking', 1)[0] + '## Notes\nnone\n\n## Confirmed\n- all\n',
+                     SECTIONS.replace('## Blocking\n', '## Findings\n')):
+            code, out = self.receipt(self.header() + body)
+            self.assertEqual(code, 1, body)
+            self.assertIn('no "Blocking" section', out)
+
+    def test_clear_with_notes_passes_and_prints_them_after_the_result(self):
+        notes = ('| ID | Where | Note |', '|---|---|---|',
+                 '| N1 | reply.md:3 | "soared" is stronger than the rise needs; "rose" reads plainer. |',
+                 '| N2 | reply.md | a split by region, which the request did not ask for, could follow. |')
+        code, out = self.receipt(self.header() + with_notes(*notes))
+        self.assertEqual(code, 0, out)
+        after = out.split('RESULT: PASS', 1)[1]
+        self.assertIn('Notes for the requester (non-blocking):\n'
+                      '- "soared" is stronger than the rise needs; "rose" reads plainer.\n'
+                      '- a split by region, which the request did not ask for, could follow.\n', after)
+        self.assertNotIn('reply.md', after)
+
+    def test_notes_end_at_the_next_section(self):
+        for heading in ('## Notes',):
+            text = swap(with_notes('| ID | Where | Note |', '|---|---|---|', '| N1 | reply.md | a footnote naming the source table would help. |',
+                                   '| N2 | reply.md:2 | "rose" reads plainer than "soared". |'),
+                        '## Notes\n', heading + '\n')
+            code, out = self.receipt(self.header() + text)
+            self.assertEqual(code, 0, out)
+            notes = out.split('Notes for the requester (non-blocking):\n', 1)[1]
+            self.assertEqual(notes, '- a footnote naming the source table would help.\n'
+                                    '- "rose" reads plainer than "soared".\n')
+
+    def test_an_empty_blocking_table_in_any_template_form_is_clear(self):
+        header_only = '| ID | Where | Deliverable says | Actually | Evidence | Fix |\n'
+        for blocking in (header_only + 'none\n', BLOCKING_HEAD + 'none\n', 'none\n', '(none)\n',
+                         BLOCKING_HEAD + '| none | | | | | |\n', BLOCKING_HEAD + '| - | - | - | - | - | - |\n'):
+            code, out = self.receipt(self.header() + swap(SECTIONS, BLOCKING_HEAD, blocking))
+            self.assertEqual(code, 0, blocking + out)
+
+    def test_a_blocking_row_under_a_header_without_a_rule_still_counts(self):
+        header_only = '| ID | Where | Deliverable says | Actually | Evidence | Fix |\n'
+        code, out = self.receipt(self.header() + swap(SECTIONS, BLOCKING_HEAD, header_only + ROW))
+        self.assertEqual(code, 1, out)
+        self.assertIn('CLEAR with 1 open row(s) under "Blocking"', out)
+
+    def test_a_blocking_row_followed_by_a_separator_still_counts(self):
+        rule = '|---|---|---|---|---|---|\n'
+        for rows in (ROW + rule, ROW + rule + ROW.replace('B1', 'B2'), '\n' + ROW + rule, '\n' + ROW + '\n' + rule):
+            code, out = self.receipt(self.header() + with_blocking(rows))
+            self.assertEqual(code, 1, out)
+            self.assertIn(f'CLEAR with {rows.count("| B")} open row(s) under "Blocking"', out)
+
+    def test_notes_reach_an_ascii_stream_escaped(self):
+        report = self.write('verify.md', self.header() + with_notes('| ID | Where | Note |', '|---|---|---|', '| N1 | chart | the caf\N{LATIN SMALL LETTER E WITH ACUTE} chart could use a title |'))
+        stream = io.TextIOWrapper(io.BytesIO(), encoding='ascii')
+        with contextlib.redirect_stdout(stream):
+            code = cc.main(['receipt', report, self.led, self.doc])
+        stream.flush()
+        out = stream.buffer.getvalue().decode('ascii')
+        self.assertEqual(code, 0, out)
+        self.assertIn('- the caf\\xe9 chart could use a title', out)
 
 
 
@@ -741,19 +812,46 @@ class TablesRound2(Tmp):
 
 class ReceiptRound2(ReceiptCase):
     def test_findings_under_a_subheading_still_count(self):
-        body = SECTIONS.replace('| Where | Deliverable says | Actually | Evidence |\n|---|---|---|---|\n',
-                                '### Revenue\n- Revenue is unsupported\n')
+        body = swap(SECTIONS, BLOCKING_HEAD, '### Revenue\n- Revenue is unsupported\n')
         code, out = self.receipt(self.header() + body)
         self.assertEqual(code, 1)
-        self.assertIn('open item(s) under "Wrong"', out)
+        self.assertIn("the report's headings must be exactly", out)
 
     def test_a_finding_written_only_as_a_subheading_counts(self):
         # Codex round 4 on the published PR.
-        body = SECTIONS.replace('| Where | Deliverable says | Actually | Evidence |\n|---|---|---|---|\n',
-                                '### Revenue is overstated\n')
+        body = swap(SECTIONS, BLOCKING_HEAD, '### Revenue is overstated\n')
         code, out = self.receipt(self.header() + body)
         self.assertEqual(code, 1)
-        self.assertIn('CLEAR with 1 open item(s) under "Wrong"', out)
+        self.assertIn("the report's headings must be exactly", out)
+
+    def test_a_line_that_is_not_a_heading_stays_in_its_section(self):
+        row = '| B1 | reply.md:3 | "Revenue rose 12%" | 9% | q1.csv row 3 | "Revenue rose 9%" |\n'
+        for lines in ('#B1: "Revenue rose 12%" should be 9% (q1.csv row 3)\n',
+                      '#1 revenue is 12% in the deliverable; q1.csv row 3 gives 9%\n',
+                      '#see-below\n' + row, '    # x\n' + row, '\t# x\n' + row):
+            code, out = self.receipt(self.header() + swap(SECTIONS, BLOCKING_HEAD, BLOCKING_HEAD + lines))
+            self.assertEqual(code, 1, lines)
+            self.assertIn('open row(s) under "Blocking"', out)
+        notes = ('| ID | Where | Note |', '|---|---|---|', '#x', '| N1 | reply.md:3 | growth is actually 9% per the source. |')
+        code, out = self.receipt(self.header() + with_notes(*notes))
+        self.assertEqual(code, 1, out)
+        self.assertNotIn('RESULT: PASS', out)
+
+    def test_notes_rows_anywhere_but_the_notes_section_fail_the_receipt(self):
+        table = '| ID | Where | Note |\n|---|---|---|\n| N1 | reply.md:3 | growth is actually 9% per the source. |\n'
+        for above in ('Notes\n-----\n', 'Notes\n=====\n', '<h3>Notes</h3>\n', '**Notes**\n', '- ### Notes\n',
+                      '> ### Notes\n> ' + table.replace('\n', '\n> ').rstrip('> ') + '\n# placeholder\n'):
+            extra = above if above.startswith('>') else above + table
+            extra = extra.replace('# placeholder\n', '')
+            code, out = self.receipt(self.header() + swap(SECTIONS, '## Confirmed\n', '## Confirmed\n' + extra))
+            self.assertEqual(code, 1, above)
+            self.assertNotIn('RESULT: PASS', out)
+
+    def test_a_fence_closes_only_on_its_own_kind(self):
+        text = swap(SECTIONS, '## Confirmed\n', '## Confirmed\n~~~\n' + chr(96) * 3 + '\n~~~\n### Notes\n')
+        code, out = self.receipt(self.header() + text)
+        self.assertEqual(code, 1, out)
+        self.assertIn("the report's headings must be exactly", out)
 
     def test_hash_command_output_can_fill_the_header(self):
         head = (f'artifact-sha256: {cc.sha256(self.doc)}  {self.doc}\nledger-sha256: {cc.sha256(self.led)}  claims.json\n'
@@ -1361,8 +1459,8 @@ class ReceiptFrame(ReceiptCase):
     """The report opens with its Frame, right after the header, naming the question, the
     measure and whether the deliverable answers it. Position decides which heading
     counts, so an example quoted further down can't stand in for it."""
-    FRAME = SECTIONS.split('## Wrong', 1)[0]
-    BODY = '## Wrong' + SECTIONS.split('## Wrong', 1)[1]
+    FRAME = SECTIONS.split('## Blocking', 1)[0]
+    BODY = '## Blocking' + SECTIONS.split('## Blocking', 1)[1]
 
     def assert_fails(self, text, missing):
         code, out = self.receipt(self.header() + text)
@@ -1398,19 +1496,124 @@ class ReceiptFrame(ReceiptCase):
         frame = self.FRAME.replace('Answers it: yes.\n', '')
         self.assert_fails(frame + self.BODY + '\nAnswers it: yes.\n', '"Answers it:"')
 
-    def test_clear_needs_answers_it_yes(self):
-        for answer in ('no, the BigBox basis is wrong.', 'partly: 2019 only.', 'Not fully.', 'yesterday, mostly'):
-            text = SECTIONS.replace('Answers it: yes.', 'Answers it: ' + answer)
-            code, out = self.receipt(self.header() + text)
+    def test_clear_refuses_answers_it_no(self):
+        for answer in ('no, the BigBox basis is wrong.', 'No.', 'NO', '**no**: one segment is missing.', '_No_'):
+            code, out = self.receipt(self.header() + swap(SECTIONS, 'Answers it: yes.', 'Answers it: ' + answer))
             self.assertEqual(code, 1, answer)
-            self.assertIn('CLEAR, but the Frame says', out)
-        for answer in ('Yes.', 'yes: all years and channels.', '**yes**'):
-            code, out = self.receipt(self.header() + SECTIONS.replace('Answers it: yes.', 'Answers it: ' + answer))
+            self.assertIn('CLEAR, but the Frame says "Answers it:', out)
+        code, out = self.receipt(self.header() + swap(SECTIONS, 'Answers it: yes.', '- **Answers it:** no'))
+        self.assertEqual(code, 1, out)
+        self.assertIn('CLEAR, but the Frame says "Answers it: no"', out)
+
+    def test_clear_refuses_an_unbridged_reference(self):
+        for ref in ('unbridged: -0.5 vs +0.2.', 'Unbridged.', '**unbridged** gap of 3 points', '`unbridged`: see step 3',
+                    'the unbridged gap: -0.5 vs +0.2.', 'gap of 3 points to the dashboard, not bridged',
+                    'contradicts the dashboard figure', 'not bridged.'):
+            code, out = self.receipt(self.header() + re.sub(r'^Reference:.*$', 'Reference: ' + ref, SECTIONS, flags=re.M))
+            self.assertEqual(code, 1, ref)
+            self.assertIn('CLEAR, but the Frame says "Reference:', out)
+        for ref in ('bridged: window and cleaning.', 'reconciled to the dashboard.',
+                    'none exists (looked at the dashboard and the metric registry).'):
+            code, out = self.receipt(self.header() + re.sub(r'^Reference:.*$', 'Reference: ' + ref, SECTIONS, flags=re.M))
+            self.assertEqual(code, 0, ref + out)
+
+    def test_clear_refuses_any_answers_it_but_yes_or_partly(self):
+        for answer in ('not really: the channel split the request asked for is missing', 'Not fully.',
+                       'mostly', 'unclear: the measure differs from the request'):
+            code, out = self.receipt(self.header() + swap(SECTIONS, 'Answers it: yes.', 'Answers it: ' + answer))
+            self.assertEqual(code, 1, answer)
+            self.assertIn('CLEAR, but the Frame says "Answers it:', out)
+
+    def test_a_note_that_states_a_figure_fails_the_receipt(self):
+        for note in ('the 12% growth figure in line 3 is actually 9% per the source.',
+                     'the total should read $1,250.', 'about 3 in 10 orders are unlinked.',
+                     'rate:9% in reply.md', 'step 12% of the base', 'a ratio of 3:1 is not supported',
+                     'x.csv:12, 9', 'name the Q3 window explicitly.'):
+            code, out = self.receipt(self.header() + with_notes('| ID | Where | Note |', '|---|---|---|', f'| N1 | reply.md:3 | {note} |'))
+            self.assertEqual(code, 1, note)
+            self.assertIn('a Note holds a digit', out)
+
+    def test_any_heading_but_the_templates_fails_the_receipt(self):
+        table = '| ID | Where | Note |\n|---|---|---|\n| N1 | reply.md:3 | growth is actually 9% per the source. |\n'
+        for text in (swap(SECTIONS, '## Confirmed\n', '### Notes\n' + table + '\n## Confirmed\n'),
+                     swap(SECTIONS, '## Confirmed\n', '#### Comments\n' + table + '\n## Confirmed\n'),
+                     swap(SECTIONS, '## Confirmed\n', '## Confirmed\n### Extra\n'),
+                     SECTIONS.replace('## Frame', '##  frame '),
+                     swap(SECTIONS, '## Notes\n', '# Notes\n'),
+                     SECTIONS + '\n## Appendix\nmore\n'):
+            code, out = self.receipt(self.header() + text)
+            self.assertEqual(code, 1, text)
+            self.assertIn("the report's headings must be exactly", out)
+
+    def test_the_heading_list_is_read_from_the_brief_template(self):
+        self.assertEqual(cc._template_headings(),
+                         ['## Frame', '## Blocking', '## Notes', '## Confirmed', '## Not checked, and why'])
+
+    def test_an_empty_notes_section_in_any_template_form_passes(self):
+        for rows in (('none',), ('| ID | Where | Note |',), ('| ID | Where | Note |', 'none'),
+                     ('| ID | Where | Note |', '|---|---|---|'), ('| ID | Where | Note |', '|---|---|---|', 'none')):
+            code, out = self.receipt(self.header() + with_notes(*rows))
+            self.assertEqual(code, 0, rows + (out,))
+            self.assertIn('Notes for the requester (non-blocking): none', out)
+
+    def test_notes_under_any_heading_but_one_notes_section_fail_the_receipt(self):
+        dispute = '| N1 | reply.md:3 | growth is actually 9% per the source. |'
+        table = '| ID | Where | Note |\n|---|---|---|\n' + dispute + '\n'
+        for text in (swap(SECTIONS, '## Notes\nnone\n', '## Note\n' + table),
+                     swap(SECTIONS, '## Notes\nnone\n', '## Remarks\n' + table),
+                     swap(SECTIONS, '## Notes\nnone\n', '## Notes\nnone\n\n## Non-blocking notes\n' + table),
+                     swap(SECTIONS, '## Notes\nnone\n', '## Notes\nnone\n\n## Notes\n' + table),
+                     swap(SECTIONS, '## Notes\nnone\n', '## Notes\nnone\n\n## Comments\n' + table)):
+            code, out = self.receipt(self.header() + text)
+            self.assertEqual(code, 1, text)
+            self.assertNotIn('RESULT: PASS', out)
+
+    def test_notes_in_any_shape_but_the_table_fail_the_receipt(self):
+        dispute = 'growth is actually 9% per the source.'
+        for rows in ((f'- {dispute}',),
+                     ('| ID | Where | Note | Severity |', '|---|---|---|---|', f'| N1 | reply.md:3 | {dispute} | low |'),
+                     ('| ID | Note | Where |', '|---|---|---|', f'| N1 | {dispute} | reply.md:3 |'),
+                     ('| ID | Where | Note |', '|---|---|---|', f'| N1 | reply.md:3 | {dispute} | |'),
+                     ('| ID | Where | Note |', '|---|---|---|', '| N1 | reply.md:3 | growth is | actually 9% |'),
+                     ('| ID | Where | Note |', '|---|---|---|', '| N1 | reply.md:3 | growth is \\| actually 9% |'),
+                     ('| ID | Where | Note |', '|---|---|---|', '| N1 | reply.md:3 | |'),
+                     ('| N1 | reply.md:3 | the wording could be plainer. |',),
+                     ('| ID | Where | Note |', '|---|---|---|', '| N1 | reply.md:3 | the wording could be plainer. |', '### More'),
+                     ('| ID | Where | Note |', f'| N1 | reply.md:3 | the wording could be plainer. |')):
+            code, out = self.receipt(self.header() + with_notes(*rows))
+            self.assertEqual(code, 1, rows)
+            self.assertNotIn('RESULT: PASS', out)
+
+    def test_a_note_may_point_at_lines_and_ids(self):
+        for note in ('| N1 | reply.md:3-5 | bind the measure to the registry. |',
+                     '| **N3** | B2; lines 4 and 6 | see the Blocking item for context. |',
+                     '| N4 | verify-r2.md, step 6 | the claim needs a binding. |'):
+            code, out = self.receipt(self.header() + with_notes('| ID | Where | Note |', '|---|---|---|', note))
+            self.assertEqual(code, 0, note + out)
+
+    def test_clear_allows_answers_it_partly_or_yes_with_an_empty_blocking_table(self):
+        for answer in ('partly: the regional follow-up, which the request did not ask for, is left out.', 'Partly',
+                       '**partly**', 'yes.', 'Yes: all years and channels.', '**yes**'):
+            code, out = self.receipt(self.header() + swap(SECTIONS, 'Answers it: yes.', 'Answers it: ' + answer))
+            self.assertEqual(code, 0, answer + out)
+
+    def test_frame_lines_do_not_gate_clear(self):
+        """Apart from "Answers it: no", a blocking frame problem is a Blocking row; the Frame lines alone hold
+        nothing back."""
+        for line, value in (('Answers it', 'partly: the regional follow-up, which the request did not ask for, is left out.'),
+                            ('Choices', 'the author picked the calendar year; the trailing year gives the same answer.'),
+                            ('Reference', 'reconciled: agrees with the finance dashboard to the shown precision.')):
+            text = re.sub(rf'^{line}:.*$', f'{line}: {value}', SECTIONS, flags=re.M)
+            self.assertIn(f'{line}: {value}', text)
+            code, out = self.receipt(self.header() + text)
             self.assertEqual(code, 0, out)
+            code, out = self.receipt(self.header() + with_blocking(ROW, text=text))
+            self.assertEqual(code, 1, out)
+            self.assertIn('CLEAR with 1 open row(s) under "Blocking"', out)
 
     def test_a_complete_frame_passes(self):
         variants = (SECTIONS,
-                    '\n\n' + SECTIONS.replace('## Frame', '##  frame '),
+                    '\n\n' + SECTIONS,
                     SECTIONS.replace('Question:', '- **Question:**').replace('Measure:', '- **Measure:**')
                             .replace('Answers it:', '- **Answers it:**'),
                     SECTIONS.replace('Question:', '> question :'),
@@ -1420,11 +1623,10 @@ class ReceiptFrame(ReceiptCase):
             self.assertEqual(code, 0, out)
 
     def test_a_code_block_cannot_hide_a_finding(self):
-        hidden = SECTIONS.replace('|---|---|---|---|\n',
-                                  '|---|---|---|---|\n~~~\n## Confirmed\n~~~\n| Total | 5 | 7 | q1 |\n')
+        hidden = with_blocking('~~~\n## Confirmed\n~~~\n| B1 | Total | 5 | 7 | q1 | "7" |\n')
         code, out = self.receipt(self.header() + hidden)
         self.assertEqual(code, 1, out)
-        self.assertIn('Wrong', out)
+        self.assertIn('under "Blocking"', out)
 
 
 class AuthorChoices(LedgerCase):
@@ -1564,38 +1766,97 @@ class AuthorChoices(LedgerCase):
 
 
 class SameFamilyClear(ReceiptCase):
-    """A same-family round can't clear a Frame the latest cross-family round left open."""
+    """A same-family round can't clear a deliverable the latest finished cross-family round left open: not
+    CLEAR, Blocking rows, or "Answers it: no"."""
 
-    def round(self, n, family, answers='yes.', choices='ok, the request fixes the period.', verdict='CLEAR'):
-        text = (SECTIONS.replace('Answers it: yes.', 'Answers it: ' + answers)
-                        .replace(SECTIONS.split('Choices: ', 1)[1].split('\n', 1)[0], choices))
-        return self.header(verdict=verdict, family=family) + text, f'verify-r{n}.md'
+    def round(self, n, family, rows=(), verdict='CLEAR'):
+        return self.header(verdict=verdict, family=family) + with_blocking(*rows), f'verify-r{n}.md'
 
     def prior(self, *args, **kw):
         text, name = self.round(*args, **kw)
         self.write(name, text)
 
-    def test_same_family_cannot_clear_an_open_cross_family_frame(self):
-        self.prior(1, 'other', answers='partly: the window is the author\'s.', verdict='CHANGES')
+    def test_same_family_cannot_clear_blocking_items_a_cross_family_round_left_open(self):
+        self.prior(1, 'other', rows=[ROW], verdict='CHANGES')
         code, out = self.receipt(*self.round(2, 'same'))
         self.assertEqual(code, 1, out)
-        self.assertIn('verify-r1.md, a cross-family round, left the Frame open', out)
+        self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)
         self.prior(2, 'same')
         code, out = self.receipt(*self.round(3, 'other'))
         self.assertEqual(code, 0, out)
 
-    def test_same_family_may_clear_after_a_clear_cross_family_frame(self):
-        self.prior(1, 'other', verdict='CHANGES')
+    def test_confirming_the_ids_in_a_same_family_round_does_not_clear_them(self):
+        self.prior(1, 'other', rows=[ROW], verdict='CHANGES')
+        text = swap(self.round(2, 'same')[0], '## Confirmed\n', '## Confirmed\n- B1 fixed: line 3 now reads 9%.\n')
+        code, out = self.receipt(text, name='verify-r2.md')
+        self.assertEqual(code, 1, out)
+        self.assertIn('left the deliverable open', out)
+
+    def test_same_family_may_clear_after_a_cross_family_round_with_no_blocking_rows(self):
+        self.prior(1, 'other')
         code, out = self.receipt(*self.round(2, 'same'))
         self.assertEqual(code, 0, out)
 
+    def test_a_cross_family_round_that_did_not_end_clear_stays_open_without_blocking_rows(self):
+        self.prior(1, 'other', verdict='CHANGES')
+        code, out = self.receipt(*self.round(2, 'same'))
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)
+
+    def test_a_cross_family_clear_with_notes_under_another_heading_stays_open(self):
+        self.write('verify-r1.md', self.header() + swap(SECTIONS, '## Notes\nnone\n', '## Remarks\n| ID | Where | Note |\n'
+                                                              '|---|---|---|\n| N1 | reply.md:3 | growth is actually 9%. |\n'))
+        code, out = self.receipt(*self.round(2, 'same'))
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)
+
+    def test_a_cross_family_clear_with_notes_in_another_shape_stays_open(self):
+        self.write('verify-r1.md', self.header() + with_notes('| ID | Where | Note | Severity |', '|---|---|---|---|',
+                                                              '| N1 | reply.md:3 | growth is actually 9% per the source. | low |'))
+        code, out = self.receipt(*self.round(2, 'same'))
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)
+
+    def test_a_cross_family_clear_whose_note_holds_a_digit_stays_open(self):
+        self.write('verify-r1.md', self.header() + with_notes('| ID | Where | Note |', '|---|---|---|', '| N1 | reply.md:3 | the growth figure is actually 9% per the source. |'))
+        code, out = self.receipt(*self.round(2, 'same'))
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)
+
+    def test_a_cross_family_frame_saying_it_does_not_answer_the_question_stays_open(self):
+        self.write('verify-r1.md', self.header() + swap(SECTIONS, 'Answers it: yes.', 'Answers it: no, one year is missing.'))
+        code, out = self.receipt(*self.round(2, 'same'))
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)
+
+    def test_a_cross_family_report_without_a_readable_frame_counts_as_open(self):
+        for frame in ('', re.sub(r'^Measure:.*\n', '', SECTIONS.split('## Blocking', 1)[0], flags=re.M)):
+            self.write('verify-r1.md', self.header() + frame + '## Blocking\n' + SECTIONS.split('## Blocking\n', 1)[1])
+            code, out = self.receipt(*self.round(2, 'same'))
+            self.assertEqual(code, 1, out)
+            self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)
+
+    def test_a_cross_family_frame_with_an_unbridged_reference_stays_open(self):
+        self.write('verify-r1.md', self.header() + re.sub(r'^Reference:.*$', 'Reference: unbridged: -0.5 vs +0.2.',
+                                                          SECTIONS, flags=re.M))
+        code, out = self.receipt(*self.round(2, 'same'))
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)
+
+    def test_a_cross_family_report_without_a_blocking_section_counts_as_open(self):
+        old_format = self.header(verdict='CHANGES') + SECTIONS.split('## Blocking', 1)[0] + '## Wrong\nnone\n'
+        self.write('verify-r1.md', old_format)
+        code, out = self.receipt(*self.round(2, 'same'))
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)
+
     def test_the_latest_cross_family_round_decides_whatever_this_report_is_called(self):
-        self.prior(1, 'other', answers='partly: the window is the author\'s.', verdict='CHANGES')
+        self.prior(1, 'other', rows=[ROW], verdict='CHANGES')
         for name in ('verify-final.md', 'verify-r0.md'):
             code, out = self.receipt(self.round(2, 'same')[0], name=name)
             self.assertEqual(code, 1, name)
-            self.assertIn('verify-r1.md, a cross-family round, left the Frame open', out)
-        self.prior(2, 'other', verdict='CHANGES')
+            self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)
+        self.prior(2, 'other')
         code, out = self.receipt(self.round(3, 'same')[0], name='verify-final.md')
         self.assertEqual(code, 0, out)
 
@@ -1608,16 +1869,6 @@ class SameFamilyClear(ReceiptCase):
             code, out = self.receipt(self.header(family=family) + SECTIONS)
             self.assertEqual(code, 1, family)
             self.assertIn('"family:" is other or same', out)
-
-    def test_clear_needs_choices_ok_and_a_settled_reference(self):
-        for line, bad in (('Choices', 'the YTD alternative was not run.'), ('Reference', 'unbridged: -0.5 vs +0.2.')):
-            text = re.sub(rf'^{line}:.*$', f'{line}: {bad}', SECTIONS, flags=re.M)
-            code, out = self.receipt(self.header() + text)
-            self.assertEqual(code, 1, line)
-            self.assertIn(f'CLEAR, but the Frame says "{line}:', out)
-        for ref in ('reconciled to the dashboard.', 'bridged: window and cleaning.', 'None exists.'):
-            code, out = self.receipt(self.header() + re.sub(r'^Reference:.*$', 'Reference: ' + ref, SECTIONS, flags=re.M))
-            self.assertEqual(code, 0, out)
 
 
 class Labels(LedgerCase):
@@ -2542,11 +2793,10 @@ class Rounds(ReceiptCase):
         self.assertIn('ROUND 1 of 10: give the verifier the report name verify-r3.md', self.start())
         self.assertIn('report name verify-r4.md', self.start())
 
-    def test_a_new_report_numbers_above_every_older_one_so_the_receipt_sees_an_open_frame(self):
+    def test_a_new_report_numbers_above_every_older_one_so_the_receipt_sees_open_blocking_items(self):
         self.write('verify-r2.md', self.header(verdict='CHANGES') + SECTIONS)
-        open_frame = SECTIONS.replace('Answers it: yes.\n', 'Answers it: no, one segment is missing.\n')
         names = []
-        for report in (self.header(verdict='CHANGES') + open_frame, self.header(family='same') + SECTIONS):
+        for report in (self.header(verdict='CHANGES') + with_blocking(ROW), self.header(family='same') + SECTIONS):
             code, out = self.round()
             self.assertEqual(code, 0, out)
             names.append(re.search(r'report name (verify-r\d+\.md)', out).group(1))
@@ -2554,7 +2804,7 @@ class Rounds(ReceiptCase):
         self.assertEqual(names, ['verify-r3.md', 'verify-r4.md'])
         code, out = run(['receipt', os.path.join(self.dir, names[-1]), self.led, self.doc])
         self.assertEqual(code, 1, out)
-        self.assertIn('verify-r3.md, a cross-family round, left the Frame open', out)
+        self.assertIn('verify-r3.md, a cross-family round, left the deliverable open', out)
 
     def test_an_edited_log_stops_round(self):
         self.round()
@@ -2855,14 +3105,14 @@ class Verify(ReceiptCase):
         self.assertIn('no completion record', out)
 
     def test_an_unfinished_cross_family_report_cannot_unlock_a_same_family_clear(self):
-        self.write('verify-r1.md', self.header('CHANGES') + SECTIONS.replace('Choices: ok,', 'Choices: open,'))
+        self.write('verify-r1.md', self.header('CHANGES') + with_blocking(ROW))
         self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 0.05})
         code, out, _ = self.verify('direct-then-hang')
         self.assertEqual(code, 4, out)
         third = self.write('verify-r3.md', self.header(family='same') + SECTIONS)
         code, out = run(['receipt', third, self.led, self.doc])
         self.assertEqual(code, 1, out)
-        self.assertIn("verify-r1.md, a cross-family round, left the Frame open", out)
+        self.assertIn("verify-r1.md, a cross-family round, left the deliverable open", out)
 
     def test_a_published_report_gets_its_receipt_later_too(self):
         code, out, _ = self.verify('done-then-linger')
@@ -2978,10 +3228,8 @@ class ChangedAdvisory(ReceiptCase):
     """changed lists edits no prior finding quotes; it is advice, and every + line is still listed to re-check."""
 
     def prior(self, rows):
-        table = '| Where | Deliverable says | Actually | Evidence |\n|---|---|---|---|\n' + ''.join(
-            f'| line 1 | "{r}" | other | src |\n' for r in rows)
-        return self.write('verify-r1.md', self.header(verdict='CHANGES') + SECTIONS.split('## Wrong', 1)[0]
-                          + '## Wrong\n' + table + '\n## Stale or overstated\nnone\n\n## Unsupported\nnone\n\n## Confirmed\n')
+        return self.write('verify-r1.md', self.header(verdict='CHANGES') + with_blocking(
+            *(f'| B{n} | line 1 | "{r}" | other | src | cut |\n' for n, r in enumerate(rows, 1))))
 
     def test_an_edit_no_finding_quoted_is_listed_and_a_fix_is_not(self):
         old = self.write('old.md', 'Revenue rose 12% in March. Stores opened in May.\n')

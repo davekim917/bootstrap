@@ -1959,7 +1959,7 @@ def cmd_labels(args):
         head = _flat(section) + ' > ' if section else ''
         print(f'\n{head}{line}{missing}\n    <- {label}  ({cid}, {sid})')
     print('\nRead every entry: the words beside each number must name the same row, series and unit as '
-          'its source. The right number under the wrong label is Wrong.')
+          'its source. The right number under the wrong label is Blocking.')
     return 0
 
 
@@ -2290,16 +2290,16 @@ def _prior_report_path(old_doc_hash, old_ledger_hash, old_base):
 
 
 def _finding_quotes(lines):
-    """Text an open finding quotes from the deliverable: a table's "Deliverable says" cell,
-    or quoted text in any other line under Wrong, Stale or Unsupported."""
-    quotes, current, column = [], None, None
+    """Text an open finding quotes from the deliverable: a Blocking table's "Deliverable says"
+    cell, or quoted text in any other line under Blocking."""
+    quotes, current, column = [], False, None
     for line in lines:
         heading = re.match(r'^\s*#{1,3}\s+(.*)$', line)
         if heading:
-            current = next((k for k in _OPEN_SECTIONS if heading.group(1).strip().lower().startswith(k)), None)
+            current = heading.group(1).strip().lower().startswith(_BLOCKING)
             column = None
             continue
-        if current is None:
+        if not current:
             continue
         s = line.strip()
         if s.startswith('|'):
@@ -2356,42 +2356,46 @@ def cmd_hash(args):
 
 
 _META = re.compile(r'^\s*(artifact-sha256|ledger-sha256|evidence-sha256|verifier|family|verdict)\s*:\s*(.*?)\s*$', re.I)
-_OPEN_SECTIONS = ('wrong', 'stale', 'unsupported')
+_BLOCKING = 'blocking'
+_NONE_LINE = re.compile(r'[-*]?\s*\(?(none|n/a|nothing)\)?\.?', re.I)
+_NONE_CELL = re.compile(r'\(?(none|n/a|nothing|-+|\N{EN DASH}|\N{EM DASH})\)?\.?', re.I)
+_BLOCKING_COLUMNS = frozenset({'id', 'where', 'deliverable says', 'actually', 'evidence', 'fix'})
 
 
-def _open_findings(lines):
-    """Lines of real content under the Wrong / Stale / Unsupported headings, including
-    their subheadings. A table's first row counts as its header only when a separator
-    row follows it."""
-    counts, current, level = {}, None, 0
-    for n, line in enumerate(lines):
-        heading = re.match(r'^\s*(#{1,6})\s*(.*)$', line)
-        if heading:
-            depth, title = len(heading.group(1)), heading.group(2).strip().lower()
-            if current and depth > level:
-                counts[current] += 1  # a finding written as a subheading is still a finding
+def _row_cells(line):
+    return [re.sub(r'[*_`]', '', c).strip().lower() for c in line.strip().strip('|').split('|')]
+
+
+def _blocking(lines):
+    """(whether the report has its "## Blocking" section, the rows in it): every line of real content in
+    that section as _sections splits it. A table row whose cells are all the template's column names is
+    a header; a rule row is skipped; every other row counts, and a row of "none" cells is empty."""
+    present, rows = False, []
+    for heading, body in _sections(lines):
+        if heading != '## Blocking':
+            continue
+        present = True
+        for line in body:
+            s = line.strip()
+            if not s or _NONE_LINE.fullmatch(s):
                 continue
-            current = next((k for k in _OPEN_SECTIONS if title.startswith(k)), None)
-            level = depth
-            if current:
-                counts.setdefault(current, 0)
-            continue
-        if current is None:
-            continue
-        s = line.strip()
-        if not s or re.fullmatch(r'[-*]?\s*\(?(none|n/a|nothing)\)?\.?', s, re.I):
-            continue
-        if s.startswith('|') and re.fullmatch(r'\|?[\s:|-]+\|?', s):
-            continue
-        nxt = lines[n + 1].strip() if n + 1 < len(lines) else ''
-        if s.startswith('|') and re.fullmatch(r'\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?', nxt):
-            continue  # a header row
-        counts[current] += 1
-    return counts
+            if s.startswith('|'):
+                if re.fullmatch(r'\|?[\s:|-]+\|?', s):
+                    continue
+                cells = [c for c in _row_cells(s) if c]
+                if all(c in _BLOCKING_COLUMNS for c in cells) or all(_NONE_CELL.fullmatch(c) for c in cells):
+                    continue
+            rows.append(s)
+    return present, rows
+
+
+def _notes(lines):
+    """The non-blank lines of the report's "## Notes" section as _sections splits it."""
+    return [line.rstrip() for heading, body in _sections(lines) if heading == '## Notes'
+            for line in body if line.strip() and not _NONE_LINE.fullmatch(line.strip())]
 
 
 _FRAME_FIELDS = ('question', 'measure', 'choices', 'reference', 'answers it')
-_FRAME_CLEAR = {'choices': r'ok\b', 'reference': r'(reconciled|bridged|none)\b', 'answers it': r'yes\b'}
 
 
 def _frame(body):
@@ -2403,13 +2407,13 @@ def _frame(body):
     the template's placeholder). Position decides which heading counts, so an example
     quoted further down can't stand in for it. This shows the Frame names a question and
     a measure, not that they are right: that is the reader's call."""
-    rest = [line for line in body if line.strip()]
-    if not rest or not re.fullmatch(r'##[ \t]+frame[ \t]*', rest[0], re.I):
+    sections = _sections(body)
+    if sections and sections[0][0] is None and not any(line.strip() for line in sections[0][1]):
+        sections = sections[1:]
+    if not sections or sections[0][0] != '## Frame':
         return ['a "## Frame" heading as the first line after the header'], {}
     found = {}
-    for line in rest[1:]:
-        if line.lstrip().startswith('#'):
-            break
+    for line in sections[0][1]:
         m = re.match(r'^[\s>+-]*(question|measure|choices|reference|answers it)\s*:\s*(.*)$', re.sub(r'[*_]', '', line), re.I)
         if m:
             found.setdefault(m.group(1).lower(), []).append(m.group(2).strip())
@@ -2423,10 +2427,6 @@ def _frame(body):
         else:
             values[field] = got[0]
     return gaps, values
-
-
-def _frame_open(frame):
-    return [k for k, pattern in _FRAME_CLEAR.items() if not re.match(pattern, frame.get(k, ''), re.I)]
 
 
 def _read_report(path):
@@ -2459,9 +2459,135 @@ def _unfinished(report):
         return True
 
 
-def _open_cross_family_frame(report):
-    """The highest-numbered cross-family round (verify-r<k>.md) beside this report, if it
-    left the Frame open. The current report's own name plays no part."""
+_ATX_HEADING = re.compile(r'^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$')
+_FENCE_OPEN = re.compile(r'^ {0,3}(`{3,}|~{3,})')
+
+
+def _sections(lines):
+    """The report split into (heading, body lines) by the one rule every reader shares: a heading is a
+    CommonMark ATX heading (at most three spaces of indent, one to six "#", then whitespace or the line's
+    end) outside fenced code, written "<hashes> <text>" with closing hashes dropped; a fence closes only on
+    the same character at least as long. Lines before the first heading come back under heading None."""
+    out, heading, body, fence = [], None, [], None
+    for line in lines:
+        if fence:
+            body.append(line)
+            m = _FENCE_OPEN.match(line)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not line.strip()[len(m.group(1)):].strip():
+                fence = None
+            continue
+        if (m := _FENCE_OPEN.match(line)):
+            fence = m.group(1)
+            body.append(line)
+            continue
+        if (m := _ATX_HEADING.match(line)):
+            out.append((heading, body))
+            heading, body = f'{m.group(1)} {re.sub(r"[ \t]+#+$", "", m.group(2) or "").strip()}'.rstrip(), []
+            continue
+        body.append(line)
+    out.append((heading, body))
+    if out[0][0] is None and not out[0][1]:
+        out = out[1:]
+    return out
+
+
+def _headings(lines):
+    """The report's headings, in order, as _sections finds them."""
+    return [heading for heading, _ in _sections(lines) if heading is not None]
+
+
+def _template_headings():
+    """The report's headings, in order, read from the verifier brief's own report template: the one list the
+    brief and this script share."""
+    with open(VERIFIER_BRIEF, encoding='utf-8') as fh:
+        text = fh.read()
+    section = text.split('\n## Report\n', 1)[1]
+    template = section.split('```', 2)[1]
+    return _headings(template.splitlines())
+
+
+def _report_shape(lines, i, fields):
+    """Why a report can't be read as one, the structural part of the receipt: header fields outside the
+    header, a header without exactly one of each required field, no opening Frame, no Blocking section,
+    headings other than the template's, in its order, at any level."""
+    problems = [f'"{line.strip()[:60]}" is outside the header block at the top of the report'
+                for line in lines[i:] if _META.match(line)]
+    problems += [f'the header needs exactly one "{key}:" line (found {len(fields.get(key, []))})'
+                 for key in ('ledger-sha256', 'verifier', 'family', 'verdict') if len(fields.get(key, [])) != 1]
+    gaps, _ = _frame(lines[i:])
+    if gaps:
+        problems.append('the report must open with its Frame, the question the verifier checked the deliverable '
+                        'against; missing: ' + ', '.join(gaps))
+    if not _blocking(lines[i:])[0]:
+        problems.append('the report has no "Blocking" section')
+    for heading, body in _sections(lines[i:]):
+        if heading == '## Notes':
+            continue
+        for line in body:
+            row = re.sub(r'^[\s>*+-]*', '', line)
+            if row.startswith('|') and ((cells := _row_cells(row)) == _NOTE_HEADER
+                                                 or re.fullmatch(r'n\d+', cells[0])):
+                problems.append(f'a Notes row outside "## Notes" ("{line.strip()[:50]}"): Notes go only in '
+                                'that section')
+    found = _headings(lines[i:])
+    if found != (want := _template_headings()):
+        problems.append(f'the report\'s headings must be exactly {" / ".join(want)}, in that order, at every level '
+                        f'(found {" / ".join(found) or "none"})')
+    return problems
+
+
+def _frame_refusal(frame):
+    """Why a CLEAR contradicts its own Frame, or None."""
+    if not re.match(r'[\W_]*(yes|partly)\b', frame.get('answers it', ''), re.I):
+        return (f'CLEAR, but the Frame says "Answers it: {frame["answers it"][:40]}": only "yes" or "partly" '
+                'can clear; a deliverable that does not answer the question cannot')
+    if not re.match(r'[\W_]*(reconciled|bridged|none)\b', frame.get('reference', ''), re.I):
+        return (f'CLEAR, but the Frame says "Reference: {frame["reference"][:40]}": only "reconciled", "bridged" '
+                'or "none" can clear; a gap to the reference that the deliverable does not bridge cannot')
+    return None
+
+
+_NOTE_HEADER = ['id', 'where', 'note']
+
+
+def _note_table(lines):
+    """(the text of each Note, why the Notes section can't be read, or None). The section is "none" or exactly
+    the table the brief sets: a header row "| ID | Where | Note |", its rule, then rows of exactly three
+    cells with a non-empty Note. Any other shape is refused rather than guessed at, since the receipt pastes
+    the Note cell and checks it for digits."""
+    rows = [line.strip() for line in _notes(lines)]
+    if not rows:
+        return [], None
+    def cells(row):
+        return [cell.strip() for cell in row[1:-1].split('|')] if len(row) > 1 and row[0] == row[-1] == '|' else None
+    head = cells(rows[0])
+    if head is None or [re.sub(r'[*_`]', '', cell).strip().lower() for cell in head] != _NOTE_HEADER:
+        return [], f'the Notes section must open with "| ID | Where | Note |" (found "{rows[0][:50]}")'
+    if len(rows) == 1:
+        return [], None
+    if len(rows) < 2 or (rule := cells(rows[1])) is None or len(rule) != 3 \
+            or not all(re.fullmatch(r':?-+:?', cell) for cell in rule):
+        return [], 'the Notes table needs its "|---|---|---|" rule under the header'
+    texts = []
+    for row in rows[2:]:
+        got = cells(row)
+        if got is None or len(got) != 3 or not got[2]:
+            return [], f'every Notes row has exactly three cells, ID, Where and a non-empty Note (found "{row[:50]}")'
+        texts.append(got[2])
+    return texts, None
+
+
+def _note_figure(text):
+    """The first digit a Note's text holds, or None: a Note states no number of any kind."""
+    m = re.search(r'\S*\d\S*', text)
+    return m.group(0) if m else None
+
+
+def _open_cross_family_round(report):
+    """The highest-numbered finished cross-family round (verify-r<k>.md) beside this report, if it left
+    the deliverable open: a verdict other than CLEAR, a report the receipt can't read, Blocking rows, a
+    Frame that refuses CLEAR, or a Notes section that is not the table or holds a digit. The current report's
+    own name plays no part."""
     folder = os.path.dirname(os.path.abspath(report))
     rounds = sorted(((int(m.group(1)), name) for name in os.listdir(folder)
                      if (m := _ROUND.fullmatch(name)) and not os.path.samefile(os.path.join(folder, name), report)),
@@ -2472,8 +2598,10 @@ def _open_cross_family_frame(report):
         lines, i, fields = _read_report(os.path.join(folder, name))
         if (fields.get('family') or [''])[0].lower() != 'other':
             continue
-        gaps, frame = _frame(lines[i:])
-        return name if gaps or _frame_open(frame) else None
+        verdict = (fields.get('verdict') or [''])[0].upper()
+        open_ = (verdict != 'CLEAR' or _report_shape(lines, i, fields) or _blocking(lines[i:])[1]
+                 or _frame_refusal(_frame(lines[i:])[1]) or _note_table(lines[i:])[1] or any(_note_figure(n) for n in _note_table(lines[i:])[0]))
+        return name if open_ else None
     return None
 
 
@@ -2673,7 +2801,7 @@ def _start_round(args):
         print(f'NOTE no report  {last["report"]} was never written, so that attempt counts (a timeout does). '
               'When the verifier can\'t be reached, run round --unreachable <report> before the next start instead.')
     if cut:
-        print(f'ROUND {n} of {BUDGET} is the cut round, and the last. Cut every claim with an open finding and '
+        print(f'ROUND {n} of {BUDGET} is the cut round, and the last. Cut every claim with an open Blocking item and '
               'everything that rests on it, re-run the checks, and give the verifier the cut file and the report '
               f'name {report}. Send only with a receipt, if what is left still answers the request, naming what was '
               'cut. Otherwise ' + _NOT_SENT)
@@ -2696,12 +2824,8 @@ def cmd_receipt(args):
     if _unfinished(args.report):
         f.fail('receipt', f'{os.path.basename(args.report)} came from a verify run with no completion record for '
                    'these bytes: the run did not finish cleanly, or the report changed after it published')
-    for line in lines[i:]:
-        if _META.match(line):
-            f.fail('receipt', f'"{line.strip()[:60]}" is outside the header block at the top of the report')
-    for key in ('ledger-sha256', 'verifier', 'family', 'verdict'):
-        if len(fields.get(key, [])) != 1:
-            f.fail('receipt', f'the header needs exactly one "{key}:" line (found {len(fields.get(key, []))})')
+    for problem in _report_shape(lines, i, fields):
+        f.fail('receipt', problem)
     arts = {v.split()[0].lower() for v in fields.get('artifact-sha256', []) if v}
     for p in args.deliverables:
         if sha256(p) not in arts:
@@ -2743,30 +2867,35 @@ def cmd_receipt(args):
     family = (fields.get('family') or [''])[0].lower()
     if family not in ('other', 'same'):
         f.fail('receipt', '"family:" is other or same: whether the verifier is a different model family from the author')
-    elif family == 'same' and verdict == 'CLEAR' and (earlier := _open_cross_family_frame(args.report)):
-        f.fail('receipt', f'{earlier}, a cross-family round, left the Frame open; a same-family round can\'t '
-                          'clear it. Send the Frame back to a different model family')
+    elif family == 'same' and verdict == 'CLEAR' and (earlier := _open_cross_family_round(args.report)):
+        f.fail('receipt', f'{earlier}, a cross-family round, left the deliverable open (not CLEAR, unreadable, '
+                          'Blocking rows, a Frame that refuses CLEAR, or Notes that aren\'t the table or hold a '
+                          'digit); a same-family round can\'t clear it. Send '
+                          'the re-check back to a different model family')
     gaps, frame = _frame(lines[i:])
-    if gaps:
-        f.fail('receipt', 'the report must open with its Frame, the question the verifier checked the deliverable '
-                          'against; missing: ' + ', '.join(gaps))
-    elif verdict == 'CLEAR':
-        for field in _frame_open(frame):
-            f.fail('receipt', f'CLEAR, but the Frame says "{field.capitalize()}: {frame[field][:40]}": a finding '
-                              'is still open')
-    open_counts = _open_findings(lines[i:])
-    for section in _OPEN_SECTIONS:
-        if section not in open_counts:
-            f.fail('receipt', f'the report has no "{section.capitalize()}" section')
-        elif open_counts[section] and verdict == 'CLEAR':
-            f.fail('receipt', f'CLEAR with {open_counts[section]} open item(s) under "{section.capitalize()}"')
+    if verdict == 'CLEAR' and not gaps and (refusal := _frame_refusal(frame)):
+        f.fail('receipt', refusal)
+    present, rows = _blocking(lines[i:])
+    if present and rows and verdict == 'CLEAR':
+        f.fail('receipt', f'CLEAR with {len(rows)} open row(s) under "Blocking"')
+    notes, notes_problem = _note_table(lines[i:])
+    if notes_problem:
+        f.fail('receipt', notes_problem)
+    for note in notes:
+        if (figure := _note_figure(note)):
+            f.fail('receipt', f'a Note holds a digit ("{figure}" in "{note[:60]}"): a Note\'s text has no digit at all '
+                              '(a location goes in its Where cell), and a number the verifier thinks is wrong is '
+                              'Blocking. Run the verifier again')
     for line in f.fails:
         print(line)
     if f.fails:
         print('RESULT: FAIL: this receipt does not cover these exact files with a clean verdict.')
-        return 1
-    print(f'RESULT: PASS: verified as-is by {who}. A receipt shows what a verifier wrote, not who wrote it.')
-    return 0
+    else:
+        print(f'RESULT: PASS: verified as-is by {who}. A receipt shows what a verifier wrote, not who wrote it.')
+    print('Notes for the requester (non-blocking):' + ('' if notes else ' none'))
+    for note in notes:
+        print(_printable('- ' + note))
+    return 1 if f.fails else 0
 
 
 # ---------------------------------------------------------------- verify
