@@ -2367,47 +2367,32 @@ def _row_cells(line):
 
 
 def _blocking(lines):
-    """(whether the report has a Blocking heading, the rows under it): every line of real content
-    there, its subheadings included. A table row whose cells are all the template's column names is
-    a header wherever it sits; every other row counts, and a row of "none" cells is empty."""
-    present, rows, current, level = False, [], False, 0
-    for line in lines:
-        heading = re.match(r'^\s*(#{1,6})\s*(.*)$', line)
-        if heading:
-            depth, title = len(heading.group(1)), heading.group(2).strip().lower()
-            if current and depth > level:
-                rows.append(line.strip())  # a finding written as a subheading is still a finding
-                continue
-            current, level = title.startswith(_BLOCKING), depth
-            present = present or current
+    """(whether the report has its "## Blocking" section, the rows in it): every line of real content in
+    that section as _sections splits it. A table row whose cells are all the template's column names is
+    a header; a rule row is skipped; every other row counts, and a row of "none" cells is empty."""
+    present, rows = False, []
+    for heading, body in _sections(lines):
+        if heading != '## Blocking':
             continue
-        if not current:
-            continue
-        s = line.strip()
-        if not s or _NONE_LINE.fullmatch(s):
-            continue
-        if s.startswith('|'):
-            if re.fullmatch(r'\|?[\s:|-]+\|?', s):
+        present = True
+        for line in body:
+            s = line.strip()
+            if not s or _NONE_LINE.fullmatch(s):
                 continue
-            cells = [c for c in _row_cells(s) if c]
-            if all(c in _BLOCKING_COLUMNS for c in cells) or all(_NONE_CELL.fullmatch(c) for c in cells):
-                continue
-        rows.append(s)
+            if s.startswith('|'):
+                if re.fullmatch(r'\|?[\s:|-]+\|?', s):
+                    continue
+                cells = [c for c in _row_cells(s) if c]
+                if all(c in _BLOCKING_COLUMNS for c in cells) or all(_NONE_CELL.fullmatch(c) for c in cells):
+                    continue
+            rows.append(s)
     return present, rows
 
 
 def _notes(lines):
-    """The lines under the report's Notes heading, up to the next heading at level 1 or 2."""
-    out, inside = [], False
-    for line in lines:
-        heading = re.match(r'^\s*(#{1,6})\s*(.*)$', line)
-        if heading and len(heading.group(1)) <= 2:
-            if inside:
-                break
-            inside = re.sub(r'[*_`]', '', heading.group(2)).strip().lower() == 'notes'
-        elif inside and line.strip() and not _NONE_LINE.fullmatch(line.strip()):
-            out.append(line.rstrip())
-    return out
+    """The non-blank lines of the report's "## Notes" section as _sections splits it."""
+    return [line.rstrip() for heading, body in _sections(lines) if heading == '## Notes'
+            for line in body if line.strip() and not _NONE_LINE.fullmatch(line.strip())]
 
 
 _FRAME_FIELDS = ('question', 'measure', 'choices', 'reference', 'answers it')
@@ -2422,13 +2407,13 @@ def _frame(body):
     the template's placeholder). Position decides which heading counts, so an example
     quoted further down can't stand in for it. This shows the Frame names a question and
     a measure, not that they are right: that is the reader's call."""
-    rest = [line for line in body if line.strip()]
-    if not rest or not re.fullmatch(r'##[ \t]+frame[ \t]*', rest[0], re.I):
+    sections = _sections(body)
+    if sections and sections[0][0] is None and not any(line.strip() for line in sections[0][1]):
+        sections = sections[1:]
+    if not sections or sections[0][0] != '## Frame':
         return ['a "## Frame" heading as the first line after the header'], {}
     found = {}
-    for line in rest[1:]:
-        if line.lstrip().startswith('#'):
-            break
+    for line in sections[0][1]:
         m = re.match(r'^[\s>+-]*(question|measure|choices|reference|answers it)\s*:\s*(.*)$', re.sub(r'[*_]', '', line), re.I)
         if m:
             found.setdefault(m.group(1).lower(), []).append(m.group(2).strip())
@@ -2474,19 +2459,41 @@ def _unfinished(report):
         return True
 
 
-_REPORT_HEADING = re.compile(r'^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$')
-_FENCE = re.compile(r'^ {0,3}(```|~~~)')
+_ATX_HEADING = re.compile(r'^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$')
+_FENCE_OPEN = re.compile(r'^ {0,3}(`{3,}|~{3,})')
+
+
+def _sections(lines):
+    """The report split into (heading, body lines) by the one rule every reader shares: a heading is a
+    CommonMark ATX heading (at most three spaces of indent, one to six "#", then whitespace or the line's
+    end) outside fenced code, written "<hashes> <text>" with closing hashes dropped; a fence closes only on
+    the same character at least as long. Lines before the first heading come back under heading None."""
+    out, heading, body, fence = [], None, [], None
+    for line in lines:
+        if fence:
+            body.append(line)
+            m = _FENCE_OPEN.match(line)
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not line.strip()[len(m.group(1)):].strip():
+                fence = None
+            continue
+        if (m := _FENCE_OPEN.match(line)):
+            fence = m.group(1)
+            body.append(line)
+            continue
+        if (m := _ATX_HEADING.match(line)):
+            out.append((heading, body))
+            heading, body = f'{m.group(1)} {re.sub(r"[ \t]+#+$", "", m.group(2) or "").strip()}'.rstrip(), []
+            continue
+        body.append(line)
+    out.append((heading, body))
+    if out[0][0] is None and not out[0][1]:
+        out = out[1:]
+    return out
 
 
 def _headings(lines):
-    """Every Markdown heading outside fenced code, as "<hashes> <text>" with closing hashes dropped."""
-    out, fence = [], False
-    for line in lines:
-        if _FENCE.match(line):
-            fence = not fence
-        elif not fence and (m := _REPORT_HEADING.match(line)):
-            out.append(f'{m.group(1)} {re.sub(r"[ \t]+#+$", "", m.group(2) or "").strip()}'.rstrip())
-    return out
+    """The report's headings, in order, as _sections finds them."""
+    return [heading for heading, _ in _sections(lines) if heading is not None]
 
 
 def _template_headings():
@@ -2513,6 +2520,15 @@ def _report_shape(lines, i, fields):
                         'against; missing: ' + ', '.join(gaps))
     if not _blocking(lines[i:])[0]:
         problems.append('the report has no "Blocking" section')
+    for heading, body in _sections(lines[i:]):
+        if heading == '## Notes':
+            continue
+        for line in body:
+            row = re.sub(r'^[\s>*+-]*', '', line)
+            if row.startswith('|') and ((cells := _row_cells(row)) == _NOTE_HEADER
+                                                 or re.fullmatch(r'n\d+', cells[0])):
+                problems.append(f'a Notes row outside "## Notes" ("{line.strip()[:50]}"): Notes go only in '
+                                'that section')
     found = _headings(lines[i:])
     if found != (want := _template_headings()):
         problems.append(f'the report\'s headings must be exactly {" / ".join(want)}, in that order, at every level '

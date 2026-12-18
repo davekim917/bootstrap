@@ -815,14 +815,43 @@ class ReceiptRound2(ReceiptCase):
         body = swap(SECTIONS, BLOCKING_HEAD, '### Revenue\n- Revenue is unsupported\n')
         code, out = self.receipt(self.header() + body)
         self.assertEqual(code, 1)
-        self.assertIn('open row(s) under "Blocking"', out)
+        self.assertIn("the report's headings must be exactly", out)
 
     def test_a_finding_written_only_as_a_subheading_counts(self):
         # Codex round 4 on the published PR.
         body = swap(SECTIONS, BLOCKING_HEAD, '### Revenue is overstated\n')
         code, out = self.receipt(self.header() + body)
         self.assertEqual(code, 1)
-        self.assertIn('CLEAR with 1 open row(s) under "Blocking"', out)
+        self.assertIn("the report's headings must be exactly", out)
+
+    def test_a_line_that_is_not_a_heading_stays_in_its_section(self):
+        row = '| B1 | reply.md:3 | "Revenue rose 12%" | 9% | q1.csv row 3 | "Revenue rose 9%" |\n'
+        for lines in ('#B1: "Revenue rose 12%" should be 9% (q1.csv row 3)\n',
+                      '#1 revenue is 12% in the deliverable; q1.csv row 3 gives 9%\n',
+                      '#see-below\n' + row, '    # x\n' + row, '\t# x\n' + row):
+            code, out = self.receipt(self.header() + swap(SECTIONS, BLOCKING_HEAD, BLOCKING_HEAD + lines))
+            self.assertEqual(code, 1, lines)
+            self.assertIn('open row(s) under "Blocking"', out)
+        notes = ('| ID | Where | Note |', '|---|---|---|', '#x', '| N1 | reply.md:3 | growth is actually 9% per the source. |')
+        code, out = self.receipt(self.header() + with_notes(*notes))
+        self.assertEqual(code, 1, out)
+        self.assertNotIn('RESULT: PASS', out)
+
+    def test_notes_rows_anywhere_but_the_notes_section_fail_the_receipt(self):
+        table = '| ID | Where | Note |\n|---|---|---|\n| N1 | reply.md:3 | growth is actually 9% per the source. |\n'
+        for above in ('Notes\n-----\n', 'Notes\n=====\n', '<h3>Notes</h3>\n', '**Notes**\n', '- ### Notes\n',
+                      '> ### Notes\n> ' + table.replace('\n', '\n> ').rstrip('> ') + '\n# placeholder\n'):
+            extra = above if above.startswith('>') else above + table
+            extra = extra.replace('# placeholder\n', '')
+            code, out = self.receipt(self.header() + swap(SECTIONS, '## Confirmed\n', '## Confirmed\n' + extra))
+            self.assertEqual(code, 1, above)
+            self.assertNotIn('RESULT: PASS', out)
+
+    def test_a_fence_closes_only_on_its_own_kind(self):
+        text = swap(SECTIONS, '## Confirmed\n', '## Confirmed\n~~~\n' + chr(96) * 3 + '\n~~~\n### Notes\n')
+        code, out = self.receipt(self.header() + text)
+        self.assertEqual(code, 1, out)
+        self.assertIn("the report's headings must be exactly", out)
 
     def test_hash_command_output_can_fill_the_header(self):
         head = (f'artifact-sha256: {cc.sha256(self.doc)}  {self.doc}\nledger-sha256: {cc.sha256(self.led)}  claims.json\n'
