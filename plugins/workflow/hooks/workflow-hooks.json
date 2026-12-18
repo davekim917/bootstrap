@@ -26,7 +26,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.sh guards/file-protection.ts"
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.sh guards/file-protection.ts",
+            "onFailure": "block"
           }
         ]
       },
@@ -35,7 +36,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.sh guards/block-askuser-during-auto.ts"
+            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.sh guards/block-askuser-during-auto.ts",
+            "onFailure": "block"
           }
         ]
       }
