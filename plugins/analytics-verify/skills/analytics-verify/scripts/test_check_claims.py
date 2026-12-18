@@ -653,23 +653,27 @@ class ReceiptParsing(ReceiptCase):
             self.assertIn('no "Blocking" section', out)
 
     def test_clear_with_notes_passes_and_prints_them_after_the_result(self):
-        notes = ('- N1 "soared" at reply.md:3 is stronger than the rise needs; "rose" reads plainer.',
-                 '- N2 a split by region, which the request did not ask for, could follow.')
+        notes = ('| ID | Where | Note |', '|---|---|---|',
+                 '| N1 | reply.md:3 | "soared" is stronger than the rise needs; "rose" reads plainer. |',
+                 '| N2 | reply.md | a split by region, which the request did not ask for, could follow. |')
         code, out = self.receipt(self.header() + with_notes(*notes))
         self.assertEqual(code, 0, out)
         after = out.split('RESULT: PASS', 1)[1]
-        self.assertIn('Notes for the requester (non-blocking):\n' + '\n'.join(notes) + '\n', after)
+        self.assertIn('Notes for the requester (non-blocking):\n'
+                      '- "soared" is stronger than the rise needs; "rose" reads plainer.\n'
+                      '- a split by region, which the request did not ask for, could follow.\n', after)
+        self.assertNotIn('reply.md', after)
 
     def test_notes_end_at_the_next_section_whatever_their_heading_level(self):
         for heading in ('## Notes', '# Notes'):
-            text = swap(with_notes('- N1 a footnote naming the source table would help.', '### On wording',
-                                   '- N2 "rose" reads plainer than "soared".'),
+            text = swap(with_notes('- a footnote naming the source table would help.', '### On wording',
+                                   '- "rose" reads plainer than "soared".'),
                         '## Notes\n', heading + '\n')
             code, out = self.receipt(self.header() + text)
             self.assertEqual(code, 0, out)
             notes = out.split('Notes for the requester (non-blocking):\n', 1)[1]
-            self.assertEqual(notes, '- N1 a footnote naming the source table would help.\n### On wording\n'
-                                    '- N2 "rose" reads plainer than "soared".\n')
+            self.assertEqual(notes, '- a footnote naming the source table would help.\n'
+                                    '- "rose" reads plainer than "soared".\n')
 
     def test_an_empty_blocking_table_in_any_template_form_is_clear(self):
         header_only = '| ID | Where | Deliverable says | Actually | Evidence | Fix |\n'
@@ -692,14 +696,14 @@ class ReceiptParsing(ReceiptCase):
             self.assertIn(f'CLEAR with {rows.count("| B")} open row(s) under "Blocking"', out)
 
     def test_notes_reach_an_ascii_stream_escaped(self):
-        report = self.write('verify.md', self.header() + with_notes('- N1 the caf\N{LATIN SMALL LETTER E WITH ACUTE} chart could use a title'))
+        report = self.write('verify.md', self.header() + with_notes('- the caf\N{LATIN SMALL LETTER E WITH ACUTE} chart could use a title'))
         stream = io.TextIOWrapper(io.BytesIO(), encoding='ascii')
         with contextlib.redirect_stdout(stream):
             code = cc.main(['receipt', report, self.led, self.doc])
         stream.flush()
         out = stream.buffer.getvalue().decode('ascii')
         self.assertEqual(code, 0, out)
-        self.assertIn('- N1 the caf\\xe9 chart could use a title', out)
+        self.assertIn('- the caf\\xe9 chart could use a title', out)
 
 
 
@@ -1493,15 +1497,19 @@ class ReceiptFrame(ReceiptCase):
 
     def test_a_note_that_states_a_figure_fails_the_receipt(self):
         for note in ('- N1 the 12% growth figure in line 3 is actually 9% per the source.',
-                     '- N1 the total at reply.md:4 should read $1,250.', '- N2 about 3 in 10 orders are unlinked.'):
+                     '- the total at reply.md:4 should read $1,250.', '- about 3 in 10 orders are unlinked.',
+                     '- rate:9% in reply.md', '- step 12% of the base', '- a ratio of 3:1 is not supported',
+                     '- x.csv:12, 9', '- name the Q3 window explicitly.',
+                     '| N1 | reply.md:3 | growth is actually 9% per the source. |'):
             code, out = self.receipt(self.header() + with_notes(note))
             self.assertEqual(code, 1, note)
-            self.assertIn('a Note states a figure', out)
+            self.assertIn('a Note holds a digit', out)
 
     def test_a_note_may_point_at_lines_and_ids(self):
-        for note in ('- N1 bind the measure at reply.md:3-5 to the registry.', '- N2 reply:11, 14 and notes:7 need their source.',
-                     '- **N3** see B2 from round 2 and lines 4 and 6.', '- N4 the claim in verify-r2.md at step 6 needs a binding.'):
-            code, out = self.receipt(self.header() + with_notes(note))
+        for note in ('| N1 | reply.md:3-5 | bind the measure to the registry. |',
+                     '| **N3** | B2; lines 4 and 6 | see the Blocking item for context. |',
+                     '| N4 | verify-r2.md, step 6 | the claim needs a binding. |'):
+            code, out = self.receipt(self.header() + with_notes('| ID | Where | Note |', '|---|---|---|', note))
             self.assertEqual(code, 0, note + out)
 
     def test_clear_allows_answers_it_partly_or_yes_with_an_empty_blocking_table(self):
@@ -1712,6 +1720,12 @@ class SameFamilyClear(ReceiptCase):
 
     def test_a_cross_family_round_that_did_not_end_clear_stays_open_without_blocking_rows(self):
         self.prior(1, 'other', verdict='CHANGES')
+        code, out = self.receipt(*self.round(2, 'same'))
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)
+
+    def test_a_cross_family_clear_whose_note_holds_a_digit_stays_open(self):
+        self.write('verify-r1.md', self.header() + with_notes('- the 12% growth figure in line 3 is actually 9% per the source.'))
         code, out = self.receipt(*self.round(2, 'same'))
         self.assertEqual(code, 1, out)
         self.assertIn('verify-r1.md, a cross-family round, left the deliverable open', out)

@@ -46,9 +46,10 @@ Every problem you find is one of two kinds, and only one holds the deliverable b
   conclusion, an alternative framing that leaves the answer standing, process and format.
   Notes go to the requester beside the deliverable. They never hold it back, so don't
   inflate one into Blocking to get it fixed, and don't drop a real Blocking problem into
-  Notes to get the deliverable out. A Note states no figure and never disputes a shown
-  number: point at the line instead ("reply.md:3"). A number you think is wrong is
-  Blocking. The receipt refuses a report whose Notes carry a figure.
+  Notes to get the deliverable out. A Note's text has no digit at all and never disputes a
+  shown number: put where it applies (a claim ID or file:line) in its Where cell, which the
+  requester never sees, and word the Note without numbers, periods like "Q3" included. A
+  number you think is wrong is Blocking. The receipt refuses a Note whose text holds a digit.
 
 These are Blocking even when the deliverable's conclusion survives them:
 - a false statement of fact, or one you can't establish is true;
@@ -216,14 +217,15 @@ Answers it: <starts with yes, partly or no, and why>
 | ID | Where | Deliverable says | Actually | Evidence | Fix |
 
 ## Notes
-- <N1> <one line each: what, where (file:line), and what would improve it; no figures>
+| ID | Where | Note |
 
 ## Confirmed
 ## Not checked, and why
 ```
 
 - **ID:** B1, B2, … in round 1; a later round keeps an open item's ID and numbers new ones
-  after the highest used so far. Notes are N1, N2, ….
+  after the highest used so far. Notes are N1, N2, …. A Note's Where cell holds a claim ID
+  or file:line; its Note cell is the text the requester reads, one line with no digit.
 - **Fix**, on each Blocking row: the exact replacement text, in quotes, when the evidence
   settles it; otherwise what to recompute, re-source or cut ("rerun on the YTD window",
   "cut"). Keep a fix to the smallest change that removes the problem. Writing a fix doesn't

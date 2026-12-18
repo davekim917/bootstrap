@@ -269,7 +269,7 @@ If you're unsure which loop a data claim needs, use the full loop.
 
    Below the stamp, paste the receipt's "Notes for the requester" as they are, under
    "Notes from the check (not blocking):". They are the verifier's points on framing, scope
-   and wording, and carry no figure (the receipt refuses a Note that does); the requester
+   and wording, and hold no digit (the receipt refuses a Note that does); the requester
    decides what to do with them. Paste them word for word: add
    nothing and restate none of them in your own words, since a retyped Note is no longer the verifier's.
 

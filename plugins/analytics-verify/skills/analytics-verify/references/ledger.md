@@ -269,8 +269,8 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   that doesn't open with a `## Frame` section right after the header giving `Question:`,
   `Measure:`, `Choices:`, `Reference:` and `Answers it:` once each. A CLEAR report fails
   if its Blocking table still has rows, if its `Answers it:` doesn't start with yes or
-  partly, if its `Reference:` doesn't start with reconciled, bridged or none, or if a Note
-  states a figure; the other Frame lines don't gate it. A
+  partly, if its `Reference:` doesn't start with reconciled, bridged or none, or if a Note's
+  text holds a digit; the other Frame lines don't gate it. A
   same-family CLEAR also fails when the highest-numbered cross-family `verify-r<k>.md`
   beside it was not CLEAR, can't be read as a report, had Blocking rows, or has a Frame that
   refuses CLEAR: one folder holds one deliverable's ledger and its
