@@ -111,6 +111,12 @@ none
 '''
 
 
+def with_wrong(*rows, text=SECTIONS):
+    rule = '|---|---|---|---|\n'
+    assert text.count(rule) == 1
+    return text.replace(rule, rule + ''.join(rows))
+
+
 def run(argv):
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -2582,13 +2588,21 @@ class Rounds(ReceiptCase):
 
 
 
+FRESH_ID = '0190a1b2-3c4d-7e5f-8a6b-7c8d9e0f1a2b'
 FAKE_CODEX = r'''#!/usr/bin/env python3
 import json, os, re, shutil, subprocess, sys, time
+FRESH_ID = '0190a1b2-3c4d-7e5f-8a6b-7c8d9e0f1a2b'
 prompt = sys.stdin.read()
 argv = sys.argv[1:]
 done = argv[argv.index('--output-last-message') + 1]
 open(done, 'w').close()
 record = {'argv': argv, 'prompt': prompt, 'pid': os.getpid(), 'cwd': os.getcwd(), 'path': os.environ['PATH']}
+with open(os.environ['FAKE_RECORD'] + '.calls', 'a') as fh:
+    fh.write(json.dumps(record) + '\n')
+resumed = argv[2] if argv[1] == 'resume' else None
+if resumed and os.environ.get('FAKE_RESUME') == 'fail':
+    print(f'Error: no rollout found for thread id {resumed}', flush=True)
+    sys.exit(1)
 mode = os.environ['FAKE_MODE']
 if mode == 'group-child-orphaned':
     child = subprocess.Popen([sys.executable, '-c',
@@ -2624,8 +2638,16 @@ if mode == 'no-report':
 if mode == 'crash-after-draft':
     shutil.copy(os.environ['FAKE_REPORT'], report)
     sys.exit(1)
+print('OpenAI Codex v0.0.0-fake', flush=True)
+print('--------', flush=True)
 print('model: gpt-fake-sol', flush=True)
 print('reasoning effort: high', flush=True)
+if os.environ.get('FAKE_SESSION', 'printed') != 'none':
+    print('session id: ' + (resumed or os.environ.get('FAKE_SESSION', FRESH_ID)), flush=True)
+print('--------', flush=True)
+if os.environ.get('FAKE_TOUCH'):
+    with open(os.environ['FAKE_TOUCH'], 'a') as fh:
+        fh.write('edited during the run\n')
 if mode == 'done-then-linger':
     finish_turn()
 elif mode == 'stubborn-child':
@@ -2644,6 +2666,9 @@ elif mode == 'direct-then-hang':
     shutil.copy(os.environ['FAKE_REPORT'], report.replace('.draft.md', '.md'))
 elif mode == 'draft-only':
     shutil.copy(os.environ['FAKE_REPORT'], report)
+elif mode == 'turn-no-report':
+    finish_turn(write_report=False)
+    sys.exit(0)
 elif mode == 'late':
     time.sleep(float(os.environ['FAKE_DELAY']))
     finish_turn()
@@ -2966,6 +2991,331 @@ class Verify(ReceiptCase):
         self.assert_gone(self.launched()['pid'])
         self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
 
+    def calls(self):
+        with open(self.record + '.calls', encoding='utf-8') as fh:
+            return [json.loads(line) for line in fh]
+
+    def session_record(self, n):
+        with open(os.path.join(self.dir, f'verify-r{n}.session'), encoding='utf-8') as fh:
+            return json.load(fh)
+
+    def session_file(self, n):
+        return self.session_record(n)['session']
+
+    def test_a_published_round_saves_its_session_and_the_next_round_resumes_it(self):
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 0, out)
+        self.assertIn('verifier mode: fresh\n', out)
+        self.assertEqual(self.session_file(1), FRESH_ID)
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'verifier mode: resumed {FRESH_ID}\n', out)
+        self.assertIn("VERDICT: CLEAR (verify-r2.md)\na resumed round can't clear; the next verify runs fresh to confirm\n",
+                      out)
+        self.assertIn('RESULT: FAIL', out)
+        self.assertEqual([self.session_record(n)['mode'] for n in (1, 2)], ['fresh', 'resumed'])
+        for n, mode in ((1, 'fresh'), (2, 'resumed')):
+            with open(os.path.join(self.dir, f'verify-r{n}.complete'), encoding='utf-8') as fh:
+                self.assertEqual(fh.read(), f'{cc.sha256(os.path.join(self.dir, f"verify-r{n}.md"))}\nmode: {mode}\n')
+        call = self.calls()[-1]
+        done = call['argv'][call['argv'].index('--output-last-message') + 1]
+        self.assertEqual(call['argv'], ['exec', 'resume', FRESH_ID, '-m', 'sol', '-c', 'model_reasoning_effort=high',
+                                        '-c', 'service_tier=fast', '-c', 'sandbox_mode=workspace-write',
+                                        '--skip-git-repo-check', '--output-last-message', done, '-'])
+        self.assertEqual(os.path.realpath(call['cwd']), os.path.realpath(self.dir))
+        self.assertEqual(self.session_file(2), FRESH_ID)
+        with open(os.path.join(self.dir, 'verify-r2.log'), encoding='utf-8') as fh:
+            self.assertTrue(fh.read().startswith(f'verifier mode: resumed {FRESH_ID}\n'))
+
+    def test_the_resumed_prompt_is_one_recheck_line_then_everything_a_fresh_run_gets(self):
+        self.verify('done-then-linger')
+        self.verify('done-then-linger')
+        fresh, resumed = self.calls()[0]['prompt'], self.calls()[-1]['prompt']
+        with open(cc.VERIFIER_BRIEF, encoding='utf-8') as fh:
+            brief = fh.read().rstrip()
+        lead = ("Your full instructions follow for reference; this round is a re-check: follow the 'Re-check rounds' "
+                'section.\n\n')
+        self.assertTrue(resumed.startswith(lead + brief + '\n\n---\n## This verification\n'), resumed[:300])
+        self.assertIn('\nRound notes from the author.\n', resumed)
+        self.assertEqual(resumed[len(lead):], fresh.replace('verify-r1.draft.md', 'verify-r2.resumed.draft.md'))
+        self.assertTrue(resumed.endswith(f'Write your report to {os.path.join(self.dir, "verify-r2.resumed.draft.md")} '
+                                         'and to no other report file. Do not edit the deliverables or the ledger.\n'),
+                        resumed[-300:])
+
+    def test_a_resume_that_fails_before_its_turn_falls_back_to_a_fresh_run(self):
+        self.verify('done-then-linger')
+        second = '0190a1b2-4d5e-7f60-8a71-b2c3d4e5f607'
+        code, out, _ = self.verify('done-then-linger', FAKE_RESUME='fail', FAKE_SESSION=second)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'verifier mode: resumed {FRESH_ID}\nverifier mode: fresh (the resumed session ended, status 1, '
+                      'before its turn did; running the full brief)\n', out)
+        self.assertIn('RESULT: PASS', out)
+        self.assertEqual([c['argv'][:2] for c in self.calls()], [['exec', '-m'], ['exec', 'resume'], ['exec', '-m']])
+        with open(cc.VERIFIER_BRIEF, encoding='utf-8') as fh:
+            self.assertTrue(self.calls()[-1]['prompt'].startswith(fh.read().rstrip()))
+        self.assertEqual(self.session_file(2), second)
+        with open(os.path.join(self.dir, 'verify-r2.log'), encoding='utf-8') as fh:
+            log = fh.read()
+        self.assertIn('no rollout found for thread id', log)
+        self.assertIn('verifier mode: fresh (the resumed session ended', log)
+
+    def test_a_resume_that_dies_after_writing_a_draft_does_not_fall_back(self):
+        self.verify('done-then-linger')
+        code, out, _ = self.verify('crash-after-draft')
+        self.assertEqual(code, 3, out)
+        self.assertNotIn('verifier mode: fresh', out)
+        self.assertEqual(len(self.calls()), 2)
+        left = os.path.join(self.dir, 'verify-r2.resumed.draft.md')
+        self.assertTrue(os.path.exists(left))
+        self.assertIn('verify-r2.resumed.draft.md, which no receipt accepts', out)
+        code, out = run(['receipt', left, self.led, self.doc])
+        self.assertNotEqual(code, 0, out)
+        self.assertIn('verifier draft', out)
+        code, out = run(['round', self.led, '--unreachable', 'verify-r2.md'])
+        self.assertEqual(code, 2, out)
+        self.assertIn('before any report for it exists', out)
+
+    def test_a_failed_resume_whose_processes_survive_starts_no_fresh_run(self):
+        self.verify('done-then-linger')
+        real_stop = cc._stop
+
+        def stop_leaving_one(proc, seen):
+            left, missed = real_stop(proc, seen)
+            return left + [proc.pid], missed
+        with mock.patch.object(cc, '_stop', stop_leaving_one):
+            code, out, _ = self.verify('done-then-linger', FAKE_RESUME='fail')
+        self.assertEqual(code, 3, out)
+        self.assertIn('its processes were not all stopped, so no fresh run starts', out)
+        self.assertIn('round --unreachable verify-r2.md', out)
+        self.assertEqual([c['argv'][1] for c in self.calls()], ['-m', 'resume'])
+
+    def test_a_draft_a_failed_resume_leaves_late_is_never_published_by_the_fresh_run(self):
+        self.verify('done-then-linger')
+        late = self.write('late.md', self.header() + SECTIONS)
+        real_stop = cc._stop
+
+        def stop_then_straggle(proc, seen):
+            stopped = real_stop(proc, seen)
+            calls = self.calls()
+            if len(calls) == 3:
+                shutil.copy(late, re.search(r'Write your report to (\S+) and', calls[1]['prompt']).group(1))
+            return stopped
+        with mock.patch.object(cc, '_stop', stop_then_straggle):
+            code, out, _ = self.verify('turn-no-report', FAKE_RESUME='fail')
+        self.assertEqual(code, 3, out)
+        self.assertIn('verifier mode: fresh (the resumed session ended', out)
+        self.assertIn('without writing verify-r2.draft.md', out)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r2.md')))
+
+    def test_a_resume_that_times_out_does_not_fall_back(self):
+        self.verify('done-then-linger')
+        self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 0.02})
+        code, out, _ = self.verify('late', FAKE_DELAY='5')
+        self.assertEqual(code, 4, out)
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_fresh_skips_the_saved_session(self):
+        self.verify('done-then-linger')
+        code, out, _ = self.verify('done-then-linger', '--fresh')
+        self.assertEqual(code, 0, out)
+        self.assertIn('verifier mode: fresh (--fresh)\n', out)
+        self.assertEqual([c['argv'][:2] for c in self.calls()], [['exec', '-m'], ['exec', '-m']])
+
+    def test_a_missing_or_garbled_session_file_runs_fresh_and_says_so(self):
+        self.verify('done-then-linger')
+        self.write('verify-r1.session', 'not a session id\n')
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 0, out)
+        self.assertIn('verifier mode: fresh (verify-r1.session holds no session id)\n', out)
+        os.remove(os.path.join(self.dir, 'verify-r2.session'))
+        code, out, _ = self.verify('done-then-linger')
+        self.assertIn('verifier mode: fresh (no verify-r2.session from the prior round)\n', out)
+        self.assertEqual([c['argv'][1] for c in self.calls()], ['-m', '-m', '-m'])
+
+    def test_a_round_that_saved_no_session_makes_the_next_one_fresh(self):
+        self.verify('done-then-linger')
+        code, out, _ = self.verify('done-then-linger', '--fresh', FAKE_SESSION='none')
+        self.assertIn('verify-r2.session not saved (no session id in the run header)', out)
+        code, out, _ = self.verify('done-then-linger')
+        self.assertIn('verifier mode: fresh (no verify-r2.session from the prior round)\n', out)
+        self.assertEqual([c['argv'][1] for c in self.calls()], ['-m', '-m', '-m'])
+
+    def test_an_unreachable_round_in_between_keeps_the_session(self):
+        self.verify('done-then-linger')
+        self.assertEqual(run(['round', self.led])[0], 0)
+        self.assertEqual(run(['round', self.led, '--unreachable', 'verify-r2.md'])[0], 0)
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'verifier mode: resumed {FRESH_ID}\n', out)
+        self.assertTrue(os.path.exists(os.path.join(self.dir, 'verify-r3.session')))
+
+    def test_after_an_unreachable_cut_the_retry_runs_fresh(self):
+        self.verify('done-then-linger')
+        code, out = run(['round', self.led, '--cut'])
+        self.assertEqual(code, 0, out)
+        code, out = run(['round', self.led, '--unreachable', 'verify-r2.md'])
+        self.assertEqual(code, 0, out)
+        code, out, _ = self.verify('done-then-linger')
+        self.assertIn('verifier mode: fresh (this is the cut round)\n', out)
+        self.assertIn('This is the cut round', self.calls()[-1]['prompt'])
+
+    def test_an_explicit_cut_round_runs_fresh(self):
+        self.verify('done-then-linger')
+        code, out, _ = self.verify('done-then-linger', '--cut')
+        self.assertEqual(code, 0, out)
+        self.assertIn('verifier mode: fresh (this is the cut round)\n', out)
+        self.assertEqual([c['argv'][1] for c in self.calls()], ['-m', '-m'])
+        self.assertIn('This is the cut round', self.calls()[-1]['prompt'])
+
+    def test_the_automatic_tenth_round_runs_fresh(self):
+        self.verify('done-then-linger')
+        for _ in range(7):
+            self.assertEqual(run(['round', self.led])[0], 0)
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 0, out)
+        self.assertIn('verifier mode: fresh (verify-r8.md from the prior round does not exist)\n', out)
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 0, out)
+        self.assertIn('ROUND 10 of 10 is the cut round', out)
+        self.assertIn('verifier mode: fresh (this is the cut round)\n', out)
+        self.assertEqual([c['argv'][1] for c in self.calls()], ['-m', '-m', '-m'])
+
+    def test_only_a_published_report_with_its_completion_record_is_resumed(self):
+        self.verify('done-then-linger')
+        with open(os.path.join(self.dir, 'verify-r1.md'), 'a', encoding='utf-8') as fh:
+            fh.write('edited after publishing\n')
+        code, out, _ = self.verify('done-then-linger')
+        self.assertIn('verifier mode: fresh (verify-r1.md changed after it was published)\n', out)
+        os.remove(os.path.join(self.dir, 'verify-r2.complete'))
+        code, out, _ = self.verify('done-then-linger')
+        self.assertIn('verifier mode: fresh (verify-r2.md has no completion record)\n', out)
+        os.remove(os.path.join(self.dir, 'verify-r3.md'))
+        code, out, _ = self.verify('done-then-linger')
+        self.assertIn('verifier mode: fresh (verify-r3.md from the prior round does not exist)\n', out)
+        self.assertEqual([c['argv'][1] for c in self.calls()], ['-m'] * 4)
+
+    def test_a_session_record_already_there_is_kept_and_the_next_round_runs_fresh(self):
+        planted = {'session': '0190a1b2-0000-7000-8000-0000000000aa', 'report_sha256': '0' * 64, 'sources': {}}
+        self.write('verify-r1.session', json.dumps(planted))
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 0, out)
+        self.assertIn('verify-r1.session not saved (one is already there, not written by this run)', out)
+        self.assertEqual(self.session_record(1), planted)
+        code, out, _ = self.verify('done-then-linger')
+        self.assertIn('verifier mode: fresh (verify-r1.session was not written for verify-r1.md)\n', out)
+        self.assertEqual([c['argv'][1] for c in self.calls()], ['-m', '-m'])
+
+    def test_source_files_changed_in_place_are_named_to_the_resumed_verifier(self):
+        self.write('q1.sql', 'select 1')
+        self.write('q1.csv', 'n\n1\n')
+        self.led = self.write('claims.json', {'sources': {'q1': {'type': 'query', 'sql': 'q1.sql', 'result': 'q1.csv'}},
+                                              'claims': []})
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.session_record(1)['sources'],
+                         {'q1.sql': cc.sha256(os.path.join(self.dir, 'q1.sql')),
+                          'q1.csv': cc.sha256(os.path.join(self.dir, 'q1.csv'))})
+        code, out, _ = self.verify('done-then-linger', FAKE_REPORT=self.write(
+            'changes-report.md', self.header('CHANGES') + with_wrong('| line 1 | "Revenue rose 12%" | 9% | q1.csv row 3 |\n')))
+        self.assertIn(f'verifier mode: resumed {FRESH_ID}\n', out)
+        self.assertNotIn('Source files changed', self.calls()[-1]['prompt'])
+        self.write('q1.csv', 'n\n2\n')
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'verifier mode: resumed {FRESH_ID}\nsources changed since verify-r2.md, for the verifier '
+                      'to re-check: q1.csv\n', out)
+        self.assertIn('Source files changed since your last report: q1.csv. Re-verify every claim that rests on '
+                      'them', self.calls()[-1]['prompt'])
+
+    def test_sources_edited_while_the_verifier_runs_save_no_session(self):
+        self.write('q1.sql', 'select 1')
+        self.write('q1.csv', 'n\n1\n')
+        self.led = self.write('claims.json', {'sources': {'q1': {'type': 'query', 'sql': 'q1.sql', 'result': 'q1.csv'}},
+                                              'claims': []})
+        code, out, _ = self.verify('done-then-linger', FAKE_TOUCH=os.path.join(self.dir, 'q1.csv'))
+        self.assertEqual(code, 0, out)
+        self.assertIn('verify-r1.session not saved (source files changed while the verifier ran: q1.csv)', out)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.session')))
+        code, out, _ = self.verify('done-then-linger')
+        self.assertIn('verifier mode: fresh (no verify-r1.session from the prior round)\n', out)
+
+    def test_a_prior_report_that_does_not_read_as_one_is_not_resumed(self):
+        two_verdicts = self.write('two-verdicts.md', self.header() + 'verdict: CLEAR\n\n' + SECTIONS)
+        code, out, _ = self.verify('done-then-linger', FAKE_REPORT=two_verdicts)
+        self.assertEqual(code, 1, out)
+        code, out, _ = self.verify('done-then-linger')
+        self.assertIn('verifier mode: fresh (verify-r1.md does not read as a report ("verdict: CLEAR" is outside the '
+                      'header block', out)
+        self.assertEqual([c['argv'][1] for c in self.calls()], ['-m', '-m'])
+
+    def test_a_resumed_clear_is_confirmed_by_a_fresh_round_which_alone_passes(self):
+        self.write('d.md', 'Revenue rose 12% in March.\n')
+        row = '| line 1 | "Revenue rose 12%" | 9% | q1.csv row 3 |\n'
+        code, out, _ = self.verify('done-then-linger', FAKE_REPORT=self.write(
+            'changes-report.md', self.header('CHANGES') + with_wrong(row)))
+        self.assertEqual(code, 1, out)
+        self.assertIn('VERDICT: CHANGES (verify-r1.md)', out)
+        code, out, _ = self.verify('done-then-linger', FAKE_REPORT=self.write(
+            'still-open.md', self.header('CHANGES') + with_wrong(row)))
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'verifier mode: resumed {FRESH_ID}\n', out)
+        self.write('d.md', 'Revenue rose 9% in March.\n')
+        cleared = self.write('cleared-report.md', self.header() + SECTIONS.replace(
+            '## Confirmed\n', '## Confirmed\n- the line 1 fix: it now reads "Revenue rose 9%".\n'))
+        code, out, _ = self.verify('done-then-linger', FAKE_REPORT=cleared)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'verifier mode: resumed {FRESH_ID}\n', out)
+        self.assertIn("a resumed round can't clear; the next verify runs fresh to confirm", out)
+        code, out = run(['receipt', os.path.join(self.dir, 'verify-r3.md'), self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn("verify-r3.md came from a resumed verifier session, and a resumed round can't clear", out)
+        code, out, _ = self.verify('done-then-linger', FAKE_REPORT=cleared)
+        self.assertEqual(code, 0, out)
+        self.assertIn('verifier mode: fresh (confirming a resumed CLEAR)\n', out)
+        self.assertIn('VERDICT: CLEAR (verify-r4.md)', out)
+        self.assertIn('RESULT: PASS', out)
+        with open(cc.VERIFIER_BRIEF, encoding='utf-8') as fh:
+            self.assertTrue(self.calls()[-1]['prompt'].startswith(fh.read().rstrip()))
+        self.assertEqual([c['argv'][1] for c in self.calls()], ['-m', 'resume', 'resume', '-m'])
+
+    def test_a_resumed_clear_stays_refused_when_its_completion_record_names_no_mode(self):
+        self.verify('done-then-linger')
+        self.verify('done-then-linger')
+        report = os.path.join(self.dir, 'verify-r2.md')
+        with open(os.path.join(self.dir, 'verify-r2.complete'), 'w', encoding='utf-8') as fh:
+            fh.write(cc.sha256(report) + '\n')
+        code, out = run(['receipt', report, self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn("a resumed round can't clear", out)
+        os.remove(os.path.join(self.dir, 'verify-r2.session'))
+        code, out = run(['receipt', report, self.led, self.doc])
+        self.assertEqual(code, 0, out)
+
+    def test_a_same_family_round_cannot_confirm_a_resumed_cross_family_clear(self):
+        self.verify('done-then-linger')
+        self.verify('done-then-linger')
+        same = self.write('verify-r3.md', self.header(family='same') + SECTIONS)
+        code, out = run(['receipt', same, self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r2.md, a cross-family round, left the Frame open or is a resumed CLEAR', out)
+
+    def test_a_codex_in_the_deliverable_folder_never_runs_on_resume_either(self):
+        self.verify('done-then-linger')
+        planted = os.path.join(self.dir, 'codex')
+        with open(planted, 'w', encoding='utf-8') as fh:
+            fh.write('#!/bin/sh\ntouch "$0.ran"\nexit 1\n')
+        os.chmod(planted, 0o755)
+        cwd = os.getcwd()
+        os.chdir(self.bin)  # so which() answers ./codex, a path the resume's cwd would move into the folder
+        try:
+            code, out, _ = self.verify('done-then-linger', PATH='.' + os.pathsep + '/usr/bin:/bin')
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(code, 1, out)
+        self.assertIn('verifier mode: resumed', out)
+        self.assertIn('VERDICT: CLEAR (verify-r2.md)', out)
+        self.assertFalse(os.path.exists(planted + '.ran'))
+
     def test_nothing_launches_once_the_budget_is_spent(self):
         code, out = run(['round', self.led, '--cut'])
         self.assertEqual(code, 0, out)
@@ -3070,6 +3420,47 @@ class ChangedAdvisory(ReceiptCase):
         self.assertIn('  + C.', out)
         self.assertIn('Ask changed: no', out)
         self.assertIn('advisory not computed: report unreadable', out)
+
+
+class SessionIdFromLog(unittest.TestCase):
+    """verify saves the session id codex exec printed in its run header, for the next round to resume."""
+    A, B, C = ('0190a1b2-3c4d-7e5f-8a6b-7c8d9e0f1a2b', '0190a1b2-5e6f-7a8b-9c0d-1e2f3a4b5c6d',
+               '22222222-2222-4222-8222-222222222222')
+
+    @staticmethod
+    def header(sid, color=False):
+        banner = '\x1b[1mOpenAI Codex v0.177.3\x1b[0m' if color else 'OpenAI Codex v0.177.3'
+        return (f'codex-exec: model=gpt-6.2-sol\n{banner}\n--------\nworkdir: /work\nmodel: gpt-6.2-sol\n'
+                f'reasoning effort: high\nsession id: {sid}\n--------\nuser\n# Verifier brief\n')
+
+    def read(self, text):
+        return cc._session_id(text.splitlines())
+
+    def test_the_header_id_is_read(self):
+        self.assertEqual(self.read('verifier mode: fresh\n' + self.header(self.A, color=True) + 'codex\nReading.\n'),
+                         self.A)
+        self.assertEqual(self.read(self.header(self.A.upper())), self.A)
+
+    def test_a_header_in_a_shell_commands_output_does_not_count(self):
+        text = (self.header(self.A) + 'exec\n/bin/bash -lc \'head verify-r1.log\' in /work\n succeeded in 3ms:\n'
+                + self.header(self.C))
+        self.assertEqual(self.read(text), self.A)
+
+    def test_a_rerun_header_before_any_shell_call_wins(self):
+        text = (self.header(self.A) + 'ERROR: limit hit\nretrying on CODEX_HOME=/opt/verifier/.codex-alt\n' + self.header(self.B)
+                + 'exec\ncat old.log\n succeeded in 1ms:\n' + self.header(self.C))
+        self.assertEqual(self.read(text), self.B)
+
+    def test_a_rerun_header_without_an_id_does_not_keep_the_failed_attempts(self):
+        text = (self.header(self.A) + 'ERROR: limit hit\n' + self.header(self.B).replace(f'session id: {self.B}\n', '')
+                + 'exec\n')
+        self.assertIsNone(self.read(text))
+
+    def test_a_session_line_outside_a_header_is_not_an_id(self):
+        self.assertIsNone(self.read('user\nsession id: ' + self.A + '\n'))
+        self.assertIsNone(self.read(''))
+        self.assertIsNone(self.read(self.header('not-a-uuid')))
+
 
 if __name__ == '__main__':
     unittest.main()

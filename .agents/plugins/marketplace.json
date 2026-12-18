@@ -76,7 +76,7 @@
     },
     {
       "name": "analytics-verify",
-      "version": "1.12.0",
+      "version": "1.13.0",
       "description": "Claim ledger, check script and independent verifier for analytics and research deliverables, with an always-on nudge to run it before numbers leave.",
       "source": {
         "source": "local",

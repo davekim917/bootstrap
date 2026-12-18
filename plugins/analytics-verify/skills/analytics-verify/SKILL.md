@@ -199,7 +199,8 @@ If you're unsure which loop a data claim needs, use the full loop.
    the author's data access. Cleanup stops the verifier's process group and every
    descendant it saw while polling (signalled through a pidfd, so a reused pid is never hit; without pidfd support they are named, not signalled); a tool that detaches and is orphaned between two polls can
    escape it. A `verify` killed outright (SIGKILL) cannot stop
-   its verifier, which runs to its own end; its report stays at `verify-r<N>.draft.md`,
+   its verifier, which runs to its own end; its report stays at `verify-r<N>.draft.md`
+   (`verify-r<N>.resumed.draft.md` when it continued a session),
    which no receipt accepts (a run that wrote one cannot be marked unreachable), and that start still counts.
    Never start the verifier in the background, and never poll for it with `sleep`,
    `pgrep` or a loop: a `pgrep -f` pattern matches the polling shell's own command line,
@@ -237,7 +238,12 @@ If you're unsure which loop a data claim needs, use the full loop.
    domain review.
    It re-checks those lines, evidence files, and claims, then the whole final file; run it
    once per changed file. Run another round while any finding is open, cosmetic wording
-   included: nothing with figures goes out until a round is CLEAR, except the draft step 4 allows. A number that
+   included: nothing with figures goes out until a round is CLEAR, except the draft step 4
+   allows. Re-checks continue the verifier's own session while findings are open, so it
+   reuses what it already established; the round that clears is always a fresh verifier,
+   which `verify` runs for you (a resumed round that ends CLEAR exits 1, and the next
+   `verify` runs fresh to confirm). A cut round always starts fresh. Pass `--fresh` only
+   if the session is lost. A number that
    moved only because live data refreshed is drift to report, not a finding.
 
    Each deliverable gets ten verifier rounds, counted from the round log alone and never
@@ -281,7 +287,7 @@ If you're unsure which loop a data claim needs, use the full loop.
    the verified file (that would change its bytes). The stamp says what ran, who
    checked, and what wasn't checked:
    > Verified: ledger PASS (41 numbers, 3 relations), CSV reproduces exactly; checked
-   > by <verifier model id> at high effort in a fresh Codex session, CLEAR after 2 rounds. Not checked: store
+   > by <verifier model id> at high effort in a Codex session, CLEAR after 2 rounds. Not checked: store
    > shelf stock.
 
    Name the verifier's actual model and reasoning effort, from its output header or the

@@ -13,7 +13,7 @@ source, a misread menu, or a false sentence built from correct numbers all pass.
   labels    LEDGER DELIVERABLE...   each shown number beside what its source calls it
   receipt   REPORT LEDGER DELIVERABLE...
   round     LEDGER                  start the next of ten verifier rounds; the tenth checks a cut
-  verify    LEDGER DELIVERABLE... --notes FILE [--cut]
+  verify    LEDGER DELIVERABLE... --notes FILE [--cut] [--fresh]
                                     round, then run the verifier to its report and print the receipt
 
 Exit status: 0 pass, 1 findings, 2 unusable input; verify adds 3 no report, 4 timeout. Ledger format: ../references/ledger.md
@@ -2453,15 +2453,42 @@ def _unfinished(report):
     if not (_ROUND.fullmatch(os.path.basename(report)) and os.path.exists(stem + '.launch')):
         return False
     try:
-        with open(stem + '.complete', encoding='utf-8') as fh:
-            return fh.read().strip() != sha256(report)
+        return _completion(stem)[0] != sha256(report)
     except OSError:
         return True
 
 
+def _completion(stem):
+    """A report's completion record, which only verify writes: (the sha256 it published, the mode the verifier
+    ran in, or None when the record names none). Raises OSError when there is no record."""
+    with open(stem + '.complete', encoding='utf-8') as fh:
+        lines = fh.read().splitlines()
+    mode = next((line.split(':', 1)[1].strip() for line in lines[1:] if line.startswith('mode:')), None)
+    return (lines[0].strip() if lines else ''), mode
+
+
+def _resumed_run(report):
+    """Whether verify published this report from a resumed verifier session: its completion record says so,
+    or, when that names no mode, its session record does."""
+    stem = report[:-len('.md')] if report.endswith('.md') else report
+    try:
+        mode = _completion(stem)[1]
+    except (OSError, UnicodeError):
+        mode = None
+    if mode:
+        return mode == 'resumed'
+    try:
+        with open(stem + '.session', encoding='utf-8') as fh:
+            record = json.load(fh)
+    except (OSError, UnicodeError, ValueError):
+        return False
+    return isinstance(record, dict) and record.get('mode') == 'resumed'
+
+
 def _open_cross_family_frame(report):
     """The highest-numbered cross-family round (verify-r<k>.md) beside this report, if it
-    left the Frame open. The current report's own name plays no part."""
+    left the Frame open or is a CLEAR from a resumed session. The current report's own name
+    plays no part."""
     folder = os.path.dirname(os.path.abspath(report))
     rounds = sorted(((int(m.group(1)), name) for name in os.listdir(folder)
                      if (m := _ROUND.fullmatch(name)) and not os.path.samefile(os.path.join(folder, name), report)),
@@ -2473,7 +2500,9 @@ def _open_cross_family_frame(report):
         if (fields.get('family') or [''])[0].lower() != 'other':
             continue
         gaps, frame = _frame(lines[i:])
-        return name if gaps or _frame_open(frame) else None
+        verdict = (fields.get('verdict') or [''])[0].upper()
+        resumed = verdict == 'CLEAR' and _resumed_run(os.path.join(folder, name))
+        return name if gaps or _frame_open(frame) or resumed else None
     return None
 
 
@@ -2622,7 +2651,7 @@ _NOT_SENT = ('nothing with figures goes out: post the requester now, with an @-m
 
 def _mark_unreachable(log, folder, window, total, report):
     if (not window or window[-1]['report'] != report or window[-1]['unreachable']
-            or os.path.exists(os.path.join(folder, report[:-len('.md')] + '.draft.md'))
+            or any(os.path.exists(os.path.join(folder, report[:-len('.md')] + s)) for s in _DRAFT_SUFFIXES.values())
             or os.path.exists(os.path.join(folder, report))):
         raise InputError(f'--unreachable {report} marks the last round started, by the report name round gave it, '
                          'before any report for it exists')
@@ -2641,7 +2670,8 @@ def _mark_unreachable(log, folder, window, total, report):
 
 
 def _start_round(args):
-    """Start the next round: (exit status, report name, cut), or (status, None, False) when none starts."""
+    """Start the next round: (exit status, report name, cut, the rounds before it), or (status, None, False,
+    the rounds before it) when none starts."""
     if not os.path.isfile(args.ledger):
         raise InputError(f'{args.ledger} does not exist')
     folder = os.path.dirname(os.path.abspath(args.ledger))
@@ -2650,17 +2680,17 @@ def _start_round(args):
         window, top = _read_log(log)
         total = len(window)
         if args.unreachable is not None:
-            return _mark_unreachable(log, folder, window, total, args.unreachable), None, False
+            return _mark_unreachable(log, folder, window, total, args.unreachable), None, False, window
         if (tries := _unreachable_run(window)) > RETRIES:
             print(f'END: the verifier was unreachable {tries} times in a row; {_NOT_SENT}')
-            return 1, None, False
+            return 1, None, False, window
         spent = [r for r in window if not r['unreachable']]
         if any(r['cut'] for r in spent):
             print(f'END: the cut round has run; {_NOT_SENT}')
-            return 1, None, False
+            return 1, None, False, window
         if len(spent) >= BUDGET:
             print(f'END: the budget is spent, {len(spent)} rounds for this deliverable; {_NOT_SENT}')
-            return 1, None, False
+            return 1, None, False, window
         n = len(spent) + 1
         cut = args.cut or n >= BUDGET or any(r['cut'] for r in window)
         taken = [int(m.group(1)) for name in os.listdir(folder) if (m := _ROUND.fullmatch(name))]
@@ -2681,7 +2711,17 @@ def _start_round(args):
         print(f'ROUND {n} of {BUDGET}: give the verifier the report name {report}; it never overwrites an existing '
               'report.' + (f' If it doesn\'t end CLEAR, round {BUDGET} is the cut.' if n == BUDGET - 1 else ''))
     print('The round number is for your own log; post nothing about this round to the person.')
-    return 0, report, cut
+    return 0, report, cut, window
+
+
+def _report_shape(lines, i, fields):
+    """Why a report's header can't be read: header fields outside the header block, or a header without
+    exactly one of each required field."""
+    problems = [f'"{line.strip()[:60]}" is outside the header block at the top of the report'
+                for line in lines[i:] if _META.match(line)]
+    problems += [f'the header needs exactly one "{key}:" line (found {len(fields.get(key, []))})'
+                 for key in ('ledger-sha256', 'verifier', 'family', 'verdict') if len(fields.get(key, [])) != 1]
+    return problems
 
 
 def cmd_round(args):
@@ -2696,12 +2736,8 @@ def cmd_receipt(args):
     if _unfinished(args.report):
         f.fail('receipt', f'{os.path.basename(args.report)} came from a verify run with no completion record for '
                    'these bytes: the run did not finish cleanly, or the report changed after it published')
-    for line in lines[i:]:
-        if _META.match(line):
-            f.fail('receipt', f'"{line.strip()[:60]}" is outside the header block at the top of the report')
-    for key in ('ledger-sha256', 'verifier', 'family', 'verdict'):
-        if len(fields.get(key, [])) != 1:
-            f.fail('receipt', f'the header needs exactly one "{key}:" line (found {len(fields.get(key, []))})')
+    for problem in _report_shape(lines, i, fields):
+        f.fail('receipt', problem)
     arts = {v.split()[0].lower() for v in fields.get('artifact-sha256', []) if v}
     for p in args.deliverables:
         if sha256(p) not in arts:
@@ -2744,8 +2780,11 @@ def cmd_receipt(args):
     if family not in ('other', 'same'):
         f.fail('receipt', '"family:" is other or same: whether the verifier is a different model family from the author')
     elif family == 'same' and verdict == 'CLEAR' and (earlier := _open_cross_family_frame(args.report)):
-        f.fail('receipt', f'{earlier}, a cross-family round, left the Frame open; a same-family round can\'t '
-                          'clear it. Send the Frame back to a different model family')
+        f.fail('receipt', f'{earlier}, a cross-family round, left the Frame open or is a resumed CLEAR; a '
+                          'same-family round can\'t clear it. Send the re-check back to a different model family')
+    if verdict == 'CLEAR' and _resumed_run(args.report):
+        f.fail('receipt', f'{os.path.basename(args.report)} came from a resumed verifier session, and a resumed '
+                          'round can\'t clear: run verify again, and it runs a fresh verifier to confirm')
     gaps, frame = _frame(lines[i:])
     if gaps:
         f.fail('receipt', 'the report must open with its Frame, the question the verifier checked the deliverable '
@@ -2815,19 +2854,136 @@ def _verifier_config():
     return {'effort': effort, 'model': model, 'service_tier': tier, 'sandbox': sandbox, 'deadline_minutes': deadline}
 
 
-def _verifier_prompt(folder, report, ledger, deliverables, brief, author_notes, cut, author):
+def _verification_lines(folder, report, ledger, deliverables, cut, author, changed_sources=()):
+    """The "This verification" block: (its lines before the author's notes, its lines after them)."""
     family = 'same' if author == 'openai' else 'other'
-    lines = ['', '---', '## This verification', '',
-             f'Working folder: {folder}',
-             f'Deliverables: {", ".join(os.path.abspath(p) for p in deliverables)}. '
-             f'Ledger: {os.path.abspath(ledger)}.']
+    before = ['', '---', '## This verification', '',
+              f'Working folder: {folder}',
+              f'Deliverables: {", ".join(os.path.abspath(p) for p in deliverables)}. '
+              f'Ledger: {os.path.abspath(ledger)}.']
     if cut:
-        lines.append('This is the cut round: check only that what remains is still true and not misleading.')
-    lines += ['', author_notes, '',
-              f'The author is {author}. Write `family: {family}` in your header.',
-              f'Write your report to {os.path.join(folder, report)} and to no other report file. '
-              'Do not edit the deliverables or the ledger.']
-    return brief.rstrip() + '\n' + '\n'.join(lines) + '\n'
+        before.append('This is the cut round: check only that what remains is still true and not misleading.')
+    if changed_sources:
+        before.append(f'Source files changed since your last report: {", ".join(changed_sources)}. Re-verify '
+                      'every claim that rests on them, and every claim derived from those.')
+    after = [f'The author is {author}. Write `family: {family}` in your header.',
+             f'Write your report to {os.path.join(folder, report)} and to no other report file. '
+             'Do not edit the deliverables or the ledger.']
+    return before, after
+
+
+def _verifier_prompt(folder, report, ledger, deliverables, brief, author_notes, cut, author, changed_sources=()):
+    before, after = _verification_lines(folder, report, ledger, deliverables, cut, author, changed_sources)
+    return brief.rstrip() + '\n' + '\n'.join(before + ['', author_notes, ''] + after) + '\n'
+
+
+_RECHECK = re.compile(r'^## Re-check rounds[ \t]*$', re.M)
+# The whole brief goes again: a resumed session may have compacted away the steps it read in round one.
+_RECHECK_LEAD = ("Your full instructions follow for reference; this round is a re-check: follow the 'Re-check "
+                 "rounds' section.")
+
+
+def _recheck_prompt(folder, report, ledger, deliverables, brief, author_notes, changed_sources, author):
+    """A resumed verifier's prompt: one line saying this round is a re-check, then all a fresh run gets, with
+    the source files changed since its last report."""
+    return _RECHECK_LEAD + '\n\n' + _verifier_prompt(folder, report, ledger, deliverables, brief, author_notes, False,
+                                                     author, changed_sources)
+
+
+_ANSI = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
+_SESSION_ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+_SESSION_LINE = re.compile(r'session id:\s*(' + _SESSION_ID.pattern + r')', re.I)
+
+
+def _session_id(lines):
+    """The session id in codex exec's run header, from the last header before the verifier's first
+    shell call, or None (also when that header has none)."""
+    found, rules = None, None
+    for raw in lines:
+        line = _ANSI.sub('', raw).strip()
+        # codex-exec.sh reruns an attempt that hit a usage limit before it acted, under a new
+        # header; a header printed after a shell call is that command's output (an older log).
+        if line == 'exec':
+            break
+        if line.startswith('OpenAI Codex v'):
+            found, rules = None, 0
+        elif rules is not None and re.fullmatch(r'-{4,}', line):
+            rules = None if rules else 1
+        elif rules is not None and (m := _SESSION_LINE.fullmatch(line)):
+            found = m.group(1).lower()
+    return found
+
+
+_SOURCE_FILES = ('sql', 'result', 'path', 'code', 'diagnostics')
+
+
+def _source_hashes(ledger_path):
+    """{each file a ledger source names, as the ledger names it: its sha256, or None when it can't be read}."""
+    try:
+        ledger = load_json(ledger_path)
+    except (InputError, OSError):
+        return {}
+    sources = ledger.get('sources') if isinstance(ledger, dict) else None
+    base = os.path.dirname(os.path.abspath(ledger_path))
+    out = {}
+    for src in sources.values() if isinstance(sources, dict) else ():
+        for field in _SOURCE_FILES if isinstance(src, dict) else ():
+            value = src.get(field)
+            for rel in [value] if isinstance(value, str) else value if isinstance(value, list) else []:
+                if _text(rel) and rel not in out:
+                    full = _evidence_path(rel, base)
+                    try:
+                        out[rel] = sha256(full) if os.path.isfile(full) else None
+                    except OSError:
+                        out[rel] = None
+    return out
+
+
+def _changed_files(before, after):
+    return sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
+
+
+def _prior_session(folder, prior):
+    """(the session record, None) for a re-check to continue the session of the last round that ran, or
+    (None, why it runs fresh); (None, None) when no round has run yet. That round's report must still be the
+    bytes its completion record names and read as a report, and the record must have been written for it."""
+    ran = [r for r in prior if not r['unreachable']]
+    if not ran:
+        return None, None
+    report = ran[-1]['report']
+    stem = os.path.join(folder, report[:-len('.md')])
+    name = os.path.basename(stem) + '.session'
+    if not os.path.isfile(stem + '.md'):
+        return None, f'{report} from the prior round does not exist'
+    try:
+        complete = _completion(stem)[0]
+    except FileNotFoundError:
+        return None, f'{report} has no completion record'
+    except (OSError, UnicodeError) as exc:
+        return None, f'{os.path.basename(stem)}.complete cannot be read ({exc})'
+    digest = sha256(stem + '.md')
+    if complete != digest:
+        return None, f'{report} changed after it was published'
+    lines, i, fields = _read_report(stem + '.md')
+    if shape := _report_shape(lines, i, fields):
+        return None, f'{report} does not read as a report ({shape[0]})'
+    if fields['verdict'][0].upper() == 'CLEAR' and _resumed_run(stem + '.md'):
+        return None, 'confirming a resumed CLEAR'
+    try:
+        with open(stem + '.session', encoding='utf-8') as fh:
+            record = json.load(fh)
+    except FileNotFoundError:
+        return None, f'no {name} from the prior round'
+    except (OSError, UnicodeError) as exc:
+        return None, f'{name} cannot be read ({exc})'
+    except ValueError:
+        record = None
+    if not (isinstance(record, dict) and isinstance(record.get('session'), str)
+            and _SESSION_ID.fullmatch(record['session']) and isinstance(record.get('sources'), dict)):
+        return None, f'{name} holds no session id'
+    if record.get('report_sha256') != digest:
+        return None, f'{name} was not written for {report}'
+    return {**record, 'report': report}, None
 
 
 def _proc_table():
@@ -2952,7 +3108,8 @@ def _stop(proc, seen):
     return left, sorted(unsignalled & set(left))
 
 
-_DRAFT = re.compile(r'verify-r\d+\.draft\.md$')
+_DRAFT_SUFFIXES = {'fresh': '.draft.md', 'resumed': '.resumed.draft.md'}
+_DRAFT = re.compile(r'verify-r\d+(?:\.resumed)?\.draft\.md$')
 
 
 def _publish(draft, final):
@@ -2986,6 +3143,15 @@ def _log_tail(path, n=15):
         return []
 
 
+def _log_lines(path, offset=0):
+    try:
+        with open(path, 'rb') as fh:
+            fh.seek(offset)
+            return fh.read().decode('utf-8', 'replace').splitlines()
+    except OSError:
+        return []
+
+
 def cmd_verify(args):
     import signal
     import tempfile
@@ -2999,77 +3165,134 @@ def cmd_verify(args):
     with open(args.notes, encoding='utf-8') as fh:
         author_notes = fh.read().strip()
     folder = os.path.dirname(os.path.abspath(args.ledger))
-    code, report, cut = _start_round(argparse.Namespace(ledger=args.ledger, cut=args.cut, unreachable=None))
+    code, report, cut, prior = _start_round(argparse.Namespace(ledger=args.ledger, cut=args.cut, unreachable=None))
     if report is None:
         return code
     report_path = os.path.join(folder, report)
-    log_path = report_path[:-len('.md')] + '.log'
-    draft_path = report_path[:-len('.md')] + '.draft.md'
+    stem = report_path[:-len('.md')]
+    log_path = stem + '.log'
+    drafts = {mode: stem + suffix for mode, suffix in _DRAFT_SUFFIXES.items()}
+    draft_path = drafts['fresh']
     unreachable = (f'If it could not be reached (login, quota, network), run round --unreachable {report}; '
                    'otherwise this start counts against the budget.')
     inputs = {os.path.abspath(p) for p in [args.ledger, args.notes, *args.deliverables]}
     if os.path.realpath(log_path) in {os.path.realpath(p) for p in inputs} or os.path.lexists(log_path) \
-            or os.path.lexists(report_path) or os.path.lexists(draft_path) \
-            or os.path.lexists(report_path[:-len('.md')] + '.launch'):
+            or os.path.lexists(report_path) or any(os.path.lexists(d) for d in drafts.values()) \
+            or os.path.lexists(stem + '.launch'):
         print(f'ERROR: {os.path.basename(log_path)} or {report} is already taken; the verifier did not start. {unreachable}')
         return 3
     codex = shutil.which('codex')
     if codex is None:
         print(f'ERROR: no codex on PATH; the verifier did not start. {unreachable}')
         return 3
-    with open(report_path[:-len('.md')] + '.launch', 'x', encoding='utf-8') as fh:
+    codex = os.path.abspath(codex)
+    if args.fresh:
+        record, why_fresh = None, '--fresh'
+    elif cut:
+        record, why_fresh = None, 'this is the cut round'
+    else:
+        record, why_fresh = _prior_session(folder, prior)
+    if record and not _RECHECK.search(brief):
+        record, why_fresh = None, f'{os.path.basename(VERIFIER_BRIEF)} has no "## Re-check rounds" section'
+    session = record['session'] if record else None
+    sources_at_launch = _source_hashes(args.ledger)
+    changed_sources = _changed_files(record['sources'], sources_at_launch) if record else []
+    with open(stem + '.launch', 'x', encoding='utf-8') as fh:
         fh.write(f'{report} started by verify\n')
     work = tempfile.mkdtemp(prefix='verify-')
-    prompt_path, done_path = os.path.join(work, 'prompt.md'), os.path.join(work, 'last-message.txt')
-    with open(prompt_path, 'w', encoding='utf-8') as fh:
-        fh.write(_verifier_prompt(folder, os.path.basename(draft_path), args.ledger, args.deliverables, brief,
-                                  author_notes, cut, args.author_family))
-    cmd = [codex, 'exec', '-m', cfg['model'], '-c', f'model_reasoning_effort={cfg["effort"]}']
+    prompt_path = os.path.join(work, 'prompt.md')
+    model = ['-m', cfg['model'], '-c', f'model_reasoning_effort={cfg["effort"]}']
     if cfg['service_tier']:
-        cmd += ['-c', f'service_tier={cfg["service_tier"]}']
-    cmd += ['-s', cfg['sandbox'], '-C', folder, '--skip-git-repo-check', '--output-last-message', done_path, '-']
+        model += ['-c', f'service_tier={cfg["service_tier"]}']
+
+    def attempt(mode, done):
+        """(working directory, argv, prompt, the mode line for the log and stdout) of one verifier run."""
+        draft = os.path.basename(drafts[mode])
+        if mode == 'resumed':
+            # exec resume takes no -s or -C: the sandbox goes in as its config key, the folder as the cwd.
+            return (folder, [codex, 'exec', 'resume', session, *model, '-c', f'sandbox_mode={cfg["sandbox"]}',
+                             '--skip-git-repo-check', '--output-last-message', done, '-'],
+                    _recheck_prompt(folder, draft, args.ledger, args.deliverables, brief, author_notes,
+                                    changed_sources, args.author_family),
+                    f'verifier mode: resumed {session}' + (
+                        f'\nsources changed since {record["report"]}, for the verifier to re-check: '
+                        + ', '.join(changed_sources) if changed_sources else ''))
+        return (None, [codex, 'exec', *model, '-s', cfg['sandbox'], '-C', folder, '--skip-git-repo-check',
+                       '--output-last-message', done, '-'],
+                _verifier_prompt(folder, draft, args.ledger, args.deliverables, brief, author_notes, cut,
+                                 args.author_family),
+                'verifier mode: fresh' + (f' ({why_fresh})' if why_fresh else ''))
 
     cancelled = []
     def on_signal(signum, _frame):
         cancelled.append(signum)
-    previous, proc, outcome, turn_done, seen, survivors, unsignalled = {}, None, None, False, {}, [], []
+    previous, proc, running, outcome, turn_done, seen = {}, None, None, None, False, {}
+    survivors, unsignalled, offset, deadline_at = [], [], 0, None
+    mode = 'resumed' if session else 'fresh'
     try:
         for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             previous[s] = signal.signal(s, on_signal)
-        with open(log_path, 'x', encoding='utf-8') as log, open(prompt_path, encoding='utf-8') as prompt:
-            try:
-                proc = subprocess.Popen(cmd, stdin=prompt, stdout=log, stderr=subprocess.STDOUT,
-                                        start_new_session=True)
-                seen[proc.pid] = _start_time(proc.pid)
-            except OSError as exc:
-                print(f'ERROR: the verifier could not start ({exc}). {unreachable}')
-                return 3
-        deadline_at = time.monotonic() + cfg['deadline_minutes'] * 60
-        while outcome is None:
-            _track(seen, _proc_table())
-            turn_done = _turn_done(done_path)
-            finished = turn_done or _exited(proc.pid)
-            now = time.monotonic()
-            if cancelled:
-                outcome = 'cancelled'
-            elif now >= deadline_at:
-                outcome = 'timeout'
-            elif finished:
-                outcome = 'finished'
-            else:
-                time.sleep(max(0.0, min(POLL_SECONDS, deadline_at - now)))
+        while True:
+            done_path, draft_path = os.path.join(work, f'last-message-{mode}.txt'), drafts[mode]
+            cwd, cmd, prompt_text, mode_line = attempt(mode, done_path)
+            with open(prompt_path, 'w', encoding='utf-8') as fh:
+                fh.write(prompt_text)
+            print(mode_line)
+            offset = os.path.getsize(log_path) if proc else 0
+            with open(log_path, 'a' if proc else 'x', encoding='utf-8') as log, \
+                    open(prompt_path, encoding='utf-8') as prompt:
+                log.write(mode_line + '\n')
+                log.flush()
+                try:
+                    proc = running = subprocess.Popen(cmd, stdin=prompt, stdout=log, stderr=subprocess.STDOUT,
+                                                      start_new_session=True, cwd=cwd)
+                    seen = {proc.pid: _start_time(proc.pid)}
+                except OSError as exc:
+                    print(f'ERROR: the verifier could not start ({exc}). {unreachable}')
+                    return 3
+            if deadline_at is None:
+                deadline_at = time.monotonic() + cfg['deadline_minutes'] * 60
+            outcome = None
+            while outcome is None:
+                _track(seen, _proc_table())
+                turn_done = _turn_done(done_path)
+                finished = turn_done or _exited(proc.pid)
+                now = time.monotonic()
+                if cancelled:
+                    outcome = 'cancelled'
+                elif now >= deadline_at:
+                    outcome = 'timeout'
+                elif finished:
+                    outcome = 'finished'
+                else:
+                    time.sleep(max(0.0, min(POLL_SECONDS, deadline_at - now)))
+            running = None
+            left, missed = _stop(proc, seen)
+            survivors += left
+            unsignalled += missed
+            if mode == 'resumed' and outcome == 'finished' and not turn_done and not os.path.exists(draft_path):
+                if left or missed:
+                    print('The resumed session ended before its turn did, and its processes were not all stopped, '
+                          'so no fresh run starts.')
+                    break
+                mode, why_fresh = 'fresh', (f'the resumed session ended, status {proc.returncode}, before its turn '
+                                            'did; running the full brief')
+                continue
+            break
     finally:
-        if proc is not None:
-            survivors, unsignalled = _stop(proc, seen)
+        if running is not None:
+            left, missed = _stop(running, seen)
+            survivors += left
+            unsignalled += missed
         for s, h in previous.items():
             signal.signal(s, h)
         shutil.rmtree(work, ignore_errors=True)
     if unsignalled:
-        print(f'WARNING: verifier tool processes {unsignalled} outside its process group could not be signalled '
-              'through a pidfd (no pidfd support here, or no permission); they may still be running.')
+        print(f'WARNING: verifier tool processes {sorted(set(unsignalled))} outside its process group could not be '
+              'signalled through a pidfd (no pidfd support here, or no permission); they may still be running.')
     if survivors:
-        print(f'WARNING: verifier processes {survivors} did not exit after SIGKILL (likely stuck in I/O); they '
-              'may still be running.')
+        print(f'WARNING: verifier processes {sorted(set(survivors))} did not exit after SIGKILL (likely stuck in I/O); '
+              'they may still be running.')
     if cancelled:
         print(f'CANCELLED: signal {cancelled[0]} stopped the verifier; not a pass.{_left(draft_path)} {unreachable}')
         return 128 + cancelled[0]
@@ -3095,14 +3318,35 @@ def cmd_verify(args):
         raise InputError(f'{os.path.basename(draft_path)} says family {draft_fields.get("family")}, but an '
                          f'{args.author_family} author needs "family: {family}"; the draft stays unpublished')
     _publish(draft_path, report_path)
-    with open(report_path[:-len('.md')] + '.complete', 'x', encoding='utf-8') as fh:
-        fh.write(sha256(report_path) + '\n')
-    for line in _log_tail(log_path, 10**6)[:40]:
+    with open(stem + '.complete', 'x', encoding='utf-8') as fh:
+        fh.write(f'{sha256(report_path)}\nmode: {mode}\n')
+    run_lines = _log_lines(log_path, offset)
+    sid = _session_id(run_lines) or (session if mode == 'resumed' else None)
+    moved = _changed_files(sources_at_launch, _source_hashes(args.ledger))
+    unsaved = ('no session id in the run header' if not sid else
+               f'source files changed while the verifier ran: {", ".join(moved)}' if moved else None)
+    if not unsaved:
+        saved = {'session': sid, 'mode': mode, 'report_sha256': sha256(report_path), 'sources': sources_at_launch}
+        try:
+            with open(stem + '.session', 'x', encoding='utf-8') as fh:
+                fh.write(json.dumps(saved, indent=2, sort_keys=True) + '\n')
+        except FileExistsError:
+            unsaved = 'one is already there, not written by this run'
+        except OSError as exc:
+            unsaved = str(exc)
+    if unsaved:
+        print(f'WARNING: {os.path.basename(stem)}.session not saved ({unsaved}); the next round can\'t continue this '
+              'verifier session.')
+    for line in run_lines[:40]:
         if re.match(r'(model|reasoning effort|service tier|provider):', line.strip(), re.I):
             print('verifier run ' + line.strip())
     _, _, fields = _read_report(report_path)
-    print(f'VERDICT: {(fields.get("verdict") or ["none"])[0]} ({report})')
-    return cmd_receipt(argparse.Namespace(report=report_path, ledger=args.ledger, deliverables=args.deliverables))
+    verdict = (fields.get('verdict') or ['none'])[0]
+    print(f'VERDICT: {verdict} ({report})')
+    if mode == 'resumed' and verdict.upper() == 'CLEAR':
+        print("a resumed round can't clear; the next verify runs fresh to confirm")
+    result = cmd_receipt(argparse.Namespace(report=report_path, ledger=args.ledger, deliverables=args.deliverables))
+    return result or (1 if mode == 'resumed' and verdict.upper() == 'CLEAR' else 0)
 
 
 # ---------------------------------------------------------------- main
@@ -3165,6 +3409,8 @@ def main(argv=None):
     p.add_argument('--author-family', required=True, choices=('anthropic', 'openai', 'google', 'other'),
                    help="the model family that wrote the deliverable; the Codex verifier is OpenAI's")
     p.add_argument('--cut', action='store_true', help='this round checks a cut and is the last, at any round')
+    p.add_argument('--fresh', action='store_true',
+                   help="start a new verifier session instead of continuing the one an earlier round saved")
     p.set_defaults(fn=cmd_verify)
 
     p = sub.add_parser('receipt', help='confirm a verification report covers these exact files')
