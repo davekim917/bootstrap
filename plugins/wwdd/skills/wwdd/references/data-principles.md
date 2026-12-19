@@ -3,8 +3,8 @@
 Foundational operating principles for `wwdd` (What Would Dave Do), anchored in durable
 practitioner literature across fourteen data, analytics, and AI disciplines. Use these
 to settle architectural and analytical judgment calls; cite them when asked for the
-practitioner lineage behind a recommendation. For canonical vocabulary lookup, use the DataLexicon lookup loop described in `SKILL.md`:
-`reframe_request` → `get_term` → `sharpen_spec` via the DataLexicon MCP when installed;
+practitioner lineage behind a recommendation. For canonical vocabulary lookup, use the BuilderLexicon lookup loop described in `SKILL.md`:
+`reframe_request` → `get_term` → `sharpen_spec` via the BuilderLexicon MCP when installed;
 otherwise the bundled local reference [lexicon/INDEX.md](lexicon/INDEX.md).
 
 ---
@@ -177,7 +177,7 @@ otherwise the bundled local reference [lexicon/INDEX.md](lexicon/INDEX.md).
     instruction surface small — when to trigger, how to connect, where to look — and fetch
     detailed definitions, schemas, or examples only when the task needs them. Large
     always-on dumps consume the context budget and bury the rules that matter.
-    *(Progressive-disclosure pattern in DataLexicon v2's slim `/SKILL.md`; Lauren Tan
+    *(Progressive-disclosure pattern in BuilderLexicon v2's slim `/SKILL.md`; Lauren Tan
     (poteto) on fixing the environment that shapes agent behavior)*
 33. **Compact context before it rots.** As a session grows, earlier instructions and tool
     output lose influence ("context rot"). Summarize or compact long histories, keep

@@ -2,7 +2,7 @@
 
 Leakage, thresholds, calibration, drift and error analysis — where backtests lie and models decay.
 
-Local DataLexicon reference for `wwdd`, used only when the DataLexicon MCP server is not
+Local BuilderLexicon reference for `wwdd`, used only when the BuilderLexicon MCP server is not
 installed. Each entry: **Term** (`slug`) — one-line meaning. *Aliases* help recognition.
 **Do** is the canonical rule; **Avoid** is the anti-pattern, applied as a hard constraint.
 Read only the entries your task needs, and look up companion terms by slug in the file

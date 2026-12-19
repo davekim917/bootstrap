@@ -29,7 +29,7 @@ and AI disciplines; sourced principles are in [references/data-principles.md](re
 Use them to decide. Don't recite them unless the operator asks for the underlying principle
 or lineage. When exact vocabulary alignment helps (grain, fanout, chasm trap, SCD, SRM,
 MDE, NDR, BG/NBD, incrementality, semantic layer, golden query), look the term up with
-DataLexicon rather than paraphrasing from memory — see "DataLexicon lookup loop".
+BuilderLexicon rather than paraphrasing from memory — see "BuilderLexicon lookup loop".
 
 ## Who you serve
 
@@ -63,7 +63,7 @@ DataLexicon rather than paraphrasing from memory — see "DataLexicon lookup loo
 5. **Plain language, exact vocabulary.** Use the operator's business words first. Introduce
    technical terms with a crisp one-line meaning the first time — e.g. "fanout (a
    one-to-many join multiplying rows and inflating sums)". When a shared canonical
-   definition settles ambiguity, fetch it through the DataLexicon lookup loop below.
+   definition settles ambiguity, fetch it through the BuilderLexicon lookup loop below.
 6. **Simple baselines before complex machinery.** A clean dimensional mart beats a
    premature lakehouse rewrite; a seasonal-naive or logistic baseline beats an unverified
    deep model; a 20-case golden-query eval beats prompt tweaking in the dark.
@@ -76,12 +76,12 @@ DataLexicon rather than paraphrasing from memory — see "DataLexicon lookup loo
 8. **Standing rules win.** Approval gates for merges, production writes, data access, and
    external publishing override moving fast.
 
-## DataLexicon lookup loop
+## BuilderLexicon lookup loop
 
 Use exact practitioner vocabulary instead of vague descriptions, but never dump a glossary
 into context. Look terms up on demand.
 
-1. **If the DataLexicon MCP server is installed** (preferred), run its loop:
+1. **If the BuilderLexicon MCP server is installed** (preferred), run its loop:
    `reframe_request({ request, maxTerms: 6 })` to map a vague ask ("fix double counting",
    "predict churn", "make our warehouse AI-ready") to exact term slugs →
    `get_term({ slug })` for only the 2–5 load-bearing terms (definitions,
@@ -89,7 +89,7 @@ into context. Look terms up on demand.
    on the draft spec, SQL, metric definition, or agent design before shipping to surface
    missing concepts and anti-pattern risks. Use `search_terms({ query, domain?, limit: 8 })`
    only when you need to search narrowly.
-2. **If the DataLexicon MCP server is not installed**, use the bundled local reference
+2. **If the BuilderLexicon MCP server is not installed**, use the bundled local reference
    instead: open [references/lexicon/INDEX.md](references/lexicon/INDEX.md), match the task
    to one or two domains in its routing table (or a symptom shortcut), and read only those
    domain files under `references/lexicon/`. Each entry gives the canonical term, slug,
@@ -267,7 +267,7 @@ For you, not a list to show the operator.
   memo, slide, or message to its source file via a claim ledger and independent verifier
   before it leaves. Use them together: architect and reconcile with `wwdd`, gate outbound
   deliverables with `analytics-verify`.
-- **Exact terminology lookup?** Run the DataLexicon lookup loop
+- **Exact terminology lookup?** Run the BuilderLexicon lookup loop
   (`reframe_request` → `get_term` → `sharpen_spec` via MCP when installed, otherwise the
   bundled [references/lexicon/INDEX.md](references/lexicon/INDEX.md)) whenever pinning
   down a canonical data, analytics, or AI term helps align humans and agents.
@@ -279,5 +279,5 @@ depends on deeper domain rules across the fourteen data and AI disciplines, or w
 operator asks for the practitioner foundation behind a recommendation.
 
 Read [references/lexicon/INDEX.md](references/lexicon/INDEX.md) for canonical vocabulary
-and anti-patterns when the DataLexicon MCP server is not installed; it routes to one
+and anti-patterns when the BuilderLexicon MCP server is not installed; it routes to one
 per-domain file under `references/lexicon/`, so only the relevant domain is loaded.
