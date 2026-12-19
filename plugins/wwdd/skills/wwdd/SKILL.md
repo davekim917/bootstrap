@@ -81,7 +81,7 @@ DataLexicon rather than paraphrasing from memory — see "DataLexicon lookup loo
 Use exact practitioner vocabulary instead of vague descriptions, but never dump a glossary
 into context. Look terms up on demand.
 
-1. **If the DataLexicon MCP server is installed**, run its loop:
+1. **If the DataLexicon MCP server is installed** (preferred), run its loop:
    `reframe_request({ request, maxTerms: 6 })` to map a vague ask ("fix double counting",
    "predict churn", "make our warehouse AI-ready") to exact term slugs →
    `get_term({ slug })` for only the 2–5 load-bearing terms (definitions,
@@ -89,15 +89,17 @@ into context. Look terms up on demand.
    on the draft spec, SQL, metric definition, or agent design before shipping to surface
    missing concepts and anti-pattern risks. Use `search_terms({ query, domain?, limit: 8 })`
    only when you need to search narrowly.
-2. **Else if the DataLexicon CLI is available**, run the same loop:
-   `node datalexicon.mjs reframe "<request>"` → `node datalexicon.mjs get <slug>` →
-   `node datalexicon.mjs sharpen <draft-file>`.
-3. **Otherwise**, fall back to [datalexicon.dev](https://datalexicon.dev) for the canonical
-   definition, and say which terms you relied on.
+2. **If the DataLexicon MCP server is not installed**, use the bundled local reference
+   instead: open [references/lexicon/INDEX.md](references/lexicon/INDEX.md), match the task
+   to one or two domains in its routing table (or a symptom shortcut), and read only those
+   domain files under `references/lexicon/`. Each entry gives the canonical term, slug,
+   one-line meaning, aliases, and its **Do** / **Avoid** lines. The skill is self-contained:
+   never look vocabulary up anywhere outside the MCP or these local files.
 
-Apply each term's `antiPatterns` as hard constraints in the call. Keep lookups lean:
-never fetch more than 8 full terms per task unless auditing a full architecture. A lookup
-sharpens vocabulary; it never replaces inspecting the real data, SQL, or eval output.
+Apply each term's `antiPatterns` (the **Avoid** line in the local reference) as hard
+constraints in the call. Keep lookups lean: never fetch more than 8 full terms per task
+unless auditing a full architecture. A lookup sharpens vocabulary; it never replaces
+inspecting the real data, SQL, or eval output.
 
 ## Procedure
 
@@ -266,8 +268,8 @@ For you, not a list to show the operator.
   before it leaves. Use them together: architect and reconcile with `wwdd`, gate outbound
   deliverables with `analytics-verify`.
 - **Exact terminology lookup?** Run the DataLexicon lookup loop
-  (`reframe_request` → `get_term` → `sharpen_spec` via MCP, or the CLI equivalents)
-  when installed, and fall back to `https://datalexicon.dev` otherwise, whenever pinning
+  (`reframe_request` → `get_term` → `sharpen_spec` via MCP when installed, otherwise the
+  bundled [references/lexicon/INDEX.md](references/lexicon/INDEX.md)) whenever pinning
   down a canonical data, analytics, or AI term helps align humans and agents.
 
 ## References
@@ -275,3 +277,7 @@ For you, not a list to show the operator.
 Read [references/data-principles.md](references/data-principles.md) when a decision
 depends on deeper domain rules across the fourteen data and AI disciplines, or when the
 operator asks for the practitioner foundation behind a recommendation.
+
+Read [references/lexicon/INDEX.md](references/lexicon/INDEX.md) for canonical vocabulary
+and anti-patterns when the DataLexicon MCP server is not installed; it routes to one
+per-domain file under `references/lexicon/`, so only the relevant domain is loaded.

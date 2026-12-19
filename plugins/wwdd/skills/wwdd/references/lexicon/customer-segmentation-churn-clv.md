@@ -1,0 +1,230 @@
+# Customer Segmentation, Churn & CLV — Canonical Vocabulary
+
+Cohorts, retention, segmentation and customer value — where blended averages hide who is leaving.
+
+Local DataLexicon reference for `wwdd`, used only when the DataLexicon MCP server is not
+installed. Each entry: **Term** (`slug`) — one-line meaning. *Aliases* help recognition.
+**Do** is the canonical rule; **Avoid** is the anti-pattern, applied as a hard constraint.
+Read only the entries your task needs, and look up companion terms by slug in the file
+named by [INDEX.md](INDEX.md).
+
+- **Cohort Retention Curve** (`cohort-retention`) — Track each signup cohort over periods to see whether retention flattens or bleeds to zero.
+  - *Aliases:* retention curve; cohort analysis; retention triangle; cohort heatmap
+  - **Do:** Measure retention by signup cohort on the core value action and exclude incomplete periods.
+  - **Avoid:** blended active-user trends presented as retention.
+- **Logo Churn vs. Net Dollar Retention (NDR / GRR)** (`logo-vs-net-dollar-retention`) — Logo churn counts customers lost; NDR measures revenue kept after churn, contraction and expansion.
+  - *Aliases:* NDR; NRR; net revenue retention; GDR; gross dollar retention
+  - **Do:** Report Logo Retention, GDR and NDR together on a fixed T0 cohort, excluding new-logo revenue.
+  - **Avoid:** new-customer revenue in the NDR numerator or averaged monthly churn.
+- **RFM Segmentation (Recency, Frequency, Monetary)** (`rfm-segmentation`) — Score customers on Recency, Frequency and Monetary value to separate champions from lapsing buyers.
+  - *Aliases:* RFM; recency frequency monetary; customer segmentation; value segments
+  - **Do:** Score RFM with NTILE(5) quantiles on a rolling 12-month window, Recency inverted.
+  - **Avoid:** ascending Recency scores and outlier-skewed averages.
+- **Customer-Base Audit (Five Lenses)** (`customer-base-audit`) — Diagnose a customer base through five fixed lenses before modeling: one period, two periods, one cohort, cohorts, firm.
+  - *Aliases:* five lenses audit; customer base diagnostic; C3 cohort revenue chart; Lens 1 to Lens 5
+  - **Do:** Audit the customer base through additive lenses (period deciles, new/retained/lost bridge, cohort stacks) that reconcile to booked revenue before modeling.
+  - **Avoid:** blended revenue trends and overlapping buckets that double count customers.
+- **BG/NBD (Buy 'Til You Die) Non-Contractual CLV** (`bg-nbd-buy-til-you-die`) — Model repeat buying as Poisson purchases plus a silent dropout chance after each purchase, then project future orders.
+  - *Aliases:* BG/NBD; beta-geometric negative binomial; buy till you die model; BTYD; pareto-nbd
+  - **Do:** Fit BG/NBD on repeat frequency, recency and age (x, t_x, T) with a holdout check before projecting non-contractual purchases.
+  - **Avoid:** churn labels invented for non-contractual buyers and in-sample-only fits.
+- **Gamma-Gamma Expected Spend Model** (`gamma-gamma-monetary-model`) — Estimate each customer's expected order value by shrinking their observed average toward the population mean.
+  - *Aliases:* Gamma-Gamma submodel; expected average order value model; monetary value model; GG spend model
+  - **Do:** Estimate expected order value with Gamma-Gamma shrinkage on repeat buyers after checking frequency and spend are independent.
+  - **Avoid:** raw per-customer averages and one-time buyers in the spend fit.
+- **Contractual vs. Non-Contractual Churn Settings** (`contractual-vs-non-contractual`) — Choose churn and CLV methods by whether you observe the customer leaving and whether purchases happen at fixed times.
+  - *Aliases:* contractual setting; non-contractual setting; observed vs latent churn; discrete vs continuous purchase opportunities
+  - **Do:** Classify each revenue stream as contractual or non-contractual and discrete or continuous before choosing a churn or CLV model.
+  - **Avoid:** arbitrary inactivity cut-offs used as churn labels.
+- **P(Alive) — Probability a Customer Is Still Active** (`probability-alive-p-alive`) — The model-implied chance a silent non-contractual customer has not dropped out, given their frequency and recency.
+  - *Aliases:* P(alive); probability alive; conditional probability alive; alive probability score
+  - **Do:** Score P(alive) from frequency and recency with a latent-attrition model instead of one inactivity cut-off for everyone.
+  - **Avoid:** fixed inactivity thresholds and P(alive) = 1 one-time buyers read as engaged.
+- **Customer Heterogeneity & Whale Curve Concentration** (`customer-heterogeneity-whale`) — Customers differ enormously in value; a few drive most revenue, and this year's whales partly regress next year.
+  - *Aliases:* whale curve; customer value concentration; top-decile revenue share; customer profitability curve
+  - **Do:** Report customer value concentration on profit for the active base and expect a period-selected top group to regress next period.
+  - **Avoid:** average-customer summaries and before/after comparisons of a whale list.
+- **Cohort Retention Triangle Matrix** (`cohort-triangle-retention-matrix`) — A grid of acquisition cohorts by months since acquisition, read along rows, columns and diagonals.
+  - *Aliases:* cohort triangle; retention matrix; cohort-by-tenure grid; acquisition cohort grid
+  - **Do:** Build the cohort triangle with fixed cohort-size denominators, size-weighted averages and the in-progress period excluded.
+  - **Avoid:** partial-month diagonals and unweighted column averages.
+- **Kaplan–Meier Survival Curve & Right-Censoring** (`kaplan-meier-survival-curve`) — Estimate the share of customers surviving to each tenure while keeping still-active customers in the math.
+  - *Aliases:* Kaplan-Meier estimator; KM curve; product-limit estimator; right-censored tenure
+  - **Do:** Estimate tenure with Kaplan–Meier, keeping still-active customers as right-censored observations and showing the at-risk count.
+  - **Avoid:** churned-over-total ratios and dropping or force-churning active customers.
+- **Cox Proportional Hazards Churn Modeling** (`cox-proportional-hazards`) — Regress churn timing on customer attributes; each coefficient multiplies the churn hazard at every tenure.
+  - *Aliases:* Cox regression; proportional hazards model; hazard ratio model; CoxPH
+  - **Do:** Model churn timing with Cox regression on pre-period covariates, report hazard ratios and test the proportional-hazards assumption.
+  - **Avoid:** post-churn covariates and coefficients read as percentage-point effects.
+- **Voluntary vs. Involuntary (Failed Payment) Churn** (`voluntary-vs-involuntary-churn`) — Split churn into customers who chose to cancel and customers lost to failed payments, because the fixes differ.
+  - *Aliases:* involuntary churn; passive churn; failed-payment churn; active vs passive cancellation
+  - **Do:** Split churn into voluntary cancellations and unrecovered payment failures on the same starting base before choosing a fix.
+  - **Avoid:** one blended churn rate and first-decline churn counting.
+- **Dunning & Payment-Retry Recovery Rate** (`dunning-recovery-rate`) — The share of failed renewal payments collected within the grace window through retries, emails and card updates.
+  - *Aliases:* dunning recovery; payment recovery rate; failed charge recovery; smart retry recovery
+  - **Do:** Measure dunning recovery on closed cohorts of first-attempt failures, split by soft and hard decline.
+  - **Avoid:** open-cohort recovery rates and mixed decline types.
+- **LTV:CAC Ratio & CAC Payback Period** (`ltv-to-cac-ratio-payback`) — Compare a customer's lifetime gross margin to the cost of acquiring them, and how many months recover that cost.
+  - *Aliases:* LTV to CAC; CAC payback; months to recover CAC; unit economics ratio
+  - **Do:** Compute LTV:CAC from margin-based, churn-adjusted cohort LTV and fully loaded CAC, and check the marginal ratio before scaling spend.
+  - **Avoid:** revenue-based LTV and blended ratios used for budget increases.
+- **Gross-Margin & Discount-Rate Adjusted CLV** (`gross-margin-adjusted-clv`) — Customer lifetime value as discounted future gross margin weighted by survival, not revenue divided by churn.
+  - *Aliases:* margin-based CLV; discounted customer lifetime value; contribution CLV; NPV of a customer
+  - **Do:** Compute CLV as survival-weighted gross margin discounted at a stated rate, and state whether the first period is included.
+  - **Avoid:** ARPU ÷ churn revenue LTVs and unlimited undiscounted horizons.
+- **Repeat Purchase Rate & Inter-Purchase Time** (`repeat-purchase-rate-interpurchase`) — Share of buyers who order again within a window, and the distribution of days between consecutive orders.
+  - *Aliases:* repeat rate; inter-purchase interval; time between orders; purchase cycle length
+  - **Do:** Measure repeat rate and inter-purchase gaps on cohorts with the full observation window and report gap percentiles.
+  - **Avoid:** short-window gap averages and cohorts with unequal windows.
+- **Acquisition Cohort Quality Degradation Over Time** (`cohort-quality-degradation`) — Newer acquisition cohorts retaining or spending less than older ones at the same tenure, often from channel mix.
+  - *Aliases:* cohort quality decline; worsening new cohorts; acquisition quality drift; newer cohorts retain worse
+  - **Do:** Compare acquisition cohorts at equal tenure and split any decline into channel-mix and within-channel parts.
+  - **Avoid:** older cohorts' curves applied to new cohorts and mix shifts read as product decline.
+- **Expansion, Contraction & Net New MRR** (`expansion-contraction-mrr`) — Split MRR change into new, expansion, contraction and churned components so growth quality is visible.
+  - *Aliases:* MRR bridge; MRR movements; net new MRR; SaaS quick ratio
+  - **Do:** Decompose MRR change into new, expansion, contraction and churn from per-customer snapshots that reconcile to the total.
+  - **Avoid:** net MRR change alone and one-off expansion treated as recurring.
+- **Composite Customer Health Score (Leading Indicators)** (`customer-health-score`) — Blend leading behavioral signals into one account score whose weights are backtested against later churn.
+  - *Aliases:* customer health score; account health index; CS health score; churn early-warning score
+  - **Do:** Weight health-score components by backtesting against later churn and publish churn rates by score band.
+  - **Avoid:** equal-weight scores that are never validated and post-decision signals.
+- **Churn Propensity vs. Uplift (Persuadables) Modeling** (`churn-propensity-vs-uplift`) — Target retention offers at customers the offer changes, not at those most likely to churn regardless.
+  - *Aliases:* uplift modeling; persuadables; sleeping dogs; treatment effect targeting; retention-uplift-model
+  - **Do:** Target retention actions by uplift estimated from a randomized holdout, not by churn propensity alone.
+  - **Avoid:** top-propensity targeting presented as incremental saves.
+- **Behavioral Clustering (k-Means / GMM) & Feature Scaling** (`clustering-kmeans-behavioral`) — Cluster customers on behavior only after transforming and scaling features so no single unit dominates distance.
+  - *Aliases:* k-means segmentation; Gaussian mixture segmentation; behavioral clusters; feature standardization for clustering
+  - **Do:** Log-transform and standardize behavioral features before k-means or GMM, and choose k with stability checks.
+  - **Avoid:** raw-unit features and personas forced onto clusters.
+- **Customer Segment Migration Matrix (Markov Transitions)** (`segment-stability-migration`) — Track the share of each segment that moves to every other segment between periods, and project it forward.
+  - *Aliases:* segment migration; transition matrix; Markov chain segments; segment flow matrix
+  - **Do:** Report segment movements as a row-normalized transition matrix with fixed segment rules and check projections against actuals.
+  - **Avoid:** segment counts without flows and re-clustered labels across periods.
+- **Early-Life (Onboarding) vs. Steady-State Churn** (`early-life-vs-steady-state-churn`) — Churn is concentrated in the first weeks; separate that onboarding drop from the slow steady-state rate after it.
+  - *Aliases:* early-life churn; onboarding churn; first-90-day churn; infant mortality churn
+  - **Do:** Report churn by tenure band and separate early-life (onboarding) churn from the steady-state hazard.
+  - **Avoid:** single average churn rates across mixed tenures.
+- **Billing-Interval Mix Shift & Cohort Retention** (`annual-vs-monthly-plan-lockin`) — More annual plans lift in-year retention mechanically; judge cohorts by plan type and at the first renewal.
+  - *Aliases:* billing interval mix; annual plan lock-in; prepaid plan retention illusion; monthly vs annual cohorts
+  - **Do:** Report retention per billing interval, judge annual plans at first renewal and separate mix effects from behavior.
+  - **Avoid:** blended in-year retention across annual and monthly plans.
+- **Empirical Lapsed-Customer Threshold (No Arbitrary 90 Days)** (`reactivation-lapsed-definition`) — Set the lapsed cut-off from the observed gap distribution of your own repeat buyers, not a round number of days.
+  - *Aliases:* lapsed customer definition; inactivity threshold; data-driven lapse window; dormancy cut-off
+  - **Do:** Derive the lapsed threshold from a high percentile of observed inter-purchase gaps per category instead of a fixed number of days.
+  - **Avoid:** round-number inactivity rules applied to every category.
+- **Cross-Sell Depth & Multi-Product Retention Lift** (`multi-product-cross-sell-lift`) — Customers with more products retain better, but much of that gap is engagement selection, not cross-sell effect.
+  - *Aliases:* multi-product retention; product holding depth; cross-sell retention lift; breadth of relationship
+  - **Do:** Estimate the retention lift of cross-selling after adjusting for prior engagement or with a randomized offer.
+  - **Avoid:** raw multi-product retention gaps presented as cross-sell impact.
+- **Survey CSAT / NPS vs. Behavioral Retention Signals** (`net-promoter-score-nps-limits`) — Survey scores are sparse, biased by who answers and confounded by usage; behavior predicts retention better.
+  - *Aliases:* NPS limitations; CSAT vs behavior; stated vs revealed loyalty; survey-based churn signal
+  - **Do:** Treat NPS and CSAT as diagnostic context, adjust promoter gaps for usage and lead churn prediction with behavioral signals.
+  - **Avoid:** survey scores used as the primary churn predictor or as a causal lever.
+- **Voice-of-Customer (VoC) Cancellation Reason Taxonomy** (`voice-of-customer-topic-coding`) — Code free-text cancellation reasons into a fixed, versioned taxonomy and check the coder against human labels.
+  - *Aliases:* cancellation reason coding; churn reason taxonomy; VoC tagging; exit survey coding
+  - **Do:** Code cancellation reasons into a frozen, versioned taxonomy and validate the automated coder against human-coded samples per criterion.
+  - **Avoid:** free-form AI themes and keyword-to-reason shortcuts.
+- **Lead-to-First-Order vs. First-to-Second-Order Inflection** (`zero-order-prospect-vs-buyer`) — The jump from first to second order predicts lifetime value; manage it separately from lead-to-first-order conversion.
+  - *Aliases:* second purchase conversion; first-to-second order rate; one-and-done buyers; repeat inflection point
+  - **Do:** Report lead-to-first, first-to-second and second-to-third order conversion separately on cohorts with a full window.
+  - **Avoid:** lead or first-order volume treated as customer value.
+- **Holiday / Promo Cohort Distortion in Churn Analysis** (`seasonality-confounded-churn`) — Holiday and promotion cohorts retain worse because of who they bring in; compare like with like before concluding.
+  - *Aliases:* holiday cohort distortion; Black Friday cohort churn; seasonal cohort mix; gift-buyer cohorts
+  - **Do:** Compare holiday and promotion cohorts with same-season cohorts and split by promo and gift flags before attributing churn changes.
+  - **Avoid:** adjacent-month cohort comparisons across peak season.
+- **Promo-Acquired Cohort Adverse Selection** (`discount-hunter-adverse-selection`) — Deep acquisition discounts attract price-driven customers who churn faster, so cheap CAC can buy low-value cohorts.
+  - *Aliases:* discount hunters; deal-seeker cohorts; promo adverse selection; coupon-acquired customers
+  - **Do:** Evaluate acquisition promotions on the promo cohort's own retention and margin per acquired customer, ideally against a randomized no-discount arm.
+  - **Avoid:** CAC and first-order volume used as proof a promotion worked.
+- **GRR (Gross Revenue Retention) vs. NRR Cap** (`grr-vs-nrr-decomposition`) — Report GRR, capped at 100% per account, beside NRR so whale expansion can't hide churn.
+  - *Aliases:* gross revenue retention; GRR vs NRR; capped revenue retention; gross vs net retention
+  - **Do:** Report GRR, capped at each account's starting revenue, beside NRR on the same fixed T0 book.
+  - **Avoid:** NRR alone as proof of retention health.
+- **MRR Movement Waterfall (Proration, Pause & Reactivation)** (`mrr-waterfall-proration-pause`) — Classify every MRR change as new, expansion, contraction, churn, pause or reactivation.
+  - *Aliases:* MRR waterfall; ARR bridge; MRR movement classification; paused MRR
+  - **Do:** Classify MRR movements per subscription from normalized month-end state, with pause and reactivation as their own buckets, and assert the bridge reconciles.
+  - **Avoid:** invoice-based MRR that books proration and pauses as churn or expansion.
+- **Eligible-for-Renewal Churn vs. Calendar Churn** (`renewal-cohort-vs-calendar-churn`) — Divide annual-contract churn by contracts up for renewal, not by all active customers.
+  - *Aliases:* renewal churn; renewal rate; eligible-for-renewal denominator; calendar churn
+  - **Do:** Compute annual-contract churn over contracts eligible for renewal in the period, and report monthly plans separately.
+  - **Avoid:** annual-contract losses divided by every active customer.
+- **Bookings vs. Billings vs. Recognized Revenue (ASC 606)** (`bookings-billings-recognized-revenue`) — Bookings are signed value, billings are invoices, revenue is earned ratably; never mix them.
+  - *Aliases:* bookings vs billings; revenue recognition; deferred revenue; ratable revenue; ASC 606
+  - **Do:** Name whether each revenue metric uses bookings, billings or recognized revenue, and use recognized revenue for LTV, ARPA and margin.
+  - **Avoid:** invoice or booking amounts treated as earned monthly revenue.
+- **Net Negative Churn Dynamics** (`negative-net-dollar-churn`) — When retained accounts expand faster than churn removes revenue, each cohort grows over time.
+  - *Aliases:* net negative churn; negative churn; negative net revenue churn; expansion-led growth
+  - **Do:** Model cohort revenue as logo survival times compounding expansion among survivors, and report GRR beside it.
+  - **Avoid:** net negative churn claimed from a few accounts' expansion.
+- **Cancel-Requested vs. Period-End Effective Churn** (`grace-period-pending-cancel-state`) — Track the cancel-request date as the leading signal and period end as financial churn.
+  - *Aliases:* pending cancellation; cancel at period end; notice of cancellation; scheduled cancellation
+  - **Do:** Store cancel-request and effective-end dates separately: act on the request, book churn on the effective end.
+  - **Avoid:** a single cancellation date used for both outreach and financial churn.
+- **Discounted Cash-Flow CLV (Cost of Capital / WACC)** (`dcf-discounted-clv-wacc`) — Discount future customer margin at the firm's cost of capital; distant months are worth less.
+  - *Aliases:* discounted CLV; WACC discount rate; present value of customer margin; cost of capital for LTV
+  - **Do:** Discount expected contribution margin at the stated WACC or hurdle rate, converted to the model period by compounding.
+  - **Avoid:** undiscounted multi-year LTV compared with CAC.
+- **Why `ARPU / Churn Rate` Understates True LTV** (`naive-ltv-formula-heterogeneity-bias`) — Blended churn ignores that loyal customers dominate survivors, so 1 ÷ churn is too short.
+  - *Aliases:* ARPU over churn; naive LTV formula; Jensen's inequality LTV; heterogeneity bias in LTV
+  - **Do:** Estimate lifetime per segment or with a mixture survival model, then weight; do not invert a blended churn rate.
+  - **Avoid:** ARPU ÷ blended churn as the lifetime estimate.
+- **Cohort Cumulative Gross-Margin LTV Curve** (`cohort-cumulative-ltv-payback-curve`) — Plot cumulative gross margin per acquired customer by month; payback is where it crosses CAC.
+  - *Aliases:* cumulative margin per customer; LTV payback curve; empirical LTV curve; cohort gross profit curve
+  - **Do:** Plot cumulative gross margin per originally acquired customer by cohort month and read payback where it crosses fully loaded CAC.
+  - **Avoid:** payback computed from surviving customers or revenue.
+- **Empirically Calibrated Lapsed-Customer Window** (`non-contractual-lapsed-window-tuning`) — Calibrate the lapsed cutoff per buying tier from purchase gaps, then backtest false lapses.
+  - *Aliases:* lapse window calibration; per-tier inactivity window; buyer-cadence lapse rule; inactivity cutoff backtest
+  - **Do:** Calibrate lapsed windows per frequency tier from p90 inter-purchase gaps and backtest the false-lapse rate before use.
+  - **Avoid:** one inactivity window for every tier, never backtested.
+- **Competing Risks in Customer Survival** (`competing-risks-survival-analysis`) — Model each exit type separately; 1 − Kaplan-Meier for one cause overstates its probability.
+  - *Aliases:* competing risks; cumulative incidence function; cause-specific hazard; Fine-Gray model
+  - **Do:** Estimate cumulative incidence per exit type, with cause-specific hazards for drivers, instead of 1 − Kaplan-Meier per cause.
+  - **Avoid:** other exit types treated as censored when estimating one exit's probability.
+- **Customer Equity & Acquisition-vs-Retention Allocation** (`customer-equity-portfolio-valuation`) — Value the base as the sum of residual CLVs, then fund the next dollar where equity rises most.
+  - *Aliases:* customer equity; customer base valuation; residual CLV of the base; retention vs acquisition budget
+  - **Do:** Value the base as summed residual CLV and allocate retention and acquisition spend by incremental equity per dollar.
+  - **Avoid:** retention budgets justified by observed rather than incremental retention.
+- **Behavioral vs. Demographic/Firmographic Segmentation** (`behavioral-vs-demographic-segmentation`) — Segment existing customers on what they do and what they earn you, not on who they seem to be.
+  - *Aliases:* behavioral segmentation; demographic segmentation; firmographic segmentation; needs-based vs behavioral segments
+  - **Do:** Segment customers with history on behavioral and margin features; use descriptors only for cold start and routing.
+  - **Avoid:** demographic personas used where purchase history exists.
+- **Cluster Stability & Adjusted Rand Index (ARI)** (`cluster-stability-bootstrap-ari`) — Refit clusters on bootstrap resamples and keep segments only if assignments reproduce.
+  - *Aliases:* cluster stability; bootstrap clustering stability; adjusted rand index; clusterboot Jaccard
+  - **Do:** Validate customer clusters with bootstrap refits (ARI and per-cluster Jaccard) before naming or activating segments.
+  - **Avoid:** k chosen from silhouette or the elbow alone with a single k-means run.
+- **Log-Transform & Scaling Before Distance Clustering** (`feature-scaling-skew-clustering`) — Log and standardize skewed features so raw dollars don't swamp order counts in distances.
+  - *Aliases:* log transform before clustering; feature scaling for k-means; robust scaling; skewed spend features
+  - **Do:** Log-transform skewed money and count features and standardize all features before distance-based clustering.
+  - **Avoid:** k-means on raw dollars mixed with counts.
+- **Revenue Concentration Curve (Lorenz / Gini / 80-20)** (`decile-concentration-lorenz-gini`) — Rank customers by margin and measure what share the top 1%, 5% and 20% contribute.
+  - *Aliases:* Lorenz curve; Gini coefficient; 80/20 rule; revenue concentration; top 20% share
+  - **Do:** Measure margin concentration at the top 1%, 5%, 10% and 20% of customers plus a Gini, keeping negative-margin customers.
+  - **Avoid:** an assumed 80/20 split or revenue-only concentration.
+- **RFM Quantile Tie-Breaking (One-Time Buyer Mass)** (`rfm-quintile-tie-breaking`) — NTILE splits tied one-time buyers across quintiles; bin frequency by explicit thresholds.
+  - *Aliases:* NTILE ties; RFM frequency ties; one-time buyer mass; business-threshold RFM bins
+  - **Do:** Bin RFM frequency with explicit order-count thresholds so tied customers always share a score.
+  - **Avoid:** NTILE quintiles on frequency when one value dominates.
+- **Segment Actionability & Channel-Differentiation Test** (`actionable-segment-activation-test`) — Keep a segment only if it gets a different offer, cadence or channel and responds differently.
+  - *Aliases:* segment actionability; vanity personas; segment activation test; actionable segmentation criteria
+  - **Do:** Accept a segment only if it is identifiable, substantial, mapped to a distinct action and shown in a holdout to respond differently.
+  - **Avoid:** personas judged on narrative appeal alone.
+- **Uplift Modeling Evaluation (Qini Curve / AUUC)** (`uplift-qini-auuc-evaluation`) — Score retention-targeting models on incremental saves per contacted customer, not churn AUC.
+  - *Aliases:* Qini curve; AUUC; uplift curve; Qini coefficient
+  - **Do:** Evaluate retention-targeting models with Qini or uplift curves on randomized holdout data and choose depth by incremental margin.
+  - **Avoid:** churn AUC used to judge a targeting model.
+- **Sleeping-Dog Effect (Churn-Triggering Reminders)** (`sleeping-dog-negative-uplift`) — Contacting quiet auto-renewers can remind them to cancel; find them with a holdout first.
+  - *Aliases:* sleeping dog effect; negative uplift; contact-triggered churn; do-not-disturb segment
+  - **Do:** Test retention contact against a randomized holdout by segment and suppress segments where uplift is negative.
+  - **Avoid:** blanket outreach to quiet subscribers judged by the average effect.
+- **Save-Offer Discount Cannibalization** (`save-offer-margin-cannibalization`) — Many who take a cancel-flow discount would have stayed anyway; measure saves with a holdout.
+  - *Aliases:* save offer cannibalization; cancel-flow discount; retention offer deadweight; save offer incrementality
+  - **Do:** Measure save offers against a randomized no-offer arm past the discount period and net out discounts given to accepters who would have stayed.
+  - **Avoid:** accepted offers counted as saves.
+- **Churn Lead-Time Horizon vs. Intervention Window** (`churn-prediction-horizon-lead-time`) — Predict churn early enough for someone to act; a 2-day warning is accurate and useless.
+  - *Aliases:* churn prediction horizon; churn lead time; intervention window; actionable churn label
+  - **Do:** Set the churn label horizon from the intervention's lead time and build features as of the prediction date.
+  - **Avoid:** short-horizon churn labels chosen for AUC.
+- **Smart Dunning & Soft vs. Hard Decline Routing** (`payment-retry-smart-dunning-schedule`) — Retry soft declines when funds are likely; route hard declines to card updaters and prompts.
+  - *Aliases:* smart dunning; soft decline; hard decline; decline code routing; account updater
+  - **Do:** Route failed charges by decline code: timed retries for soft declines, account updater and card prompts for hard declines.
+  - **Avoid:** fixed-interval retries applied to every decline.

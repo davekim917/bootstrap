@@ -1,0 +1,250 @@
+# Product & Behavior Analytics — Canonical Vocabulary
+
+Events, funnels, sessions, activation and growth loops — where instrumentation choices decide the answer.
+
+Local DataLexicon reference for `wwdd`, used only when the DataLexicon MCP server is not
+installed. Each entry: **Term** (`slug`) — one-line meaning. *Aliases* help recognition.
+**Do** is the canonical rule; **Avoid** is the anti-pattern, applied as a hard constraint.
+Read only the entries your task needs, and look up companion terms by slug in the file
+named by [INDEX.md](INDEX.md).
+
+- **Funnel Conversion Window** (`funnel-conversion-window`) — The maximum time between step 1 and step N for a user to count as converted.
+  - *Aliases:* conversion window; attribution window; funnel window; time to convert
+  - **Do:** Bound every funnel by an explicit conversion window and exclude users whose window has not closed.
+  - **Avoid:** unbounded all-history step matching.
+- **Sessionization & Inactivity Timeouts** (`sessionization`) — Group events into visits by starting a new session after an inactivity gap (commonly 30 min).
+  - *Aliases:* sessions; session stitching; inactivity timeout; visit grouping; inactivity-timeout-session
+  - **Do:** Sessionize with LAG gaps > a named inactivity timeout (default 30 min) and a cumulative-sum session_id.
+  - **Avoid:** grouping events by calendar day or hour.
+- **North Star Metric & Input Metric Tree** (`north-star-metric-input-tree`) — One customer-value output metric decomposed into a few controllable input metrics that individual teams can move.
+  - *Aliases:* North Star metric; NSM; input metric tree; driver tree; one metric that matters
+  - **Do:** Define one value-based North Star, decompose it into owned input metrics with an explicit additive or multiplicative combining rule, and pair each input with a counter-metric.
+  - **Avoid:** revenue or signups as the North Star and summed multiplicative inputs.
+- **Activation Metric & Setup / Aha / Habit Moments** (`activation-aha-moment`) — The early behavior that predicts retention, staged as setup (ready), aha (value felt) and habit (repeat use) moments.
+  - *Aliases:* activation rate; aha moment; setup moment; habit moment; activated user definition
+  - **Do:** Define activation as setup, aha and habit milestones inside a fixed post-signup window, chosen against later retention and confirmed with an experiment.
+  - **Avoid:** signup-as-activation and correlation-only aha thresholds.
+- **Compounding Growth Loops vs. Linear Funnels** (`growth-loops-vs-funnels`) — Model growth as closed loops where each cohort's output brings the next cohort, not as one-way funnels refilled by spend.
+  - *Aliases:* growth loop; compounding loop; acquisition loop; content loop; flywheel model
+  - **Do:** Model growth as loops with measured per-stage conversion, loop yield and cycle time, and name the stage that links one cohort to the next.
+  - **Avoid:** treating loop-driven signups as free organic traffic.
+- **DAU / WAU / MAU & L-ness Stickiness** (`dau-wau-mau-stickiness`) — Active-user counts over 1-, 7- and 28/30-day windows, and their ratios, as a measure of how habitually a base returns.
+  - *Aliases:* DAU/MAU ratio; stickiness ratio; L7 and L28; daily active users; monthly active users
+  - **Do:** Report DAU, WAU and 28-day MAU on a core value action together with DAU/MAU, the L28 distribution and cohort curves, never MAU growth alone.
+  - **Avoid:** MAU growth presented as engagement and app opens counted as activity.
+- **Natural Usage Frequency & Retention Interval** (`natural-usage-frequency`) — Measure retention at the interval users naturally need the product (daily, weekly, monthly), not a default daily cadence.
+  - *Aliases:* natural frequency; retention interval; usage cadence; return interval; expected return gap
+  - **Do:** Derive the retention interval from the distribution of return gaps among repeat users and use it for cohort periods and churn rules.
+  - **Avoid:** default daily retention applied to weekly or monthly products.
+- **Power User Curve (L7 / L30 Histogram)** (`power-user-curve-l7`) — Histogram of active users by days active in a week (L7) or month (L30), showing whether a habitual core exists.
+  - *Aliases:* power user curve; L7 histogram; L30 histogram; active days distribution; engagement smile
+  - **Do:** Plot the full L7 or L28 active-day histogram on core actions, normalized to period actives and split by cohort, alongside mean active days.
+  - **Avoid:** dropping 1-day users or counting background events as active days.
+- **Growth Accounting (New, Retained, Resurrected, Churned)** (`growth-accounting-quick-ratio`) — Split the change in active users into new, retained, resurrected and churned, and summarize it with the quick ratio.
+  - *Aliases:* mau-waterfall; user quick ratio; MAU decomposition; new-retained-resurrected-churned; active user bridge
+  - **Do:** Decompose active-user change into new, retained, resurrected and churned with a reconciling identity test, and report the quick ratio beside net growth.
+  - **Avoid:** net active-user growth reported without gross inflows and churn.
+- **Feature Adoption (Breadth, Depth & Frequency)** (`feature-adoption-breadth-depth`) — Measure a feature by how many eligible users try it (breadth), how deeply (depth) and how habitually (frequency).
+  - *Aliases:* feature adoption rate; feature penetration; breadth depth frequency; feature usage analysis
+  - **Do:** Report feature breadth, depth and frequency against an eligible-account denominator, and judge launches on repeat use after novelty fades.
+  - **Avoid:** launch-week tried-it percentages over all signups.
+- **Time to Value (TTV) Distribution** (`time-to-value-ttv`) — Elapsed time from signup to a user's first real outcome, analyzed as a skewed, censored distribution rather than one average.
+  - *Aliases:* time to value; TTV; time to first value; signup to value lag
+  - **Do:** Measure TTV as a censored distribution from signup to a real value event, reporting median, P90 and share reaching value by fixed horizons per cohort.
+  - **Avoid:** mean TTV computed over only the users who already reached value.
+- **Event Taxonomy (Object–Action Naming & Properties)** (`event-taxonomy-object-action`) — Name product events as past-tense object_action and carry context in typed properties, enforced as a contract.
+  - *Aliases:* object action naming; event naming convention; analytics event schema; event dictionary
+  - **Do:** Name events as past-tense object_action in one casing, carry variants as typed properties, and validate names, properties and enums against a versioned tracking plan.
+  - **Avoid:** variant-specific event names and free-text click events.
+- **Cross-Device Identity Stitching (Anonymous → Authenticated)** (`identity-stitching-anon-auth`) — Map anonymous device ids to the authenticated user so pre-signup and cross-device events roll up to one person.
+  - *Aliases:* alias-merge-graph; anonymous to known merge; retroactive-user-stitching; identify call; anonymous_id mapping
+  - **Do:** Resolve every anonymous_id to a canonical person through an identity map applied retroactively, and count people by COALESCE(resolved user_id, anonymous_id).
+  - **Avoid:** distinct device ids counted as users or user_id-only filters that drop pre-signup events.
+- **Client-Side vs. Server-Side Event Instrumentation** (`client-vs-server-side-tracking`) — Log business-critical events at the server where they commit; use client SDK events for interface behavior.
+  - *Aliases:* server-side tracking; client-side tracking; backend event logging; hybrid instrumentation
+  - **Do:** Log business-critical events and experiment exposures server-side at commit time, keep client events for UI context, and deduplicate shared actions on one event_id.
+  - **Avoid:** client-only purchase or exposure logging used for decision metrics.
+- **Behavioral Path Analysis & Dead-End Detection** (`path-analysis-sankey`) — Trace the event sequences users actually take around an anchor step to find exits, loops and dead ends.
+  - *Aliases:* path analysis; user flow analysis; dead-end detection; next-step analysis; clickstream paths
+  - **Do:** Build paths from sessionized events around one anchor with explicit session_end tokens, collapse noise events, and segment dead ends before confirming them with a funnel or test.
+  - **Avoid:** paths built without exit tokens or read as causal evidence.
+- **Strict-Order vs. Any-Order Funnel Evaluation** (`strict-vs-loose-funnel-order`) — The step-ordering rule (any order, strict order, directly followed) is part of a funnel's definition and moves conversion.
+  - *Aliases:* funnel step ordering; any-order funnel; strict-order funnel; sequential funnel matching; directly-followed funnel
+  - **Do:** State and implement the funnel step-ordering rule (any order, strict order or directly followed) together with the window and counting unit.
+  - **Avoid:** unordered step joins and cross-tool funnel comparisons with different ordering rules.
+- **Viral Coefficient (K-Factor) & Cycle Time** (`viral-coefficient-k-factor`) — New users each user brings in (invites × invite conversion), plus how long one referral generation takes.
+  - *Aliases:* K-factor; viral coefficient; viral cycle time; referral amplification; invites per user times conversion
+  - **Do:** Compute K as attributed invitee signups per cohort member within a fixed window, and report the 1 ÷ (1 − K) amplification and viral cycle time together.
+  - **Avoid:** exponential growth forecasts from K below 1 and invite counts used as K.
+- **Product-Qualified Lead (PQL) Scoring** (`product-qualified-lead-pql`) — Rank free and trial accounts by in-product value signals plus fit, so sales and upgrade prompts reach buyers.
+  - *Aliases:* PQL; product qualified lead; usage-based lead scoring; product-led sales signal
+  - **Do:** Score PQLs from pre-conversion usage signals plus a fit filter, validate against a historical cohort and measure sales lift with a holdout.
+  - **Avoid:** post-conversion signals in the score and sales credit without a holdout.
+- **Freemium & Free-Trial Paywall Conversion** (`freemium-paywall-conversion`) — Compare freemium and trial paywall models on a shared top-of-funnel denominator and a fixed conversion window.
+  - *Aliases:* free-to-paid conversion; trial-to-paid conversion; paywall placement; opt-in vs opt-out trial
+  - **Do:** Compare paywall models on signup-start-to-paid conversion within a fixed window and place limits after activation.
+  - **Avoid:** trial-to-paid rates compared across models with different denominators.
+- **Onboarding Step Friction & Drop-Off Elasticity** (`onboarding-friction-drop-off`) — The conversion each onboarding step, field or prompt costs, and how much completion changes when it is removed.
+  - *Aliases:* onboarding drop-off; signup friction; form field friction; drop-off elasticity; step friction cost
+  - **Do:** Measure per-step onboarding conversion with versioned events and test removing or deferring steps against downstream activation and lead-quality guardrails.
+  - **Avoid:** cutting steps based on drop-off charts alone.
+- **Retention Curve Flattening (Product–Market Fit Signal)** (`retention-flattening-asymptote`) — A cohort retention curve that levels off at a non-zero floor signals product–market fit; one decaying to zero does not.
+  - *Aliases:* retention asymptote; retention plateau; flattening retention curve; terminal retention; PMF retention test
+  - **Do:** Judge retention by whether cohort curves on a core action flatten to a stable non-zero asymptote, compared across successive cohorts and segments.
+  - **Avoid:** blended active-user trends and truncated axes offered as retention evidence.
+- **Dormant User Resurrection & Win-Back Rate** (`resurrection-reactivation-rate`) — Share of dormant users who return to a core action, with campaign impact measured against a randomized holdout.
+  - *Aliases:* win-back rate; resurrection rate; dormant user reactivation; lapsed user return rate
+  - **Do:** Measure win-back as the return rate of targeted dormant users minus a randomized holdout, using intention to treat, and report post-return retention.
+  - **Avoid:** raw or opener-only return rates credited to the campaign.
+- **Bot & Internal Traffic Filtering in Product Telemetry** (`bot-traffic-telemetry-filtering`) — Remove crawlers, scrapers, monitors and employee or QA traffic with versioned, layered filters before computing metrics.
+  - *Aliases:* bot filtering; non-human traffic; internal traffic exclusion; QA account filtering; spider and bot list
+  - **Do:** Exclude bots and internal traffic with a versioned, layered filter of declared lists, account flags and behavioral rules applied once in the shared metric layer.
+  - **Avoid:** user-agent-only bot filters and per-dashboard exclusions.
+- **Correlational Aha-Moment Trap vs. Causal Lift** (`correlation-vs-causation-aha`) — Users who hit an aha milestone retain better partly because they were high-intent; only a test reveals the causal lift.
+  - *Aliases:* aha correlation trap; magic number fallacy; milestone causality check; correlational activation target
+  - **Do:** Treat a correlational aha milestone as a hypothesis and estimate its causal retention lift with a randomized nudge or intent-adjusted comparison before making it a target.
+  - **Avoid:** milestone targets set from raw reacher vs non-reacher retention gaps.
+- **Micro-Conversions vs. Macro-Conversions** (`micro-vs-macro-conversions`) — Small, frequent actions (saves, guide use) are useful proxies only when validated against and reconciled to the outcome.
+  - *Aliases:* micro-conversions; macro-conversions; proxy conversions; secondary conversion goals; leading conversion signals
+  - **Do:** Use micro-conversions only as validated leading indicators of a named macro outcome, decompose credit into mutually exclusive paths and keep the macro outcome as the decision metric.
+  - **Avoid:** summed micro-conversion credit and proxy wins with a flat macro outcome.
+- **Combining Quantitative Funnels with Session Replays** (`session-replay-quant-qual`) — Use funnels to find where users struggle, targeted session replays to see why, then size and test the fix.
+  - *Aliases:* session replay; session recordings; funnel-guided replay; quant plus qual analysis
+  - **Do:** Use funnel and path data to choose which sessions to replay, mask sensitive inputs by default, and turn each replay insight into a sized, testable hypothesis.
+  - **Avoid:** redesigns based on a few unsized replays, or unmasked recordings.
+- **Goodhart's Law & Counter-Metrics** (`metric-gaming-goodharts-law`) — A measure that becomes a target stops measuring well; pair every target with counter-metrics that expose gaming.
+  - *Aliases:* Goodhart's law; counter-metrics; metric gaming; paired metrics; proxy metric corruption
+  - **Do:** Pair every target metric with named counter-metrics that would expose gaming, give them decision weight, and prefer metrics validated against long-term value.
+  - **Avoid:** single-proxy targets without counter-metrics.
+- **Cohort-Aligned vs. Calendar-Aligned Product Metrics** (`cohort-vs-calendar-aggregation`) — Calendar views blend cohorts of different ages; cohort views compare users at equal tenure and isolate behavior change.
+  - *Aliases:* cohort-aligned metrics; calendar-aligned metrics; tenure-aligned analysis; cohort mix shift; period vs tenure view
+  - **Do:** Report calendar-aligned totals for business tracking and cohort-aligned metrics at equal tenure for product questions, leaving unobserved cohort cells empty.
+  - **Avoid:** blended calendar retention read as a product effect and zero-filled future cohort cells.
+- **Feature Flag Exposure Logging (Assignment vs. Trigger)** (`feature-flag-exposure-logging`) — Log an exposure when a user reaches the point where variants differ, in every arm, and analyze that triggered population.
+  - *Aliases:* exposure logging; trigger analysis; triggered experiment analysis; counterfactual logging; flag evaluation event
+  - **Do:** Log a symmetric exposure event at the divergence point in every arm, analyze triggered users from first exposure onward and check SRM on exposures.
+  - **Avoid:** all-assigned dilution or treatment-only exposure logging.
+- **Page/App Latency Impact on Conversion** (`latency-conversion-elasticity`) — How much conversion changes per extra 100 ms of delay, estimated causally with randomized slowdown tests.
+  - *Aliases:* latency elasticity; slowdown experiment; page speed impact; performance as a feature; speed vs conversion
+  - **Do:** Estimate latency impact with a randomized slowdown test and express it as relative metric change per 100 ms, measured on percentile latencies.
+  - **Avoid:** cross-user correlations between load time and conversion read as causal.
+- **Mobile Event Batching & Clock Skew** (`mobile-background-batch-events`) — Mobile SDKs send events in delayed batches with unreliable device clocks; correct skew, dedupe and reprocess late data.
+  - *Aliases:* mobile event batching; offline event queue; clock skew correction; device timestamp drift; late mobile events
+  - **Do:** Carry client event, client sent and server received timestamps, correct clock skew per batch, deduplicate on a client event_id and reprocess a lookback window keyed on corrected event time.
+  - **Avoid:** raw device timestamps or receive-time partitioning for mobile metrics.
+- **Self-Selection Bias in Feature-Usage Retention** (`self-selection-feature-usage`) — Feature adopters retain better partly because engaged users choose features; compare within prior engagement or randomize.
+  - *Aliases:* feature adopter bias; usage-retention self-selection; power users adopt everything; adopter vs non-adopter fallacy
+  - **Do:** Estimate a feature's retention effect with randomized exposure or adjustment for pre-adoption engagement, and never present the adopter vs non-adopter gap as causal.
+  - **Avoid:** raw adopter vs non-adopter retention gaps credited to the feature.
+- **N-Day vs. Unbounded (Rolling) vs. Bracket Retention** (`n-day-vs-unbounded-vs-bracket-retention`) — Exact Day-N, Day-N-or-later and week-bracket retention are different metrics; name which one.
+  - *Aliases:* day-n retention; unbounded retention; on-or-after retention; bracket retention; classic vs rolling retention
+  - **Do:** State whether retention is exact Day-N, bracket or unbounded, with its window and cohort maturity rule, before comparing any two retention numbers.
+  - **Avoid:** unlabeled d7 or d30 retention compared across tools or benchmarks.
+- **B2B Account-Level vs. User/Seat-Level Retention** (`account-level-vs-seat-level-retention`) — In B2B, users rotate inside retained accounts; report account, seat and user retention apart.
+  - *Aliases:* account retention; seat retention; user-level churn in b2b; logo vs user retention; seat rotation
+  - **Do:** Report B2B retention at account, net-seat and user grain separately and say which grain the decision needs.
+  - **Avoid:** judging a seat-based B2B product on individual user churn alone.
+- **Rolling 28-Day Active vs. Calendar-Month MAU** (`rolling-28d-vs-calendar-mau`) — Calendar months run 28–31 days, so MAU and monthly sums dip in February; use fixed windows.
+  - *Aliases:* rolling 28-day actives; calendar month mau; 28-day mau; february dip; days-in-month bias
+  - **Do:** Trend active users on fixed-length rolling windows such as L28 and normalize any calendar-month figure for days in the month.
+  - **Avoid:** reporting a February calendar-MAU dip as a behavior change.
+- **Qualified Active User (Core Action vs. Passive Open)** (`qualified-active-user-definition`) — Count a user active only after a value-creating core action, not opens, pings or refreshes.
+  - *Aliases:* qualified active; core action active; meaningful active user; passive open; login-only active
+  - **Do:** Define active users by an explicit, versioned list of core value actions and exclude passive and system-initiated events.
+  - **Avoid:** counting any event, open or ping as active usage.
+- **Cohort Maturity & Right-Edge Eligibility Filter** (`day-0-eligibility-maturity-filter`) — Only users who have had the full N days belong in a Day-N retention or conversion denominator.
+  - *Aliases:* cohort maturity filter; right-edge eligibility; immature cohort exclusion; eligible denominator; day-0 eligibility
+  - **Do:** Restrict every Day-N denominator to users whose signup is at least N days before the as-of date.
+  - **Avoid:** counting not-yet-eligible recent signups as non-retained.
+- **L28 / L30 Histogram & Bimodal Usage Shape** (`l-ness-histogram-stickiness-shape`) — Plot users by days active out of 28; one DAU/MAU average can hide casual and power modes.
+  - *Aliases:* l28 histogram; lness; days active histogram; bimodal engagement; smile curve usage
+  - **Do:** Show the L28 (or L7) days-active histogram alongside DAU/MAU and act on its shape, not the average alone.
+  - **Avoid:** treating one DAU/MAU ratio as a full description of engagement.
+- **Feature Retention Lift (Controlled for Activity Bias)** (`feature-retention-lift-propensity`) — Feature retention lift counts only with prior activity held fixed; power users adopt more.
+  - *Aliases:* feature retention lift; feature usage lift; activity-adjusted lift; power-user activity bias; matched feature lift
+  - **Do:** Estimate feature retention lift within pre-adoption activity strata or by randomized exposure, and report the raw gap only as an upper bound.
+  - **Avoid:** crediting a feature with the raw adopter vs non-adopter retention gap.
+- **Inter-Event Time Distribution (Natural Cadence Discovery)** (`habit-loop-inter-event-cadence`) — Measure gaps between repeat core actions to find the real cadence before choosing DAU or WAU.
+  - *Aliases:* inter-event time; time between repeat actions; repeat gap distribution; usage cadence discovery; return interval histogram
+  - **Do:** Derive the active window and retention brackets from the measured median and P80–P90 gap between repeat core actions.
+  - **Avoid:** assuming a daily cadence without measuring repeat-action gaps.
+- **Client Event UUID Deduplication** (`event-idempotency-uuid-dedup`) — Give each client event a UUID at creation and dedup on it; SDK retries otherwise double-count.
+  - *Aliases:* event uuid dedup; client event id; sdk retry duplicates; insert_id dedup; duplicate events from retries
+  - **Do:** Deduplicate client events on a device-generated event UUID, keeping the first received copy, before counting anything.
+  - **Avoid:** deduplicating on user, event name or timestamp fields.
+- **Retroactive Identity Merge & Historical Metric Shift** (`retroactive-identity-stitching-drift`) — Merging anonymous ids into users rewrites history, so past unique counts drop after the fact.
+  - *Aliases:* identity merge restatement; unique visitors changed overnight; historical metric shift; retroactive merge drift; restated uniques
+  - **Do:** Treat person-level history as restatable after identity merges: version the identity map and publish metrics with an as-of date.
+  - **Avoid:** treating a post-merge drop in past unique counts as data loss.
+- **Shared-Device Identity Collapse Trap** (`shared-device-identity-collision`) — Device-based merging collapses everyone on a kiosk, family or QA device into one super-profile.
+  - *Aliases:* shared device collapse; kiosk device merge; super-profile; household device identity; device-based merge explosion
+  - **Do:** Cap distinct authenticated users per device, never merge two known user ids, and attribute shared-device events to the logged-in user only.
+  - **Avoid:** merging every user seen on one device into one profile.
+- **Client Clock Skew vs. Server Receipt Timestamp** (`client-clock-skew-event-timestamp`) — Device clocks lie; correct client timestamps by the server receipt offset before using them.
+  - *Aliases:* client clock skew; device clock wrong; future-dated events; negative session duration; sent_at offset correction
+  - **Do:** Correct client timestamps by the per-batch offset received_at − client_sent_at before ordering events or computing durations.
+  - **Avoid:** raw device timestamps mixed with server timestamps.
+- **Midnight & Campaign-UTM Session Splitting** (`utm-midnight-session-split-trap`) — Restarting sessions at midnight or on new UTMs inflates sessions and breaks in-session funnels.
+  - *Aliases:* midnight session split; utm session restart; campaign change new session; session splitting; inflated session count
+  - **Do:** Sessionize on inactivity only and keep midnight, campaign changes and payment redirects from splitting sessions.
+  - **Avoid:** session funnels built on tool sessions that split at midnight or on new UTMs.
+- **Payment-Gateway & Auth Self-Referral Exclusion** (`payment-gateway-self-referral`) — Exclude payment and SSO domains from referrals, or they overwrite the source that won the sale.
+  - *Aliases:* referral exclusion list; self-referral; checkout.stripe.com referral; sso redirect referral; payment gateway referral
+  - **Do:** Exclude payment, 3-D Secure, SSO and own domains from referral attribution and verify they carry zero conversions.
+  - **Avoid:** purchases credited to a payment gateway or login provider as referral.
+- **Ad-Blocker & ITP Cookie Expiration Signal Loss** (`ad-blocker-itp-client-signal-loss`) — Safari ITP and ad blockers turn returning visitors into new users in client-only analytics.
+  - *Aliases:* itp cookie cap; safari 7-day cookie; ad blocker data loss; returning users counted as new; client-side signal loss
+  - **Do:** Treat client-only visitor ids as lossy: split new vs returning by browser and anchor identity and conversions on server-side data.
+  - **Avoid:** client-cookie new-user counts treated as true acquisition.
+- **Event Property Type & Enum Casing Drift** (`schema-less-property-type-drift`) — iOS sends 'Pro', web 'pro', Android plan_tier: 2; one property fragments into three segments.
+  - *Aliases:* property type drift; enum casing drift; event property drift; cross-platform property mismatch; tracking plan violation
+  - **Do:** Validate event properties against a tracking-plan contract with types and accepted values at ingestion and in client CI.
+  - **Avoid:** ad hoc LOWER() or CASE fixes for cross-platform property drift.
+- **User-Scoped vs. Session-Scoped Funnel Grain** (`unique-user-vs-session-funnel-grain`) — A user-scoped funnel counts Monday view, Wednesday buy as converted; session-scoped does not.
+  - *Aliases:* funnel grain; user-scoped funnel; session-scoped funnel; funnel counting unit; per-user vs per-session conversion
+  - **Do:** State the funnel grain (user or session) and window, and compare only funnels built at the same grain.
+  - **Avoid:** mixing user-scoped and session-scoped conversion rates.
+- **Exclusion-Step & Branching Funnel Logic** (`backwards-funnel-step-exclusion`) — Exclusion steps measure paths like converted without support or without a coupon, explicitly.
+  - *Aliases:* exclusion step; funnel exclusion; branching funnel; converted without step; negative funnel filter
+  - **Do:** Implement exclusion steps between named step pairs, report the excluded population size, and treat excluded-path rates as descriptive.
+  - **Avoid:** reading an exclusion funnel's rate as the causal effect of the excluded event.
+- **Time-to-Convert Distribution & Window Sizing** (`time-to-convert-survival-funnel`) — Size the funnel window at the P90–P95 time-to-convert, not an arbitrary 1- or 30-day default.
+  - *Aliases:* time to convert distribution; conversion lag; window sizing; p95 conversion time; conversion latency curve
+  - **Do:** Set the funnel conversion window near the P90–P95 of time-to-convert measured on matured cohorts and state the captured share.
+  - **Avoid:** arbitrary default conversion windows.
+- **B2B Team-Expansion & Invite-Loop Funnel** (`workspace-viral-invite-loop`) — Track invites sent to activated collaborators per inviter to measure bottom-up team expansion.
+  - *Aliases:* invite loop funnel; team expansion funnel; inviter to invitee conversion; collaborator activation; bottom-up expansion
+  - **Do:** Measure invite loops as activated collaborators per activated inviter, carrying invite ids from send to the invitee's first collaborative action.
+  - **Avoid:** invite volume or invitee signups reported as loop strength.
+- **Reverse-Trial vs. Opt-In Trial Conversion Framing** (`reverse-trial-vs-freemium-cohort`) — Reverse trials enroll every signup; opt-in trials a self-selected few. Compare paid per signup.
+  - *Aliases:* reverse trial; opt-in trial conversion; trial denominator; freemium trial framing; premium-first trial
+  - **Do:** Compare reverse and opt-in trials on paid conversion per signup at fixed horizons, with trial-start and trial-to-paid rates shown separately.
+  - **Avoid:** comparing raw trial-to-paid rates across trial designs.
+- **Seat Utilization & Expansion Headroom** (`usage-based-seat-utilization-curve`) — Active ÷ purchased seats per account flags expansion near capacity and churn risk when low.
+  - *Aliases:* seat utilization; active seats ratio; expansion headroom; shelfware risk; license utilization
+  - **Do:** Compute qualified active seats ÷ purchased seats per account and calibrate expansion and risk thresholds on past renewals.
+  - **Avoid:** logged-in or provisioned seats counted as utilization.
+- **Self-Serve vs. Sales-Assisted Touch Attribution** (`plg-sales-assist-attribution`) — Explicit touch rules split hybrid PLG revenue so self-serve and sales do not both claim it.
+  - *Aliases:* sales-assist attribution; self-serve vs sales-led credit; hybrid plg attribution; sales touch rule; plg revenue over-credit
+  - **Do:** Assign each hybrid PLG conversion to exactly one motion with a written touch rule, and reconcile credited totals to actual revenue.
+  - **Avoid:** overlapping self-serve and sales credit for the same conversions.
+- **Feature Adoption Substitution vs. Incremental Lift** (`feature-adoption-cannibalization`) — High adoption can be users switching from an old path; measure total workflow completions.
+  - *Aliases:* feature cannibalization; adoption substitution; incremental feature adoption; net-new usage; workflow substitution
+  - **Do:** Evaluate a feature by incremental completions of the underlying job across all paths against a holdout, and report substitution share.
+  - **Avoid:** reporting new-feature adoption as incremental impact.
+- **Assignment vs. Exposure Event Logging** (`exposure-event-bucketing-parity`) — Log exposure when the variant is actually shown, in both arms, not at assignment or startup.
+  - *Aliases:* exposure logging point; assignment vs exposure; log exposure at render; counterfactual exposure logging; experiment dilution
+  - **Do:** Log experiment exposure at the render of the variant, at the identical counterfactual point in control, and analyze the exposed population.
+  - **Avoid:** exposure logged at assignment or app startup, or in one arm only.
+- **Variant Flicker & Mid-Test Reassignment Bug** (`flicker-variant-reassignment-bug`) — Users who see both control and treatment across devices or login contaminate the test.
+  - *Aliases:* variant flicker; mid-test reassignment; cross-device bucketing bug; contaminated experiment users; multiple variant exposure
+  - **Do:** Count distinct variants per canonical user, report contamination by arm, and fix the bucketing key before analyzing.
+  - **Avoid:** silently dropping or last-variant-assigning users who saw multiple arms.
+- **Primary + Counter-Metric Pairing** (`counter-metric-anti-gaming-pair`) — Pair each speed or volume KPI with a quality counter-metric so gaming one shows in the other.
+  - *Aliases:* counter-metric; kpi counterweight; anti-gaming metric; quality counterweight; metric pairing
+  - **Do:** Report every speed or volume KPI with a paired quality counter-metric chosen for the most likely gaming behavior.
+  - **Avoid:** single-number targets with no counterweight.
+- **Single-Source KPI Definition in BI & Product Tools** (`dashboard-metric-lineage-contract`) — Bind product-tool and BI KPIs to one warehouse definition so DAU means one number everywhere.
+  - *Aliases:* single-source kpi; three different dau numbers; warehouse-native product analytics; governed metric sync; kpi definition drift
+  - **Do:** Define each product KPI once in the warehouse or semantic layer and feed product tools, BI and decks from that definition.
+  - **Avoid:** tool-by-tool KPI definitions reconciled after the fact.

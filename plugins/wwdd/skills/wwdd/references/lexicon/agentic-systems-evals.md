@@ -1,0 +1,330 @@
+# Agentic Systems & Evals — Canonical Vocabulary
+
+Harnesses, tools, guardrails, loops and evals — what separates a demo agent from a reliable one.
+
+Local DataLexicon reference for `wwdd`, used only when the DataLexicon MCP server is not
+installed. Each entry: **Term** (`slug`) — one-line meaning. *Aliases* help recognition.
+**Do** is the canonical rule; **Avoid** is the anti-pattern, applied as a hard constraint.
+Read only the entries your task needs, and look up companion terms by slug in the file
+named by [INDEX.md](INDEX.md).
+
+- **Eval Harness & Pass@k** (`eval-harness`) — A versioned dataset of real inputs with graded assertions — measure Pass^k, not just Pass@k.
+  - *Aliases:* evals; eval set; pass@k; pass^k; regression evals
+  - **Do:** Gate changes on a versioned eval set from real failures and report Pass^k reliability.
+  - **Avoid:** vibe evals on two happy-path examples.
+- **Strict Tool-Calling Schema** (`tool-calling-schema`) — Typed, enum-constrained tool arguments with additionalProperties: false so models cannot invent parameters.
+  - *Aliases:* function calling; tool schema; JSON Schema tools; structured outputs; strict mode
+  - **Do:** Give every tool a strict JSON Schema: enums, ISO dates, required fields, additionalProperties: false, actionable errors.
+  - **Avoid:** free-text mega-tools with untyped optional params.
+- **LLM-as-a-Judge & Rubric Grading** (`llm-as-a-judge`) — Grade open-ended output with a binary, evidence-first rubric validated against human labels.
+  - *Aliases:* LLM judge; model-graded evals; rubric grading; auto-grader; AI judge
+  - **Do:** Grade with binary, evidence-first rubrics validated against human labels (κ ≥ 0.7).
+  - **Avoid:** uncalibrated 1–10 quality scores.
+- **Deterministic Guardrails & Input/Output Gates** (`deterministic-guardrails`) — Code-enforced checks outside the LLM so safety never depends on prompt obedience.
+  - *Aliases:* guardrails; code-enforced guardrails; SQL AST guard; read-only role; PII redaction
+  - **Do:** Enforce read-only roles, LIMITs, timeouts, table allowlists and PII masking in deterministic middleware.
+  - **Avoid:** system-prompt "please don't" rules as the only safety boundary.
+- **Agent Loop Budget & Circuit Breaker** (`agent-loop-budget`) — Hard caps on steps, time and tokens, plus a breaker that halts on repeated identical failures.
+  - *Aliases:* max steps; step budget; circuit breaker; retry limit; token budget
+  - **Do:** Cap max_steps, wall time and tokens; halt after 2–3 identical failures and return partial progress + blocker.
+  - **Avoid:** unbounded while-not-done loops without retry-signature detection.
+- **Progressive Disclosure (On-Demand Context Loading)** (`progressive-disclosure`) — Load only names and one-line descriptions up front; pull full instructions, schemas and files in when the task needs them.
+  - *Aliases:* on-demand context loading; lazy context loading; just-in-time context; deferred tool loading; on-demand-skill-loading
+  - **Do:** Expose capabilities as a short name-plus-description index and load full bodies, schemas and files only when the task selects them.
+  - **Avoid:** preloading every skill body and tool schema into the system prompt.
+- **Agent Skills Architecture (Trigger → Read → Execute)** (`agent-skills`) — Folders of instructions, scripts and references: the description triggers, the body is read, bundled scripts run.
+  - *Aliases:* agent skills; SKILL.md; skill folders; packaged agent procedures
+  - **Do:** Package each repeatable procedure as a skill folder with a trigger-style description, a short body and bundled scripts for exact steps.
+  - **Avoid:** monolithic prompts that inline every procedure and script.
+- **Lifecycle Hooks (Pre-Tool & Post-Tool Interceptors)** (`agent-hooks`) — Harness-run scripts fired before or after each tool call that can block, rewrite or give feedback outside the model.
+  - *Aliases:* lifecycle hooks; PreToolUse hook; PostToolUse hook; tool-call interceptors
+  - **Do:** Enforce must-always rules with pre-tool and post-tool hooks that block or check deterministically and return actionable reasons to the model.
+  - **Avoid:** prompt-only rules for actions that must never or must always happen.
+- **Subagent Context Isolation & Delegation** (`subagent-isolation`) — Hand exploratory sub-tasks to subagents with their own context windows and take back only condensed findings.
+  - *Aliases:* subagents; context isolation; delegated sub-tasks; fresh-context workers
+  - **Do:** Delegate token-heavy exploration to subagents with self-contained briefs and take back only structured, evidence-linked summaries.
+  - **Avoid:** streaming subagents' raw transcripts into the lead agent's context.
+- **Verification Loops & Compiler/Test Backpressure** (`verification-loops`) — Give the agent fast, objective checks (compiler, tests, linters) to run after each change so failures push back before done.
+  - *Aliases:* verification loop; test backpressure; compiler feedback loop; self-verification
+  - **Do:** Run the compiler, targeted tests and linters after each change and treat their failures as the next task before declaring done.
+  - **Avoid:** declaring work complete on visual inspection or by weakening failing tests.
+- **Evaluator-Optimizer Loop** (`evaluator-optimizer`) — One call generates, another grades against explicit criteria and returns feedback, repeating until it passes or hits a cap.
+  - *Aliases:* generator-critic loop; draft-and-grade loop; critique and revise loop; iterative refinement workflow
+  - **Do:** Loop a generator and a separately prompted evaluator over an explicit binary checklist, passing back failing criteria, with a 2–4 round cap.
+  - **Avoid:** criteria-free self-critique and uncapped refine loops.
+- **Prompt-Injection Trust Boundaries (Data vs. Instructions)** (`prompt-injection-boundaries`) — Treat every token from tools, web pages, files and emails as untrusted data that can never grant new goals or actions.
+  - *Aliases:* prompt injection; indirect prompt injection; instruction-data separation; untrusted content boundary
+  - **Do:** Treat all retrieved and tool-returned text as untrusted data, derive permitted actions only from the user's request, and enforce that in code.
+  - **Avoid:** prompt-level instructions as the defense against embedded instructions.
+- **Dual-LLM Pattern (Privileged vs. Quarantined)** (`dual-llm-pattern`) — A tool-holding model that never reads untrusted text, plus a tool-less model that does, linked only by opaque variables.
+  - *Aliases:* dual LLM; privileged and quarantined LLM; quarantined LLM; symbolic variable passing
+  - **Do:** Separate a tool-holding privileged model from a tool-less quarantined model that reads untrusted text, linked only by controller-held variables.
+  - **Avoid:** feeding quarantined output back into the privileged model as text.
+- **Tool-Use Ergonomics & Agent-Computer Interface (ACI)** (`tool-use-ergonomics-aci`) — Design tools for the model as a user: clear names, distinct jobs, token-efficient responses and errors that teach the fix.
+  - *Aliases:* agent-computer interface; ACI design; tool ergonomics; agent-friendly tools
+  - **Do:** Design each tool for a model user: one distinct job, trigger-style description, mistake-proof arguments, concise responses and errors with an example fix.
+  - **Avoid:** one-to-one endpoint wrappers with raw dumps and opaque errors.
+- **Workflows vs. Autonomous Agents** (`workflows-vs-autonomous-agents`) — Workflows run LLM calls along code-defined paths; agents choose their own steps. Use the least autonomy that works.
+  - *Aliases:* workflow vs agent; agentic workflow; predefined code paths; agent autonomy spectrum
+  - **Do:** Use the least autonomy that meets the requirement: single call, then code-defined workflow, and an autonomous agent only for unpredictable steps.
+  - **Avoid:** defaulting to autonomous multi-agent designs for tasks with known steps.
+- **Four Agentic Design Patterns (Reflect, Tool, Plan, Multi-Agent)** (`agentic-design-patterns-ng`) — Reflection, tool use, planning and multi-agent collaboration: four building blocks, from most to least predictable.
+  - *Aliases:* agentic design patterns; reflection pattern; planning pattern; multi-agent collaboration
+  - **Do:** Add agentic patterns in order of predictability (reflection, tool use, planning, multi-agent) and keep each only if it beats the simpler baseline on evals.
+  - **Avoid:** jumping to multi-agent role-play before simpler patterns are measured.
+- **ReAct (Reason + Act) Execution Loop** (`react-reason-act-loop`) — The model alternates a reasoning step, a tool action and an observation until it can answer from evidence it gathered.
+  - *Aliases:* ReAct; reason and act; thought-action-observation loop; interleaved reasoning and acting
+  - **Do:** Alternate an explicit reasoning step, one tool action and a trimmed observation, and cite observations for every claim in the final answer.
+  - **Avoid:** answers from reasoning without tool evidence, or tool calls without stated purpose.
+- **Orchestrator–Workers Delegation Pattern** (`orchestrator-workers-pattern`) — A lead model decides the sub-tasks at run time, dispatches workers for each, then merges and checks their results.
+  - *Aliases:* orchestrator-workers; lead-worker pattern; dynamic task decomposition; manager-worker agents
+  - **Do:** Have an orchestrator emit a validated plan of disjoint sub-tasks, dispatch workers, verify each result and test the merged output.
+  - **Avoid:** unbounded worker spawning and blind merges of overlapping edits.
+- **Intent Routing & Parallel Fan-Out** (`routing-and-parallelization`) — Classify the input to a specialized path, and run independent checks or sub-tasks in parallel, then aggregate.
+  - *Aliases:* intent routing; LLM router; parallel fan-out; sectioning and voting
+  - **Do:** Route inputs by classified intent with a low-confidence fallback, and run independent checks in parallel merged by an explicit code rule.
+  - **Avoid:** forced routing without a fallback and sequential independent checks.
+- **Human-in-the-Loop (HITL) Approval Gates** (`human-in-the-loop-approval`) — Pause before consequential, irreversible actions and show a named human the evidence; let low-risk steps run freely.
+  - *Aliases:* HITL; human approval gate; approval checkpoint; human confirmation step
+  - **Do:** Gate only irreversible or high-impact actions behind harness-enforced human approval that shows the exact call and evidence, defaulting to deny.
+  - **Avoid:** approval prompts on every step and approvals without evidence.
+- **Least-Privilege Tool Scoping & Sandboxing** (`least-privilege-tool-scoping`) — Give each agent only the tools, data and network reach its task needs, inside a sandbox, so a hijacked run can do little.
+  - *Aliases:* agent least privilege; tool scoping; agent sandboxing; scoped agent credentials
+  - **Do:** Scope each agent to the minimum tools, credentials, data and egress its task needs, and run code tools in a credential-free sandbox.
+  - **Avoid:** shared admin credentials and full tool catalogs for every agent.
+- **Model Context Protocol (MCP) Tool & Resource Interface** (`mcp-model-context-protocol`) — Open JSON-RPC protocol that lets any agent host discover and call a server's tools, read its resources and use its prompts.
+  - *Aliases:* Model Context Protocol; MCP server; MCP tools and resources; MCP client
+  - **Do:** Treat MCP tool names, descriptions and schemas as a versioned, security-reviewed contract and return tool failures as readable results.
+  - **Avoid:** unreviewed servers and silent description or signature changes.
+- **Episodic, Semantic & Procedural Agent Memory** (`long-term-agent-memory`) — Persist what happened (episodic), what is true (semantic) and how to act (procedural), loading only what each turn needs.
+  - *Aliases:* agent memory; episodic memory; procedural memory; long-term memory for agents
+  - **Do:** Separate episodic, semantic and procedural memory with explicit write, review and retrieval rules, and load only the slice each turn needs.
+  - **Avoid:** append-everything memory loaded wholesale into every turn.
+- **Error-Analysis-First Failure Taxonomy (Axial Coding)** (`error-analysis-failure-taxonomy`) — Read real traces, write free-form notes on what went wrong, then group them into a counted taxonomy of failure modes.
+  - *Aliases:* error analysis; failure taxonomy; axial coding; open coding of traces
+  - **Do:** Read real traces, open-code the first failure in each, cluster into counted binary failure modes, and only then choose metrics and judges.
+  - **Avoid:** generic metric suites and 1–5 scores adopted before reading traces.
+- **Golden Eval Dataset Curation & Regression Suites** (`golden-dataset-eval-curation`) — A versioned set of real, edge-case and adversarial inputs with reviewed expected outcomes, rerun on every change.
+  - *Aliases:* golden eval set; eval dataset curation; LLM regression suite; reference answer set
+  - **Do:** Curate a versioned golden set from real traces, failures, edge cases and adversarial probes, with dated references, and run it on every change.
+  - **Avoid:** static synthetic happy-path sets with stale reference answers.
+- **Judge-Human Alignment (Cohen's Kappa & TPR/TNR)** (`judge-alignment-cohens-kappa`) — Before trusting an LLM judge, measure its agreement with expert labels: kappa, and how often it catches real failures.
+  - *Aliases:* judge alignment; judge validation; true negative rate of the judge; judge-human agreement
+  - **Do:** Validate every LLM judge against expert labels on a held-out split and report TPR, TNR and kappa before using its scores.
+  - **Avoid:** raw percent agreement on imbalanced labels as proof of judge quality.
+- **Trajectory Eval vs. Final-Outcome Eval** (`trajectory-vs-final-state-eval`) — Grade agents on the end state they produce and the path they took: right answers can come from unsafe or lucky runs.
+  - *Aliases:* trajectory evaluation; final-state evaluation; agent path evaluation; process vs outcome grading
+  - **Do:** Grade agents on a code-checked end state plus a few binary trajectory checks for safety, grounding and efficiency.
+  - **Avoid:** final-answer-only grading and exact-path matching.
+- **pass@k vs. pass^k (Reliability Consistency)** (`pass-at-k-vs-pass-power-k`) — pass@k: at least one of k runs succeeds. pass^k: all k succeed. Agents serving users need the second one.
+  - *Aliases:* pass hat k; all-k-trials success rate; any-of-k success rate; agent consistency metric; agent-reliability-exponent
+  - **Do:** Run each case k times and report pass^k (all runs succeed) for user-facing agents; use pass@k only when a verifier selects among attempts.
+  - **Avoid:** best-of-k numbers presented as single-run reliability.
+- **Agent Trace Observability & Span Telemetry** (`trace-observability-spans`) — Record every model call, retrieval and tool call as nested spans with inputs, outputs, tokens and latency.
+  - *Aliases:* LLM tracing; agent traces; span telemetry; LLM observability
+  - **Do:** Trace every model call, retrieval and tool call as nested spans with inputs, outputs, versions, tokens and latency under one trace id.
+  - **Avoid:** final-answer-only logs and unjoinable print statements.
+- **Deterministic Code Assertions vs. LLM Judges** (`code-vs-llm-assertions`) — Check anything mechanically verifiable with code; reserve LLM judges for subjective criteria, validated against humans.
+  - *Aliases:* code-based evals; assertion-based evals; programmatic graders; code checks vs judges
+  - **Do:** Encode every mechanically checkable criterion as a code assertion and use aligned, binary LLM judges only for subjective ones.
+  - **Avoid:** LLM judges for checks a function can decide.
+- **Lethal Trifecta (Private Data + Untrusted Input + Exfiltration)** (`lethal-trifecta-exfiltration`) — An agent with private data, exposure to attacker-controlled text and a way to send data out can be made to leak it.
+  - *Aliases:* lethal trifecta; agent data exfiltration; private data plus untrusted input; exfiltration channel
+  - **Do:** Never let one agent context combine private data, untrusted input and an outbound channel; remove a leg, usually egress.
+  - **Avoid:** injection filters as the defense for agents that hold all three capabilities.
+- **Repo-Scoped Harness Instructions (CLAUDE.md / AGENTS.md)** (`agent-harness-config-md`) — A short, versioned file in the repo that the coding agent loads every session: commands, conventions, gotchas, pointers.
+  - *Aliases:* CLAUDE.md; AGENTS.md; repo instructions file; agent memory file
+  - **Do:** Keep a short, reviewed repo instructions file with exact verify commands, specific conventions and pointers to longer docs.
+  - **Avoid:** bloated, generic or contradictory instruction files loaded every session.
+- **Context Compaction & Structured Handoff Summary** (`context-compaction-summarization`) — Compress a long session into a fixed-schema summary that keeps paths, decisions and dead ends.
+  - *Aliases:* context compaction; auto-compact; compaction summary; structured handoff summary
+  - **Do:** Compact with a fixed schema that keeps exact paths, decisions, failed attempts and the next step verbatim.
+  - **Avoid:** free-form prose summaries that drop identifiers and dead ends.
+- **Tool-Output Truncation & Spill-to-File Pointer** (`tool-output-truncation-spill-file`) — Return a bounded preview plus a file path, not an 80 KB log, so one call can't flood context.
+  - *Aliases:* spill to file; tool output truncation; bounded tool output; large output pointer
+  - **Do:** Cap tool results at a fixed budget and spill the rest to a file with a preview, counts and the path.
+  - **Avoid:** dumping whole logs or result sets into context.
+- **Tool-Catalog Bloat & Deferred Tool Loading** (`tool-catalog-bloat-deferred-loading`) — Dozens of tool schemas in the prompt cost tokens and confuse selection; load them on demand.
+  - *Aliases:* tool bloat; too many mcp tools; tool search tool; lazy tool schemas
+  - **Do:** Keep a small always-loaded tool core and load the long tail through a search index on demand.
+  - **Avoid:** loading every connected server's full tool catalog into every request.
+- **Context Poisoning & Error-Anchoring Spiral** (`context-poisoning-error-anchoring`) — A wrong fact or failed trace left in history keeps steering the agent; reset, don't argue.
+  - *Aliases:* context poisoning; error anchoring; hallucination snowball; poisoned context
+  - **Do:** After repeated failures, rewind or restart with a clean brief that lists ruled-out causes.
+  - **Avoid:** piling corrections onto a history that still contains the wrong premise.
+- **Filesystem / Workspace as External Scratchpad** (`filesystem-as-external-memory`) — Keep plans, notes and progress in files the agent rereads, not in an ever-growing chat history.
+  - *Aliases:* workspace scratchpad; plan.md pattern; notes file memory; file-backed working state
+  - **Do:** Keep the plan, notes and progress in workspace files the agent rereads after every reset.
+  - **Avoid:** holding working state only in chat history.
+- **Deterministic Session Checkpointing & Time-Travel Replay** (`session-checkpoint-resume-replay`) — Save state after each tool call so failed runs resume mid-task or replay with a new prompt.
+  - *Aliases:* agent checkpointing; time-travel debugging; resume from step; agent session replay
+  - **Do:** Checkpoint agent state after every tool call and resume or replay from recorded steps.
+  - **Avoid:** restarting long runs from scratch or replaying side effects live.
+- **Harness Config Bloat & Rule Dilution** (`instruction-budget-claudemd-bloat`) — Every always-loaded rule dilutes the rest; move rare workflows into on-demand skills.
+  - *Aliases:* instruction bloat; rule dilution; claude.md bloat; too many agent rules
+  - **Do:** Budget always-loaded rules; move rare workflows to skills and invariants to hooks.
+  - **Avoid:** appending rules forever to a single instruction file.
+- **Hard Deterministic Hook vs. Soft Prompt Instruction** (`deterministic-hook-vs-soft-prompt`) — Prompts ask; hooks enforce. Rules that must never break belong in code run on every tool call.
+  - *Aliases:* hook vs prompt; enforce rules with hooks; soft instruction; prompt-only rule
+  - **Do:** Enforce must-never-break rules in pre/post-tool hooks; keep judgment calls in prompts.
+  - **Avoid:** relying on prompt wording for invariants.
+- **Explicit State Machine + LLM Transition Guards** (`state-machine-bounded-autonomy`) — For refunds or deploys, code owns the states and transitions; the LLM only works inside each.
+  - *Aliases:* agent state machine; finite-state agent workflow; llm transition guard; guarded agent workflow
+  - **Do:** Define states and transitions in code with deterministic guards; the model only works inside each state.
+  - **Avoid:** open-ended loops that decide high-stakes transitions.
+- **Doom-Loop & Thrashing Detector** (`doom-loop-repetition-detector`) — Spot repeated calls, oscillating edits or zero-progress retries and force a new strategy.
+  - *Aliases:* doom loop; agent thrashing; repetition detector; stuck loop detection
+  - **Do:** Detect repeated calls, edit oscillation and recurring errors, then force a new strategy or escalate.
+  - **Avoid:** waiting for a step cap to end a loop.
+- **Idempotent Tool Calls & Request Keys** (`idempotent-tool-call-keys`) — Give every write tool a request key so retries and replays never double-charge or double-send.
+  - *Aliases:* tool idempotency key; safe tool retries; duplicate tool call prevention; request key
+  - **Do:** Require harness-derived idempotency keys on every side-effecting tool and return the original result on repeats.
+  - **Avoid:** write tools that duplicate effects on retry.
+- **Self-Correcting Tool Error Messages** (`actionable-tool-error-messages`) — Errors that name the failed field and the valid input let the agent fix a bad call in one try.
+  - *Aliases:* actionable tool errors; llm-friendly error messages; structured tool errors; error recovery hints
+  - **Do:** Return structured tool errors naming the field, received value, expected form, an example and retryability.
+  - **Avoid:** opaque 500s, stack traces or silent empty results.
+- **Two-Phase Tool Execution (Dry-Run Preview → Commit)** (`dry-run-preview-commit-two-phase`) — Irreversible tools return a reviewable diff first; a separate call commits exactly that diff.
+  - *Aliases:* dry run; plan then apply; preview before commit; two-phase tool execution
+  - **Do:** Split irreversible tools into a side-effect-free preview and a token-bound commit.
+  - **Avoid:** one-shot destructive tools the model fires blind.
+- **Code-Mode Sandbox vs. Granular JSON Tool Calls** (`code-execution-tool-vs-json-tools`) — Let the agent write one sandboxed script that calls tools and returns only the answer.
+  - *Aliases:* code mode; code execution with mcp; programmatic tool calling; code as action
+  - **Do:** Use a sandboxed code cell for multi-step data work and return only the compact result.
+  - **Avoid:** chains of granular calls that shuttle bulk data through context.
+- **Read/Write Tool Separation & Approval Tiers** (`read-only-vs-write-tool-split`) — Auto-approve safe reads; require approval for tools that change state or reach outside.
+  - *Aliases:* read write tool split; approval tiers; auto-approve reads; mutating tool approval
+  - **Do:** Split tools into reads, local writes and external effects, and tie approval tiers to those classes.
+  - **Avoid:** mixed-action tools that hide deletes behind a parameter.
+- **Semantic Parameter Typing & Enum Constraints** (`tool-parameter-semantic-constraints`) — Encode units, formats, ranges and allowed values in tool parameters so the agent can't guess.
+  - *Aliases:* semantic parameter types; enum constraints; bounded tool parameters; typed tool arguments
+  - **Do:** Type tool parameters semantically: enums, ISO-8601, integer minor units, bounds and ID patterns.
+  - **Avoid:** free-text strings that leave formats and units to guesswork.
+- **Execution Sandbox & Network Egress Allowlisting** (`sandbox-filesystem-network-egress`) — Run agent code in throwaway containers with scoped files and allowlisted outbound network.
+  - *Aliases:* agent sandbox; egress allowlist; agent network isolation; ephemeral agent container
+  - **Do:** Execute agent code in ephemeral sandboxes with scoped mounts, no host secrets and default-deny egress.
+  - **Avoid:** running agents on hosts with credentials and open internet.
+- **Risk-Tiered Approval (Avoiding Approval Fatigue)** (`approval-fatigue-blast-radius-gating`) — Prompting on every action trains blind clicks; save approvals for real blast-radius changes.
+  - *Aliases:* approval fatigue; blast radius gating; risk-tiered approval; permission prompt fatigue
+  - **Do:** Gate approvals by blast radius and show the preview; auto-run and log low-risk actions.
+  - **Avoid:** prompting on every action, or on none.
+- **Typed Subagent Handoff Contract** (`subagent-context-contract-handoff`) — Give delegated subagents a typed brief and require a structured return, not a transcript.
+  - *Aliases:* subagent brief; handoff contract; delegation schema; subagent return payload
+  - **Do:** Delegate with a typed brief and require a schema-validated return with status and evidence.
+  - **Avoid:** one-line briefs and transcript-shaped returns.
+- **Parallel Subagent File/Worktree Isolation** (`parallel-fanout-conflict-isolation`) — Give parallel coding agents separate worktrees or file scopes so their edits never collide.
+  - *Aliases:* git worktree isolation; parallel agent conflicts; disjoint file scopes; worktree per agent
+  - **Do:** Give each parallel coding agent its own worktree or disjoint file scope and integrate by tested merge.
+  - **Avoid:** concurrent agents writing one shared checkout.
+- **Hierarchical Coordinator vs. Peer Swarm Handoff** (`coordinator-vs-swarm-handoff`) — One orchestrator delegating to specialists is easier to debug and budget than peer handoffs.
+  - *Aliases:* agent swarm; supervisor agent; peer-to-peer agent handoff; hierarchical multi-agent
+  - **Do:** Prefer a coordinator with typed worker briefs; use peer handoffs only with a shared state schema.
+  - **Avoid:** peer swarms by default.
+- **Episodic vs. Semantic vs. Procedural Agent Memory** (`episodic-semantic-procedural-memory`) — Store what happened, what is true and how to act separately, each with its own update rule.
+  - *Aliases:* agent memory types; semantic memory; memory write routing; memory update cadence
+  - **Do:** Separate episodic, semantic and procedural memory with distinct stores, write rules and review cadences.
+  - **Avoid:** one undifferentiated memory store.
+- **Agent Memory Decay, Provenance & Conflict Resolution** (`memory-staleness-conflict-resolution`) — Tag every memory with source and time, and supersede stale facts instead of keeping both.
+  - *Aliases:* stale agent memory; memory provenance; memory conflict resolution; fact supersession
+  - **Do:** Key every memory, record its source and time, and supersede conflicts by explicit precedence rules.
+  - **Avoid:** append-only memories with no provenance.
+- **Multi-Turn Prefix-Preserving Tool Append** (`context-caching-multi-turn-prefix`) — Append new turns at the end and never edit earlier messages, so the prompt cache keeps hitting.
+  - *Aliases:* append-only message history; agent prefix caching; cache-friendly prompts; stable prompt prefix
+  - **Do:** Keep the prefix frozen and append turns and observations at the end of the message array.
+  - **Avoid:** editing early messages, timestamps in system prompts or reshuffled tools.
+- **Asynchronous Delegation & Event-Driven Wake** (`asynchronous-background-agent-wake`) — Run long agent jobs off the user's turn on durable queues and wake the parent when done.
+  - *Aliases:* background agents; async agent tasks; event-driven agent wake; agent completion callback
+  - **Do:** Queue long agent work durably with a job id and wake the parent by completion event with a result pointer.
+  - **Avoid:** synchronous waits and token-burning polling loops.
+- **Artifact-Backed State vs. Lossy Chat Relay** (`shared-artifact-vs-message-passing`) — Pass file or URL pointers between agents instead of re-summarizing specs through chat layers.
+  - *Aliases:* artifact passing; pass by reference between agents; agent telephone game; shared artifact state
+  - **Do:** Hand off durable artifact pointers with versions and short notes, not re-summarized content.
+  - **Avoid:** relaying large specs through layers of chat summaries.
+- **Pairwise Comparison vs. Pointwise Rubric Judge** (`pairwise-vs-pointwise-llm-judge`) — Pointwise pass/fail suits CI gates; pairwise A-vs-B suits subjective quality comparisons.
+  - *Aliases:* pairwise judge; pointwise grading; a/b preference judging; comparative llm evaluation
+  - **Do:** Gate with pointwise binary rubrics; compare candidates pairwise in both orders.
+  - **Avoid:** release gates built on relative win rates.
+- **LLM Judge Position, Verbosity & Self-Preference Bias** (`judge-position-verbosity-bias`) — LLM judges favor the first answer, the longer answer and their own model family.
+  - *Aliases:* judge position bias; verbosity bias; self-preference bias; llm judge bias
+  - **Do:** Swap answer order, neutralize length, use a cross-family judge and validate against human labels.
+  - **Avoid:** single-order, same-family judges trusted without calibration.
+- **Atomic Binary Pass/Fail Criteria (Anti-Likert)** (`binary-pass-fail-rubric-design`) — Replace 1–5 helpfulness scores with specific yes/no checks that reviewers actually agree on.
+  - *Aliases:* binary rubric; pass/fail eval criteria; anti-likert; atomic eval criteria
+  - **Do:** Grade with atomic binary criteria derived from observed failures and measure agreement per criterion.
+  - **Avoid:** 1–5 quality scales and compound criteria.
+- **Open Coding & Axial Coding of Production Traces** (`open-coding-axial-coding-traces`) — Read raw traces, note what went wrong in free text, then cluster notes into a failure taxonomy.
+  - *Aliases:* open coding; trace error analysis; bottom-up failure taxonomy; failure-mode clustering
+  - **Do:** Open-code a sample of raw traces, cluster the notes into counted failure modes, then build evals for the top ones.
+  - **Avoid:** generic metrics chosen before reading traces.
+- **CI Eval Regression Gate & Ratchet** (`ci-eval-regression-gate`) — Block prompt, model or tool changes that drop the golden-set score or revive a fixed failure.
+  - *Aliases:* eval gate; eval ratchet; prompt regression test; llm ci gate
+  - **Do:** Gate merges on golden-set pass rate with a noise band plus must-pass regression cases.
+  - **Avoid:** manual evals or single noisy runs as the release check.
+- **Simulated-User Multi-Turn Conversation Eval** (`simulated-user-multi-turn-eval`) — Test multi-turn agents against persona simulators that hold hidden goals and constraints.
+  - *Aliases:* user simulator; simulated user eval; multi-turn eval; persona-driven agent testing
+  - **Do:** Evaluate multi-turn agents against persona simulators with hidden constraints and grade the end state.
+  - **Avoid:** single-turn prompts that hand the agent every detail.
+- **Dimension-Driven Synthetic Eval Generation** (`synthetic-adversarial-eval-generation`) — Generate test cases from explicit dimensions such as persona, ambiguity and missing data.
+  - *Aliases:* synthetic eval data; dimension-driven test generation; eval edge-case generation; adversarial test cases
+  - **Do:** Generate eval cases from explicit dimension tuples, then phrase, filter and review them against real traces.
+  - **Avoid:** free-form prompts for diverse test questions.
+- **Environment-State Grader (Post-Execution Check)** (`outcome-verification-environment-grader`) — Grade agents by checking the real end state (rows, tests, diffs), not the agent's own report.
+  - *Aliases:* state-based grading; environment grader; post-execution check; outcome verification
+  - **Do:** Grade agent tasks by asserting on the resulting environment state in code, not on the transcript.
+  - **Avoid:** LLM judges reading the agent's own claim of success.
+- **Implicit Production Eval Signals (Retries, Undo, Edits)** (`online-implicit-feedback-signals`) — Track regenerations, undos, edits and accepted diffs as continuous production quality signals.
+  - *Aliases:* implicit feedback; regeneration rate; draft edit distance; online eval signals
+  - **Do:** Log regenerations, undos, edits and diff acceptance per version and run change detection on the daily rates.
+  - **Avoid:** thumbs ratings alone or single-day alerts.
+- **Cost–Latency–Accuracy Pareto Frontier Eval** (`latency-cost-accuracy-pareto-eval`) — Plot every model and prompt candidate on cost, p95 latency and pass rate before picking one.
+  - *Aliases:* pareto frontier eval; cost vs accuracy tradeoff; model selection frontier; price-performance eval
+  - **Do:** Choose configurations from the cost, p95 latency and pass-rate Pareto frontier on your own golden set.
+  - **Avoid:** maximizing eval score alone.
+- **Tool-Selection Precision, Recall & Argument Validity** (`tool-call-precision-recall-eval`) — Score wrong tool, bad arguments and misread output separately so fixes target the real cause.
+  - *Aliases:* tool selection accuracy; tool call precision; tool argument validity; tool-use eval
+  - **Do:** Score tool selection, argument validity and output interpretation separately for every step.
+  - **Avoid:** end-to-end success as the only tool-use metric.
+- **Stochastic Eval Variance & Multi-Trial Confidence** (`non-determinism-eval-variance`) — Run each case several times and report intervals so you don't chase ±2-point noise.
+  - *Aliases:* eval variance; eval confidence interval; multi-trial evals; eval noise
+  - **Do:** Run multiple trials per case and decide on intervals or posterior probabilities, not point scores.
+  - **Avoid:** single-run comparisons on small eval sets.
+- **Indirect Prompt Injection (Untrusted Data Channel)** (`indirect-prompt-injection-channel`) — Instructions hidden in web pages, emails, PDFs or DB rows hijack agents that read them.
+  - *Aliases:* data-channel injection; injected instructions in content; second-order prompt injection; poisoned web content
+  - **Do:** Treat all fetched content as untrusted and limit which tools remain once it enters context.
+  - **Avoid:** relying on prompt wording to make the model ignore embedded instructions.
+- **MCP Tool Description Poisoning & Rug-Pull Defense** (`mcp-tool-poisoning-rug-pull`) — MCP tool descriptions are prompt text; pin, review and diff them so a server can't hijack.
+  - *Aliases:* tool poisoning; mcp rug pull; malicious tool description; tool definition pinning
+  - **Do:** Pin MCP servers, hash and diff tool definitions on every load, and re-approve any change.
+  - **Avoid:** auto-updated servers and unread tool descriptions.
+- **Confused Deputy Attack in Agentic Tool Use** (`confused-deputy-privilege-escalation`) — Low-privilege input tricks a high-privilege agent into using its authority for the attacker.
+  - *Aliases:* confused deputy; agent privilege escalation; agent authority misuse; on-behalf-of authorization
+  - **Do:** Authorize each agent action by the requesting principal's permissions, enforced at the tool layer.
+  - **Avoid:** agents acting on untrusted requests with their own broad credentials.
+- **Exfiltration via Rendered Links, Images & Egress URLs** (`data-exfiltration-markdown-image`) — Injected agents leak secrets in image or link URLs the client fetches; block untrusted URLs.
+  - *Aliases:* markdown image exfiltration; url exfiltration; image url data leak; egress url leak
+  - **Do:** Treat every URL the model emits as egress: allowlist render and fetch domains and strip untrusted query strings.
+  - **Avoid:** rendering or fetching arbitrary model-written URLs.
+- **Capability-Scoped Ephemeral Credentials** (`capability-based-ephemeral-tokens`) — Mint short-lived tokens scoped to one task, resource and action instead of broad admin keys.
+  - *Aliases:* ephemeral credentials; scoped agent tokens; short-lived agent tokens; capability tokens
+  - **Do:** Mint per-task tokens scoped to exact resources and actions with minute-level expiry through a logging broker.
+  - **Avoid:** long-lived broad keys in the agent environment.
+- **Deterministic Post-Generation Policy & Secret Filter** (`deterministic-output-policy-filter`) — Scan outgoing tool args and messages with regex, AST and entropy checks before they execute.
+  - *Aliases:* llm output secret scanning; output policy filter; agent egress dlp; post-generation filter
+  - **Do:** Gate every outbound tool argument and message with deterministic secret, PII and command-policy checks.
+  - **Avoid:** relying on the model or a judge LLM to self-censor.
+- **Control-Flow vs. Data-Flow Isolation (CaMeL Pattern)** (`camel-control-data-flow-separation`) — A privileged planner fixes the plan from trusted input; a quarantined model only extracts data.
+  - *Aliases:* camel pattern; llm control-flow integrity; provenance-tracked agent; plan-before-read agent
+  - **Do:** Fix the plan from trusted input, extract untrusted data into typed values and enforce provenance policies.
+  - **Avoid:** planners that read raw untrusted content.
+- **Immutable Agent Action Audit Ledger** (`audit-log-immutable-action-ledger`) — Log each tool call, args hash, approval and actor in an append-only, tamper-evident ledger.
+  - *Aliases:* agent audit log; agent action ledger; tamper-evident agent log; agent forensics
+  - **Do:** Write a harness-emitted, hash-chained ledger entry for every tool call with principal, argument hash and approval.
+  - **Avoid:** chat transcripts or mutable tables as the audit trail.
+- **Structured Human-Escalation Handoff Packet** (`human-escalation-handoff-packet`) — When an agent escalates, hand over goal, steps tried, blocker and the exact decision needed.
+  - *Aliases:* escalation packet; agent-to-human handoff; agent escalation summary; decision request packet
+  - **Do:** Escalate with a validated packet: goal, verified facts, attempts, blocker, decision needed with options, evidence.
+  - **Avoid:** vague pleas for help or raw transcript dumps.
+- **Graceful Degradation & Partial-Completion Reporting** (`graceful-degradation-partial-completion`) — Agents must separate verified-done work from blocked or unverified items, never fake done.
+  - *Aliases:* partial completion report; honest completion status; agent graceful degradation; no false done
+  - **Do:** Report verified, unverified and blocked work separately with evidence; never claim unverified completion.
+  - **Avoid:** blanket success claims that mask failures.

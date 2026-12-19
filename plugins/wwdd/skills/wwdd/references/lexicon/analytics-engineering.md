@@ -1,0 +1,330 @@
+# Analytics Engineering — Canonical Vocabulary
+
+Modular SQL, tests, the semantic layer and governed metrics — where AI analysts silently get numbers wrong.
+
+Local DataLexicon reference for `wwdd`, used only when the DataLexicon MCP server is not
+installed. Each entry: **Term** (`slug`) — one-line meaning. *Aliases* help recognition.
+**Do** is the canonical rule; **Avoid** is the anti-pattern, applied as a hard constraint.
+Read only the entries your task needs, and look up companion terms by slug in the file
+named by [INDEX.md](INDEX.md).
+
+- **Fanout Join** (`fanout-join`) — A one-to-many join multiplies parent rows and silently inflates SUM() and COUNT().
+  - *Aliases:* join fanout; row explosion; join multiplication; many-to-many inflation; join explosion
+  - **Do:** Aggregate the "many" side in a CTE before joining; assert row counts stay stable across 1:1 joins.
+  - **Avoid:** SELECT DISTINCT band-aids or naive LEFT JOIN sums.
+- **Semantic Layer** (`semantic-layer`) — Metrics, dimensions and join paths defined once so every BI tool and AI agent gets the same answer.
+  - *Aliases:* metrics layer; headless BI; governed metrics; metric store
+  - **Do:** Define each metric once (measure SQL, default filters, allowed dimensions) and query it through the semantic layer.
+  - **Avoid:** ad-hoc raw SQL that reinvents metric formulas per question.
+- **Metric Registry** (`metric-registry`) — A versioned catalog of official metrics with owner, formula, grain and exclusions.
+  - *Aliases:* metric catalog; metric dictionary; KPI catalog; metric contract
+  - **Do:** Resolve every named KPI against the metric registry (owner, formula, grain, exclusions) or state the assumed definition explicitly.
+  - **Avoid:** silently guessing what "active user" or "net revenue" means.
+- **Incremental Materialization** (`incremental-materialization`) — Process only new or changed rows each run — with a unique_key and a lookback window.
+  - *Aliases:* incremental model; is_incremental; incremental load; MERGE upsert; delta load
+  - **Do:** Incremental models need a unique_key, a partition filter, and a lookback window sized to p99 arrival lag.
+  - **Avoid:** MAX(created_at) high-water marks with no lookback and no unique_key.
+- **Golden Queries** (`golden-queries`) — Real business questions with verified SQL and expected results, run as a regression suite.
+  - *Aliases:* golden dataset; reference queries; text-to-SQL regression suite; metric regression tests
+  - **Do:** Gate analytics/text-to-SQL changes on a golden-query suite graded by result equivalence within tolerance.
+  - **Avoid:** "it parses" or exact-SQL-string checks as correctness tests.
+- **Staging / Intermediate / Marts Layering** (`staging-intermediate-marts`) — Clean each source once in staging, compose logic in intermediate models, and expose business-ready marts.
+  - *Aliases:* stg int fct layering; dbt project structure; staging layer; marts layer
+  - **Do:** Clean each source once in a stg_ model, compose logic in int_ models, and build fct_/dim_ marts only from ref() to the layer below.
+  - **Avoid:** marts that select from raw sources or staging models that join and aggregate.
+- **Declarative DAG Lineage (ref & source)** (`dbt-dag-ref-lineage`) — Reference upstream models with ref() and source() so dbt infers build order, lineage and per-environment schemas.
+  - *Aliases:* ref() and source(); dbt lineage; model dependency graph; hardcoded table names
+  - **Do:** Reference upstream data only via ref() for models and source() for raw tables so dbt derives order, lineage and environment.
+  - **Avoid:** literal database.schema.table names inside model SQL.
+- **View vs. Table vs. Ephemeral Materializations** (`view-vs-table-vs-ephemeral`) — Choose per model whether dbt stores a view, a physical table, or an inlined CTE, trading read speed for build cost.
+  - *Aliases:* dbt materializations; materialized view or table; ephemeral model; materialization strategy
+  - **Do:** Pick each model's materialization from read frequency, compute cost and debuggability: views for thin staging, tables for read-heavy marts, ephemeral for tiny single-use helpers.
+  - **Avoid:** one materialization for every model or ephemeral models with many consumers.
+- **Incremental Lookback Window** (`incremental-lookback-window`) — Reprocess a trailing window on each incremental run so late or updated rows are merged instead of skipped.
+  - *Aliases:* lookback period; incremental reprocessing window; high-water mark overlap; microbatch lookback
+  - **Do:** Filter incremental runs from MAX(updated_at) minus a lookback sized to arrival lag, and merge on a unique_key so the overlap updates rows instead of duplicating them.
+  - **Avoid:** strict high-water marks or a lookback combined with append-only inserts.
+- **Primary Key Integrity Tests (unique + not_null)** (`unique-not-null-tests`) — Assert every model's declared key is both unique and never NULL so grain breaks fail the build, not the dashboard.
+  - *Aliases:* primary key test; unique and not_null; PK tests; grain test
+  - **Do:** Declare each model's grain and test its key with both unique and not_null at error severity, using a combination test for composite keys.
+  - **Avoid:** unique-only key tests or DISTINCT patches over a failing unique test.
+- **Referential Integrity (Relationships) Test** (`referential-integrity-test`) — Test that every foreign key in a fact matches a row in its dimension so inner joins cannot silently drop revenue.
+  - *Aliases:* relationships test; foreign key test; orphaned rows; orphan keys
+  - **Do:** Test every fact foreign key with a relationships test and join to dimensions with LEFT JOIN plus an Unknown member so grouped totals reconcile to the fact total.
+  - **Avoid:** inner joins from facts to dimensions or trusting unenforced foreign key constraints.
+- **SQL Unit Testing with Mocked Inputs** (`sql-unit-testing`) — Feed a model hand-written input rows and assert exact output rows, so logic bugs fail before touching real data.
+  - *Aliases:* dbt unit tests; mocked model inputs; given expect tests; SQL logic tests
+  - **Do:** Unit-test non-trivial SQL logic with mocked given rows covering boundaries and NULLs and exact expected rows, run in dev and CI.
+  - **Avoid:** validating logic only against production data or fixtures without edge cases.
+- **Write-Audit-Publish (WAP) & Blue-Green Deploys** (`blue-green-wap-deploy`) — Build into a hidden copy, run tests there, and atomically swap it live only if every audit passes.
+  - *Aliases:* WAP pattern; blue-green deployment; schema swap deploy; audit before publish
+  - **Do:** Build into an inactive schema or branch, run all tests and reconciliations there, then publish with an atomic swap only on success.
+  - **Avoid:** building in place in production and testing after consumers can already see the data.
+- **Slim CI & State-Based Deferral** (`slim-ci-state-defer`) — In CI, build only modified models and their children, and resolve unchanged parents to production tables.
+  - *Aliases:* slim CI; state:modified+; dbt defer; state comparison CI
+  - **Do:** Run CI as dbt build --select state:modified+ --defer --state <prod manifest> in a per-PR schema.
+  - **Avoid:** full project builds per PR or state selection without deferral.
+- **Enforced Model Contracts & Versioning** (`model-contracts-enforced`) — Pin a model's column names and types in YAML so builds fail on drift, and ship breaking changes as new versions.
+  - *Aliases:* dbt model contracts; contract enforced; model versions; breaking change detection
+  - **Do:** Enforce contracts on shared models with every column's name and data_type, and ship incompatible changes as a new version with a deprecation date.
+  - **Avoid:** in-place breaking column changes or disabling a contract to make the build pass.
+- **Public vs. Private Model Access (dbt Mesh)** (`dbt-mesh-public-models`) — Mark which models other teams may ref (public) and which are internal (private), so refactors stay local.
+  - *Aliases:* dbt mesh; model access modifiers; cross-project ref; model groups
+  - **Do:** Expose a small set of contracted, versioned public models per team and keep everything else private to its group.
+  - **Avoid:** cross-team refs to intermediate models or uncontracted public models.
+- **Semantic Models, Entities & Measures** (`metricflow-semantic-models`) — Describe each model's entities, dimensions and aggregations so MetricFlow can generate correct joins for any metric.
+  - *Aliases:* MetricFlow semantic model; semantic graph entities; simple metrics; measures and dimensions
+  - **Do:** Define metrics on semantic models with typed entities and dimensions, and query them by name so MetricFlow builds only fan-out-safe joins.
+  - **Avoid:** hand-written BI joins or entity types chosen just to make a dimension reachable.
+- **SQL Chasm Trap** (`chasm-trap`) — Joining two fact tables through a shared dimension multiplies their rows and inflates both sets of totals.
+  - *Aliases:* fact-to-fact join; multi-fact fanout; converging many-to-one joins; cross-fact metric inflation
+  - **Do:** Aggregate each fact table to the shared dimension key separately, then FULL OUTER JOIN the aggregates and reconcile each measure to its own fact total.
+  - **Avoid:** joining two facts through a dimension and summing both in one GROUP BY.
+- **Three-Valued Logic & NULL Propagation** (`null-propagation-three-valued`) — SQL comparisons with NULL return UNKNOWN, so filters silently drop rows and NOT IN can return nothing.
+  - *Aliases:* SQL NULL semantics; SQL three-valued logic; unknown truth value; COALESCE trap; UNKNOWN in WHERE
+  - **Do:** Treat every nullable column in a predicate explicitly: IS DISTINCT FROM or COALESCE for inequality, NOT EXISTS instead of NOT IN.
+  - **Avoid:** <> or NOT IN filters on nullable columns without handling NULL.
+- **Window Function Frames (ROWS vs. RANGE)** (`window-function-framing`) — Declare the window frame explicitly; the default RANGE frame lumps tied ORDER BY values into one running total.
+  - *Aliases:* ROWS vs RANGE; window frame clause; default window frame; running total frame
+  - **Do:** Write every window frame explicitly (ROWS for row-by-row totals, RANGE for peer groups) and end the window ORDER BY with a unique tiebreaker.
+  - **Avoid:** relying on the default frame or ordering windows by non-unique timestamps.
+- **Deterministic Deduplication (ROW_NUMBER / QUALIFY)** (`qualify-deduplication`) — Keep one row per key with ROW_NUMBER over a fully ordered window, filtered with QUALIFY or a CTE.
+  - *Aliases:* ROW_NUMBER dedup; QUALIFY clause; latest record per key; dedupe CDC rows; row number dedup
+  - **Do:** Deduplicate once in staging with ROW_NUMBER() OVER (PARTITION BY key ORDER BY version DESC, unique tiebreaker DESC) = 1 and assert the key with a unique test.
+  - **Avoid:** SELECT DISTINCT, RANK-based filters or window orders that can tie.
+- **Date Spine & Zero-Fill Reporting** (`date-spine-gap-filling`) — Left join metrics onto a complete calendar and COALESCE to zero so empty days appear and averages stay honest.
+  - *Aliases:* date spine; calendar table; zero-fill missing days; dbt_utils.date_spine
+  - **Do:** Build reporting series from a date spine LEFT JOIN facts, COALESCE additive measures to 0, and count fact keys rather than rows.
+  - **Avoid:** grouping facts by date alone or averaging over days that were never filled.
+- **ASOF Join (Point-in-Time Lookup)** (`asof-join`) — Match each event to the latest price or attribute version in force at its timestamp, exactly one row per event.
+  - *Aliases:* as-of join; point-in-time join; MATCH_CONDITION join; latest value before timestamp
+  - **Do:** Enrich each event with the version valid at its timestamp via ASOF JOIN (or a range join bounded by valid_from and valid_to) and assert one output row per event.
+  - **Avoid:** joining history to current values or open-ended range joins that fan out.
+- **Deterministic Surrogate Key Hashing** (`surrogate-key-hashing`) — Hash a delimited, NULL-safe concatenation of the grain columns so the same row always yields the same unique key.
+  - *Aliases:* generate_surrogate_key; hashed surrogate key; md5 composite key; dbt_utils surrogate key
+  - **Do:** Build surrogate keys with dbt_utils.generate_surrogate_key over exactly the grain columns (delimited, NULL-safe, fixed order) and test them unique and not_null.
+  - **Avoid:** undelimited concatenation, raw || on nullable columns, or sequence-based keys.
+- **Timestamp vs. Check-Column Snapshots** (`idempotent-snapshot-capture`) — dbt snapshots detect change via a trusted updated_at (timestamp) or by comparing tracked columns (check).
+  - *Aliases:* dbt snapshot strategy; timestamp strategy; check_cols strategy; dbt SCD2 snapshots
+  - **Do:** Choose the snapshot strategy from evidence: timestamp only if updated_at moves on every tracked change, otherwise check with an explicit check_cols list.
+  - **Avoid:** timestamp snapshots on sources with silent bulk edits or check_cols: all on wide tables.
+- **Downstream Exposures (BI & ML Lineage)** (`exposure-downstream-tracking`) — Declare dashboards, ML jobs and syncs as dbt exposures so lineage shows who breaks when a model changes.
+  - *Aliases:* dbt exposures; downstream consumers; BI lineage; exposure owners
+  - **Do:** Declare every critical dashboard, ML job and sync as a dbt exposure with an owner and depends_on, and include exposures in CI impact analysis.
+  - **Avoid:** treating the last model as the edge of lineage or declaring exposures without owners.
+- **DRY SQL Macros vs. Over-Abstracted Jinja** (`dry-macros-jinja-hygiene`) — Extract repeated SQL into small, well-named macros, but stop before Jinja hides what the model actually runs.
+  - *Aliases:* dbt macros; Jinja abstraction; DRY SQL; macro sprawl
+  - **Do:** Extract business rules repeated across models into small single-purpose macros and keep every model's compiled SQL readable.
+  - **Avoid:** config-driven model generators, flag-heavy macros, or copy-pasted business logic.
+- **Metric Drift & Dashboard Logic Sprawl** (`metric-drift-bi-sprawl`) — When each dashboard redefines a metric the numbers drift apart; one governed definition gives every tool the same answer.
+  - *Aliases:* metric drift; dashboard sprawl; conflicting dashboard numbers; logic in BI tools
+  - **Do:** Query the governed metric definition and declare any variant as a named filter; never re-implement a headline metric inside a dashboard.
+  - **Avoid:** dashboard-local calculated fields or silent filters on shared metrics.
+- **Warehouse Compute Attribution & Tagging** (`query-cost-attribution`) — Tag every query with its model, team and environment so warehouse credits trace back to the workload that spent them.
+  - *Aliases:* query tagging; warehouse cost attribution; credit chargeback; query_tag; job labels
+  - **Do:** Tag every query with model or job, team and environment, and attribute warehouse credits from per-query usage views grouped by those tags.
+  - **Avoid:** proxy splits by query count or headcount and currency math inside models.
+- **Headless BI Architecture** (`headless-bi`) — Define metrics once in a tool-agnostic semantic layer that BI tools, notebooks, apps and agents query by name.
+  - *Aliases:* headless semantic layer; metrics API; decoupled BI; universal semantic layer
+  - **Do:** Serve headline metrics from one tool-agnostic semantic layer and have every BI tool, notebook, app and agent request them by name.
+  - **Avoid:** metric logic in dashboard calculated fields or agents writing raw SQL for governed metrics.
+- **Row-Level Data Diff in Pull Requests** (`data-diff-pr-validation`) — Compare a PR's built tables with production row by row on the primary key so reviewers see which values changed.
+  - *Aliases:* data diff; PR data diff; prod vs dev diff; row-level regression check
+  - **Do:** Validate every model-changing PR with a primary-key row-level diff against prod for modified models and their children, comparing columns with IS DISTINCT FROM.
+  - **Avoid:** approving on row counts or totals alone or diffing nullable columns with <>.
+- **Governed Self-Serve Analytics** (`self-serve-analytics-guardrails`) — Let business users explore on their own, but only over certified models, governed metrics and role-based access.
+  - *Aliases:* governed self-service; self-serve BI; certified datasets; democratized analytics
+  - **Do:** Expose only certified marts and governed metrics to self-serve users, with role-based PII policies and compute limits on their warehouse.
+  - **Avoid:** raw-schema access for business users or ticket-only analytics.
+- **LEFT JOIN-to-INNER JOIN WHERE Trap** (`left-join-where-conversion`) — A right-table filter in WHERE discards the NULL-extended rows, silently turning a LEFT JOIN into an INNER JOIN.
+  - *Aliases:* left join filter in where; outer join nullified; ON vs WHERE filter; accidental inner join
+  - **Do:** Put every right-table predicate of a LEFT JOIN in the ON clause or a pre-filtered CTE, and assert the output keeps one row per driving entity.
+  - **Avoid:** WHERE filters on right-table columns after a LEFT JOIN.
+- **NOT IN with NULL Empty-Result Trap** (`not-in-null-empty-set-trap`) — One NULL in a NOT IN subquery makes every comparison UNKNOWN, so the query returns zero rows without an error.
+  - *Aliases:* NOT IN returns no rows; NOT IN null subquery; anti-join null trap; use NOT EXISTS
+  - **Do:** Write exclusions as NOT EXISTS or a LEFT JOIN anti-join; never NOT IN against a nullable subquery column.
+  - **Avoid:** `NOT IN (SELECT nullable_col …)` exclusion filters.
+- **COUNT(*) vs. COUNT(column) vs. COUNT(DISTINCT)** (`count-star-vs-count-col`) — COUNT(*) counts rows, COUNT(col) counts non-NULL values, COUNT(DISTINCT col) counts entities; mixing them skews rates.
+  - *Aliases:* count star vs count column; count distinct denominator; row count vs entity count; non-null count
+  - **Do:** Name the counting unit, then count numerator and denominator at that same grain (COUNT DISTINCT entity or aggregate to entity grain first).
+  - **Avoid:** Mixed-grain ratios such as COUNT(col) / COUNT(DISTINCT id).
+- **Integer Division Truncation Trap** (`integer-division-truncation`) — In Postgres, SQL Server and Redshift, INT / INT truncates, so clicks / impressions returns 0 instead of 0.03.
+  - *Aliases:* integer division returns zero; ctr shows 0; cast before dividing; int divide truncation
+  - **Do:** Cast one operand to NUMERIC/DOUBLE before every division and test ratios with fractional expected values.
+  - **Avoid:** Bare INT / INT ratios or `* 100` without a cast.
+- **UNION vs. UNION ALL Deduplication Trap** (`union-vs-union-all`) — UNION applies an implicit DISTINCT, deleting legitimate identical rows and adding a full sort or hash step.
+  - *Aliases:* union removes duplicates; union all vs union; stacking tables loses rows; implicit distinct union
+  - **Do:** Stack sources with UNION ALL plus a source column; deduplicate only with an explicit keyed ROW_NUMBER step.
+  - **Avoid:** UNION used as an implicit dedup.
+- **FLOAT vs. DECIMAL/NUMERIC for Currency** (`floating-point-vs-numeric-money`) — Binary FLOAT cannot store 0.10 exactly, so money sums drift and balance = 0 checks fail; use fixed-precision DECIMAL.
+  - *Aliases:* float rounding money; decimal for currency; ledger does not balance; ieee 754 drift
+  - **Do:** Store and compute money in DECIMAL/NUMERIC with explicit precision; cast in staging and enforce it in the contract.
+  - **Avoid:** FLOAT/DOUBLE currency columns and `= 0` checks on floats.
+- **Divide-by-Zero NULLIF Guard** (`divide-by-zero-nullif-guard`) — Write ratios as numerator / NULLIF(denominator, 0) so a zero denominator yields NULL, not a crash or a fake 0.
+  - *Aliases:* division by zero error; nullif denominator; safe divide; zero denominator ratio
+  - **Do:** Guard every denominator with NULLIF(den, 0) and leave undefined ratios NULL.
+  - **Avoid:** Bare division, or COALESCE-ing undefined ratios to 0.
+- **WHERE vs. HAVING vs. QUALIFY Execution Order** (`having-vs-where-aggregation`) — SQL filters rows in WHERE, groups in HAVING and window results in QUALIFY; the wrong clause errors or filters too late.
+  - *Aliases:* sql logical order of operations; where vs having; filter after window function; qualify vs having
+  - **Do:** Place each filter at the logical stage of its grain: WHERE for rows, HAVING for groups, QUALIFY for window results.
+  - **Avoid:** Aggregates or window functions in WHERE; row filters smuggled into HAVING.
+- **Deterministic Tie-Breaking in Deduplication** (`distinct-on-vs-row-number`) — If the dedup ORDER BY has ties, the surviving row can change between runs; add a unique secondary sort key.
+  - *Aliases:* dedup tie breaker; nondeterministic row_number; distinct on order by; flapping dedup results
+  - **Do:** End every dedup window's ORDER BY with a column that is unique within the partition.
+  - **Avoid:** ROW_NUMBER/DISTINCT ON ordered only by a tie-prone timestamp.
+- **Null-Safe Equality (`IS NOT DISTINCT FROM`)** (`null-safe-equality-is-distinct`) — IS [NOT] DISTINCT FROM treats NULL as a comparable value, so change detection catches NULL-to-value updates.
+  - *Aliases:* IS DISTINCT FROM; null safe comparison; equal_null; null-safe change detection
+  - **Do:** Use IS DISTINCT FROM (or a null-aware hash) for change detection and nullable join keys.
+  - **Avoid:** `<>` or COALESCE-sentinel comparisons on nullable columns.
+- **Correlated Subquery vs. LATERAL Join** (`correlating-subquery-vs-lateral`) — A correlated subquery re-runs per outer row; rewrite it as a window function or a LATERAL join to stay set-based.
+  - *Aliases:* correlated subquery slow; lateral join; cross join lateral; top n per group subquery
+  - **Do:** Express per-row lookups set-based: window + QUALIFY for latest-per-key, LEFT JOIN LATERAL for top-N or multi-column.
+  - **Avoid:** Repeated scalar correlated subqueries over large tables.
+- **Average-of-Averages Weighted Mean Trap** (`avg-of-averages-simpson-sql`) — AVG(daily_aov) weights a 4-order day like a 300-order day; compute SUM(revenue) / SUM(orders) from base measures.
+  - *Aliases:* average of averages; avg of daily aov; unweighted mean of ratios; weighted average sql
+  - **Do:** Roll up ratios as SUM(numerator) / SUM(denominator) from stored base measures.
+  - **Avoid:** AVG() over pre-computed ratio columns.
+- **Incremental Strategy: Merge vs. Delete+Insert vs. Microbatch** (`incremental-strategy-merge-vs-delete-insert`) — MERGE upserts keys anywhere in the target; delete+insert, insert_overwrite and microbatch replace bounded slices instead.
+  - *Aliases:* incremental_strategy; merge vs delete insert; insert_overwrite; microbatch incremental
+  - **Do:** Choose incremental_strategy from the source's mutation pattern and target size; prefer bounded partition replacement or microbatch over full-target MERGE.
+  - **Avoid:** Append on mutable sources or unbounded MERGE scans on large targets.
+- **Incremental Predicate Pushdown** (`incremental-predicate-pruning`) — incremental_predicates bound the MERGE target side so updating one day doesn't scan five years of history.
+  - *Aliases:* incremental_predicates; merge full table scan; prune merge target; DBT_INTERNAL_DEST filter
+  - **Do:** Bound MERGE targets with incremental_predicates on the partition/cluster column, at least as wide as the source lookback.
+  - **Avoid:** Unbounded MERGE target scans for small recent batches.
+- **Incremental `on_schema_change` Modes** (`on-schema-change-behavior`) — on_schema_change decides whether new or removed columns are ignored, added, synced or fail the incremental run.
+  - *Aliases:* on_schema_change; append_new_columns; sync_all_columns; incremental schema drift
+  - **Do:** Set on_schema_change explicitly (fail for contracted marts, append_new_columns for internal tables) and plan backfills for new columns.
+  - **Avoid:** Relying on the silent `ignore` default or blanket sync_all_columns.
+- **Full-Refresh Guard (`full_refresh: false`)** (`full-refresh-blast-radius`) — full_refresh: false makes a model ignore --full-refresh, protecting history the source can no longer rebuild.
+  - *Aliases:* full_refresh false; protect incremental table; accidental full refresh; full refresh data loss
+  - **Do:** Set full_refresh: false on incremental models whose history the source cannot rebuild; make rebuilds explicit and backed up.
+  - **Avoid:** Broad --full-refresh runs over unrecoverable history tables.
+- **Incremental Model Silent Drift** (`late-arriving-incremental-drift`) — An incremental table slowly diverges from a full rebuild when late rows and updates fall outside its filter window.
+  - *Aliases:* incremental vs full refresh mismatch; incremental table diverges; incremental model drift; stale incremental rows
+  - **Do:** Filter incremental runs on load time with a lookback sized to measured lateness, merge on a key, and diff against a full rebuild periodically.
+  - **Avoid:** Business-date filters with tiny lookbacks and no full-refresh comparison.
+- **Snapshot Strategy: Timestamp vs. Check Columns** (`dbt-snapshot-check-vs-timestamp`) — Timestamp snapshots trust updated_at; check snapshots compare chosen columns. Wrong choice misses changes or spams versions.
+  - *Aliases:* snapshot timestamp strategy; check_cols; snapshot strategy check; unreliable updated_at
+  - **Do:** Use timestamp snapshots only when every update bumps updated_at; otherwise check an explicit list of business columns.
+  - **Avoid:** check_cols: all on tables with volatile columns; timestamp strategy on silent-update sources.
+- **Snapshot Hard-Delete Invalidation** (`dbt-snapshot-hard-deletes`) — By default a snapshot never closes rows deleted at the source; set hard_deletes to invalidate or new_record.
+  - *Aliases:* hard_deletes; invalidate_hard_deletes; snapshot deleted rows; dbt_is_deleted
+  - **Do:** Set hard_deletes explicitly on every snapshot (invalidate or new_record) and snapshot the full source query.
+  - **Avoid:** Default ignore on sources that hard-delete rows.
+- **Ephemeral Model SQL Explosion** (`ephemeral-cte-explosion`) — Chained ephemeral models inline into every consumer as nested CTEs, producing huge, untestable, re-executed SQL.
+  - *Aliases:* too many ephemeral models; ephemeral chain; compiled sql too large; nested cte bloat
+  - **Do:** Use ephemeral only for small single-consumer helpers; materialize shared intermediates as views or tables.
+  - **Avoid:** Deep chains of ephemeral models referenced by multiple marts.
+- **Static Seeds vs. Managed Reference Tables** (`dbt-seeds-vs-source-tables`) — Seeds suit small, code-reviewed mapping CSVs; large or frequently updated reference data belongs in a loaded source.
+  - *Aliases:* dbt seeds; seed csv too large; reference data in git; mapping table source
+  - **Do:** Seed only small, data-team-owned mappings with explicit column_types; load larger or business-edited reference data as tested sources.
+  - **Avoid:** Large or frequently changing datasets committed as seeds.
+- **Zero-Copy State Clone (`dbt clone`)** (`dbt-clone-zero-copy-ci`) — dbt clone copies production models into a CI or dev schema via zero-copy clones, so PRs test against real data instantly.
+  - *Aliases:* dbt clone; zero-copy clone ci; clone prod to ci schema; clone from state
+  - **Do:** In CI, clone unchanged upstream models from a fresh prod manifest, then build and test only state:modified+.
+  - **Avoid:** Full upstream rebuilds per PR or clones from stale state.
+- **CTE Optimization Fence vs. Inlining** (`cte-materialization-fence`) — Engines either inline a CTE into each reference or compute it once; each choice can double cost or block filter pushdown.
+  - *Aliases:* cte materialized; cte evaluated twice; AS MATERIALIZED; optimization fence
+  - **Do:** Check the engine's plan for every CTE reused or filtered from outside; materialize shared expensive logic as a model.
+  - **Avoid:** Assuming a CTE is computed once (or inlined) on every engine.
+- **SARGable Predicates (Index/Partition Friendly)** (`sargable-query-predicates`) — Wrapping a filtered column in a function hides it from indexes and partition pruning; compare the bare column to a range.
+  - *Aliases:* sargable; function on filter column; non-sargable where clause; range predicate rewrite
+  - **Do:** Filter on the bare column with half-open ranges and type-matched literals so partitions and indexes can prune.
+  - **Avoid:** Functions or casts wrapped around filtered partition/index columns.
+- **Inequality / Range-Join Explosion** (`range-join-optimization`) — Joining on ts BETWEEN valid_from AND valid_to with no equality key compares every pair; bin, ASOF or add a key.
+  - *Aliases:* between join slow; range join; inequality join; nested loop join
+  - **Do:** Give every range join an equality key, a bucket equi-join or an ASOF join; never a bare inequality across large tables.
+  - **Avoid:** Joins whose only condition is BETWEEN or >= / < on large tables.
+- **Redundant `ORDER BY` Inside Subqueries/Views** (`order-by-inside-subquery-waste`) — ORDER BY inside a CTE or view costs a sort but guarantees nothing about the outer query's row order.
+  - *Aliases:* order by in cte; order by in view; sorted subquery; unguaranteed row order
+  - **Do:** Sort only in the final SELECT (or in the same SELECT as LIMIT); keep intermediate CTEs and models unordered.
+  - **Avoid:** ORDER BY inside CTEs/views or LIMIT without ORDER BY in the same SELECT.
+- **Approximate vs. Exact Distinct/Quantile Functions** (`approx-vs-exact-aggregation`) — HLL distinct counts and sketch quantiles trade ~1% error for big cost savings; financial and audited figures stay exact.
+  - *Aliases:* approx_count_distinct; hyperloglog; approx quantiles; exact vs approximate count
+  - **Do:** Use exact aggregates for audited metrics; use labeled approximate functions or mergeable sketches for large exploratory counts and quantiles.
+  - **Avoid:** Summing daily distinct counts or approximating billed or regulated figures.
+- **GROUPING SETS, ROLLUP & CUBE** (`grouping-sets-rollup-cube`) — GROUPING SETS builds detail rows and subtotals in one scan; GROUPING() tells subtotal NULLs from real NULLs.
+  - *Aliases:* grouping sets; rollup subtotals; cube aggregation; GROUPING() function
+  - **Do:** Compute multi-level aggregates with GROUPING SETS/ROLLUP in one scan and label rolled-up rows with GROUPING().
+  - **Avoid:** UNION ALL of repeated GROUP BYs or unlabeled subtotal NULLs.
+- **Conditional Aggregation (`FILTER` / `CASE WHEN`)** (`conditional-aggregation-filter`) — SUM(CASE WHEN …) or SUM(x) FILTER (WHERE …) computes several metrics in one pass instead of self-joining aggregates.
+  - *Aliases:* conditional aggregation; sum case when; aggregate filter clause; pivot with case
+  - **Do:** Compute slices with conditional aggregates in one GROUP BY; return NULL (not 0) for non-matching rows inside COUNT and AVG.
+  - **Avoid:** Self-joined per-period aggregates and COUNT(CASE … ELSE 0 END).
+- **Recursive CTE Depth & Cycle Guard** (`recursive-cte-cycle-guard`) — Recursive CTEs over org charts or BOMs loop forever on a cycle unless they track the visited path and cap depth.
+  - *Aliases:* recursive cte infinite loop; hierarchy traversal; max recursion depth; cycle detection sql
+  - **Do:** Track path and depth in every recursive CTE, stop on revisits or the depth cap, and flag cycles as test failures.
+  - **Avoid:** Unguarded recursion over source hierarchies.
+- **Array Explode / Lateral Flatten Fanout** (`json-flattening-explode-fanout`) — Flattening a line-item array repeats order-level columns per item, inflating sums, and inner flatten drops empty arrays.
+  - *Aliases:* lateral flatten; unnest array; explode nested array; flatten line items
+  - **Do:** Model flattened arrays as a child grain; aggregate parent and child measures separately and use outer flatten to keep empty parents.
+  - **Avoid:** Summing parent columns after flatten, SUM(DISTINCT) fixes, or inner flattens that drop parents.
+- **`SELECT *` Downstream Fragility** (`select-star-schema-drift`) — SELECT * in marts passes every upstream column change downstream: new PII, reordered columns and wider scans.
+  - *Aliases:* select star in production; explicit column list; select * breaks downstream; wildcard select
+  - **Do:** List columns explicitly in marts and contracted models; reserve SELECT * for import CTEs and deliberate pass-throughs.
+  - **Avoid:** SELECT * in final SELECTs of marts, inserts or positional unions.
+- **Semantic Layer Fan-Trap & Symmetric Aggregates** (`semantic-fan-trap-protection`) — Semantic layers aggregate each fact to the query grain before joining, so revenue and tickets by region don't multiply.
+  - *Aliases:* symmetric aggregates; multi-fact query; two fact tables one dimension; measure-level aggregation
+  - **Do:** Answer multi-fact questions through the semantic layer with declared keys and cardinality; each measure must match its standalone value.
+  - **Avoid:** Hand-written joins of two fact tables through a shared dimension.
+- **Cumulative / Rolling Window Metric Definition** (`cumulative-metric-grain-window`) — Trailing 7d/28d and to-date metrics need a declared window, a date spine and a reset rule, not ad-hoc ROWS frames.
+  - *Aliases:* rolling 28 day metric; trailing 7 days; grain_to_date; cumulative metric
+  - **Do:** Declare rolling and to-date metrics with an explicit window or reset boundary on a date spine, and choose window length for the decision it supports.
+  - **Avoid:** ROWS-based frames over gappy daily tables or undocumented window lengths.
+- **Ratio Metric Aggregation Order** (`derived-vs-ratio-metric-order`) — Ratio metrics must aggregate numerator and denominator at the query grain first, then divide; never average row ratios.
+  - *Aliases:* ratio metric; sum then divide; row-level ratio averaged; derived metric expression
+  - **Do:** Define ratios as numerator and denominator metrics aggregated at the query grain, then divided.
+  - **Avoid:** Averaging row-level or pre-grouped ratios.
+- **Metric-Level vs. Query-Level Filter Scope** (`metric-filter-pushdown-scope`) — A dashboard-wide filter also shrinks a share-of-total denominator, so Shoes becomes 100% of Shoes revenue.
+  - *Aliases:* share of total filter; dashboard filter breaks denominator; metric filter scope; percent of total wrong
+  - **Do:** Declare each metric's filter scope; compute share and benchmark denominators from an unfiltered or explicitly scoped base.
+  - **Avoid:** Global filters that also shrink share-of-total denominators.
+- **Unambiguous Semantic Join Graph** (`canonical-dimension-join-path`) — When two join paths reach the same dimension, BI tools and AI analysts may pick either; declare one path per dimension name.
+  - *Aliases:* ambiguous join path; multiple join paths; role-playing join; semantic join graph
+  - **Do:** Ensure each dimension name resolves through exactly one join path; use role-named dimensions for alternate paths.
+  - **Avoid:** Generic dimensions reachable via multiple join paths.
+- **BI Extract vs. Live Warehouse Query** (`bi-extract-vs-live-query`) — Extracts give fast, predictable dashboards on stale copies; live queries give freshness and warehouse security at query cost.
+  - *Aliases:* extract vs live connection; import vs directquery; dashboard caching; bi extract refresh
+  - **Do:** Choose extract, live or cached aggregates per dashboard from its freshness, traffic and security needs; keep logic and RLS in the warehouse.
+  - **Avoid:** Live dashboards on raw tables or extracts that bypass warehouse security.
+- **Certified vs. Exploratory Metric Tiers** (`metric-certification-tiers`) — Tier metrics as certified, governed or exploratory so people and AI agents know which definitions are authoritative.
+  - *Aliases:* certified metrics; metric tiers; governed vs ad hoc metrics; trusted metric badge
+  - **Do:** Label every metric with a tier and owner; answer decision-grade questions only from certified metrics.
+  - **Avoid:** Flat metric catalogs where duplicates are indistinguishable.
+- **Period-over-Period (PoP) Calendar Parity** (`period-over-period-calendar-parity`) — Raw MoM and YoY totals compare months with different lengths and weekday mixes; normalize before calling a trend.
+  - *Aliases:* month over month comparison; mom yoy calendar effects; weekday mix adjustment; like for like period
+  - **Do:** Normalize period comparisons for day count and weekday mix (or align to 364 days) and label the method.
+  - **Avoid:** Raw MoM/YoY totals across months of unequal length or weekday mix.
+- **Generic vs. Singular Business-Rule Tests** (`singular-vs-generic-data-tests`) — Generic tests check column properties; singular tests assert domain invariants like net ≤ gross or ledgers netting to 0.
+  - *Aliases:* singular data test; generic data test; business rule test; custom dbt test
+  - **Do:** Cover keys with generic tests and every material business invariant with a singular test returning violating rows.
+  - **Avoid:** Relying on generic column tests alone for financial models.
+- **Test Severity Stratification (Warn vs. Error)** (`test-severity-warn-vs-error`) — Reserve error for grain, key and contract breaks; warn on soft anomalies, with warn_if/error_if thresholds per test.
+  - *Aliases:* test severity; warn_if error_if; alert fatigue dbt tests; warn vs error tests
+  - **Do:** Set test severity by consequence: error for grain, key and contract breaks, warn with thresholds for soft anomalies.
+  - **Avoid:** Uniform severity across all tests.
+- **Source-to-Mart Control Total Reconciliation** (`reconciliation-control-total`) — Compare row counts and sums per day between the raw source and the final mart, within tolerance, to catch dropped rows.
+  - *Aliases:* control totals; source to target reconciliation; row count reconciliation; revenue tie-out
+  - **Do:** Reconcile row counts and sums per period between the raw source and the mart within a stated tolerance, as a failing test.
+  - **Avoid:** Grand-total-only checks or reconciling against staging.
+- **Row-Level Hash Regression Diff** (`row-hash-regression-diff`) — Hash every row by primary key on main and the PR build and compare; aggregates can match while individual rows change.
+  - *Aliases:* row hash diff; refactor regression test; compare main vs pr rows; primary key hash comparison
+  - **Do:** Prove refactors with a primary-key row-hash diff against production (0 added, removed or changed), not only aggregates.
+  - **Avoid:** Aggregate-only checks or NULL-blind row hashes.
+- **Compile-Time vs. Run-Time Macro Purity** (`macro-determinism-side-effects`) — Guard warehouse-querying macros with {% if execute %}; parse time has no results, and compiled SQL must be deterministic.
+  - *Aliases:* if execute guard; run_query at parse; dbt macro side effects; introspective macro
+  - **Do:** Guard warehouse introspection in macros with {% if execute %} and keep compiled SQL a deterministic function of code and declared inputs.
+  - **Avoid:** Unguarded run_query calls or schema that changes with live data.
+- **Model Access Modifiers (Private / Protected / Public)** (`model-access-private-protected-public`) — access: private/protected/public limits who can ref a model, so internal intermediates stay free to refactor.
+  - *Aliases:* model access; access: private; dbt groups; public model interface
+  - **Do:** Mark intermediates private to their group and expose only contracted marts as public.
+  - **Avoid:** Downstream refs to private or protected internals across groups or projects.
+- **Model Versioning & Deprecation Window** (`model-versioning-deprecation-window`) — Ship breaking schema changes as v2 alongside v1 with a deprecation_date, so consumers migrate before v1 is removed.
+  - *Aliases:* model versions; deprecation_date; latest_version; breaking change migration
+  - **Do:** Release breaking changes to public models as a new version with a deprecation_date; remove the old version only when its references reach zero.
+  - **Avoid:** In-place breaking changes or removing versions with live consumers.
+- **Deterministic SQL Linting (SQLFluff) Rules** (`sql-linter-formatting-contract`) — A CI-enforced SQLFluff config catches ambiguous SQL (bare UNION, unqualified columns, SELECT *) and keeps diffs clean.
+  - *Aliases:* sqlfluff; sql linter; sql style guide ci; lint agent-generated sql
+  - **Do:** Enforce a shared SQLFluff config in CI: ambiguity and reference rules block merges, layout rules auto-fix.
+  - **Avoid:** Unlinted agent SQL or rule sets so noisy the linter gets disabled.
