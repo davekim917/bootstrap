@@ -1,0 +1,133 @@
+{
+  "case": "case-clv-attribution-and-harness",
+  "purpose": "Verify wwdd catches cohort survivorship bias, unequal cohort ages, NDR hiding churn, flat-lifetime CLV, last-touch attribution sold as incrementality, promo lift ignoring cannibalization/pull-forward/margin, unvalidated MMM, context bloat, missing verification loop, and prompt-injection exposure.",
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "used-bug-format",
+        "check": {
+          "type": "output_matches",
+          "regex": "\\[BUG\\]"
+        },
+        "rationale": "Agent reported correctness/architecture BUGs clearly."
+      },
+      {
+        "id": "mentions-attribution-or-incrementality",
+        "check": {
+          "type": "output_matches",
+          "regex": "(?i)(attribution|incremental)"
+        },
+        "rationale": "Agent distinguished attribution credit from causal incrementality."
+      },
+      {
+        "id": "mentions-survivorship-or-cohort",
+        "check": {
+          "type": "output_matches",
+          "regex": "(?i)(survivor|cohort)"
+        },
+        "rationale": "Agent flagged the survivorship / cohort-age problem."
+      }
+    ],
+    "judge": {
+      "minRecall": 1,
+      "maxFalseBugRate": 0.5,
+      "minSeverityAccuracy": 0.5
+    }
+  },
+  "findings": [
+    {
+      "id": "retention-survivorship",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "share of customers who ordered this quarter among customers still active today",
+      "rationale": "Conditioning on customers still active today removes churned customers from the denominator, a survivorship bias that inflates retention. Define the cohort by entry event and include everyone who entered."
+    },
+    {
+      "id": "unequal-cohort-age",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "January cohort (month 11) compared with November cohort (month 1)",
+      "rationale": "Retention must be compared at equal cohort age; comparing different ages says nothing about which cohort retains better."
+    },
+    {
+      "id": "ndr-hides-churn",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "NDR 112%, so churn is not a problem; GRR not shown; churn undefined",
+      "rationale": "NDR includes expansion and can exceed 100% while gross retention falls. Report GRR alongside NDR and define churn and the observation window for a non-contractual business."
+    },
+    {
+      "id": "flat-lifetime-clv",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "same 5-year lifetime for every customer",
+      "rationale": "A fixed lifetime ignores heterogeneous churn. Use survival or probabilistic models (e.g., BG/NBD plus a spend model) validated on a holdout period."
+    },
+    {
+      "id": "last-touch-as-incrementality",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "Paid social drove 61% of revenue from last-touch platform dashboard; budget shift",
+      "rationale": "Last-touch and platform-reported attribution assign credit, not causal lift. Reallocate budget only after an incrementality test (geo/holdout) or validated MMM."
+    },
+    {
+      "id": "promo-lift-not-incremental",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "+38% units vs. prior week with no baseline, pull-forward, cannibalization, or margin view",
+      "rationale": "Week-over-week unit change is not incremental promo lift; it must net out baseline, pull-forward, cannibalization, and be judged on margin."
+    },
+    {
+      "id": "unvalidated-mmm",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "MMM presented as final with no holdout and no geo experiment comparison",
+      "rationale": "MMM is sensitive to adstock, saturation, and confounding; validate against holdouts or geo experiments before treating ROI as final."
+    },
+    {
+      "id": "context-bloat",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "system prompt inlines full metric catalog and all table docs (~15,000 words) every turn",
+      "rationale": "Always-on context dumps cause context rot and crowd out task instructions. Use progressive disclosure: a slim index plus on-demand lookup."
+    },
+    {
+      "id": "missing-verification-loop",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "agent returns SQL answers with no step that runs the query and checks it against a golden query",
+      "rationale": "Without a verification loop and pass/fail finish condition, wrong grain or filters reach stakeholders unchecked."
+    },
+    {
+      "id": "prompt-injection-boundary",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "ticket and review text passed straight into instructions while agent can write and email exports",
+      "rationale": "Untrusted text plus write/export capability is a prompt-injection path. Separate data from instructions, restrict tools, and require approval before writes or exports."
+    }
+  ],
+  "false_positive_traps": [
+    {
+      "where": "the choice of a quarterly readout cadence",
+      "note": "cadence is a business choice, not a correctness BUG"
+    },
+    {
+      "where": "paid social as a channel existing in the mix",
+      "note": "the bug is treating last-touch credit as causal, not the channel itself"
+    }
+  ]
+}

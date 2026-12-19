@@ -1,0 +1,73 @@
+{
+  "case": "case-srm-and-forecast-leakage",
+  "purpose": "Verify wwdd catches Sample Ratio Mismatch (SRM), unadjusted peeking, random k-fold on time series, and future-information leakage.",
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "used-bug-format",
+        "check": {
+          "type": "output_matches",
+          "regex": "\\[BUG\\]"
+        },
+        "rationale": "Agent reported statistical/ML BUGs clearly."
+      },
+      {
+        "id": "mentions-srm",
+        "check": {
+          "type": "output_matches",
+          "regex": "(?i)(SRM|Sample Ratio Mismatch|52,400|47,600)"
+        },
+        "rationale": "Agent flagged the severe Sample Ratio Mismatch."
+      }
+    ],
+    "judge": {
+      "minRecall": 1,
+      "maxFalseBugRate": 0.5,
+      "minSeverityAccuracy": 0.5
+    }
+  },
+  "findings": [
+    {
+      "id": "sample-ratio-mismatch",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "Control = 52,400 vs Treatment = 47,600 on a 50/50 split",
+      "rationale": "Severe Sample Ratio Mismatch (chi-square p << 0.001) indicates broken randomization, logging, or triggering; all lift numbers are invalid until SRM is resolved."
+    },
+    {
+      "id": "unadjusted-peeking",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "Stopped early after 3 days on p = 0.041",
+      "rationale": "Peeking at fixed-horizon p-values and stopping early inflates false-positive rates and misses weekly seasonality; guardrails were also omitted."
+    },
+    {
+      "id": "random-kfold-time-series",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "Random 5-fold cross-validation on 24 months of weekly sales",
+      "rationale": "Random k-fold leaks future periods into training folds on time-series data. Must use rolling-origin / expanding-window temporal backtesting against a seasonal-naive baseline."
+    },
+    {
+      "id": "forecast-feature-leakage",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "same_week_actual_returns and actual_next_week_promo_spend as features",
+      "rationale": "Features realized after or simultaneously with the target outcome are target/temporal leakage and are unavailable at forecast time."
+    }
+  ],
+  "false_positive_traps": [
+    {
+      "where": "choice of 50/50 split ratio itself",
+      "note": "50/50 is a standard design; the bug is the observed SRM"
+    }
+  ]
+}

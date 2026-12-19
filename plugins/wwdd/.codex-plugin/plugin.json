@@ -1,0 +1,37 @@
+{
+  "name": "wwdd",
+  "version": "1.0.0",
+  "description": "What Would Dave Do: the principal data, analytics & AI architect beside the builder. Answers how data, metrics, models, experiments, and AI-ready analytics should be architected, verified, and trusted — one clear call, the concrete next step, and reconciliation or eval proof.",
+  "author": {
+    "name": "Dave Kim"
+  },
+  "repository": "https://github.com/davekim917/bootstrap",
+  "license": "MIT",
+  "keywords": [
+    "data-architecture",
+    "analytics-engineering",
+    "data-modeling",
+    "semantic-layer",
+    "ai-ready-data",
+    "experimentation",
+    "ml-engineering",
+    "advisory"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "WWDD — What Would Dave Do",
+    "shortDescription": "Principal data, analytics & AI architect beside the builder",
+    "longDescription": "What Would Dave Do: the principal data, analytics & AI architect beside the builder. Answers how data, metrics, models, experiments, and AI-ready analytics should be architected, verified, and trusted — one clear call, the concrete next step, and reconciliation or eval proof.",
+    "developerName": "Dave Kim",
+    "category": "Coding",
+    "capabilities": [
+      "Interactive"
+    ],
+    "websiteURL": "https://github.com/davekim917/bootstrap",
+    "defaultPrompt": [
+      "What would Dave do about this data model and grain?",
+      "Is this metric registry and NL-to-SQL eval setup actually AI-ready?"
+    ],
+    "brandColor": "#0369a1"
+  }
+}

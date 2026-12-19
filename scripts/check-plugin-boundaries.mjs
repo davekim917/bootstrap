@@ -253,6 +253,8 @@ const wwpdClaudeManifest = readJson('plugins/wwpd/.claude-plugin/plugin.json');
 const wwpdCodexManifest = readJson('plugins/wwpd/.codex-plugin/plugin.json');
 const wwedClaudeManifest = readJson('plugins/wwed/.claude-plugin/plugin.json');
 const wwedCodexManifest = readJson('plugins/wwed/.codex-plugin/plugin.json');
+const wwddClaudeManifest = readJson('plugins/wwdd/.claude-plugin/plugin.json');
+const wwddCodexManifest = readJson('plugins/wwdd/.codex-plugin/plugin.json');
 const analyticsVerifyClaudeManifest = readJson('plugins/analytics-verify/.claude-plugin/plugin.json');
 const analyticsVerifyCodexManifest = readJson('plugins/analytics-verify/.codex-plugin/plugin.json');
 const testAuditClaudeManifest = readJson('plugins/test-audit/.claude-plugin/plugin.json');
@@ -292,6 +294,7 @@ const codexRoster = new Map([
   ['bootstrap-orchestrate', './plugins/orchestrate'],
   ['wwpd', './plugins/wwpd'],
   ['wwed', './plugins/wwed'],
+  ['wwdd', './plugins/wwdd'],
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
@@ -337,6 +340,15 @@ if (!codexWwedEntry) {
   );
 }
 
+const codexWwddEntry = codexEntries.find((entry) => entry.name === 'wwdd');
+if (!codexWwddEntry) {
+  fail('.agents/plugins/marketplace.json must register wwdd');
+} else if (codexWwddEntry.version !== wwddCodexManifest?.version) {
+  fail(
+    `wwdd version must match between .agents marketplace and .codex-plugin manifest (${codexWwddEntry.version} !== ${wwddCodexManifest?.version})`,
+  );
+}
+
 const codexAnalyticsVerifyEntry = codexEntries.find((entry) => entry.name === 'analytics-verify');
 if (!codexAnalyticsVerifyEntry) {
   fail('.agents/plugins/marketplace.json must register analytics-verify');
@@ -371,6 +383,7 @@ const claudeRoster = new Map([
   ['bootstrap-orchestrate', './plugins/orchestrate'],
   ['wwpd', './plugins/wwpd'],
   ['wwed', './plugins/wwed'],
+  ['wwdd', './plugins/wwdd'],
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
@@ -414,6 +427,15 @@ if (!claudeWwedEntry) {
 } else if (claudeWwedEntry.version !== wwedClaudeManifest?.version) {
   fail(
     `wwed version must match between .claude-plugin marketplace and plugin manifest (${claudeWwedEntry.version} !== ${wwedClaudeManifest?.version})`,
+  );
+}
+
+const claudeWwddEntry = claudeEntries.find((entry) => entry.name === 'wwdd');
+if (!claudeWwddEntry) {
+  fail('.claude-plugin/marketplace.json must register wwdd');
+} else if (claudeWwddEntry.version !== wwddClaudeManifest?.version) {
+  fail(
+    `wwdd version must match between .claude-plugin marketplace and plugin manifest (${claudeWwddEntry.version} !== ${wwddClaudeManifest?.version})`,
   );
 }
 
@@ -466,10 +488,25 @@ if (wwedClaudeManifest?.version !== wwedCodexManifest?.version) {
 if (!exists('plugins/wwed/skills/wwed/SKILL.md')) {
   fail('plugins/wwed must ship skills/wwed/SKILL.md');
 }
+if (wwddClaudeManifest?.name !== 'wwdd') {
+  fail('plugins/wwdd/.claude-plugin/plugin.json name must be wwdd');
+}
+if (wwddCodexManifest?.name !== 'wwdd') {
+  fail('plugins/wwdd/.codex-plugin/plugin.json name must be wwdd');
+}
+if (wwddClaudeManifest?.version !== wwddCodexManifest?.version) {
+  fail(
+    `wwdd Claude and Codex manifests must share one version (${wwddClaudeManifest?.version} !== ${wwddCodexManifest?.version})`,
+  );
+}
+if (!exists('plugins/wwdd/skills/wwdd/SKILL.md')) {
+  fail('plugins/wwdd must ship skills/wwdd/SKILL.md');
+}
 // wwpd and wwed are advisory skills loaded by name or description, never a standing nudge.
 for (const [plugin, claudeM, codexM] of [
   ['wwpd', wwpdClaudeManifest, wwpdCodexManifest],
   ['wwed', wwedClaudeManifest, wwedCodexManifest],
+  ['wwdd', wwddClaudeManifest, wwddCodexManifest],
 ]) {
   for (const activationPath of [`plugins/${plugin}/hooks`, `plugins/${plugin}/always-on.md`, `plugins/${plugin}/.nanoclaw-always-on.md`]) {
     if (exists(activationPath)) fail(`${activationPath} must not exist; ${plugin} is invoke-only`);

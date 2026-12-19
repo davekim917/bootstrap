@@ -300,6 +300,7 @@ artifact, environment and command, and invalidate it after relevant changes.
 /plugin install bootstrap-orchestrate@davekim917-bootstrap
 /plugin install wwpd@davekim917-bootstrap
 /plugin install wwed@davekim917-bootstrap
+/plugin install wwdd@davekim917-bootstrap
 /plugin install analytics-verify@davekim917-bootstrap
 /plugin install test-audit@davekim917-bootstrap
 /plugin install comment-rule@davekim917-bootstrap
@@ -324,6 +325,7 @@ codex plugin add bootstrap-workflow-agents@davekim917-bootstrap
 codex plugin add bootstrap-orchestrate@davekim917-bootstrap
 codex plugin add wwpd@davekim917-bootstrap
 codex plugin add wwed@davekim917-bootstrap
+codex plugin add wwdd@davekim917-bootstrap
 codex plugin add analytics-verify@davekim917-bootstrap
 codex plugin add test-audit@davekim917-bootstrap
 codex plugin add comment-rule@davekim917-bootstrap
@@ -337,6 +339,7 @@ codex plugin add bootstrap-workflow-agents@davekim917-bootstrap
 codex plugin add bootstrap-orchestrate@davekim917-bootstrap
 codex plugin add wwpd@davekim917-bootstrap
 codex plugin add wwed@davekim917-bootstrap
+codex plugin add wwdd@davekim917-bootstrap
 codex plugin add analytics-verify@davekim917-bootstrap
 codex plugin add test-audit@davekim917-bootstrap
 codex plugin add comment-rule@davekim917-bootstrap
@@ -606,7 +609,7 @@ Claude, Codex/NanoClaw, or OpenCode sessions after cleanup so cached definitions
   plugin boundary. `sync-agent-skills.mjs` generates the Codex copy from
   `plugins/workflow/skills/shared`, and `parity-lint` fails on any divergence. The orchestrate
   plugin reads no shared contract, so it carries none.
-- Claude and Codex can also install the shared `plugins/wwpd` advisory plugin.
+- Claude and Codex can also install the shared `plugins/wwpd`, `plugins/wwed`, and `plugins/wwdd` advisory plugins.
 - Reviewer identities are bounded prompt roles, never globally installed permanent agents.
 - Mechanically portable skills and shared contracts are generated from the Claude source tree.
 - Shared destructive and protected-file guards are authored once and vendored to the agent plugin.
@@ -631,6 +634,8 @@ bootstrap/
 │   ├── workflow-agents/
 │   ├── orchestrate/
 │   ├── wwpd/
+│   ├── wwed/
+│   ├── wwdd/
 │   └── comment-rule/
 ├── evals/
 ├── scripts/
