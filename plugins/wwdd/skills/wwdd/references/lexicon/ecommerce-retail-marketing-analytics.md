@@ -1,0 +1,250 @@
+# E-commerce, Retail & Marketing Analytics — Canonical Vocabulary
+
+Merchandising, inventory, attribution and media mix — where spend looks efficient until you test it.
+
+Local DataLexicon reference for `wwdd`, used only when the DataLexicon MCP server is not
+installed. Each entry: **Term** (`slug`) — one-line meaning. *Aliases* help recognition.
+**Do** is the canonical rule; **Avoid** is the anti-pattern, applied as a hard constraint.
+Read only the entries your task needs, and look up companion terms by slug in the file
+named by [INDEX.md](INDEX.md).
+
+- **Adstock & Diminishing Returns (MMM)** (`adstock-diminishing-returns`) — Ad effects carry over into later weeks and each extra dollar buys less lift.
+  - *Aliases:* MMM; marketing mix modeling; adstock; carryover; Hill saturation
+  - **Do:** Model media with geometric adstock + Hill saturation and allocate on marginal ROAS.
+  - **Avoid:** linear sales ~ spend models with no carryover or saturation.
+- **Marketing Mix Modeling (MMM)** (`marketing-mix-modeling-mmm`) — A regression of sales on transformed media, price, promos and seasonality that yields each channel's contribution and curve.
+  - *Aliases:* media mix model; econometric marketing model; top-down marketing measurement; Bayesian MMM; meridian
+  - **Do:** Model weekly sales with adstocked, saturated media plus price, promo and seasonality controls, and calibrate channel effects against lift tests.
+  - **Avoid:** OLS on raw spend read as channel ROI.
+- **Incrementality & Geo-Lift Testing** (`incrementality-geo-lift`) — Measuring the sales a channel causes by changing spend in randomized regions and comparing them with matched control regions.
+  - *Aliases:* matched-market test; geo holdout; regional lift test; incrementality test; GeoLift
+  - **Do:** Estimate incrementality with randomized or matched geo holdouts adjusted for pre-period sales, sized by a power analysis before launch.
+  - **Avoid:** attributed conversions presented as incremental lift.
+- **Multi-Touch Attribution (Last-Click, Linear, Data-Driven)** (`multi-touch-attribution-mta`) — Rules or models that split credit for a conversion across the tracked ads a user touched; credit is not causal lift.
+  - *Aliases:* MTA; last-click attribution; linear attribution; data-driven attribution; position-based attribution
+  - **Do:** Report attribution under several rules side by side, label it as credit allocation, and calibrate it against incrementality tests.
+  - **Avoid:** last-click credit presented as causal channel ROI.
+- **Long-Term Brand Building vs. Short-Term Activation** (`brand-vs-performance-split`) — Activation buys a short spike; brand building lifts baseline sales slowly but durably. Short windows over-credit activation.
+  - *Aliases:* 60/40 rule; brand vs activation; long and short of it; brand building vs sales activation
+  - **Do:** Evaluate brand and activation spend on separate horizons, reporting short-window response and long-run baseline effects separately.
+  - **Avoid:** judging brand campaigns on 7-day ROAS.
+- **Excess Share of Voice (ESOV) & Market Share Growth** (`share-of-voice-esov`) — Share of voice minus share of market; positive ESOV tends to precede share gains, roughly half a point a year per 10 points.
+  - *Aliases:* ESOV; share of voice; SOV minus SOM; share of voice rule
+  - **Do:** Set and judge media weight as share of voice relative to share of market, using the category's own ESOV history.
+  - **Avoid:** SOV and SOM computed on different market definitions.
+- **Mental & Physical Availability** (`mental-physical-availability`) — Brands grow by being easy to think of in buying situations (mental) and easy to find and buy (physical).
+  - *Aliases:* mental availability; physical availability; category entry points; CEPs; brand salience
+  - **Do:** Diagnose growth by measuring mental availability across category entry points and physical availability across distribution, shelf and search.
+  - **Avoid:** brand health measured only among existing customers.
+- **Double Jeopardy Law (Penetration vs. Loyalty)** (`double-jeopardy-law`) — Small brands have far fewer buyers, and those buyers are slightly less loyal; share gaps are mostly penetration gaps.
+  - *Aliases:* double jeopardy; Ehrenberg's law; penetration-driven growth; DJ pattern
+  - **Do:** Benchmark loyalty against the share-expected double jeopardy line and plan growth mainly through penetration.
+  - **Avoid:** growth plans that depend on large frequency gains among current buyers.
+- **Marginal ROAS (mROAS) vs. Blended ROAS & MER** (`marginal-roas-vs-blended-roas`) — Blended ROAS and MER average over all spend; marginal ROAS is the return on the next dollar, which budget calls need.
+  - *Aliases:* mROAS; blended ROAS; MER; marketing efficiency ratio; next-dollar return
+  - **Do:** Scale or cut spend on marginal ROAS from a response curve, compared with the margin-implied break-even, not on blended ROAS or MER.
+  - **Avoid:** budget increases justified by average ROAS.
+- **Promo Halo Effect & Product Cannibalization** (`halo-effect-cannibalization`) — A promo steals sales from substitutes and lifts complements; net incrementality nets both against the discount given away.
+  - *Aliases:* promo cannibalization; halo lift; net promo incrementality; basket halo; substitution effect
+  - **Do:** Evaluate a promotion on net category margin versus a no-promo baseline, netting cannibalization, halo and the discount on baseline units.
+  - **Avoid:** promoted-SKU unit lift reported as promotion ROI.
+- **Price Elasticity of Demand** (`price-elasticity-of-demand`) — The % change in units sold for a 1% price change; below −1 a cut grows revenue, but not necessarily margin.
+  - *Aliases:* own-price elasticity; PED; demand curve slope; price responsiveness
+  - **Do:** Estimate price elasticity from controlled price variation or a log-log model with promo, seasonality and stockout controls, and evaluate margin as well as revenue.
+  - **Avoid:** elasticity read from raw price-volume correlation.
+- **Contribution Margin (CM1 / CM2 / CM3)** (`contribution-margin-unit-econ`) — Layered order profit: CM1 after product cost, CM2 after fulfillment and payment costs, CM3 after marketing.
+  - *Aliases:* CM1; CM2; CM3; contribution margin layers; order-level unit economics
+  - **Do:** Report order profitability as CM1, CM2 and CM3 on net revenue with documented cost allocation rules.
+  - **Avoid:** gross margin presented as order profit.
+- **AOV Decomposition (UPT × AUR)** (`average-order-value-vs-units`) — Average order value equals units per transaction times average unit retail; split a change into those two drivers.
+  - *Aliases:* AOV; UPT; AUR; basket size decomposition; AOV bridge
+  - **Do:** Decompose AOV changes into UPT and AUR effects with a dollar bridge in a stated order or a log-point bridge, never by adding percent changes.
+  - **Avoid:** summed percent changes presented as an AOV bridge.
+- **Gross-to-Net Revenue Waterfall (Discounts, Returns, Tax)** (`gross-to-net-revenue-waterfall`) — The bridge from gross order value to net revenue: minus cancellations, discounts and returns, with sales tax excluded.
+  - *Aliases:* gross-to-net bridge; revenue waterfall; net sales reconciliation; GMV to net revenue
+  - **Do:** Report revenue through an explicit gross-to-net bridge on one governed definition, excluding tax and reserving for returns on open orders.
+  - **Avoid:** gross order value or tax-inclusive totals presented as revenue.
+- **Return Rate Lag & Net vs. Gross Demand** (`return-rate-net-demand`) — Returns arrive weeks after orders, so recent net demand and return rates look better than they will end up.
+  - *Aliases:* return lag; returns reserve; net demand; cohort return rate
+  - **Do:** Compute return rates by order cohort after the return window closes, and estimate remaining returns for younger cohorts from a lag curve.
+  - **Avoid:** calendar-week returns divided by same-week orders.
+- **Cart & Checkout Abandonment Funnel** (`cart-abandonment-checkout-funnel`) — The share of carts or checkouts that never become orders, measured step by step and over a defined window.
+  - *Aliases:* cart abandonment rate; checkout drop-off; abandoned cart; checkout step conversion
+  - **Do:** Report cart and checkout abandonment step by step with an explicit scope and window, segmented by device and customer type.
+  - **Avoid:** same-session abandonment presented as lost sales.
+- **Market Basket Analysis (Support, Confidence & Lift)** (`market-basket-affinity-lift`) — Finds items bought together: support is pair frequency, confidence is P(B | A), lift compares that with B's base rate.
+  - *Aliases:* association rules; basket affinity; apriori; frequently bought together; product affinity lift
+  - **Do:** Rank association rules by lift with minimum support and pair-count filters, and test any cross-sell action before claiming impact.
+  - **Avoid:** rules ranked by confidence alone.
+- **Sell-Through Rate & Weeks of Supply (WOS)** (`sell-through-rate-weeks-supply`) — Sell-through is units sold ÷ units available; weeks of supply is on-hand ÷ expected weekly sales.
+  - *Aliases:* sell-through; STR; weeks of supply; WOS; weeks of cover
+  - **Do:** Report sell-through on beginning stock plus receipts and weeks of supply on forecast demand, read alongside stockout and lost-sales estimates.
+  - **Avoid:** high sell-through read as success without checking for stockouts.
+- **GMROI (Gross Margin Return on Inventory Investment)** (`gmroi-inventory-productivity`) — Gross margin dollars earned per dollar of average inventory at cost; rich margins with slow turns can still return little.
+  - *Aliases:* GMROI; inventory productivity; margin return on inventory; GM dollars per inventory dollar
+  - **Do:** Compute GMROI on trailing-year gross margin over 13-point average inventory at cost, and read it with margin and turns.
+  - **Avoid:** GMROI on a period-end inventory snapshot.
+- **Safety Stock, Lead Time & Reorder Point** (`safety-stock-reorder-point`) — Reorder when stock hits expected lead-time demand plus a buffer sized by demand uncertainty and the target service level.
+  - *Aliases:* safety stock; reorder point; ROP; cycle service level; lead-time demand
+  - **Do:** Set reorder points per SKU as a service-level quantile of lead-time demand built from forecast error and lead-time variability.
+  - **Avoid:** flat weeks-of-cover safety stock for every SKU.
+- **ABC–XYZ SKU Inventory Classification** (`abc-xyz-sku-classification`) — Classifies SKUs by value share (ABC) and demand variability (XYZ) to set service levels and planning methods per cell.
+  - *Aliases:* ABC analysis; XYZ analysis; ABC-XYZ matrix; SKU segmentation for inventory
+  - **Do:** Segment SKUs by value share and demand variability and assign service levels and forecasting methods per ABC–XYZ cell.
+  - **Avoid:** one service level and forecasting method for every SKU.
+- **Markdown Optimization & Salvage Margin** (`markdown-optimization-clearance`) — Choosing when and how deeply to mark down aging stock to maximize total margin, including what leftovers fetch at salvage.
+  - *Aliases:* markdown optimization; clearance pricing; salvage value; markdown cadence; end-of-season clearance
+  - **Do:** Choose markdown timing and depth by simulating total margin over the remaining weeks, including salvage value for leftover units.
+  - **Avoid:** blanket markdowns judged by units cleared.
+- **Comparable Store Sales (Comp / Same-Store Growth)** (`comparable-store-sales-comp`) — Year-over-year sales growth for stores open and fully operating in both periods, excluding growth from new doors.
+  - *Aliases:* comps; same-store sales; like-for-like sales; LFL growth; comp store base
+  - **Do:** Compute comp sales only on store-weeks eligible in both years, on an aligned fiscal calendar, and state the eligibility rule.
+  - **Avoid:** total sales growth labeled as comp growth.
+- **Omnichannel Attribution (Online-to-Store & BOPIS)** (`omnichannel-bopis-attribution`) — Credits marketing with sales wherever they complete (shipped, pickup or in store), with one owning record per order.
+  - *Aliases:* BOPIS attribution; online-to-offline attribution; ROPO; store visit attribution; omnichannel measurement
+  - **Do:** Attribute media to shipped, BOPIS and identity-matched store orders with one owning record per order, and confirm store effects with geo tests.
+  - **Avoid:** web-only attribution for store-heavy retailers, or BOPIS counted twice.
+- **Branded Search Cannibalization** (`paid-search-brand-cannibalization`) — Brand search ads mostly reach people already looking for you; many clicks would have gone to the organic listing anyway.
+  - *Aliases:* brand keyword cannibalization; branded keyword incrementality; brand bidding test; paid vs organic brand clicks
+  - **Do:** Measure brand search incrementality with geo or schedule on/off tests on total paid plus organic conversions, not platform-attributed ROAS.
+  - **Avoid:** platform brand-search conversions reported as incremental.
+- **View-Through vs. Click-Through Attribution Windows** (`view-through-vs-click-through`) — Click and view windows decide which later conversions an ad claims; longer windows and view credit sweep in organic buyers.
+  - *Aliases:* view-through attribution; VTA; click-through window; post-view conversions; lookback window
+  - **Do:** Report conversions under explicit click and view windows and calibrate each window against holdout-measured incremental conversions.
+  - **Avoid:** long view-through windows treated as ad effect.
+- **Blended CAC vs. Paid vs. Incremental CAC** (`cac-blended-vs-paid-incremental`) — Three acquisition-cost denominators: all new customers, platform-claimed ones, or only those the spend actually caused.
+  - *Aliases:* blended CAC; paid CAC; incremental CAC; iCAC; customer acquisition cost
+  - **Do:** Report blended, paid and incremental CAC side by side and base scaling decisions on holdout-measured incremental CAC with its interval.
+  - **Avoid:** blended or platform-attributed CAC used to justify scaling.
+- **Cross-Channel Budget Allocation Under Saturation** (`media-saturation-budget-allocation`) — With saturating channels, a budget earns most when the next dollar returns the same in every funded channel.
+  - *Aliases:* equimarginal allocation; media budget optimizer; cross-channel budget split; mROAS equalization
+  - **Do:** Allocate budget by equalizing marginal ROAS across channels from response curves, within the spend bounds the models support.
+  - **Avoid:** budget split by average ROAS.
+- **Ad Creative Fatigue & Frequency Capping** (`creative-fatigue-frequency-cap`) — An ad's response decays as the same people see it repeatedly; caps and fresh creative slow or reset the decline.
+  - *Aliases:* creative fatigue; ad wear-out; frequency cap; creative refresh cadence
+  - **Do:** Track response by frequency and creative age and set caps and refresh cadence from the measured decay.
+  - **Avoid:** campaign-average CTR used to judge creative wear-out.
+- **Ghost Ads & PSA Holdout Experiments** (`holdout-ghost-ads`) — Randomized ad holdouts that compare exposed users with control users who would have been exposed, not with the unexposed.
+  - *Aliases:* ghost ads; PSA holdout; conversion lift study; counterfactual ad exposure; intent-to-treat ad test
+  - **Do:** Measure ad lift with randomized holdouts comparing exposed users with counterfactually exposed controls (ghost ads or PSA), never exposed vs unexposed.
+  - **Avoid:** exposed vs unexposed comparisons reported as lift.
+- **New-to-Brand (NTB) vs. Existing-Customer Ad Spend** (`new-to-brand-vs-repeat-roas`) — Splits ad-driven sales into new-to-brand and existing customers; the highest-ROAS campaigns often just reach existing buyers.
+  - *Aliases:* NTB; new-to-brand ROAS; NTB share; new vs existing customer ROAS
+  - **Do:** Split ad performance into new-to-brand and existing-customer revenue and judge campaigns on incremental new-customer value.
+  - **Avoid:** blended attributed ROAS used to rank campaigns.
+- **Assortment Long-Tail & SKU Rationalization** (`sku-rationalization-long-tail`) — Pruning slow sellers to cut complexity; the revenue at risk depends on how much of their demand transfers to remaining items.
+  - *Aliases:* SKU rationalization; assortment pruning; tail SKU delisting; range review; long-tail assortment
+  - **Do:** Size SKU cuts by revenue at risk adjusted for estimated demand transfer and basket effects, and validate in test stores.
+  - **Avoid:** delisting by velocity rank alone.
+- **Geo-Lift Calibrated Bayesian MMM Priors** (`mmm-lift-test-prior-calibration`) — Geo-lift and holdout results set as MMM priors so collinear channels stop trading credit.
+  - *Aliases:* lift-calibrated MMM; experiment-calibrated priors; MMM calibration; ROI priors from lift tests
+  - **Do:** Encode geo-lift or holdout results as ROI priors or calibration terms in the MMM, and label which channels are experiment-anchored.
+  - **Avoid:** uncalibrated MMM credit splits between channels that always flight together.
+- **Platform Self-Attribution Over-Counting (>100% Sum)** (`platform-roas-overcounting-sum`) — Each ad platform claims every order it touched, so summed platform claims exceed real orders.
+  - *Aliases:* platform over-attribution; summed platform conversions; self-attributed conversions; walled-garden attribution overlap
+  - **Do:** Reconcile summed platform-reported conversions to backend orders and allocate on de-duplicated or incremental measures.
+  - **Avoid:** adding self-reported conversions or revenue across ad platforms.
+- **MER & aMER (Acquisition Marketing Efficiency Ratio)** (`mer-marketing-efficiency-ratio`) — Total revenue ÷ total paid spend (MER) and new-customer revenue ÷ acquisition spend (aMER).
+  - *Aliases:* aMER; acquisition MER; new-customer MER; media efficiency ratio
+  - **Do:** Compute MER and aMER from backend net revenue and total paid spend as guardrails, and allocate budget on marginal returns.
+  - **Avoid:** MER or aMER used as a channel scaling rule.
+- **MMM Spend-Seasonality Endogeneity Bias** (`mmm-endogeneity-spend-seasonality`) — Spend rises with demand, so MMM without demand controls credits seasonality to the ads.
+  - *Aliases:* spend endogeneity; seasonal spend confounding; Q4 spend bias; demand-driven spend
+  - **Do:** Control MMM for seasonality, holidays and a demand proxy, or use experiments, before reading channel ROI.
+  - **Avoid:** regressing sales on spend that was planned around expected demand.
+- **Post-Purchase Attribution Survey Triangulation (HDYHAU)** (`post-purchase-survey-triangulation`) — Asking new buyers where they heard of you to catch podcast, creator and word-of-mouth demand.
+  - *Aliases:* HDYHAU; how did you hear about us; post-purchase survey; self-reported attribution; zero-party attribution
+  - **Do:** Triangulate weighted post-purchase survey shares with click attribution, MMM and lift tests to size untracked channels.
+  - **Avoid:** treating click attribution or raw survey shares alone as channel truth.
+- **Click/View Lookback Window Sensitivity** (`attribution-lookback-window-bias`) — Longer click or view windows credit more existing buyers to ads without adding a single order.
+  - *Aliases:* attribution lookback; view-through window; 1-day click window; attribution setting sensitivity
+  - **Do:** Fix and label one lookback window per channel type, report window sensitivity, and judge incrementality with holdouts.
+  - **Avoid:** ROAS gains created by lengthening the attribution window.
+- **Retargeting High-Intent Organic Capture Trap** (`retargeting-organic-capture-trap`) — Retargeting reaches people about to buy anyway: platform ROAS soars, holdout lift is tiny.
+  - *Aliases:* retargeting incrementality; cart abandoner retargeting bias; remarketing capture; intent capture
+  - **Do:** Measure retargeting with a randomized holdout of the same audience and allocate on incremental ROAS.
+  - **Avoid:** platform ROAS for audiences already likely to buy.
+- **Geo-Lift Market Matching & Power Sizing** (`geo-experiment-market-matching`) — Picking test and control markets by pre-period fit, and sizing power, before a geo test runs.
+  - *Aliases:* market matching; geo power analysis; synthetic control market selection; DMA pairing
+  - **Do:** Match geo test markets on pre-period sales, size power with placebo tests on history, and freeze the design before launch.
+  - **Avoid:** naive random state splits or controls chosen after the test.
+- **Long-Term Brand Adstock vs. Short-Term Conversion** (`upper-funnel-lagged-adstock-carryover`) — Brand and video effects pay back over weeks or months; a 7-day click window sees the start.
+  - *Aliases:* brand carryover; long-term advertising effect; lagged brand effect; upper-funnel payback
+  - **Do:** Measure brand media with channel-specific long adstock and holdouts that cover the carryover horizon, and report carryover-inclusive ROAS.
+  - **Avoid:** judging upper-funnel spend on short click-window ROAS.
+- **Promo Decomposition: Baseline, Incremental, Pull-Forward & Halo** (`promo-baseline-vs-incremental-lift`) — Splitting promo sales into baseline, true lift, pull-forward and halo instead of all-on-sale.
+  - *Aliases:* promo lift decomposition; promotional baseline; post-promo dip; net promo lift
+  - **Do:** Decompose promo sales into modeled baseline, incremental, pull-forward and halo or cannibalization, and report promo profit.
+  - **Avoid:** counting all discounted units as promo lift.
+- **Cross-Price Elasticity & Good-Better-Best Tiering** (`cross-price-elasticity-substitution`) — How a price change on one SKU moves demand to sibling tiers versus out of the brand.
+  - *Aliases:* substitution matrix; good-better-best; price tier ladder; diversion ratio; trade-down
+  - **Do:** Price tiers on the own- and cross-elasticity matrix and net volume diverted between tiers against volume lost to the brand.
+  - **Avoid:** single-SKU elasticity that treats all lost units as lost to the brand.
+- **Free-Shipping Threshold AOV Optimization** (`free-shipping-threshold-aov-bimodal`) — Setting the free-shipping minimum just above typical baskets, judged on margin after shipping.
+  - *Aliases:* free shipping threshold; free shipping minimum; threshold bunching; basket-builder threshold
+  - **Do:** Test free-shipping thresholds on conversion and contribution per session after shipping and returns, not on AOV.
+  - **Avoid:** picking the threshold that maximizes AOV.
+- **Bundle Attach Rate & Margin-Dilution Audit** (`bundle-attach-rate-margin-check`) — Checking that bundles add contribution per order, not discount items already bought together.
+  - *Aliases:* bundle margin dilution; bundle attach rate; bundle cannibalization; bundle profitability audit
+  - **Do:** Judge bundles on contribution per order versus a control, net of the discount given on baseline co-purchases.
+  - **Avoid:** gross AOV or bundle unit counts as proof a bundle works.
+- **Promotional Conditioning & Reference-Price Erosion** (`markdown-cadence-price-anchoring`) — Frequent discounting trains buyers to wait for deals and resets the price they see as normal.
+  - *Aliases:* promotional conditioning; reference price erosion; discount dependency; full-price erosion
+  - **Do:** Track promo share of units and full-price conversion over quarters before adding promotional events.
+  - **Avoid:** approving promotions on single-event lift alone.
+- **Price-Test Interference & Historical Price Variance** (`dynamic-pricing-demand-censorship`) — History-based elasticity fails when prices rarely moved or only fell in weak-demand weeks.
+  - *Aliases:* price endogeneity; observational elasticity bias; clearance price confounding; price test leakage
+  - **Do:** Estimate price elasticity from randomized or demand-independent price variation, with demand-state controls and leakage checks.
+  - **Avoid:** regressing units on historical prices that moved only with clearance or promotions.
+- **Open-to-Buy (OTB) Inventory Planning** (`open-to-buy-otb-budget`) — Buying budget = planned sales + markdowns + target end stock − start stock − stock on order.
+  - *Aliases:* open to buy; OTB; merchandise purchase budget; receipt plan
+  - **Do:** Compute open-to-buy from forecast sales, planned markdowns and target ending stock minus on-hand and on-order, at one valuation.
+  - **Avoid:** purchase budgets that ignore open orders or planned markdowns.
+- **Inventory Turnover & Days Inventory Outstanding (DIO)** (`inventory-turnover-vs-dio`) — COGS ÷ average inventory at cost, and its inverse in days, read by category, never blended.
+  - *Aliases:* inventory turns; stock turn; days inventory outstanding; inventory days on hand
+  - **Do:** Compute turns and DIO at cost on average inventory by category, read with margin and in-stock rate.
+  - **Avoid:** one blended turnover figure, or turns on ending inventory.
+- **Broken-Size / Assortment Fragmentation Penalty** (`size-color-broken-assortment`) — A style with units left can still lose most of its sales once the core sizes sell out.
+  - *Aliases:* broken size run; broken assortment; size run fragmentation; core size stockout
+  - **Do:** Measure availability weighted by the size curve and correct censored sales during broken-size periods.
+  - **Avoid:** style-level unit counts treated as availability.
+- **In-Stock Rate (Weighted by Demand Velocity)** (`stockout-lost-sales-rate`) — In-stock % weighted by each SKU's demand, so a hero stockout counts more than a dead SKU.
+  - *Aliases:* demand-weighted in-stock; weighted availability; on-shelf availability; lost sales rate
+  - **Do:** Weight in-stock rate by expected demand per SKU-location and report estimated lost units.
+  - **Avoid:** unweighted SKU in-stock percentages.
+- **New-Product Launch Analog & Ramp Curve** (`new-item-launch-analog-curve`) — Forecasting a new SKU from similar past launches, then rescaling fast on week 1–2 sales.
+  - *Aliases:* launch ramp curve; new SKU forecast; analog launch matching; like-for-like launch curve
+  - **Do:** Forecast new SKUs from several attribute-matched analog launch curves with an interval, and rescale on early weeks.
+  - **Avoid:** category averages or a single analog treated as certain.
+- **Wardrobing / Size-Bracketing Return Rate** (`return-bracketing-sizing-abuse`) — Separating bracketing and wear-and-return from defect returns so fit isn't misread as quality.
+  - *Aliases:* bracketing; size bracketing; wardrobing; serial returners; multi-size ordering
+  - **Do:** Classify returns by order pattern, reason and customer history, and net bracketing out before judging product quality.
+  - **Avoid:** reading raw style return rates as defect rates.
+- **Reverse Logistics Cost & Restock Recovery Rate** (`reverse-logistics-net-recovery`) — The real cost of a return: shipping, handling and refurbishment, minus what can be resold.
+  - *Aliases:* reverse logistics; return recovery rate; restock rate; returns net recovery; cost per return
+  - **Do:** Cost returns with shipping, handling, refurbishment and the disposition mix, and fold net recovery into SKU margin.
+  - **Avoid:** assuming returned units are fully restocked at no cost.
+- **Contribution Margin Tiers (CM1 / CM2 / CM3)** (`cm1-cm2-cm3-contribution-tiers`) — One governed cost-to-tier map for CM1, CM2 and CM3, so no query mixes contribution tiers.
+  - *Aliases:* contribution tier mixing; CM tier definitions; governed contribution tiers; cost-to-tier mapping
+  - **Do:** Report contribution as named CM1, CM2 and CM3 tiers from one governed cost-to-tier mapping.
+  - **Avoid:** an unlabeled contribution margin that mixes tiers.
+- **Fully-Loaded Landed Cost (Freight, Duties & Shrink)** (`landed-cost-cogs-allocation`) — Unit cost including inbound freight, duties, tariffs and shrink, not just the factory invoice.
+  - *Aliases:* landed cost; fully loaded COGS; landed COGS; freight and duty allocation
+  - **Do:** Compute COGS at landed cost, allocating freight by cube or weight and duty by customs value, plus shrink.
+  - **Avoid:** gross margin from invoice cost or per-unit freight averages.
+- **Marketplace GMV vs. Net Revenue (Take Rate)** (`gmv-vs-net-revenue-take-rate`) — GMV is sellers' sales passing through; marketplace revenue is GMV × take rate.
+  - *Aliases:* take rate; gross merchandise value; marketplace net revenue; rake
+  - **Do:** Report marketplace revenue as GMV × take rate and compute growth, margins and multiples on net revenue.
+  - **Avoid:** GMV presented or valued as company revenue.
+- **First-Order Contribution vs. Cohort Payback Window** (`first-order-profitability-vs-payback`) — Whether a new customer must pay back on the first order or within a 60–180 day repeat window.
+  - *Aliases:* first-order profitability; cohort payback; payback window; first-order CM3
+  - **Do:** Set acquisition limits from first-order CM3 or a cohort payback window on cumulative contribution against fully loaded CAC.
+  - **Avoid:** payback measured on revenue or blended CAC.
+- **Channel / Category Mix-Shift Illusion** (`channel-mix-shift-aov-illusion`) — Blended AOV or margin falls because a cheap channel grew faster, not because a segment fell.
+  - *Aliases:* channel mix dilution; rate vs mix decomposition; AOV mix shift; mix-adjusted AOV
+  - **Do:** Decompose blended AOV, margin or conversion changes into rate and mix effects by segment before diagnosing them.
+  - **Avoid:** explaining blended metric moves without a mix decomposition.
+- **Marketplace Search-to-Fill Liquidity & Zero-Result Rate** (`marketplace-supply-demand-liquidity`) — Share of searches that end in a match, by geo and category, to tell supply from demand limits.
+  - *Aliases:* marketplace liquidity; search-to-fill rate; zero-result rate; supply-constrained market
+  - **Do:** Measure search-to-fill, zero-result rate and supply utilization per geo × category to pick the constrained side.
+  - **Avoid:** one global marketplace conversion rate.

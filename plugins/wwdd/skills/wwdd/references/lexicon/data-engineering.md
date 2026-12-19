@@ -1,0 +1,330 @@
+# Data Engineering — Canonical Vocabulary
+
+Ingestion, storage, streaming and orchestration — where AI-generated pipelines break in production.
+
+Local DataLexicon reference for `wwdd`, used only when the DataLexicon MCP server is not
+installed. Each entry: **Term** (`slug`) — one-line meaning. *Aliases* help recognition.
+**Do** is the canonical rule; **Avoid** is the anti-pattern, applied as a hard constraint.
+Read only the entries your task needs, and look up companion terms by slug in the file
+named by [INDEX.md](INDEX.md).
+
+- **Idempotency** (`idempotency`) — Running a job once or five times for the same window yields the same destination state.
+  - *Aliases:* idempotent pipeline; safe retries; rerunnable job; exactly-once effect; rerun-safe
+  - **Do:** Make every write idempotent: replace an explicit logical partition or MERGE on a stable key.
+  - **Avoid:** bare INSERT/append writes that duplicate data on retry.
+- **Backfill** (`backfill`) — Reprocess historical partitions after a fix — parameterized by logical date, with capped concurrency.
+  - *Aliases:* historical reprocessing; reload history; catch-up run; replay; catchup-run
+  - **Do:** Parameterize every pipeline by logical date range and cap backfill concurrency; cascade downstream rebuilds.
+  - **Avoid:** hardcoded CURRENT_DATE - 1 filters that make history unreplayable.
+- **Change Data Capture (CDC)** (`change-data-capture`) — Stream inserts, updates and deletes from the database log instead of polling updated_at.
+  - *Aliases:* CDC; log-based replication; WAL streaming; binlog-replication; Debezium
+  - **Do:** Replicate OLTP tables with log-based CDC, keep op/LSN/ts metadata, dedupe by latest LSN and soft-delete.
+  - **Avoid:** updated_at polling on tables that hard-delete.
+- **Freshness SLA & Staleness** (`freshness-sla`) — The maximum acceptable data age before alerting or blocking consumers — measured on event time.
+  - *Aliases:* freshness check; staleness; data SLA; source freshness; data latency SLO
+  - **Do:** Define warn/error freshness SLAs on event timestamps and block stale data with a circuit breaker.
+  - **Avoid:** treating job success (exit code 0) as freshness.
+- **Partition Pruning** (`partition-pruning`) — Filter directly on the partition column so the engine skips whole partitions — never wrap it in a function.
+  - *Aliases:* partition elimination; predicate pushdown; block pruning; micro-partition pruning
+  - **Do:** Filter on the bare partition column and transform the literal bound so the engine can prune.
+  - **Avoid:** wrapping partition columns in DATE()/DATE_TRUNC()/TO_CHAR() in WHERE.
+- **Late-Arriving Data** (`late-arriving-data`) — Events that land hours or days after they happened — size your lookback to measured p99 lag.
+  - *Aliases:* late events; out-of-order events; watermark; event time vs ingestion time; arrival lag
+  - **Do:** Track event_at and ingested_at; set the incremental lookback ≥ measured p99 arrival lag.
+  - **Avoid:** event_at >= CURRENT_DATE - 1 filters that drop late events forever.
+- **Data Engineering Lifecycle** (`data-engineering-lifecycle`) — The five stages data moves through (generation, ingestion, storage, transformation, serving), designed as one system.
+  - *Aliases:* DE lifecycle; generation to serving; data lifecycle stages; ingest-store-transform-serve
+  - **Do:** Trace requirements backward from serving through transformation, storage and ingestion to generation, and name an owner and SLA per stage.
+  - **Avoid:** designing one stage or tool in isolation without the serving freshness and source-change paths.
+- **Data Engineering Undercurrents** (`de-undercurrents`) — Concerns that cut across every lifecycle stage: security, data management, DataOps, architecture, orchestration, code.
+  - *Aliases:* DE undercurrents; cross-cutting concerns; security, DataOps, orchestration; data platform hygiene
+  - **Do:** Check security, data management, DataOps, architecture, orchestration and software engineering for every pipeline, sized to the data's sensitivity.
+  - **Avoid:** hardcoded credentials, untested deploys and cron-only scheduling in production pipelines.
+- **Batch vs. Stream Processing** (`batch-vs-streaming`) — Process data in scheduled bounded chunks or continuously as events arrive; pick by freshness need, not hype.
+  - *Aliases:* batch or streaming; micro-batch; real-time vs batch; bounded vs unbounded data
+  - **Do:** Choose batch, micro-batch or streaming from each consumer's freshness requirement in minutes, and default to the simplest mode that meets it.
+  - **Avoid:** streaming for daily-read reports, or per-minute full-scan batch jobs posing as real time.
+- **Write-Ahead Log (WAL)** (`write-ahead-log`) — Databases append every change to a durable log before touching data files, enabling crash recovery, replicas and CDC.
+  - *Aliases:* WAL; redo log; transaction log; binlog; commit log
+  - **Do:** Treat the WAL as the durable source of change: keep it flushed on commit, monitor replication slot lag and drop unused slots.
+  - **Avoid:** fsync or synchronous_commit disabled in production, and abandoned replication slots.
+- **At-Least-Once vs. Exactly-Once Semantics** (`exactly-once-semantics`) — Whether a stream job can lose, duplicate or exactly preserve each event across crashes and retries.
+  - *Aliases:* delivery guarantees; exactly-once processing; at-least-once delivery; effectively once; EOS
+  - **Do:** Make stream sinks effectively-once: commit offsets after writing and key every write on a stable event id via MERGE or a transactional commit.
+  - **Avoid:** pre-write offset commits and blind INSERT sinks presented as exactly-once.
+- **Event-Time Watermarking** (`watermarking`) — A stream's running estimate that no older events remain, which decides when windows close and what counts as late.
+  - *Aliases:* watermark; allowed lateness; event-time progress; bounded out-of-orderness
+  - **Do:** Set the watermark delay from the measured lateness distribution and send events behind it to a side output with a drop counter.
+  - **Avoid:** guessed watermark delays and silently discarded late events.
+- **Event Time vs. Processing Time** (`event-time-vs-processing-time`) — When something happened versus when the pipeline saw it; grouping by the wrong one moves events between days.
+  - *Aliases:* event_time vs processed_at; occurrence time vs arrival time; business time vs system time; processing-time skew
+  - **Do:** Bucket metrics by source event_time, drive incremental loads by processed_at, and keep both columns on every row.
+  - **Avoid:** grouping business metrics by load or processing timestamps.
+- **Dead-Letter Queue (DLQ)** (`dead-letter-queue`) — A side queue that holds records a consumer cannot process, so one bad message neither halts nor silently vanishes.
+  - *Aliases:* DLQ; poison message queue; error topic; quarantine queue
+  - **Do:** Route records that fail after bounded retries to a DLQ with error context, alert on its depth and replay them idempotently after the fix.
+  - **Avoid:** crash-looping on poison messages or silently skipping bad records.
+- **Stream Backpressure** (`backpressure`) — A slow stage signals upstream to slow down, so overload becomes bounded lag instead of crashes or dropped data.
+  - *Aliases:* back-pressure; consumer lag; flow control; slow consumer
+  - **Do:** Size stream consumers for headroom below saturation, rely on pull or credit-based backpressure, and alert on the consumer lag trend.
+  - **Avoid:** unbounded buffers, consumers beyond partition count and steady-state utilization near 100%.
+- **Small-File Compaction** (`compaction-small-files`) — Rewriting many tiny lake files into fewer large ones so queries stop paying per-file open and planning overhead.
+  - *Aliases:* small-files-problem; file compaction; OPTIMIZE; rewrite_data_files; bin-packing
+  - **Do:** Schedule compaction to a target file size on the partitions people query, and expire old snapshots after each rewrite.
+  - **Avoid:** streaming writes with no compaction, or compaction that skips the newest partitions.
+- **Columnar vs. Row-Oriented Storage** (`columnar-vs-row-storage`) — Row stores keep each record together for fast lookups and writes; column stores keep each column together for scans.
+  - *Aliases:* column store vs row store; columnar format; Parquet vs row store; OLAP storage layout
+  - **Do:** Match storage layout to access pattern: row stores for point reads and writes, columnar stores for scans and aggregates, connected by CDC.
+  - **Avoid:** heavy analytics on the OLTP primary and row-at-a-time updates in columnar warehouses.
+- **Clustering & Z-Ordering** (`clustering-z-ordering`) — Co-locating rows with similar key values in the same files so min/max metadata lets queries skip most files.
+  - *Aliases:* cluster key; Z-order; liquid clustering; data skipping; sort order
+  - **Do:** Cluster or Z-order on the high-cardinality columns that dominate query filters, and filter on those raw columns so file statistics can skip data.
+  - **Avoid:** clustering keys chosen without query history, or too many Z-order columns.
+- **ETL vs. ELT** (`etl-vs-elt`) — Transform data before loading it into the warehouse (ETL) or load raw data first and transform inside it (ELT).
+  - *Aliases:* extract transform load; extract load transform; EtLT; transform before or after load
+  - **Do:** Load raw data first and keep business logic in versioned SQL models, applying in-flight transforms only for privacy, typing or volume.
+  - **Avoid:** business logic hidden in ingestion tools and discarded raw data.
+- **Reverse ETL & Operational Analytics** (`reverse-etl`) — Syncing modeled warehouse tables back into CRMs, ad platforms and apps so operational teams can act on them.
+  - *Aliases:* reverse etl; data activation; operational analytics; warehouse-to-SaaS sync
+  - **Do:** Sync reverse-ETL models by upserting only changed rows on a stable external id, gated on upstream tests.
+  - **Avoid:** full-table pushes or matching on mutable fields that duplicate or blank out CRM records.
+- **DAG Orchestration & Task Dependencies** (`orchestration-dag-scheduling`) — Declaring tasks and their upstream dependencies so a scheduler runs, retries and skips them in the right order.
+  - *Aliases:* workflow orchestration; task dependencies; airflow dag; dagster assets; pipeline scheduling
+  - **Do:** Declare every upstream dependency as a DAG edge and parameterize each task by its logical date.
+  - **Avoid:** staggered cron timings or permissive trigger rules standing in for real dependencies.
+- **Polling Sensors vs. Event-Driven Triggers** (`sensor-vs-event-driven-trigger`) — Waiting for upstream data by repeatedly checking for it, versus starting work when the upstream emits an event.
+  - *Aliases:* airflow sensor; deferrable operator; event-driven pipeline; file arrival trigger; poke vs reschedule
+  - **Do:** Trigger downstream work from producer events or asset updates; where polling is unavoidable, use deferrable sensors with timeouts.
+  - **Avoid:** poke-mode sensors without timeouts that hold worker slots or wait forever.
+- **Partition Skew & Hot Keys** (`data-skew-hot-partition`) — One key or partition holds far more rows than the rest, so a single task or shard does most of the work.
+  - *Aliases:* data skew; hot partition; hot key; straggler task; skewed join
+  - **Do:** Profile key cardinality and per-partition row counts before choosing a partition key, and salt or isolate hot keys.
+  - **Avoid:** scaling compute to fix a straggler, or partitioning on low-cardinality or NULL-heavy keys.
+- **Distributed Shuffle & Disk Spill** (`shuffling-network-spill`) — Repartitioning rows across the network for joins and aggregations, and spilling to disk when they outgrow memory.
+  - *Aliases:* shuffle; spill to disk; exchange operator; remote spill; wide transformation
+  - **Do:** Cut shuffled bytes first by filtering, projecting, pre-aggregating or broadcasting, then confirm spill is gone in the profile.
+  - **Avoid:** resizing compute or adding DISTINCT before checking the profile for shuffle volume and spill.
+- **Atomic MERGE / Upsert Semantics** (`upsert-merge-semantics`) — One atomic statement that updates matching keys and inserts new ones, so reloads never duplicate or lose rows.
+  - *Aliases:* upsert; merge into; insert on conflict; idempotent merge
+  - **Do:** Load incrementally with one atomic MERGE on a deduplicated source, guarded by a version or timestamp comparison.
+  - **Avoid:** append INSERTs, split UPDATE plus INSERT, or MERGE on a source with duplicate keys.
+- **Immutable Append-Only Event Log** (`append-only-event-log`) — Record every change as a new immutable event and derive current state from the log instead of updating rows in place.
+  - *Aliases:* event log; event sourcing; append-only table; immutable ledger; commit log
+  - **Do:** Append immutable events with a unique id and sequence, dedupe on event_id, then fold deltas per entity to derive state.
+  - **Avoid:** in-place updates to history, or aggregating raw events without dedupe.
+- **Open ACID Table Formats (Iceberg / Delta)** (`acid-table-formats`) — A metadata layer over Parquet files in object storage that adds atomic commits, snapshots and schema evolution.
+  - *Aliases:* apache iceberg; delta lake; apache hudi; open table format; lakehouse table format
+  - **Do:** Write lake tables through an open table format and a single catalog, and schedule compaction and snapshot expiry.
+  - **Avoid:** raw Parquet directories with hand-rolled overwrites, or a table format with no maintenance plan.
+- **Table Snapshots & Time Travel** (`time-travel-snapshots`) — Querying or restoring a table as it existed at an earlier version or timestamp, within a retention window.
+  - *Aliases:* time travel; table snapshot; AT / BEFORE query; versioned table; point-in-time restore
+  - **Do:** Record the snapshot before risky writes, diff against it, and on failure roll back and rebuild downstream models.
+  - **Avoid:** treating time travel as a backup, or rebuilding tables in ways that sever their history.
+- **Consistency Models & Eventual Consistency** (`read-after-write-consistency`) — What a read is guaranteed to see after a write: the latest value, your own writes, or eventually converging replicas.
+  - *Aliases:* eventual consistency; read-after-write; read your writes; strong consistency; replica lag
+  - **Do:** State the consistency guarantee each read needs and route it to the primary, a lag-checked replica, or an eventual store accordingly.
+  - **Avoid:** assuming replicas, caches or indexes reflect a write the moment it commits.
+- **Transactional Outbox Pattern** (`outbox-pattern`) — Write the business row and its event in one database transaction, then relay the event to the broker afterward.
+  - *Aliases:* outbox table; transactional outbox; dual-write problem; outbox relay
+  - **Do:** Insert the event into an outbox table in the same transaction as the state change, and relay it to the broker via CDC.
+  - **Avoid:** dual writes to the database and the broker from application code.
+- **Log-Based CDC vs. Query-Based Polling** (`cdc-log-vs-query-polling`) — Reading changes from the database's transaction log versus repeatedly querying tables for recently updated rows.
+  - *Aliases:* log-based cdc; query-based cdc; updated_at polling; debezium vs polling; incremental extract
+  - **Do:** Use log-based CDC when deletes, intermediate states or low latency matter; otherwise give polling an overlap window and explicit delete handling.
+  - **Avoid:** updated_at polling presented as complete CDC, or unmonitored replication slots.
+- **Separation of Compute and Storage** (`compute-storage-separation`) — Data lives once in shared object storage while independently sized compute clusters start, scale and pause on demand.
+  - *Aliases:* decoupled compute and storage; elastic warehouses; virtual warehouses; shared-storage architecture
+  - **Do:** Isolate workloads on separately sized, auto-suspending compute over shared storage, with credit budgets and query tags.
+  - **Avoid:** one always-on shared cluster, or sizing up to fix queuing or skew.
+- **Cursor vs. Offset Pagination** (`cursor-vs-offset-pagination`) — Page live APIs by cursor or a unique (updated_at, id) keyset; OFFSET skips or repeats rows when data shifts mid-extract.
+  - *Aliases:* keyset pagination; seek pagination; next_cursor token; page-number pagination
+  - **Do:** Paginate extracts with the provider cursor or a unique (updated_at, id) keyset, and checkpoint the cursor after each committed page.
+  - **Avoid:** OFFSET or page-number loops over data that changes during the extract.
+- **Exponential Backoff with Jitter** (`api-rate-limit-backoff`) — Retry 429s and 5xx with randomized, growing waits so workers spread out instead of stampeding a throttled API.
+  - *Aliases:* retry with jitter; 429 backoff; full jitter; Retry-After handling
+  - **Do:** Retry only retryable API errors with capped exponential backoff and full jitter, honor Retry-After, and share one rate limiter per API key.
+  - **Avoid:** fixed-interval retry loops, unjittered backoff and per-thread quotas that multiply the real request rate.
+- **High-Watermark Incremental Load** (`high-watermark-incremental`) — Pull only rows changed since the saved high-water mark, with a (updated_at, id) tie-breaker and an overlap window.
+  - *Aliases:* incremental extract; watermark column; last_modified cursor; delta load
+  - **Do:** Extract incrementally from a stored (updated_at, id) watermark with an overlap window, dedupe on the primary key, and advance the mark only after commit.
+  - **Avoid:** a bare updated_at > MAX(updated_at) filter or a watermark taken from the wall clock.
+- **Webhook Deduplication Window** (`webhook-deduplication-window`) — Webhook providers retry and reorder deliveries, so key each event by provider ID and drop repeats within a bounded window.
+  - *Aliases:* webhook idempotency; event_id dedupe; at-least-once webhook delivery; replayed webhook
+  - **Do:** Persist webhooks to an inbox keyed by provider event ID with retention covering the full retry horizon, and apply only newer versions.
+  - **Avoid:** synchronous handlers, payload-hash dedupe, short TTLs and arrival-order updates.
+- **Schema Inference Drift Trap** (`schema-inference-drift-trap`) — Auto-inferred CSV/JSON types follow each batch's sample, so a column flips INT to STRING or a field vanishes mid-pipeline.
+  - *Aliases:* inferred schema flip; type inference drift; schema autodetect; JSON type coercion
+  - **Do:** Declare explicit schemas for raw sources, keep unexpected values in a rescue column, and alert on type or column changes.
+  - **Avoid:** relying on per-batch schema inference or autodetect in production loads.
+- **Poison-Pill Record Quarantine** (`poison-pill-quarantine`) — Route one unprocessable record to a quarantine table and keep going, instead of crashing or stalling the stream or batch.
+  - *Aliases:* poison message; bad record quarantine; side output for bad rows; skip and park
+  - **Do:** Quarantine deterministic per-record failures with raw payload and source offset, commit past them, and halt when the quarantine rate crosses a threshold.
+  - **Avoid:** crash-looping on one record, silently dropping bad rows, or quarantining without a rate alarm.
+- **Micro-Batch vs. Continuous Streaming** (`micro-batch-vs-continuous`) — Micro-batches run a small job every trigger interval (seconds of latency); continuous engines process each event on arrival.
+  - *Aliases:* trigger interval; record-at-a-time streaming; continuous processing; Spark trigger vs Flink
+  - **Do:** Pick micro-batch or continuous streaming from a numeric end-to-end latency SLA, and set the trigger interval explicitly.
+  - **Avoid:** continuous engines for minute-level freshness, or sub-second promises from micro-batch triggers.
+- **CDC Tombstone & Soft-Delete Handling** (`change-feed-tombstone-handling`) — Apply CDC delete events and Kafka tombstones downstream, or deleted source rows live on in every warehouse table.
+  - *Aliases:* delete propagation; op=d events; tombstone records; hard delete capture
+  - **Do:** Carry the CDC op through staging and apply deletes explicitly with a MERGE delete branch or a soft-delete flag filtered in every mart.
+  - **Avoid:** upserting after-images only, or treating tombstones as malformed messages.
+- **Merge-on-Read vs. Copy-on-Write** (`deletion-vectors-merge-on-read`) — Copy-on-write rewrites whole files per update for fast reads; merge-on-read logs deletes and pays at read time.
+  - *Aliases:* copy-on-write; merge-on-read; deletion vectors; position delete files; MoR vs CoW
+  - **Do:** Use copy-on-write for read-heavy, rarely updated tables and merge-on-read with scheduled compaction for high-churn upsert or delete workloads.
+  - **Avoid:** copy-on-write on streaming upsert tables, or merge-on-read without compaction.
+- **Manifest & Min/Max Statistics Pruning** (`metadata-manifest-pruning`) — Engines skip files whose min/max column stats exclude the filter, which only works when values are clustered in files.
+  - *Aliases:* data skipping; file skipping; min/max stats pruning; zone maps; manifest pruning
+  - **Do:** Cluster or sort files on selective filter columns and filter them in their stored type so min/max statistics can skip files.
+  - **Avoid:** expecting file skipping on randomly ordered keys, string-typed dates or function-wrapped columns.
+- **Vacuum & Snapshot Expiration Retention** (`vacuum-snapshot-expiration`) — Expire snapshots and delete unreferenced files on a window longer than any live reader, stream lag or time-travel promise.
+  - *Aliases:* VACUUM; expire_snapshots; orphan file cleanup; time-travel retention; remove_orphan_files
+  - **Do:** Expire snapshots and vacuum on a schedule with retention longer than the slowest reader and every time-travel promise.
+  - **Avoid:** zero-hour vacuum, disabled retention checks, or never expiring snapshots.
+- **Hidden Partitioning & Partition Evolution** (`partition-evolution-hidden`) — Partition by a transform like days(event_ts) so plain timestamp filters prune, and change the layout without a rewrite.
+  - *Aliases:* hidden partitioning; partition transforms; partition evolution; days(ts) partitioning
+  - **Do:** Partition with transforms of real columns (days(event_ts), bucket(n, id)) and evolve the spec in place instead of adding derived partition columns.
+  - **Avoid:** string date partition columns that every query must remember to filter, or full rewrites to change granularity.
+- **Over-Partitioning Cardinality Trap** (`over-partitioning-cardinality`) — Partitioning by user_id or a raw timestamp creates millions of tiny partitions, exploding file counts and metadata time.
+  - *Aliases:* too many partitions; high-cardinality partition key; partition explosion; metastore overload
+  - **Do:** Partition only on low-cardinality filter columns sized to roughly 1 GB per partition, and cluster or bucket high-cardinality keys inside.
+  - **Avoid:** partitioning by user_id, order_id or raw timestamps.
+- **Parquet Row-Group & Dictionary Encoding** (`parquet-row-group-sizing`) — Row groups of ~128 MB–1 GB plus dictionary encoding balance predicate pushdown, memory use and scan speed in Parquet.
+  - *Aliases:* row group size; parquet block size; dictionary encoding; parquet page size
+  - **Do:** Write Parquet with row groups of roughly 128 MB–1 GB aligned to file size, sorted on filter columns, with dictionary encoding for low-cardinality columns.
+  - **Avoid:** tiny flush-sized row groups, multi-gigabyte row groups, or unsorted writes that defeat statistics.
+- **Liquid Clustering** (`liquid-clustering`) — Incremental multi-column layout that replaces static partitions plus Z-ORDER, and lets you change keys without a rewrite.
+  - *Aliases:* CLUSTER BY; incremental clustering; clustering keys; Hilbert clustering
+  - **Do:** Use liquid clustering on 1–4 common filter columns with scheduled OPTIMIZE instead of static partitions plus full Z-ORDER rewrites.
+  - **Avoid:** partitioning on skewed tenant keys, too many clustering keys, or clustering without OPTIMIZE.
+- **Zero-Copy Cloning** (`zero-copy-cloning`) — Clone a table or database by copying metadata pointers, not data, for instant QA copies that only pay for what changes.
+  - *Aliases:* zero-copy clone; shallow clone; CREATE TABLE ... CLONE; metadata clone
+  - **Do:** Test against zero-copy clones of production, review their grants, and drop them automatically after use.
+  - **Avoid:** physical CTAS copies for every test run, or clones left alive for months.
+- **Broadcast vs. Sort-Merge Shuffle Join** (`broadcast-vs-shuffle-join`) — Ship a small dimension to every executor instead of shuffling a 500M-row fact across the network to join it.
+  - *Aliases:* broadcast hash join; sort-merge join; map-side join; BROADCAST hint
+  - **Do:** Broadcast small, filtered dimensions and keep statistics current so large facts are never shuffled to join a lookup table.
+  - **Avoid:** shuffle joins against tiny dimensions, or forced broadcasts of tables that no longer fit in memory.
+- **Key Salting for Join Skew** (`key-salting-skew-mitigation`) — Split a hot join key (NULL or a mega-tenant) across N salted sub-keys so one task stops processing most of the data.
+  - *Aliases:* salted join; salting hot keys; skew join mitigation; NULL key skew
+  - **Do:** Profile key frequencies, route NULL keys separately, and salt only the hot keys across N buckets when engine skew handling is not enough.
+  - **Avoid:** scaling out a skewed job, salting every key, or leaving NULL keys in the shuffle.
+- **Adaptive Query Execution (AQE)** (`adaptive-query-execution`) — Re-plan a query between stages from real shuffle sizes: coalesce tiny partitions, switch to broadcast, split skew.
+  - *Aliases:* AQE; runtime query re-optimization; shuffle partition coalescing; dynamic join switching
+  - **Do:** Leave Spark AQE on with skew-join handling, set a generous initial shuffle partition count, and read the final adaptive plan.
+  - **Avoid:** hardcoded shuffle partition counts with AQE disabled, or diagnosing from the pre-execution plan.
+- **Operator Memory Spill to Disk** (`memory-spill-to-disk`) — When a sort, join or aggregate outgrows its memory it spills to disk and slows sharply; fix the data shape before scaling.
+  - *Aliases:* disk spill; bytes spilled to remote storage; sort spill; hash aggregate spill
+  - **Do:** Diagnose spill by operator and task, then fix skew, partition count and column width before adding memory or warehouse size.
+  - **Avoid:** scaling compute blindly to make spill go away.
+- **Predicate Pushdown Busting** (`predicate-pushdown-busting`) — Wrapping a partition or cluster column in a function or cast (DATE(ts), LOWER(col)) stops the engine from pruning files.
+  - *Aliases:* non-sargable predicate; function on partition column; pruning defeated; implicit cast scan
+  - **Do:** Filter partition and cluster columns with raw-column ranges and type-matched literals so predicates reach the scan.
+  - **Avoid:** functions or casts around partition, cluster or join key columns in WHERE clauses.
+- **Dynamic Partition Pruning (DPP)** (`dynamic-partition-pruning`) — Prune fact partitions at runtime from a filtered dimension join, so a quarter filter on dim_date skips years of history.
+  - *Aliases:* DPP; runtime partition pruning; runtime filter; join-based pruning
+  - **Do:** Partition facts on the join key of their most-filtered dimension and join with plain, type-matched equality so runtime pruning applies.
+  - **Avoid:** casts or expressions in fact-to-dimension join conditions.
+- **Spill-Safe Distributed Deduplication** (`spill-safe-deduplication`) — Dedupe by business key with ROW_NUMBER() or QUALIFY, not SELECT DISTINCT * over wide rows that differ in load metadata.
+  - *Aliases:* keyed dedupe; ROW_NUMBER dedupe; QUALIFY dedupe; SELECT DISTINCT trap
+  - **Do:** Deduplicate on an explicit business key with ROW_NUMBER()/QUALIFY and a deterministic tie-breaker, then test key uniqueness.
+  - **Avoid:** SELECT DISTINCT * over wide rows or hashes that include load metadata.
+- **Spot Instance Preemption & Checkpointing** (`spot-preemption-checkpointing`) — Spot capacity can vanish mid-job, so checkpoint state and keep writes idempotent to resume instead of recomputing hours.
+  - *Aliases:* spot interruption; preemptible VMs; checkpointing long jobs; spot reclamation
+  - **Do:** Run spot workloads with on-demand drivers, durable checkpoints and idempotent partition-overwrite sinks so preemption only costs the last interval.
+  - **Avoid:** spot drivers, local-disk checkpoints or append-only sinks on interruptible capacity.
+- **Consumer Group Rebalancing & Lag** (`consumer-group-rebalancing`) — Partitions move when consumers join, leave or stall; eager rebalances pause the whole group and replay uncommitted work.
+  - *Aliases:* consumer rebalance; cooperative sticky assignor; static group membership; max.poll.interval.ms
+  - **Do:** Use cooperative rebalancing with static membership, commit on revocation, and bound work per poll below max.poll.interval.ms.
+  - **Avoid:** eager rebalancing during rolling deploys, timer-based auto-commit, and slow per-record calls inside the poll loop.
+- **Tumbling, Hopping & Session Windows** (`tumbling-hopping-session-windows`) — Fixed, overlapping and inactivity-gap windows answer different questions; choose the window type that matches intent.
+  - *Aliases:* tumbling window; hopping window; sliding window; session window; gap timeout
+  - **Do:** Pick tumbling, hopping or session windows from the business question, never sum overlapping windows, and set session gaps from measured idle time.
+  - **Avoid:** summing hopping-window totals or guessing session gap timeouts.
+- **Stream-Table Duality** (`stream-table-duality`) — A table is the latest value per key of a changelog stream, and a stream is a table's change history; joins must pick one.
+  - *Aliases:* changelog stream; KStream vs KTable; upsert stream; table as a stream of changes
+  - **Do:** Declare each topic as stream or table semantics, enrich events with stream-table or temporal joins, and co-partition on the join key.
+  - **Avoid:** windowed stream joins against slowly changing entity topics, or summing changelog updates as facts.
+- **Stateful Stream-Stream Join State TTL** (`stream-stream-join-ttl`) — Bound stream-to-stream joins with a time interval and state TTL, or join state grows until the job runs out of memory.
+  - *Aliases:* interval join; join state retention; state TTL; windowed stream join
+  - **Do:** Bound every stream-stream join with watermarks and an event-time interval sized to the measured p99 match delay.
+  - **Avoid:** unbounded stream-stream joins, or intervals picked for convenience rather than from the delay distribution.
+- **Log Compaction (Keyed Retention)** (`kafka-log-compaction`) — Compacted topics keep at least the latest record per key instead of deleting by age, so entity state can be rebuilt.
+  - *Aliases:* compacted topic; cleanup.policy=compact; latest value per key; keyed retention
+  - **Do:** Use compacted, keyed topics for entity state, delete with tombstones, and keep tombstone retention longer than any consumer's replay.
+  - **Avoid:** time-only retention for state topics, or compaction on event topics where every record matters.
+- **Partition-Key Ordering Guarantee** (`partition-key-ordering-guarantee`) — Kafka and Kinesis order records only within one partition or shard, so events that must stay ordered need one key.
+  - *Aliases:* per-partition ordering; message key ordering; Kinesis shard ordering; global ordering myth
+  - **Do:** Key messages by the entity whose events must stay ordered, keep producer idempotence on, and never assume order across partitions.
+  - **Avoid:** null keys, event-type keys or partition-count changes on topics that need per-entity order.
+- **Idempotent Producer & Epoch Fencing** (`idempotent-producer-fencing`) — Producer IDs, sequence numbers and epochs let brokers reject duplicate retries and writes from zombie producer instances.
+  - *Aliases:* enable.idempotence; transactional.id fencing; producer epoch; zombie producer
+  - **Do:** Keep producer idempotence with acks=all and give each logical producer a stable transactional.id so restarts fence zombies.
+  - **Avoid:** disabling idempotence, random transactional IDs, or retrying after a fencing error.
+- **Dual-Write Problem** (`dual-write-inconsistency`) — Writing to a database and a message broker in one handler without a shared transaction leaves them silently out of sync.
+  - *Aliases:* dual write; write to db and kafka; non-atomic publish; split write
+  - **Do:** Never write to a database and a broker independently; publish through a transactional outbox or CDC and keep consumers idempotent.
+  - **Avoid:** commit-then-send or send-then-commit handlers.
+- **Asset-Based vs. Task-Based Orchestration** (`asset-based-orchestration`) — Declare the tables the orchestrator must keep fresh and let it derive runs, instead of wiring imperative task DAGs.
+  - *Aliases:* software-defined assets; data-aware scheduling; declarative orchestration; asset freshness policies
+  - **Do:** Model pipelines as declared data assets with explicit upstreams, partitions and freshness policies, triggered by upstream materialization.
+  - **Avoid:** staggered cron timing between dependent tasks, or multi-table tasks that hide lineage.
+- **Dynamic Task Mapping (Fan-Out)** (`dynamic-task-mapping`) — Create one task instance per item found at runtime (tenants, files, partitions) instead of hardcoding tasks at parse time.
+  - *Aliases:* expand(); fan-out tasks; mapped tasks; dynamic partitions
+  - **Do:** Map one bounded, independently retryable task per runtime item, with pooled concurrency and a validating reduce step.
+  - **Avoid:** loops inside a single task or parse-time generated tasks for per-tenant work.
+- **Orchestration Concurrency Pools & Slots** (`concurrency-pools-rate-limits`) — Named slot pools cap how many tasks hit a shared resource at once, so backfills cannot saturate replicas or warehouses.
+  - *Aliases:* airflow pools; task concurrency limits; resource slots; backfill throttling
+  - **Do:** Assign every task that touches a shared resource to a pool sized below that resource's safe concurrency, with live work prioritized over backfills.
+  - **Avoid:** unpooled backfills, one global pool for every resource, or pool sizes based on worker count.
+- **Logical Data Interval vs. Wall-Clock Date** (`dag-idempotent-logical-date`) — Filter by the run's logical data interval, never CURRENT_DATE or now(), so retries and backfills read the right window.
+  - *Aliases:* logical date; data interval; execution date; ds macro; data_interval_start
+  - **Do:** Drive every query filter and output partition from the run's logical data interval parameters.
+  - **Avoid:** CURRENT_DATE, NOW() or datetime.now() inside pipeline logic.
+- **Pipeline Bulkhead Isolation** (`cascade-failure-bulkhead`) — Give Tier-1 pipelines their own pools, queues and compute so one runaway low-priority job cannot make them miss SLAs.
+  - *Aliases:* bulkhead pattern; workload isolation; tiered pipelines; noisy neighbor isolation
+  - **Do:** Tier pipelines by business criticality and give Tier 1 its own pools, queues, compute and quotas.
+  - **Avoid:** running critical and experimental workloads on the same unbounded shared resources.
+- **Stage Checkpointing & Partial Restart** (`checkpoint-restartability`) — Persist each stage's output so a failed load or transform reruns from that stage, not from a costly metered extract.
+  - *Aliases:* restart from failed step; persisted intermediate outputs; resumable pipeline; stage-level retry
+  - **Do:** Persist each pipeline stage's output with a completion marker, keyed by logical date, so retries resume at the failed stage.
+  - **Avoid:** monolithic extract-transform-load tasks that re-extract on any failure.
+- **Atomic Staging-Table Swap** (`atomic-swap-staging-table`) — Build a full refresh in a staging table, validate it, then swap it in atomically so readers never see half-loaded data.
+  - *Aliases:* table swap; write-then-swap; SWAP WITH; blue-green table load
+  - **Do:** Rebuild full-refresh tables in staging, validate them, and swap atomically only when checks pass.
+  - **Avoid:** truncate-and-reload in place or unvalidated swaps.
+- **Shadow Pipeline Parallel Run** (`shadow-pipeline-parallel-run`) — Run old and new pipelines side by side on the same inputs and diff outputs by key and row hash before cutting over.
+  - *Aliases:* parallel run; shadow mode pipeline; dual-run migration; row-hash diff
+  - **Do:** Shadow-run migrated pipelines on the same inputs for full business cycles and require a keyed, row-hash diff with every difference explained before cutover.
+  - **Avoid:** cutting over on matching totals alone, or without a rollback path.
+- **Warehouse Sizing vs. Multi-Cluster Scaling** (`warehouse-autoscaling-concurrency`) — Size up a warehouse when single queries are slow or spilling; add clusters when many queries queue at the same time.
+  - *Aliases:* scale up vs scale out; multi-cluster warehouse; query queuing; warehouse T-shirt size
+  - **Do:** Scale warehouses on the measured bottleneck: size up for spilling or compute-bound queries, add clusters for queuing, and fix the query first.
+  - **Avoid:** sizing up to cure queuing, or adding clusters for one slow query.
+- **Result Cache vs. Local SSD Cache** (`result-cache-vs-disk-cache`) — Repeated identical queries hit a free result cache or warm local SSD, so naive benchmarks measure caches, not queries.
+  - *Aliases:* query result cache; warehouse local cache; cold vs warm benchmark; USE_CACHED_RESULT
+  - **Do:** Benchmark warehouse queries with the result cache disabled and report cold and warm runs separately.
+  - **Avoid:** averaging repeated runs of the same query as evidence of a speedup.
+- **Clustering Depth & Automatic Reclustering Cost** (`clustering-depth-recluster-cost`) — Automatic reclustering keeps tables pruned but burns credits continuously on high-churn tables with poor cluster keys.
+  - *Aliases:* clustering depth; automatic clustering credits; SYSTEM$CLUSTERING_INFORMATION; recluster churn
+  - **Do:** Enable automatic clustering only on modest-cardinality keys that match filters, and verify its credits against measured query savings.
+  - **Avoid:** clustering on UUIDs or high-churn tables without tracking the maintenance credits.
+- **Splittable vs. Non-Splittable Compression** (`file-compression-splittability`) — One giant .gz file can be read by only one core; splittable formats or many right-sized files let ingestion parallelize.
+  - *Aliases:* splittable compression; single gzip file bottleneck; zstd parquet; bzip2 splittable
+  - **Do:** Land and load data as many moderately sized files in splittable formats (Parquet with Snappy or Zstd) rather than single large gzip files.
+  - **Avoid:** multi-gigabyte single .gz files, or scaling compute to fix a non-splittable load.
+- **Hot/Warm/Cold Storage Tiering** (`cold-tier-archival-lifecycle`) — Lifecycle rules move aging raw data from hot to infrequent-access to archive tiers so history stops paying hot-tier rates.
+  - *Aliases:* storage tiering; object lifecycle policy; archive storage class; hot warm cold storage
+  - **Do:** Tier raw landings by measured access, keeping the backfill window hot and expiring data at the documented retention.
+  - **Avoid:** no lifecycle rules, archiving inside the backfill window, or tiering live table files.
+- **Compute-Storage Region Locality & Egress** (`cross-region-egress-locality`) — Keep compute in the same region and cloud as its storage; cross-region and cross-cloud reads add egress fees and latency.
+  - *Aliases:* data egress; cross-region transfer; compute-storage co-location; inter-cloud data movement
+  - **Do:** Co-locate storage, compute and managed tools in one region and replicate data deliberately when another region must read it.
+  - **Avoid:** routine cross-region or cross-cloud scans of production data.
+- **ELT Connection Pool Exhaustion** (`connection-pool-exhaustion-elt`) — Parallel extract workers can exhaust a production database's max_connections; pool, cap and read from replicas instead.
+  - *Aliases:* too many connections; max_connections exhausted; PgBouncer pooling; source database overload
+  - **Do:** Cap total extract connections well below the source's limit, route them through a pooler, and extract from replicas or CDC.
+  - **Avoid:** one connection per parallel worker against the primary, or raising max_connections to hide overload.
+- **Workload Identity & Short-Lived Credentials** (`secret-rotation-workload-identity`) — Authenticate pipelines with short-lived, federated workload identities instead of static service-account keys in configs.
+  - *Aliases:* workload identity federation; OIDC role assumption; short-lived credentials; keyless authentication
+  - **Do:** Authenticate pipelines through federated workload identity with short-lived, least-privilege role credentials and vault-referenced secrets.
+  - **Avoid:** static keys or passwords in repositories, configs or shared admin accounts.

@@ -3,9 +3,9 @@
 Foundational operating principles for `wwdd` (What Would Dave Do), anchored in durable
 practitioner literature across fourteen data, analytics, and AI disciplines. Use these
 to settle architectural and analytical judgment calls; cite them when asked for the
-practitioner lineage behind a recommendation. For canonical vocabulary lookup, use the DataLexicon lookup loop described in `SKILL.md`
-(`reframe_request` → `get_term` → `sharpen_spec` via MCP, or `reframe` → `get` →
-`sharpen` via the CLI) when installed; otherwise see [datalexicon.dev](https://datalexicon.dev).
+practitioner lineage behind a recommendation. For canonical vocabulary lookup, use the DataLexicon lookup loop described in `SKILL.md`:
+`reframe_request` → `get_term` → `sharpen_spec` via the DataLexicon MCP when installed;
+otherwise the bundled local reference [lexicon/INDEX.md](lexicon/INDEX.md).
 
 ---
 

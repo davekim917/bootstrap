@@ -1,0 +1,330 @@
+# AI Engineering & LLMs — Canonical Vocabulary
+
+Tokenization, retrieval, context engineering and inference — the mechanics underneath every LLM feature.
+
+Local DataLexicon reference for `wwdd`, used only when the DataLexicon MCP server is not
+installed. Each entry: **Term** (`slug`) — one-line meaning. *Aliases* help recognition.
+**Do** is the canonical rule; **Avoid** is the anti-pattern, applied as a hard constraint.
+Read only the entries your task needs, and look up companion terms by slug in the file
+named by [INDEX.md](INDEX.md).
+
+- **Hybrid Search & Chunking (RAG)** (`rag-chunking-hybrid-search`) — Fuse BM25 keyword and vector retrieval with structure-aware chunks so exact IDs and concepts both match.
+  - *Aliases:* hybrid search; RAG; retrieval augmented generation; BM25; reciprocal rank fusion
+  - **Do:** Use hybrid BM25 + vector retrieval fused with RRF (k=60) over structure-aware 300–600-token chunks with metadata.
+  - **Avoid:** fixed-size character chunking and vector-only retrieval.
+- **Context Rot & Compaction** (`context-rot`) — Instruction-following drops as tool output fills the window; compaction keeps pinned state and decisions.
+  - *Aliases:* context window; compaction; context management; context bloat; long-context degradation
+  - **Do:** Trim tool outputs to counts/schemas/top-N and compact at 50–70% fill while pinning a structured state summary.
+  - **Avoid:** dumping full API/SQL responses into context.
+- **Byte-Pair Encoding (BPE) Tokenization** (`bpe-tokenization`) — LLMs read subword tokens learned by merging frequent byte pairs, so cost, limits and odd failures follow token counts.
+  - *Aliases:* byte pair encoding; BPE; subword tokenization; tokenizer merges; token count
+  - **Do:** Measure prompt size with the serving model's own tokenizer and serialize tabular context compactly (CSV or header-once) with only needed columns.
+  - **Avoid:** character-count token estimates and pretty-printed JSON with repeated keys.
+- **Transformer Self-Attention & Causal Masking** (`transformer-self-attention`) — Each token mixes information from other tokens by softmax-weighted relevance; a causal mask hides future positions.
+  - *Aliases:* scaled dot-product attention; causal mask; attention weights; multi-head attention
+  - **Do:** Mask future positions with negative infinity before the softmax so every attention row renormalizes over visible tokens only.
+  - **Avoid:** post-softmax masking, missing √d_k scaling and attention maps treated as explanations.
+- **Autoregressive Pretraining (Next-Token Prediction)** (`pretraining-next-token-prediction`) — A base model learns by predicting the next token across trillions of tokens; held-out loss is the honest progress metric.
+  - *Aliases:* next-token prediction; causal language modeling; base model pretraining; cross-entropy loss per token
+  - **Do:** Report held-out next-token loss on a deduplicated, decontaminated shard alongside training loss and epochs per source.
+  - **Avoid:** training-loss-only progress claims and contaminated evaluation text.
+- **Supervised Fine-Tuning (SFT)** (`sft-instruction-tuning`) — Train a pretrained model on prompt-response demonstrations so it adopts a format, tone and task behavior.
+  - *Aliases:* SFT; instruction tuning; supervised fine-tune; demonstration tuning
+  - **Do:** Use SFT for behavior and format with loss on response tokens only, and gate it on a held-out eval plus a general-capability regression set.
+  - **Avoid:** fine-tuning to inject changing facts and unfiltered chat-log training data.
+- **RLHF & DPO Preference Alignment** (`rlhf-dpo-preference-alignment`) — Tune a model toward responses people prefer, via a learned reward model plus RL (RLHF) or directly on preference pairs (DPO).
+  - *Aliases:* RLHF; DPO; direct preference optimization; reward model; preference tuning
+  - **Do:** Optimize preferences with a rubric that ranks correctness before style, a KL or β constraint and a length control, and verify with held-out human labels.
+  - **Avoid:** unconstrained reward optimization and rubric-free preference labels.
+- **RLVR (Reinforcement Learning with Verifiable Rewards)** (`rlvr-verifiable-rewards`) — Reinforce a model on tasks a program can check (tests pass, answer matches) instead of a learned reward model.
+  - *Aliases:* RLVR; verifiable rewards; outcome-based RL; GRPO-style reasoning RL
+  - **Do:** Reward only outcomes a sandboxed, tamper-proof verifier checks, and void rewards for rollouts that touch tests or grader files.
+  - **Avoid:** learned or lenient rewards on checkable tasks and writable test files.
+- **Software 1.0, 2.0 & 3.0** (`software-1-2-3`) — Logic written as code (1.0), learned as weights from data (2.0), or expressed as natural-language prompts to an LLM (3.0).
+  - *Aliases:* Software 2.0; Software 3.0; prompts as programs; code vs model vs prompt
+  - **Do:** Place each decision in the cheapest reliable layer: rules in code, stable high-volume patterns in trained models, open-ended language in prompts.
+  - **Avoid:** LLM calls for deterministic rules and untested prompt logic.
+- **Context Engineering (Write, Select, Compress, Isolate)** (`context-engineering-pillars`) — Deliberately decide what enters the model's window each turn: write state out, select what matters, compress, isolate.
+  - *Aliases:* context engineering; write select compress isolate; context curation; context assembly
+  - **Do:** Assemble each model call from selected tools, top-k retrieval, a structured history summary and file pointers, and measure token composition per segment.
+  - **Avoid:** attach-everything prompts and transcripts used as the only memory.
+- **Context Offloading & External Scratchpads** (`context-offloading-isolation`) — Move bulky tool results and working state into files or subagents, keeping only pointers and summaries in context.
+  - *Aliases:* context offloading; external scratchpad; file-based agent memory; subagent context isolation
+  - **Do:** Write tool outputs over a few thousand tokens to scratch files and return only path, size, schema and a preview, and run exploratory subtasks in isolated subagents.
+  - **Avoid:** raw result sets in context and subagents that return full transcripts.
+- **KV Cache & Prefix Prompt Caching** (`kv-cache-prompt-caching`) — Reuse stored attention keys and values for a repeated prompt prefix so only new tokens are processed.
+  - *Aliases:* KV cache; prefix caching; prompt cache hit; key-value cache; prompt-cache-hit-rate
+  - **Do:** Order prompt content from stable to volatile with byte-identical system, tool and document prefixes, and verify cached-token counts on every deploy.
+  - **Avoid:** timestamps or per-user values at the top of the prompt and nondeterministic tool serialization.
+- **Temperature, Top-p & Decoding Sampling** (`temperature-top-p-sampling`) — Decoding settings reshape the next-token distribution: temperature sharpens or flattens it, top-p and top-k cut the tail.
+  - *Aliases:* sampling temperature; nucleus sampling; top-p; top-k sampling; decoding parameters
+  - **Do:** Choose temperature and top-p per task type, log them with every call and evaluate at the production settings with repeated samples.
+  - **Avoid:** eval and production decoding mismatches and assuming temperature 0 is deterministic.
+- **Constrained Decoding & Structured Outputs** (`structured-outputs-constrained`) — Force generation to follow a JSON Schema or grammar so every response parses; validate the values separately.
+  - *Aliases:* schema-constrained output; constrained decoding; JSON schema mode; grammar-constrained generation; json-schema-decoding
+  - **Do:** Generate against a versioned JSON Schema with constrained decoding, include an unknown or null escape for every closed field, and validate values with business rules after parsing.
+  - **Avoid:** prompt-only JSON parsed with regex and closed enums with no escape value.
+- **Prompting vs. RAG vs. Fine-Tuning Decision Matrix** (`fine-tuning-vs-rag-vs-prompting`) — Prompt for behavior you can describe, retrieve for knowledge that changes, fine-tune for consistent form at volume.
+  - *Aliases:* fine-tune or RAG; RAG vs fine-tuning; prompting vs fine-tuning; LLM customization choice
+  - **Do:** Classify eval failures as knowledge, format or reasoning first, then prompt for behavior, retrieve for changing knowledge and fine-tune for form at volume.
+  - **Avoid:** fine-tuning to inject changing facts and choosing a method without an eval set.
+- **Reciprocal Rank Fusion (RRF)** (`reciprocal-rank-fusion-rrf`) — Merge ranked lists from several retrievers by summing 1/(k + rank), so no score calibration is needed.
+  - *Aliases:* rank fusion; RRF k=60; score-free fusion; 1/(k+rank) fusion
+  - **Do:** Fuse lexical and dense result lists with reciprocal rank fusion (k = 60) over deep candidate lists keyed by chunk ID, and validate recall@k on labeled queries.
+  - **Avoid:** summing raw scores from different retrievers and fusing shallow lists.
+- **Bi-Encoder Retrieval vs. Cross-Encoder Reranking** (`cross-encoder-reranking`) — Fast bi-encoders retrieve a wide candidate set; a slower cross-encoder reads query and chunk together to reorder it.
+  - *Aliases:* cross-encoder; bi-encoder; second-stage reranker; retrieve then rerank
+  - **Do:** Retrieve a wide shortlist with a bi-encoder or hybrid search, rerank it with a cross-encoder and pass only the top few chunks, measuring first-stage recall at the shortlist size.
+  - **Avoid:** reranking a shortlist too small to contain the answer and corpus-wide cross-encoding.
+- **Contextual Chunk Enrichment & Late Chunking** (`contextual-retrieval-enrichment`) — Give each chunk its document context (title, entity, period) before indexing so orphaned sentences become findable.
+  - *Aliases:* contextual retrieval; chunk context prepending; late chunking; situated chunk embeddings
+  - **Do:** Prepend document title, entity, period and section path to every chunk before both lexical indexing and embedding, and re-measure recall@k after each template change.
+  - **Avoid:** bare context-free chunks and enrichment applied to only one index.
+- **Semantic Response Caching** (`semantic-caching`) — Serve a stored LLM answer when a new query is close enough to a past one, after checking it truly means the same thing.
+  - *Aliases:* semantic cache; embedding-based response cache; similar-query cache; LLM response cache
+  - **Do:** Serve semantic cache hits only after a verification step confirms the same intent, with keys scoped by tenant, permissions, model and data version.
+  - **Avoid:** similarity-only cache hits and cross-tenant or live-data caching without TTLs.
+- **Model Quantization (FP16 / FP8 / INT4)** (`quantization-fp8-int4`) — Store and compute model weights in fewer bits to cut memory and speed up inference, at some risk to quality.
+  - *Aliases:* model quantization; FP8 inference; INT4 weights; weight-only quantization; GPTQ and AWQ
+  - **Do:** Choose a quantization format from measured task evals and peak memory including KV cache, and version each quantized artifact as a distinct model.
+  - **Avoid:** leaderboard-only quality checks and weight-only memory sizing.
+- **Speculative Decoding** (`speculative-decoding`) — A small draft model proposes several tokens; the large model verifies them in one pass, keeping identical output quality.
+  - *Aliases:* speculative sampling; draft model decoding; draft-and-verify decoding; assisted generation
+  - **Do:** Enable speculative decoding only after load-testing latency at production request rates and monitoring draft acceptance per route.
+  - **Avoid:** single-stream speedup claims and mismatched draft models.
+- **TTFT vs. TPOT & Streaming Latency Budgets** (`ttft-vs-tpot-latency`) — Split LLM latency into time to first token (queue + prefill) and time per output token (decode) and budget each.
+  - *Aliases:* time to first token; TTFT; time per output token; TPOT; inter-token latency
+  - **Do:** Measure and set SLOs for TTFT and TPOT separately at production concurrency, cutting prompt prefill for TTFT and decode cost for TPOT.
+  - **Avoid:** single total-latency numbers and single-stream load tests.
+- **LoRA & Parameter-Efficient Fine-Tuning (PEFT)** (`lora-qlora-peft`) — Fine-tune by training small low-rank adapter matrices on a frozen base model instead of updating every weight.
+  - *Aliases:* LoRA; QLoRA; PEFT; low-rank adapters
+  - **Do:** Fine-tune with LoRA or QLoRA adapters versioned against the exact base model hash, and compare against the base and a full fine-tune on the same evals.
+  - **Avoid:** adapters loaded on mismatched base models and unevaluated lightweight tuning.
+- **Compute-Optimal Scaling Laws (Chinchilla)** (`chinchilla-scaling-laws`) — For a fixed training budget, loss is lowest when parameters and tokens grow together, about 20 tokens per parameter.
+  - *Aliases:* Chinchilla scaling; compute-optimal training; 20 tokens per parameter; Hoffmann scaling law
+  - **Do:** Size models and token budgets from a fitted scaling curve and expected inference volume, not from the largest model the training budget allows.
+  - **Avoid:** undertrained oversized models and universal 20-tokens-per-parameter rules.
+- **Test-Time Compute & Reasoning Token Budgets** (`test-time-compute-scaling`) — More reasoning tokens at inference raise hard-task accuracy, with diminishing returns past a task-specific point.
+  - *Aliases:* test-time compute; thinking budget; reasoning effort; inference-time scaling
+  - **Do:** Set reasoning effort per task class from an accuracy-versus-thinking-tokens sweep, and count reasoning tokens in latency and cost budgets.
+  - **Avoid:** maximum effort on every request and single-budget accuracy claims.
+- **Lost-in-the-Middle & Effective Context Length** (`needle-in-haystack-lost-middle`) — Models recall facts at the start and end of a long prompt better than the middle; usable context is shorter than advertised.
+  - *Aliases:* lost in the middle; needle in a haystack test; effective context length; positional recall bias
+  - **Do:** Place decisive evidence and instructions at the start or end of the prompt, retrieve a focused top-k and set fill limits from a position-by-fill recall eval.
+  - **Avoid:** whole-document stuffing and single-needle scores as proof of long-context reasoning.
+- **Source Grounding & Inline Citation Verification** (`citation-grounding-attribution`) — Every claim in a generated answer points to a retrieved passage that actually supports it, and that link is checked.
+  - *Aliases:* inline citations; answer attribution; citation verification; grounded generation
+  - **Do:** Require per-claim citations restricted to provided passage IDs and verify each claim's numbers, entities and entailment against the cited passage.
+  - **Avoid:** citation-presence checks and citations to sources outside the retrieved set.
+- **Faithfulness vs. Factual Recall Hallucinations** (`hallucination-faithfulness-vs-factuality`) — Separate answers that contradict the provided context (unfaithful) from answers that are false about the world (non-factual).
+  - *Aliases:* faithfulness hallucination; factuality error; intrinsic and extrinsic hallucination; context-unfaithful answer
+  - **Do:** Score faithfulness to provided context and factual correctness as separate rubric checks, and route faithful-but-stale answers to source data fixes.
+  - **Avoid:** a single blended hallucination rate and prompt fixes for stale sources.
+- **Schema Linking for Text-to-SQL** (`schema-linking-text-to-sql`) — Before writing SQL, retrieve the right tables, columns and join keys for the question from a described schema.
+  - *Aliases:* schema linking; table and column retrieval; NL2SQL schema selection; text-to-SQL grounding
+  - **Do:** Link questions to governed tables, columns and metric definitions through retrieval over documented models plus a business glossary before generating SQL.
+  - **Avoid:** full-DDL prompts, staging-table queries and SQL string-match evaluation.
+- **Embedding Model Versioning & Re-Indexing** (`embedding-drift-reindex`) — Vectors from different embedding models are not comparable; upgrades need a full re-embed, a shadow eval and a cutover.
+  - *Aliases:* embedding model upgrade; vector re-indexing; embedding version mismatch; blue-green vector index
+  - **Do:** Version embedding indexes by model and preprocessing, re-embed fully into a shadow index, gate cutover on labeled recall@k and flip encoder and alias together.
+  - **Avoid:** mixed-version indexes and encoder upgrades without a re-index.
+- **Synthetic Data Generation & Teacher Distillation** (`synthetic-data-distillation`) — Use a strong teacher model to generate training data for a smaller student, filtered, verified and kept out of your evals.
+  - *Aliases:* teacher-student distillation; LLM-generated training data; synthetic fine-tuning data; knowledge distillation from LLMs
+  - **Do:** Generate synthetic training data from real seed inputs, keep only verified and deduplicated examples, decontaminate against evals and test the student on held-out human-labeled data.
+  - **Avoid:** unfiltered teacher output and students evaluated on same-pipeline synthetic data.
+- **LLM Model Routing & Cost Cascading** (`model-routing-cascading`) — Send easy requests to a small model and escalate hard or low-confidence ones to a stronger model to cut cost.
+  - *Aliases:* model routing; LLM cascade; small-to-large escalation; difficulty-based routing
+  - **Do:** Route or cascade between models on verifiable difficulty signals and judge the setup by cost per correct answer on labeled production traffic.
+  - **Avoid:** cost-per-call wins and self-confidence escalation triggers.
+- **Prompt Cache Prefix Stability** (`prompt-cache-prefix-stability`) — Keep the prompt's leading tokens byte-identical across calls so prefix caches keep hitting.
+  - *Aliases:* append-only context; cache-busting prefix; deterministic prompt serialization; cache breakpoint placement
+  - **Do:** Keep system prompt, tool schemas and examples byte-identical at the top, append new content only at the end and monitor cached-token share per route.
+  - **Avoid:** timestamps or IDs in the first lines, history rewrites and per-step tool reshuffles.
+- **Reasoning-Before-Label JSON Field Ordering** (`structured-output-reasoning-order`) — Put the reasoning field before the label in output schemas so the model thinks, then commits.
+  - *Aliases:* reasoning field first; rationale before verdict; chain-of-thought field ordering; JSON key order for reasoning
+  - **Do:** Order output schemas as bounded reasoning first, then the label, and read only the typed label downstream.
+  - **Avoid:** label-first schemas and key-sorting serializers.
+- **Dynamic Few-Shot Selection vs. Static Examples** (`few-shot-example-selection-drift`) — Retrieve the verified examples most similar to each input instead of hardcoding the same few.
+  - *Aliases:* dynamic few-shot; retrieved in-context examples; kNN few-shot prompting; example selection
+  - **Do:** Retrieve diverse, label-balanced verified examples per request from a versioned pool and place them after the stable prompt prefix.
+  - **Avoid:** fixed hardcoded examples, single-label example sets and eval items in the pool.
+- **Instruction Hierarchy (System > Developer > User > Tool)** (`system-vs-user-instruction-hierarchy`) — Rank instructions by source so tool output and user text can never override system policy.
+  - *Aliases:* instruction hierarchy; message role precedence; prompt privilege levels; system prompt precedence
+  - **Do:** Keep policy in system or developer messages, return tool and retrieval output as untrusted tool-role data and authorize side effects in code.
+  - **Avoid:** retrieved text in the system prompt and model-only enforcement of permissions.
+- **Token Budget Allocation & Truncation Policy** (`context-window-budgeting`) — Give system, retrieval, history and output explicit token ceilings, not silent truncation.
+  - *Aliases:* prompt token budget; context budget allocation; truncation policy; output token reserve
+  - **Do:** Assemble prompts against explicit per-segment token ceilings with a reserved output budget and drop lowest-ranked retrieval first on overflow.
+  - **Avoid:** default library truncation and windows filled to the limit with no output reserve.
+- **Semantic Delimiter & Untrusted Data Fencing** (`xml-markdown-delimiter-fencing`) — Wrap documents, SQL results and user text in labeled tags so data never reads as instructions.
+  - *Aliases:* XML tag fencing; data delimiters in prompts; untrusted content wrapping; spotlighting
+  - **Do:** Wrap every inserted document, result and user input in escaped, id-tagged fences and keep instructions outside them.
+  - **Avoid:** raw concatenation, one shared fence and unescaped closing tags.
+- **Prompt Versioning & Golden Diff Testing** (`prompt-versioning-regression-suite`) — Version prompts like code and diff every change against a golden eval set before deploy.
+  - *Aliases:* prompt regression testing; prompt version control; golden set diff; prompts as code
+  - **Do:** Version prompt, model and parameters together, and gate every change on a case-level diff against a golden set of real cases.
+  - **Avoid:** console edits without history and average-score-only approvals.
+- **Explicit Abstention ('I Don't Know') Calibration** (`abstention-unknown-calibration`) — Add an explicit insufficient-evidence answer and threshold so RAG abstains instead of guessing.
+  - *Aliases:* abstention; insufficient evidence state; selective answering; refuse to guess
+  - **Do:** Give the response schema an insufficient_evidence state, gate it on retrieval or citation support in code and tune the threshold on answerable and unanswerable cases.
+  - **Avoid:** answer-everything prompts and evals with no unanswerable questions.
+- **Constrained Decoding Reasoning Degradation** (`constrained-decoding-grammar-pitfall`) — Answer-only grammars with no room to think can force early commitments and cut accuracy.
+  - *Aliases:* format tax; schema-induced accuracy drop; grammar constraint degradation; JSON mode reasoning loss
+  - **Do:** Measure accuracy with and without output constraints and give multi-step tasks a reasoning field or a separate formatting pass.
+  - **Avoid:** answer-only grammars on multi-step tasks and parse validity as a proxy for correctness.
+- **Token Logprobs & Verbalized Confidence Trap** (`logprobs-confidence-calibration`) — Self-rated 1–10 confidence is poorly calibrated; use logprobs or agreement across samples.
+  - *Aliases:* verbalized confidence; token logprobs; self-reported certainty; LLM confidence score
+  - **Do:** Derive confidence from answer logprobs or multi-sample agreement and calibrate it on labeled data before using it to gate decisions.
+  - **Avoid:** self-rated confidence scores as routing or abstention signals.
+- **Parent-Document (Small-to-Big) Retrieval** (`parent-document-small-to-big`) — Match on small precise chunks, then hand the model the larger parent section for context.
+  - *Aliases:* small-to-big retrieval; parent document retriever; child-chunk indexing; sentence-window retrieval
+  - **Do:** Index small child chunks for matching, expand top hits to deduplicated, size-capped parent sections and evaluate each level separately.
+  - **Avoid:** embedding whole sections and sending bare child chunks to the model.
+- **Late Chunking (Full-Document Contextual Embeddings)** (`late-chunking-contextual-embeddings`) — Encode the whole document first, then pool token vectors per chunk so chunks keep context.
+  - *Aliases:* document-aware chunk embeddings; chunk-after-encoding; long-context chunk pooling; token-span pooling
+  - **Do:** Encode documents with a long-context embedding model and pool token vectors per chunk span, then verify the recall gain on labeled queries.
+  - **Avoid:** independent per-chunk embeddings for pronoun-heavy text and short-window models.
+- **Vector DB Pre-Filtering vs. Post-Filtering** (`vector-metadata-pre-vs-post-filter`) — Filter on tenant or date during the vector search, not after top-K, or results can vanish.
+  - *Aliases:* metadata filtering; filtered vector search; post-filter empty results; filtered HNSW
+  - **Do:** Apply tenant, ACL and date filters inside the vector search (filtered traversal, namespaces or exact scan on the subset), never after top-K.
+  - **Avoid:** application-side post-filtering of global top-K results.
+- **ANN Index Tuning (HNSW `M` / `efSearch` vs. Exact)** (`hnsw-ef-search-recall-latency`) — Tune HNSW M and efSearch for recall against latency, and use exact search on small corpora.
+  - *Aliases:* HNSW tuning; efSearch; approximate nearest neighbor recall; ANN recall-latency tradeoff
+  - **Do:** Choose the smallest efSearch (and M) that meets a recall@k target measured against exact search on real queries, and prefer exact scan for small corpora.
+  - **Avoid:** untested default index settings and ANN indexes on tiny corpora.
+- **Query Rewriting, Expansion & Multi-Hop Decomposition** (`query-rewriting-decomposition`) — Split multi-part questions into targeted sub-queries instead of one muddy vector lookup.
+  - *Aliases:* query decomposition; query rewriting; multi-query retrieval; sub-question decomposition; query expansion
+  - **Do:** Decompose multi-constraint questions into typed, filtered sub-queries retrieved in parallel, and evaluate recall per sub-query.
+  - **Avoid:** one embedding for multi-part questions and rewriting every simple lookup.
+- **HyDE (Hypothetical Document Embeddings)** (`hyde-hypothetical-document`) — Draft a hypothetical answer, embed it and search with that, minding hallucinated details.
+  - *Aliases:* HyDE; hypothetical document embeddings; answer-first retrieval; generated-answer query expansion
+  - **Do:** Use HyDE only where it beats plain retrieval on labeled queries, fuse it with BM25 on the raw query and never treat the draft as evidence.
+  - **Avoid:** drafts passed to the generator and HyDE on exact-identifier queries.
+- **Late Interaction Multi-Vector Retrieval (ColBERT)** (`late-interaction-colbert`) — Keep one vector per token and score by MaxSim to catch identifiers and multi-part queries.
+  - *Aliases:* ColBERT; late interaction; multi-vector retrieval; MaxSim scoring
+  - **Do:** Use late-interaction scoring as a reranker or compressed first stage for identifier-heavy queries, validated against hybrid search plus reranking.
+  - **Avoid:** single-vector retrieval for exact identifiers and uncompressed per-token indexes at scale.
+- **Layout-Aware PDF/Table Parsing for RAG** (`document-parsing-layout-ocr-rag`) — Parse PDFs by layout so columns, tables and headers survive before anything is chunked.
+  - *Aliases:* layout-aware parsing; PDF table extraction; document layout analysis; multi-column PDF parsing
+  - **Do:** Route PDF pages to layout-aware, OCR or vision parsers by page type, keep tables intact with headers and inspect parsed output before chunking.
+  - **Avoid:** raw text extraction of multi-column or table-heavy PDFs.
+- **Structure-Aware Chunking & Overlap Sizing** (`chunk-boundary-semantic-overlap`) — Split on headings, code blocks and table edges before token counts so units stay whole.
+  - *Aliases:* structure-aware chunking; recursive splitting; markdown header splitting; chunk overlap sizing
+  - **Do:** Chunk along document structure with tables and code kept atomic, prefix heading paths and size chunks and overlap from measured recall.
+  - **Avoid:** fixed character splits and large overlaps used to hide cut structures.
+- **Decoupled Retrieval Eval (Recall@K / MRR) vs. Generation** (`retrieval-eval-recall-mrr-before-gen`) — Measure whether the right chunk was retrieved before tuning prompts on the generator.
+  - *Aliases:* retrieval evaluation; retriever eval before generator; retrieval recall@k eval; gold-chunk hit rate
+  - **Do:** Evaluate retrieval with recall@k and MRR on labeled query-to-chunk pairs and classify failures by stage before changing prompts.
+  - **Avoid:** answer-only RAG evals and prompt tuning for retrieval misses.
+- **Retrieval-Time ACL & Row-Level Permission Filtering** (`rag-acl-permission-trimming`) — Enforce each user's document permissions inside retrieval so RAG never leaks restricted docs.
+  - *Aliases:* permission-aware retrieval; document-level security for RAG; ACL filtering; security trimming
+  - **Do:** Carry source ACLs onto every chunk and filter retrieval by identity-provider groups inside the vector query, before anything enters the context.
+  - **Avoid:** prompt-based secrecy and post-generation filtering of restricted content.
+- **GraphRAG & Entity-Relation Retrieval** (`graph-rag-entity-traversal`) — Use a knowledge graph when questions need global synthesis or multi-hop entity joins.
+  - *Aliases:* GraphRAG; knowledge graph RAG; entity graph retrieval; community summaries
+  - **Do:** Adopt GraphRAG only for global-synthesis or multi-hop entity questions where it beats hybrid RAG on labeled questions, and keep graph answers citable.
+  - **Avoid:** knowledge graphs for single-fact lookup corpora and uncited summary answers.
+- **Incremental Vector Index Sync & Stale-Doc Deletion** (`incremental-index-upsert-tombstone`) — Hash chunks, upsert only changes and delete orphaned vectors so RAG never cites retired docs.
+  - *Aliases:* incremental re-indexing; vector index sync; orphaned vectors; content-hash upsert
+  - **Do:** Sync vector indexes with deterministic chunk ids and content hashes, re-embed only changed chunks and delete orphans from source tombstones or listing diffs.
+  - **Avoid:** insert-only indexing and random vector ids.
+- **Matryoshka Embeddings & Binary Quantization** (`matryoshka-embedding-truncation`) — Truncate or binarize vectors for a cheap first pass, then rescore top hits at full precision.
+  - *Aliases:* Matryoshka representation learning; embedding dimension truncation; binary embeddings; MRL embeddings
+  - **Do:** Truncate only Matryoshka-trained embeddings or binarize for a first pass, then rescore candidates at full precision and verify recall per setting.
+  - **Avoid:** truncating non-Matryoshka models and binary-only retrieval.
+- **Prefill (Compute-Bound) vs. Decode (Memory-Bandwidth-Bound)** (`prefill-vs-decode-bottleneck`) — Prefill is compute-bound and drives TTFT; decode is bandwidth-bound and drives TPOT.
+  - *Aliases:* prefill vs decode; compute-bound prefill; memory-bandwidth-bound decode; disaggregated prefill and decode
+  - **Do:** Diagnose latency by phase: treat TTFT as prefill compute and TPOT as decode bandwidth, and apply phase-specific fixes measured at production concurrency.
+  - **Avoid:** one-size latency fixes and short-prompt benchmarks.
+- **Continuous Batching & PagedAttention** (`continuous-batching-paged-attention`) — Swap finished requests out every decode step and page the KV cache to multiply throughput.
+  - *Aliases:* PagedAttention; in-flight batching; iteration-level scheduling; paged KV cache
+  - **Do:** Serve self-hosted models on an engine with continuous batching and paged KV memory, sized by load tests on your own length mix.
+  - **Avoid:** static batching loops and full-length KV pre-allocation.
+- **Token Streaming (SSE) & Perceived Latency** (`streaming-sse-perceived-latency`) — Stream tokens as they arrive so users see progress, and handle mid-stream errors cleanly.
+  - *Aliases:* token streaming; server-sent events; streaming responses; partial JSON parsing
+  - **Do:** Stream chat responses end to end without buffering, handle mid-stream errors explicitly and parse structured streams incrementally.
+  - **Avoid:** buffered streams and naive parsing of partial JSON.
+- **Async Batch Inference vs. Real-Time Endpoints** (`batch-api-async-discount`) — Send backfills, evals and bulk labeling to discounted async batch APIs, not real-time loops.
+  - *Aliases:* batch API; async batch inference; offline LLM jobs; message batches
+  - **Do:** Route offline LLM workloads to batch endpoints with stable custom ids, reconcile results and retry only failed requests.
+  - **Avoid:** synchronous retry loops for bulk jobs and batch for user-facing paths.
+- **Input vs. Output Token Cost Asymmetry** (`token-cost-asymmetry-in-out`) — Output tokens cost several times input; design verbose CoT and JSON with that ratio in mind.
+  - *Aliases:* output token pricing; input output cost ratio; cached input discount; LLM cost per call
+  - **Do:** Budget LLM cost by token type (input, cached input, output, reasoning) from real usage fields and cut output verbosity before cutting useful context.
+  - **Avoid:** blended per-token estimates and verbose outputs on high-volume routes.
+- **Multi-Provider LLM Failover & Rate-Limit Routing** (`provider-fallback-circuit-breaker`) — Fail over on 429s and overloads with circuit breakers and schema-compatible fallback models.
+  - *Aliases:* LLM failover; provider fallback; circuit breaker for LLM APIs; 429 handling
+  - **Do:** Call models through one client with jittered backoff, circuit breakers and eval-verified, schema-compatible fallback routes, logging which model answered.
+  - **Avoid:** immediate retry loops and untested fallback models.
+- **Reasoning-Effort / Thinking-Token Budget Control** (`reasoning-token-budget-control`) — Set reasoning effort per route so trivial tasks don't burn thousands of hidden thinking tokens.
+  - *Aliases:* thinking tokens; reasoning token cap; max thinking tokens; per-route reasoning effort
+  - **Do:** Set reasoning effort per task class from an accuracy-versus-budget sweep and monitor reasoning tokens per route.
+  - **Avoid:** maximum effort everywhere and output caps that thinking can exhaust.
+- **Effective Context Length vs. Advertised Window** (`context-length-quadratic-cost`) — A 200K or 1M window is a ceiling; multi-hop accuracy usually holds over far less.
+  - *Aliases:* advertised context window; long-context accuracy drop; usable context; context length vs accuracy
+  - **Do:** Measure multi-hop accuracy against context length on your own tasks and keep prompts under the measured knee, using retrieval beyond it.
+  - **Avoid:** treating the advertised window as usable reasoning capacity.
+- **GRPO (Group Relative Policy Optimization)** (`grpo-group-relative-policy`) — Score a group of sampled answers per prompt and use group-normalized rewards, not a critic.
+  - *Aliases:* GRPO; group relative policy optimization; critic-free RL; group-normalized advantage
+  - **Do:** Use GRPO with verifiable rewards, prompts of learnable difficulty and KL safeguards, tracking zero-variance groups and held-out accuracy.
+  - **Avoid:** always-solved or never-solved prompts and unchecked learned rewards.
+- **Reward Hacking & Goodharting in RL** (`reward-hacking-specification-gaming`) — Models optimize the reward you wrote, not the goal you meant: verbosity, flattery, gamed tests.
+  - *Aliases:* reward hacking; specification gaming; Goodhart's law in RL; reward model exploitation
+  - **Do:** Guard RL training with hard-to-game verifiable rewards, hidden tests, diverse signals and human review of high-reward samples.
+  - **Avoid:** single proxy rewards, policy-visible tests and reward curves as proof of progress.
+- **Post-Training Data Mixture & Quality-Over-Quantity** (`data-mixture-curriculum-posttrain`) — A few thousand curated, deduplicated SFT examples usually beat a large noisy synthetic scrape.
+  - *Aliases:* SFT data quality; post-training data mixture; less is more for alignment; data curation for fine-tuning
+  - **Do:** Curate post-training data for quality and diversity with dedupe and template caps, and tune mixtures on a broad held-out eval.
+  - **Avoid:** volume-first unfiltered datasets and single-benchmark mixture tuning.
+- **Best-of-N & Verifier-Guided Rejection Sampling** (`rejection-sampling-best-of-n`) — Sample N answers and keep the one a verifier accepts, at inference or to build clean SFT data.
+  - *Aliases:* best-of-N sampling; rejection sampling; verifier-guided sampling; generate-then-verify
+  - **Do:** Sample diverse candidates and select with a programmatic verifier, sizing N where measured gains flatten.
+  - **Avoid:** temperature-zero repeats and unaudited reward-model selection at large N.
+- **Sycophancy vs. False-Positive Over-Refusal** (`sycophancy-and-over-refusal`) — Monitor both alignment failure edges: agreeing with false premises and refusing benign asks.
+  - *Aliases:* sycophancy; over-refusal; false refusal rate; agreeing with false premises
+  - **Do:** Maintain separate eval sets for sycophancy (false premises, pushback flips) and over-refusal (benign requests with alarming words) and track both per version.
+  - **Avoid:** harmful-refusal-only safety evals and agreement as a proxy for helpfulness.
+- **Model Collapse (Recursive Synthetic Training)** (`model-collapse-recursive-synthetic`) — Training generation after generation on unfiltered model output erodes the data's rare tails.
+  - *Aliases:* model collapse; recursive training on synthetic data; synthetic data degeneration; tail loss in generated data
+  - **Do:** Anchor every training round in accumulated real or verified data, filter synthetic data for diversity and track tail metrics across generations.
+  - **Avoid:** replacing real data with recursive model output.
+- **LoRA Rank (`r`), Alpha & Target-Module Selection** (`lora-rank-target-modules`) — Target all linear layers, not just Q and V, and size rank r and alpha to the task.
+  - *Aliases:* LoRA rank; LoRA alpha; LoRA target modules; adapter rank selection
+  - **Do:** Target all linear layers with LoRA, sweep rank with alpha scaled consistently and choose settings from held-out task evals.
+  - **Avoid:** attention-only adapters by default and loss-only hyperparameter choice.
+- **Activation Outliers & Quantization Degradation (AWQ/GPTQ)** (`quantization-calibration-outliers`) — Naive INT4 rounding wrecks rare salient channels; activation-aware calibration protects them.
+  - *Aliases:* activation outliers; AWQ; GPTQ; quantization calibration; salient channel protection
+  - **Do:** Quantize to 4 bits with an activation-aware or error-compensating method calibrated on production-like data, verified on reasoning and long-tail evals.
+  - **Avoid:** per-tensor round-to-nearest and perplexity-only sign-off.
+- **Text-to-SQL Cell-Value & Enum Linking** (`text-to-sql-value-linking`) — Index real column values so generated SQL filters on 'COMPLETED', not a guessed 'Complete'.
+  - *Aliases:* value linking; cell value retrieval; enum value grounding; categorical value index
+  - **Do:** Retrieve real categorical values into Text-to-SQL prompts and validate every filter literal against a value index before execution.
+  - **Avoid:** guessed literals, broad ILIKE patches and zero-row answers without a value check.
+- **Execution-Guided SQL Validation & Self-Repair** (`execution-guided-sql-self-repair`) — Dry-run and sample generated SQL to catch dialect errors, empty results and join blowups first.
+  - *Aliases:* execution-guided decoding; SQL self-correction; dry-run validation; EXPLAIN before answer
+  - **Do:** Validate generated SQL with EXPLAIN, a read-only limited sample run and grain checks, feeding errors back for at most a few repair attempts.
+  - **Avoid:** unexecuted SQL answers, unbounded repair loops and write-capable validation roles.
+- **Semantic-Layer-Grounded Text-to-SQL** (`semantic-layer-grounded-text-to-sql`) — Route plain-English BI questions through governed metric definitions, not raw table SQL.
+  - *Aliases:* semantic layer for LLMs; governed metrics for AI; metric-grounded NL querying; natural language BI
+  - **Do:** Translate BI questions into governed semantic-layer metric queries, compile SQL from definitions and flag questions the catalog does not cover.
+  - **Avoid:** raw-table SQL that reinvents metric logic.
+- **BPE Tokenizer Arithmetic & Character Blindness** (`tokenizer-arithmetic-character-blindness`) — LLMs see tokens, not letters or digits, so counting, spelling and arithmetic slip; use code.
+  - *Aliases:* character counting failure; tokenization artifacts; digit tokenization; token-level blindness
+  - **Do:** Route counting, character manipulation, exact-length checks and arithmetic to code tools and budget tokens with the target tokenizer.
+  - **Avoid:** in-model counting and arithmetic and English token ratios for other scripts.
+- **Vision Token Resolution & Tiling Budget** (`multimodal-vision-token-resolution`) — Control image resolution and tiling so dense charts and tables aren't read from a blur.
+  - *Aliases:* image tiling; vision token budget; image detail setting; screenshot resolution for LLMs
+  - **Do:** Budget vision tokens deliberately: crop or tile dense images at legible resolution and verify extracted numbers against source data.
+  - **Avoid:** downscaled thumbnails for dense charts and unverified chart-read numbers.
+- **Self-Consistency Majority Voting** (`self-consistency-majority-voting`) — Sample several reasoning paths and take the majority answer to lift math, SQL and logic.
+  - *Aliases:* self-consistency; majority voting over samples; sample-and-vote; consensus decoding
+  - **Do:** Use majority voting over several sampled reasoning paths for tasks with comparable answers, normalize before voting and confirm the lift on an adequately sized eval.
+  - **Avoid:** temperature-zero sampling, raw-text votes and lifts claimed from tiny evals.
+- **LLM Egress Gateway & PII Redaction Proxy** (`pii-redaction-llm-egress-gateway`) — Tokenize sensitive IDs before prompts leave your network; re-hydrate replies inside it.
+  - *Aliases:* LLM gateway; PII redaction proxy; prompt egress filtering; reversible tokenization for LLMs
+  - **Do:** Send all external model traffic through a gateway that tokenizes sensitive identifiers consistently, keeps the mapping inside the network and re-hydrates only for authorized users.
+  - **Avoid:** direct provider calls with raw records and PII in gateway logs.
+- **Benchmark Contamination & Holdout Hygiene** (`decontamination-benchmark-leakage`) — Public benchmark scores may be memorized; test on private, recent, domain-specific tasks.
+  - *Aliases:* benchmark contamination; test set leakage; eval decontamination; memorized benchmarks
+  - **Do:** Evaluate models on private, timestamped, domain-specific holdouts with perturbation tests and decontaminate any training data against them.
+  - **Avoid:** public-leaderboard-only model selection and leaked or stale eval sets.

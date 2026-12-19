@@ -1,0 +1,270 @@
+# Data Modeling & Architecture — Canonical Vocabulary
+
+Grain, dimensional models, Data Vault and lakehouse layouts — the shapes every query inherits.
+
+Local DataLexicon reference for `wwdd`, used only when the DataLexicon MCP server is not
+installed. Each entry: **Term** (`slug`) — one-line meaning. *Aliases* help recognition.
+**Do** is the canonical rule; **Avoid** is the anti-pattern, applied as a hard constraint.
+Read only the entries your task needs, and look up companion terms by slug in the file
+named by [INDEX.md](INDEX.md).
+
+- **Table Grain** (`table-grain`) — The exact entity one row represents — decide it before any join, sum, or uniqueness test.
+  - *Aliases:* grain; row grain; granularity; level of detail; primary key grain
+  - **Do:** One row per explicit entity; state the grain and enforce it with unique + not_null tests on the surrogate key.
+  - **Avoid:** joining mismatched grains without pre-aggregation.
+- **Slowly Changing Dimension (SCD Type 2)** (`scd-type-2`) — Keep full attribute history with valid_from / valid_to rows so past facts join to past truth.
+  - *Aliases:* SCD2; SCD Type 2; type 2 dimension; history table; dbt snapshot
+  - **Do:** Model changing attributes as SCD2 with half-open [valid_from, valid_to) and join facts on the interval, not the key alone.
+  - **Avoid:** key-only joins to history tables and inclusive BETWEEN boundaries.
+- **Star Schema** (`star-schema`) — A central fact table joined one hop to flat, denormalized dimension tables for fast, simple analytics.
+  - *Aliases:* star join schema; dimensional star; Kimball star; fact and dimension model
+  - **Do:** Model each business process as one fact table at a declared grain, with flat dimensions joined in a single hop.
+  - **Avoid:** reporting off normalized OLTP tables or joining facts directly to each other.
+- **Snowflake Schema** (`snowflake-schema`) — A star whose dimensions are normalized into sub-tables, trading extra joins for less repeated dimension text.
+  - *Aliases:* snowflaked dimension; normalized dimensions; outrigger dimension; snowflake model
+  - **Do:** Flatten dimension hierarchies into one table per dimension and allow at most one outrigger hop for a large shared attribute set.
+  - **Avoid:** mirroring source normalization into multi-hop dimension chains that every query must rejoin.
+- **Fact vs. Dimension Tables** (`fact-vs-dimension-table`) — Facts record measurable business events at a grain; dimensions hold the context you filter and group by.
+  - *Aliases:* facts and dimensions; measures vs attributes; fact table; dimension table
+  - **Do:** Put aggregatable measures and foreign keys on the fact and every descriptive attribute on a dimension keyed by surrogate key.
+  - **Avoid:** copying descriptive attributes onto fact rows or measures onto dimensions.
+- **Transaction Fact Table** (`transaction-fact-table`) — One immutable row per business event at the finest grain, such as each sale line, payment or refund.
+  - *Aliases:* transaction grain fact; atomic fact table; event fact table; transactional fact
+  - **Do:** Store one insert-only row per business event at atomic grain and record corrections as new signed rows.
+  - **Avoid:** updating historical amounts in place or pre-aggregating events at load time.
+- **Periodic Snapshot Fact Table** (`periodic-snapshot-fact`) — One row per entity per period capturing a level or balance, written whether or not anything happened.
+  - *Aliases:* periodic snapshot; daily snapshot fact; balance snapshot; end-of-period snapshot
+  - **Do:** Write one row per entity per period with the period-end level, including idle entities, built incrementally from the prior snapshot.
+  - **Avoid:** deriving balances by filtering or re-summing the transaction table in every query.
+- **Accumulating Snapshot Fact Table** (`accumulating-snapshot-fact`) — One row per process instance, such as an order, with milestone dates and lags filled in as it moves along.
+  - *Aliases:* accumulating snapshot; pipeline fact table; milestone fact; workflow fact table
+  - **Do:** Keep one row per process instance with a date column per milestone and precomputed lags, updated by MERGE as milestones complete.
+  - **Avoid:** reconstructing pipelines with inner self-joins on the event log that drop unfinished instances.
+- **Factless Fact Table** (`factless-fact-table`) — A fact table of dimension keys with no numeric measures, recording that an event or eligibility occurred.
+  - *Aliases:* factless fact; coverage table; coverage fact; event-only fact
+  - **Do:** Model events or eligibility without measures as a keys-only fact and find non-events by anti-joining coverage to activity.
+  - **Avoid:** searching the measured activity fact alone for things that did not happen.
+- **Conformed Dimensions** (`conformed-dimension`) — One shared dimension with the same keys and values, reused by every fact so processes can be compared.
+  - *Aliases:* conformed dimension; shared dimension; conformed dims; drill-across dimension
+  - **Do:** Build each shared dimension once with one set of keys and values, reference it from every fact, and drill across by aggregating each fact separately.
+  - **Avoid:** per-mart copies of the same dimension or fact-to-fact joins.
+- **Enterprise Data Warehouse Bus Matrix** (`enterprise-bus-matrix`) — A grid of business processes against shared dimensions that plans which conformed dimensions each fact uses.
+  - *Aliases:* bus matrix; EDW bus matrix; bus architecture; process-dimension matrix
+  - **Do:** Map every business process against shared dimensions before building marts, and build the most-shared dimensions as conformed first.
+  - **Avoid:** building marts one dashboard at a time with private copies of shared dimensions.
+- **Surrogate Key vs. Natural Key** (`surrogate-vs-natural-key`) — Warehouse-assigned keys for dimension rows versus the source system's own identifiers, and when each belongs.
+  - *Aliases:* surrogate key; natural key; business key; warehouse key; SK vs NK
+  - **Do:** Key every dimension row with a warehouse-owned surrogate, keep the source key as an attribute, and join facts on the surrogate.
+  - **Avoid:** joining facts to dimensions on source ids that can collide, change or repeat across versions.
+- **SCD Type 1 vs. Type 3** (`scd-type-1-vs-type-3`) — Type 1 overwrites a changed attribute and loses history; Type 3 keeps the prior value in a second column.
+  - *Aliases:* SCD Type 1; SCD Type 3; overwrite dimension attribute; prior value column
+  - **Do:** Choose the SCD type per attribute: Type 1 for corrections, Type 3 for one previous-value view, and state which reports restate.
+  - **Avoid:** overwriting analytically important attributes by default and silently restating history.
+- **Bridge Table (Many-to-Many Dimensions)** (`bridge-table-many-to-many`) — A table linking one fact to several dimension members, with weights so allocated totals still add up.
+  - *Aliases:* bridge table; multivalued dimension; group bridge; allocation bridge; many-to-many dimension
+  - **Do:** Resolve many-to-many dimensions through a bridge whose allocation weights sum to 1 per group, and label weighted versus impact measures.
+  - **Avoid:** summing unweighted amounts through a bridge join and calling it a total.
+- **Junk Dimension** (`junk-dimension`) — One small dimension of leftover low-cardinality flag combinations, replacing many flag columns or tiny dims.
+  - *Aliases:* garbage dimension; flag dimension; profile dimension; transaction indicator dimension
+  - **Do:** Collect leftover low-cardinality flags into one junk dimension of observed combinations with a deterministic hash key.
+  - **Avoid:** one tiny dimension per flag or a full Cartesian product of many flags.
+- **Degenerate Dimension** (`degenerate-dimension`) — An identifier such as an order or invoice number kept on the fact with no dimension table behind it.
+  - *Aliases:* DD; order number on fact; transaction number dimension; invoice number key
+  - **Do:** Keep header identifiers like order_number on the line-grain fact as a degenerate dimension and count transactions with COUNT(DISTINCT).
+  - **Avoid:** dropping transaction ids from line facts or building attribute-less dimension tables for them.
+- **Role-Playing Dimension** (`role-playing-dimension`) — One physical dimension, usually date, joined to a fact several times under roles like order and ship date.
+  - *Aliases:* role playing date; dimension roles; aliased dimension; multiple date roles
+  - **Do:** Join one physical dimension once per role under distinct aliases or views with role-prefixed columns.
+  - **Avoid:** physical copies per role or one shared join that answers every role with the same key.
+- **Inmon Corporate Information Factory (3NF)** (`inmon-cif-3nf`) — Integrate all sources into one normalized enterprise warehouse first, then feed departmental marts from it.
+  - *Aliases:* Inmon EDW; CIF; 3NF enterprise warehouse; top-down data warehouse; hub-and-spoke EDW
+  - **Do:** Integrate sources into a normalized, subject-oriented core with central key mapping, then build dimensional marts from that core.
+  - **Avoid:** loading marts directly from sources or pointing BI at the 3NF core.
+- **Data Vault 2.0 (Hubs, Links, Satellites)** (`data-vault-hub-link-sat`) — Business-key hubs, relationship links and insert-only satellites, so new sources plug in without refactors.
+  - *Aliases:* Data Vault; DV2; raw vault; hub link satellite; business vault
+  - **Do:** Hub on normalized business keys, relate hubs with links, keep insert-only per-source satellites with hashdiff, and serve marts downstream.
+  - **Avoid:** source-keyed hubs, in-place satellite updates and querying the raw vault directly.
+- **Mixed Model Arts (Fit-for-Purpose Modeling)** (`mixed-model-arts`) — Pick the modeling shape per use case (star, vault, wide table, event stream) instead of one dogma.
+  - *Aliases:* fit-for-purpose modeling; polyglot data modeling; use-case-driven modeling; MMA data modeling
+  - **Do:** Pick the modeling shape per consumer question and access pattern, and keep shared entity keys and definitions identical across shapes.
+  - **Avoid:** one-size-fits-all modeling dogma or unmodeled raw-table querying.
+- **Conceptual, Logical & Physical Models** (`conceptual-logical-physical`) — Agree on business entities first, then platform-neutral attributes and keys, then engine-specific tables.
+  - *Aliases:* conceptual model; logical data model; physical data model; three levels of data modeling; CDM LDM PDM
+  - **Do:** Name entities and relationships first, define attributes and keys platform-neutrally second, and only then choose engine-specific tables and types.
+  - **Avoid:** writing DDL from source tables before entities and definitions are agreed.
+- **One Big Table (OBT) Denormalization** (`one-big-table-obt`) — Pre-join facts and dimension attributes into one wide table at one grain so consumers query without joins.
+  - *Aliases:* OBT; wide table; flat table; denormalized table; big wide table
+  - **Do:** Build wide tables at one declared grain from a governed star, and state whether each attribute is current or as-of-event.
+  - **Avoid:** mixing grains in one wide table or building it straight from raw sources.
+- **Medallion Architecture (Bronze / Silver / Gold)** (`medallion-architecture`) — Land raw data untouched (bronze), clean and conform it (silver), then publish business-ready tables (gold).
+  - *Aliases:* medallion; bronze silver gold; multi-hop architecture; raw cleaned curated layers
+  - **Do:** Keep bronze raw and append-only, clean and conform in silver, build gold only from silver, and make rebuilds replayable from bronze.
+  - **Avoid:** transforming on ingest or reading bronze directly into gold.
+- **Data Mesh & Domain-Oriented Data Products** (`data-mesh-domain-ownership`) — Domain teams own and publish their data as products on a shared self-serve platform under federated governance.
+  - *Aliases:* data mesh; data products; domain-owned data; federated data ownership
+  - **Do:** Assign each data product a domain owner, an enforced contract and a quality objective, and standardize shared keys and policies centrally.
+  - **Avoid:** renaming schemas per team and calling it a mesh, or adopting it without a platform or bottleneck.
+- **OLTP vs. OLAP Workloads** (`oltp-vs-olap`) — Transactional systems serve many small reads and writes; analytical systems scan and aggregate large history.
+  - *Aliases:* OLTP vs OLAP; transactional vs analytical; operational vs analytical database; row store vs warehouse
+  - **Do:** Match the engine to the access pattern: row stores for keyed transactions, columnar engines fed by CDC for scans and aggregates.
+  - **Avoid:** running analytical scans on the transactional primary or point lookups on the warehouse.
+- **Activity Schema (Entity-Centric Event Stream)** (`activity-schema`) — Every customer action as rows in one time-ordered activity table; journeys become temporal self-joins.
+  - *Aliases:* activity stream; activity schema; entity activity table; single event stream model
+  - **Do:** Model behavior as one entity-keyed activity stream and answer journeys with anchored temporal joins (first-ever, first-after, last-before).
+  - **Avoid:** joining activities on the entity key alone without time ordering or occurrence anchoring.
+- **Additive, Semi-Additive & Non-Additive Facts** (`semi-additive-facts`) — Which measures sum across which dimensions: balances never sum over time, ratios never sum at all.
+  - *Aliases:* semi-additive measure; balance facts; inventory balance fact; last non-empty; non-additive ratio
+  - **Do:** Classify every measure by additivity; take period-end or average for balances over time and recompute ratios from summed components.
+  - **Avoid:** summing balances across dates or summing ratios and distinct counts.
+- **Entity Resolution & Golden Records** (`entity-resolution-mdm`) — Match records from many systems that describe the same real-world entity and merge them into one golden record.
+  - *Aliases:* entity resolution; master data management; MDM; identity resolution; record linkage
+  - **Do:** Normalize match keys, persist matches in a cross-reference table with stable cluster ids, and choose golden attributes with explicit survivorship rules.
+  - **Avoid:** counting raw identifiers as entities or auto-merging on fuzzy names alone.
+- **Property Graph Data Modeling** (`graph-data-modeling`) — Entities as nodes and relationships as typed edges, so variable-depth traversals are first-class queries.
+  - *Aliases:* property graph; graph data model; nodes and edges model; labeled property graph; graph database modeling
+  - **Do:** Use a property graph when queries follow relationships to variable depth; bound traversals, type edges as verbs, and keep fixed-hop questions in SQL.
+  - **Avoid:** adopting a graph store for fixed-hop joins or writing unbounded traversals and recursive CTEs.
+- **Bi-Temporal Modeling (Valid Time vs. System Time)** (`bi-temporal-modeling`) — Track when a fact was true and when the database knew it, so corrections never rewrite past reports.
+  - *Aliases:* bitemporal; valid time and transaction time; as-of-as-known; system versioning; temporal tables
+  - **Do:** Store valid time and system time as separate half-open ranges, correct by superseding rather than updating, and filter every read on both axes.
+  - **Avoid:** valid-time-only filters and in-place overwrites of corrected values.
+- **Schema-on-Read vs. Schema-on-Write** (`schema-on-read-vs-write`) — Enforce structure when data is loaded, or store it raw and impose structure when it is queried.
+  - *Aliases:* schema on read; schema on write; late binding schema; raw JSON landing; VARIANT columns
+  - **Do:** Land raw payloads schema-on-read, then publish typed, contract-tested models schema-on-write for every consumer.
+  - **Avoid:** querying raw semi-structured data from dashboards or silently dropping unknown fields.
+- **Data Lakehouse Architecture** (`lakehouse-architecture`) — One copy of data in open table formats on object storage, shared by SQL, ML and streaming engines.
+  - *Aliases:* lakehouse; open table format architecture; lake plus warehouse; Iceberg lakehouse; Delta lakehouse
+  - **Do:** Store shared tables once in an open table format under one catalog, schedule compaction and snapshot expiry, and let each engine read the same tables.
+  - **Avoid:** plain Parquet folders without a table format, or duplicating gold tables into a second warehouse.
+- **Mini-Dimension (SCD Type 4)** (`mini-dimension-scd-type-4`) — Split fast-churning bands (age band, credit tier) out of a big customer dimension so Type 2 history does not explode.
+  - *Aliases:* mini-dimension; SCD Type 4; profile dimension; rapidly changing monster dimension
+  - **Do:** Move volatile banded attributes into a mini-dimension keyed on the fact at load time; keep one stable core row per customer.
+  - **Avoid:** Type 2 versioning of fast-changing scores on a large core dimension.
+- **SCD Type 6 (Hybrid Current + Historical)** (`scd-type-6-hybrid`) — Type 2 rows plus a current-value column overwritten on every version, so one join answers both as-was and as-is.
+  - *Aliases:* SCD Type 6; hybrid SCD; Type 1+2+3 dimension; current and historical attribute
+  - **Do:** Keep the as-was value per Type 2 row and a *_current column overwritten across all versions so as-is and as-was need one join.
+  - **Avoid:** self-joining to the current dimension row to restate history.
+- **Outrigger Dimension** (`outrigger-dimension`) — A dimension that references another dimension; fine for a reused calendar or demographic table, harmful as a snowflake chain.
+  - *Aliases:* outrigger; secondary dimension reference; dimension-to-dimension key
+  - **Do:** Flatten descriptive chains into the primary dimension; allow a single outrigger hop only to a conformed or independently maintained table.
+  - **Avoid:** snowflaking every attribute into its own lookup table.
+- **Late-Arriving Dimension (Inferred Member)** (`late-arriving-dimension-inferred`) — When a fact arrives before its customer or product exists, insert a flagged placeholder row instead of dropping the fact.
+  - *Aliases:* inferred member; early-arriving fact; placeholder dimension row; late-arriving dimension
+  - **Do:** Insert flagged inferred dimension members for unseen natural keys before loading facts, then overwrite them in place when the real record lands.
+  - **Avoid:** inner joins that drop early-arriving facts or permanent Unknown keys.
+- **Bridge Table Weighting Factor** (`bridge-table-weighting-factor`) — A per-member weight on a many-to-many bridge that sums to 1.0 per group, so allocated measures add back to the fact total.
+  - *Aliases:* allocation weight; weighting factor; bridge weight; split credit
+  - **Do:** Allocate measures through a bridge with a stored weight that sums to 1.0 per group and test that invariant.
+  - **Avoid:** unweighted sums through many-to-many bridges presented as totals.
+- **Ragged / Variable-Depth Hierarchy Bridge** (`ragged-variable-depth-hierarchy`) — Model uneven org charts or category trees with an ancestor-descendant bridge instead of a fixed number of self-joins.
+  - *Aliases:* ragged hierarchy; variable-depth hierarchy; closure table; hierarchy bridge; parent-child hierarchy
+  - **Do:** Roll up variable-depth hierarchies through an ancestor-descendant bridge with depth-0 self rows; never hardcode a fixed number of self-joins.
+  - **Avoid:** fixed-depth self-joins and NULL-padded level columns.
+- **Header-to-Line Fact Allocation** (`header-line-allocation-grain`) — Spread order-level shipping, tax and discounts down to lines by a stated rule instead of repeating them on every line.
+  - *Aliases:* header allocation; order-level charge allocation; allocated freight; line-level allocation
+  - **Do:** Allocate header-grain measures down to lines by a documented rule with remainder handling, and test that line sums reconcile to the header.
+  - **Avoid:** repeating header measures on every line row.
+- **Non-Additive Fact (Ratios & Unit Prices)** (`non-additive-fact-ratio`) — Store a ratio's numerator and denominator, not the ratio; AVG(margin_pct) and SUM(unit_price) are wrong at any roll-up.
+  - *Aliases:* non-additive fact; ratio measure; unit price measure
+  - **Do:** Store additive numerator and denominator components and compute ratios at the reporting grain as SUM(num) / SUM(den).
+  - **Avoid:** AVG() over stored percentages or SUM() over unit prices.
+- **Consolidated Fact Table** (`consolidated-fact-table`) — Pre-combine facts from two processes (budget and actuals) at a shared conformed grain instead of joining them in BI.
+  - *Aliases:* consolidated fact; budget vs actual fact; drill-across fact; plan vs actual table
+  - **Do:** Aggregate each process to a shared conformed grain and combine with UNION ALL plus GROUP BY so one-sided rows survive.
+  - **Avoid:** joining raw facts from different processes at mismatched grains.
+- **Centipede Fact Table Anti-Pattern** (`centipede-fact-table-antipattern`) — A fact table with 40+ keys to tiny dimensions; fold flags into junk dimensions and hierarchy levels into one dimension.
+  - *Aliases:* centipede fact table; over-normalized fact; too many dimension keys
+  - **Do:** Keep fact tables to keys for genuinely independent dimensions; fold hierarchy levels into one dimension and flags into junk dimensions.
+  - **Avoid:** a separate dimension key for every flag, code or hierarchy level.
+- **Point-in-Time (PIT) Bridge Table** (`point-in-time-pit-table`) — Precompute which version of each satellite was valid at each snapshot date so history queries use equi-joins, not BETWEEN.
+  - *Aliases:* PIT table; point-in-time table; snapshot key table; satellite PIT
+  - **Do:** Precompute a PIT table of satellite load timestamps per hub key and snapshot date, and equi-join satellites through it.
+  - **Avoid:** range joins across multiple satellites for every snapshot.
+- **FX Currency Conversion Timing (Spot vs. Period-End)** (`fx-currency-conversion-grain`) — Convert P&L at the transaction-date spot or average FX and balances at period-end FX; never mix them or join rates loosely.
+  - *Aliases:* FX conversion; currency conversion; spot vs closing FX; multi-currency reporting; exchange rate timing
+  - **Do:** Convert flows at transaction-date spot or average FX and balances at period-end FX, joining rates on date, currency pair and rate type.
+  - **Avoid:** loose FX joins on month and converting history at today's rate.
+- **4-4-5 / 4-5-4 Retail Fiscal Calendar** (`fiscal-445-retail-calendar`) — Week-based fiscal months (4, 5, 4 weeks) keep the same weekday mix year over year; DATE_TRUNC('month') breaks retail comps.
+  - *Aliases:* 4-5-4 calendar; 4-4-5 calendar; retail calendar; 52/53-week fiscal year; NRF calendar
+  - **Do:** Aggregate retail periods through a fiscal calendar dimension with whole-week months and a 53rd-week flag; compare YoY on fiscal weeks.
+  - **Avoid:** DATE_TRUNC('month') for retail comps.
+- **UTC vs. Local Business-Day Alignment** (`timezone-normalization-utc-local`) — Store timestamps in UTC but derive the reporting date in each store's or customer's local IANA time zone.
+  - *Aliases:* business day timezone; local date conversion; UTC date boundary; timezone normalization
+  - **Do:** Store UTC timestamps and derive business_date by converting to the entity's IANA time zone before truncating.
+  - **Avoid:** casting UTC timestamps to dates or hardcoding fixed offsets.
+- **Effective-Date Gap & Overlap Invariant** (`effective-date-gap-overlap`) — SCD2 versions must tile time with half-open [valid_from, valid_to) ranges: no gaps, no overlaps, exactly one current row.
+  - *Aliases:* half-open interval; contiguous validity ranges; SCD2 gap and overlap test; valid_to equals next valid_from
+  - **Do:** Encode versions as half-open [valid_from, valid_to) intervals derived with LEAD(), and test for gaps, overlaps and a single current row.
+  - **Avoid:** BETWEEN joins and minus-one-day end dates.
+- **Immutable Accounting Ledger vs. Mutable State** (`restatement-vs-immutable-ledger`) — Record financial changes as new reversing or delta entries; overwriting rows silently restates closed periods.
+  - *Aliases:* immutable ledger; reversing entries; append-only ledger; delta adjustments
+  - **Do:** Model financial changes as signed, dated ledger entries and derive current state from them; never overwrite posted amounts.
+  - **Avoid:** in-place updates that restate closed periods.
+- **Polymorphic Foreign Key Anti-Pattern** (`polymorphic-association-trap`) — A (type, id) pair pointing at different tables; joining on id without filtering type silently collides IDs across entities.
+  - *Aliases:* polymorphic association; entity_type entity_id; commentable_type; generic foreign key
+  - **Do:** Split polymorphic (type, id) references into typed foreign keys, or always include the type predicate in the join condition.
+  - **Avoid:** joining polymorphic ids without filtering the type column.
+- **Golden Record Survivorship Rules** (`golden-record-survivorship-rules`) — Pick each golden-record field by an explicit rule (recency, source trust, completeness), not by whole-record latest wins.
+  - *Aliases:* survivorship rules; field-level survivorship; golden record precedence; merge precedence rules
+  - **Do:** Build golden records with explicit, field-level survivorship rules and deterministic tie-breakers, keeping per-field source lineage.
+  - **Avoid:** whole-record latest-wins merges.
+- **Deterministic vs. Probabilistic Entity Matching** (`deterministic-vs-probabilistic-matching`) — Exact-key rules versus weighted similarity scores with merge and review thresholds for customer deduplication.
+  - *Aliases:* fuzzy matching; Fellegi-Sunter; record linkage scoring; match threshold; householding
+  - **Do:** Match on normalized exact keys first, then score remaining blocked pairs probabilistically with separate auto-merge and review thresholds.
+  - **Avoid:** one fuzzy cutoff with no review band or blocking.
+- **Entity-Attribute-Value (EAV) Modeling Trap** (`eav-entity-attribute-value-trap`) — Narrow (entity, attribute, value) rows trade typed columns for flexibility; analytics then needs pivots, casts and guesswork.
+  - *Aliases:* EAV; entity attribute value; key-value attribute table; open schema table
+  - **Do:** Pivot frequently used EAV attributes into typed columns and pack the long tail into one JSON column; never expose raw EAV to BI or agents.
+  - **Avoid:** querying raw entity-attribute-value tables in analytics.
+- **Nested Structs & Repeated Arrays (OLAP)** (`nested-struct-array-modeling`) — Store child rows as ARRAY<STRUCT> inside the parent to skip joins; aggregate each array separately to avoid cross products.
+  - *Aliases:* nested and repeated fields; ARRAY of STRUCT; UNNEST modeling; denormalized nested schema
+  - **Do:** Nest bounded child collections as ARRAY<STRUCT> at the parent grain and aggregate each array in its own subquery.
+  - **Avoid:** unnesting two sibling arrays in one FROM clause.
+- **Semi-Structured JSON Schema Promotion** (`json-variant-promotion`) — Promote hot JSON/VARIANT paths into typed, tested columns for pruning, governance and AI readability; keep the raw payload.
+  - *Aliases:* VARIANT column promotion; JSON path extraction; promote JSON fields; typed column from JSON
+  - **Do:** Promote hot or governed JSON paths into typed columns with cast-failure and NULL-rate tests, keeping the raw payload.
+  - **Avoid:** parsing the same JSON paths in every downstream query.
+- **Multi-Tenant Data Isolation Patterns** (`multi-tenant-isolation-modeling`) — Shared tables with tenant_id + RLS, schema-per-tenant or database-per-tenant: trade cost and cross-tenant reach for safety.
+  - *Aliases:* multi-tenancy; tenant isolation; schema per tenant; pooled vs siloed tenants
+  - **Do:** Choose pooled, schema-per-tenant or database-per-tenant from isolation, residency and tenant-count requirements, and enforce isolation in the warehouse.
+  - **Avoid:** tenant isolation implemented only as a BI filter.
+- **Soft-Delete & Active-Record Flagging** (`soft-delete-tombstone-modeling`) — Filter soft-deleted rows in current-state views, but keep them in history joins so past revenue does not vanish.
+  - *Aliases:* soft delete; deleted_at; tombstone record; is_active flag
+  - **Do:** Filter soft-deleted rows only in current-state outputs; keep deleted members in dimensions and history joins.
+  - **Avoid:** dropping deleted entities before joining historical facts.
+- **Canonical Domain Entity Model** (`canonical-domain-entity-model`) — One shared, governed model per business entity (Customer, Order) that every mart filters instead of redefining it.
+  - *Aliases:* canonical model; core entity layer; shared domain entities; single definition of customer
+  - **Do:** Model each core business entity once at a declared grain with named classification flags, and make every mart filter it instead of redefining it.
+  - **Avoid:** per-mart re-derivations of shared entities from raw sources.
+- **Serving-Layer Denormalization Budget** (`serving-layer-denormalization`) — Keep upstream models normalized and denormalize only at the serving layer, sized to the BI and AI workloads that read it.
+  - *Aliases:* denormalization budget; wide serving marts; serving layer design; normalize upstream denormalize downstream
+  - **Do:** Keep logic in normalized or star core models and denormalize only into owned serving tables built from the core for named workloads.
+  - **Avoid:** one-off wide tables with their own business logic per dashboard.
+- **AI-Ready Table & Column Naming Discipline** (`semantic-twin-ai-ready-schema`) — Name columns with entity, meaning, unit and grain (net_revenue_usd) and describe them, so agents pick right first try.
+  - *Aliases:* AI-ready schema; semantic naming; self-describing columns; LLM-readable schema
+  - **Do:** Expose agents only to canonical tables whose names and descriptions state entity, meaning, unit, time zone and grain.
+  - **Avoid:** cryptic source column names and duplicate tables in the agent's schema.
+- **Kappa vs. Lambda Architecture** (`kappa-vs-lambda-architecture`) — Lambda runs separate batch and streaming code paths; Kappa uses one replayable stream path. Prefer one path unless forced.
+  - *Aliases:* Lambda architecture; Kappa architecture; batch and speed layer; stream-first architecture
+  - **Do:** Prefer one replayable processing path over a durable log; add a separate batch layer only for requirements the stream path cannot meet.
+  - **Avoid:** duplicate batch and streaming codebases for the same logic.
+- **Zero-ETL & Federated Query Tradeoffs** (`zero-etl-federated-query`) — Querying operational databases or shared tables in place avoids pipelines but can hammer OLTP and slow large joins.
+  - *Aliases:* zero-ETL; federated query; query in place; data virtualization
+  - **Do:** Use federated or zero-ETL access for fresh, small or exploratory reads on replicas; replicate data that needs history, tests or heavy joins.
+  - **Avoid:** analytical scans against OLTP primaries.
+- **Materialized View Incremental Refresh** (`materialized-view-refresh-strategy`) — Know whether an MV refreshes incrementally or fully, which operators break incremental refresh, and how stale it may be.
+  - *Aliases:* materialized view; incremental MV refresh; dynamic table refresh; MV staleness
+  - **Do:** Check the engine's incremental-refresh rules and staleness behavior before using a materialized view; keep unsupported operators in a layer above it.
+  - **Avoid:** window functions or outer joins inside MVs expected to refresh incrementally.
+- **Pre-Aggregated Rollup / OLAP Cube** (`pre-aggregation-rollup-cube`) — Summary tables at coarser grains make dashboards fast; additive measures roll up exactly, distinct counts need sketches.
+  - *Aliases:* rollup table; pre-aggregation; summary table; aggregate table; OLAP cube
+  - **Do:** Pre-aggregate only additive components and mergeable sketches, and route distinct counts and ratios accordingly.
+  - **Avoid:** summing stored distinct counts or averaging stored ratios across rollup levels.
+- **HyperLogLog (HLL) Mergeable Distinct Sketch** (`hyperloglog-distinct-sketch`) — A few-KB sketch estimating distinct counts with about 1.04/√m error that merges across days and segments exactly.
+  - *Aliases:* HyperLogLog; HLL sketch; approximate distinct count; APPROX_COUNT_DISTINCT
+  - **Do:** Store HLL sketches at the finest rollup grain, merge them across ranges and segments, and label the results approximate.
+  - **Avoid:** summing approximate distinct counts or using HLL for exact-count obligations.
+- **Data Product Input/Output Ports** (`data-product-port-interface`) — Consumers read a data product only through versioned output ports with SLAs, never through its internal staging tables.
+  - *Aliases:* output port; input port; data product interface; published dataset contract
+  - **Do:** Expose data products only through versioned, contract-enforced output ports with owners and SLAs; keep internal models private.
+  - **Avoid:** consumers coupling to another domain's staging or intermediate tables.
