@@ -128,29 +128,11 @@ If you're unsure which loop a data claim needs, use the full loop.
      Leave it only when it states no fact (an instruction, a recommendation, a name). A
      rewritten absence still needs its claim. Treat strong words the check doesn't list
      ("only", "the main driver") the same way.
-
-   **Draft first, for the operator's own question.** Only when every one of these holds: the
-   operator (the owner of this install) has opted in, in your instructions (for example
-   "analytics-verify: draft first for me"); the operator asked the question; the conversation is a
-   direct message between you and that operator, or a thread inside it, and nothing else: not
-   a channel or a channel thread, even one where the operator is the only member, since anyone
-   added later reads it; and the deliverable is a chat answer for the operator alone, not text
-   for them to post or forward. If any of these is uncertain, or anything you were told
-   about who can read the conversation disagrees, send only the verified version. Then, once this step passes in full, post the deliverable once, as text
-   in the message itself, with the first line "Draft, numbers still being checked:". Never as
-   an attachment, a PDF, a CSV or a link to a file, and never written to memory or a wiki.
-   Post no other draft. When the loop ends, send the verified version exactly as step 7 says,
-   opening with the one line "Verified: this replaces the draft above." and restating no
-   figure from the draft. If the verifier can't be reached and you start retrying, or the
-   loop ends in "Not sent", post at once, with no figure, that the draft above is unverified
-   and should not be used. This draft and these lines are the only sends allowed before a
-   receipt.
-
 5. **Get an independent verifier.** Before every verifier run, first, re-check and retry
    alike, run `python3 -B <skill-dir>/scripts/check_claims.py round claims.json` (`verify`,
    below, runs it for you). It numbers
    the round and names the report the verifier writes (never an existing one). The
-   round number is for your own log: verification is silent to the person, apart from the draft step 4 allows and its follow-up lines, so post
+   round number is for your own log: verification is silent to the person, so post
    nothing about a round. Keep one
    folder per deliverable for every round: its ledger, reports and `changed` output;
    never per-round subfolders. A revision the requester asks for after a send is a new
@@ -219,8 +201,7 @@ If you're unsure which loop a data claim needs, use the full loop.
    receipt refuses it). When the verifier can't be reached (after `codex-exec`'s
    fallback account, or a missed deadline above), run `round --unreachable <report>`,
    naming the report that start was given: it doesn't count against the budget. Retry
-   silently: post nothing to the requester (after a draft, only step 4's line that it is
-   unverified), schedule the retry yourself (`wait` or
+   silently: post nothing to the requester, schedule the retry yourself (`wait` or
    `continue_work`, at most three retries over about an hour), and carry on with other
    work. If you can't schedule the retry, or the retries run out (`round` prints END),
    post the figure-free "Not sent: blocked by" the unreachable verifier, with an
@@ -238,8 +219,8 @@ If you're unsure which loop a data claim needs, use the full loop.
    domain review.
    It re-checks those lines, evidence files, and claims, then the whole final file; run it
    once per changed file. Run another round while any finding is open, cosmetic wording
-   included: nothing with figures goes out until a round is CLEAR, except the draft step 4
-   allows. Re-checks continue the verifier's own session while findings are open, so it
+   included: nothing with figures goes out until a round is CLEAR. Re-checks continue the
+   verifier's own session while findings are open, so it
    reuses what it already established; the round that clears is always a fresh verifier,
    which `verify` runs for you (a resumed round that ends CLEAR exits 1, and the next
    `verify` runs fresh to confirm). A cut round always starts fresh. Pass `--fresh` only
