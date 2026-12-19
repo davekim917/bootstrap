@@ -1,7 +1,7 @@
-# DataLexicon Local Reference — Index
+# BuilderLexicon Local Reference — Index
 
-Bundled canonical DataLexicon vocabulary and anti-patterns for `wwdd`. Use this index **only
-when the DataLexicon MCP server is not installed**; when it is installed, use the MCP lookup
+Bundled canonical BuilderLexicon vocabulary and anti-patterns for `wwdd`. Use this index **only
+when the BuilderLexicon MCP server is not installed**; when it is installed, use the MCP lookup
 loop in `SKILL.md` instead. Vocabulary comes only from these files or the MCP.
 
 ## How to use
