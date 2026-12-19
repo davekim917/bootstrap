@@ -1,0 +1,250 @@
+# Data Governance, Contracts & Quality — Canonical Vocabulary
+
+Contracts, observability, lineage, privacy and access — the undercurrents that keep data trustworthy.
+
+Local DataLexicon reference for `wwdd`, used only when the DataLexicon MCP server is not
+installed. Each entry: **Term** (`slug`) — one-line meaning. *Aliases* help recognition.
+**Do** is the canonical rule; **Avoid** is the anti-pattern, applied as a hard constraint.
+Read only the entries your task needs, and look up companion terms by slug in the file
+named by [INDEX.md](INDEX.md).
+
+- **Data Contract** (`data-contract`) — A machine-enforced agreement on schema, types, nulls, enums and freshness between producer and consumers.
+  - *Aliases:* schema contract; model contract; producer-consumer contract; schema enforcement; odcs
+  - **Do:** Enforce data contracts in CI; additive nullable changes pass, renames/type changes need a versioned field and deprecation window.
+  - **Avoid:** TRY_CAST/COALESCE masking upstream breaks as zeros.
+- **Shift-Left Data Governance** (`shift-left-governance`) — Run data quality and schema checks in the producer's code review and CI, before bad data ships rather than after it lands.
+  - *Aliases:* shift-left data quality; producer-side enforcement; upstream data governance; contract checks in producer CI
+  - **Do:** Enforce data contracts in the producer's pull-request CI first, and treat warehouse tests and monitors as a second layer that routes failures back to the producing team.
+  - **Avoid:** relying on downstream warehouse tests as the only gate for producer changes.
+- **Backward, Forward & Full Schema Compatibility** (`schema-evolution-compatibility`) — Registry rules for whether old and new schema versions can read each other's data, which decide who must upgrade first.
+  - *Aliases:* BACKWARD compatibility; FORWARD compatibility; FULL_TRANSITIVE; schema compatibility mode; Avro schema evolution
+  - **Do:** State each subject's compatibility mode, give every new field a default, and order consumer and producer upgrades to match the mode.
+  - **Avoid:** assuming backward-compatible means old consumers are safe, or lowering compatibility to NONE to register a change.
+- **Breaking vs. Non-Breaking Schema Changes** (`breaking-vs-non-breaking-change`) — Classify each schema or meaning change by whether existing consumers keep working unchanged, and gate the ones that don't.
+  - *Aliases:* backward-incompatible change; non-breaking schema change; additive schema change; semantic breaking change
+  - **Do:** Classify every schema or semantic change by whether existing consumers keep correct results unchanged, and ship breaking ones as new versioned fields with a deprecation window.
+  - **Avoid:** in-place renames, narrowing or meaning changes justified by a passing type check.
+- **Producer-Consumer Data SLA / SLO** (`producer-consumer-sla`) — Measured promises a producer makes on freshness, completeness and quality, with SLIs, targets, owners and consequences.
+  - *Aliases:* data SLO; data SLI; data product service levels; error budget for data
+  - **Do:** Define each data SLA as an SLI, target, window, owner and response, and check that no downstream promise is stricter than its upstream guarantees plus runtime.
+  - **Avoid:** SLAs with no measured SLI, no owner, or no upstream guarantee behind them.
+- **Schema Registry & CI Gatekeeping** (`schema-registry-enforcement`) — A central schema store plus CI checks that reject incompatible schema versions before producers can publish them.
+  - *Aliases:* schema registry; schema compatibility gate; Confluent Schema Registry; schema CI check
+  - **Do:** Gate schema changes with a registry compatibility check in pull-request CI and disable runtime auto-registration in production producers.
+  - **Avoid:** runtime auto-registration and ad hoc compatibility downgrades to NONE.
+- **Five Pillars of Data Observability** (`data-observability-five-pillars`) — Monitor freshness, volume, schema, distribution and lineage so incidents are caught and localized before consumers notice.
+  - *Aliases:* data observability; five pillars of observability; data downtime monitoring; freshness volume schema distribution lineage
+  - **Do:** Monitor freshness, volume, schema and distribution on tier-1 tables and attach lineage to every alert so it names the root cause and the affected consumers.
+  - **Avoid:** job-success-only monitoring and blanket anomaly alerts with no lineage or owner.
+- **Column-Level Data Lineage** (`column-level-lineage`) — Lineage that traces each output column to the exact source columns and transformations that produce it.
+  - *Aliases:* field-level lineage; column lineage; attribute-level lineage; column dependency graph
+  - **Do:** Trace changes at column level, including columns used in joins and filters, and list the specific downstream fields and owners affected.
+  - **Avoid:** table-level impact lists and unused-column claims that ignore SELECT * and BI-side logic.
+- **Downstream Impact Analysis (Blast Radius)** (`impact-analysis-blast-radius`) — Before merging a change, list every downstream model, dashboard, feature and owner it can affect, ranked by tier.
+  - *Aliases:* blast radius; downstream impact analysis; change impact report; pre-merge impact check
+  - **Do:** Before changing a model or source, list downstream models, exposures and owners grouped by tier and require approval from tier-1 owners.
+  - **Avoid:** untiered node counts and impact checks run only after merge.
+- **Six Dimensions of Data Quality** (`data-quality-dimensions`) — Accuracy, completeness, consistency, timeliness, uniqueness and validity: six separately testable lenses on data quality.
+  - *Aliases:* DAMA data quality dimensions; DQ dimensions; data quality scorecard; accuracy completeness timeliness validity
+  - **Do:** Assess and test quality per table across accuracy, completeness, consistency, timeliness, uniqueness and validity, and report unmeasured dimensions explicitly.
+  - **Avoid:** a single blended quality score, or treating not_null and unique tests as full coverage.
+- **Data Quality Circuit Breaker (Quarantine)** (`circuit-breaker-data-pipeline`) — Stop a pipeline from publishing when quality checks fail, quarantining bad rows so consumers keep the last good data.
+  - *Aliases:* data circuit breaker; pipeline circuit breaker; quarantine table; publish gate
+  - **Do:** Audit each batch in staging before publishing, quarantine row-level failures with reasons, and block publication on dataset-level failures while signaling staleness.
+  - **Avoid:** testing after publish, or silently filtering out failing rows.
+- **Row-Volume Anomaly Detection** (`volume-anomaly-detection`) — Alert when a table's row count departs from its expected seasonal pattern, not from one flat global threshold.
+  - *Aliases:* row count anomaly; volume monitor; missing rows alert; day-of-week volume baseline
+  - **Do:** Judge row counts against a day-of-week-aware baseline with a residual-based band, and size the band from the table's false-alarm budget.
+  - **Avoid:** fixed row-count thresholds or one global band across a strongly weekly series.
+- **Column Distribution & Null-Rate Monitoring** (`distribution-anomaly-monitor`) — Track each critical column's value distribution and null rate against a baseline and alert when the shape shifts.
+  - *Aliases:* null rate monitor; null spike alert; column profile drift; column value distribution check
+  - **Do:** Profile critical columns on each load with NULL as an explicit bucket and alert on per-column drift thresholds such as PSI above 0.25.
+  - **Avoid:** average-only monitors and NULL-filling before profiling.
+- **Active Metadata vs. Passive Data Catalog** (`data-catalog-vs-governance`) — A passive catalog documents data for people to look up; active metadata pushes context and policy into the tools people use.
+  - *Aliases:* active metadata; passive data catalog; metadata activation; catalog as documentation
+  - **Do:** Keep metadata in code, sync it to the catalog, and wire tags and owners to enforcement such as masking, alert routing and BI trust badges.
+  - **Avoid:** hand-maintained catalog descriptions with no link to enforcement.
+- **PII Discovery & Sensitivity Tagging** (`pii-classification-tagging`) — Find columns holding personal or sensitive data, tag them with a sensitivity class, and let the tags drive access controls.
+  - *Aliases:* PII discovery; sensitive data classification; data classification tags; PII scanning
+  - **Do:** Classify columns by sampled values as well as names, store categories as column tags in code, and attach masking and access policies to the tags.
+  - **Avoid:** name-only PII detection and one-off manual tagging.
+- **Dynamic Data Masking & Tokenization** (`dynamic-data-masking`) — Mask sensitive columns at query time by role, or replace values at rest with tokens, so analysis works without raw PII.
+  - *Aliases:* masking policy; column masking; query-time masking; data tokenization; deterministic tokenization
+  - **Do:** Enforce masking with platform policies attached to sensitivity tags, use deterministic tokens only where joins need them, and block privileged copies that bypass the policy.
+  - **Avoid:** view- or BI-level masking over readable base tables, and unsalted hashes presented as anonymization.
+- **Row-Level Security (RLS) Policies** (`row-level-security-rls`) — A policy attached to a table that filters which rows each user can see, enforced by the database on every query.
+  - *Aliases:* RLS; row-access-policy; row security policy; per-tenant row filtering; tenant-row-filter
+  - **Do:** Enforce row filters as a policy on the base table from an entitlement mapping, and make every view over it apply the policy as the caller.
+  - **Avoid:** BI-side row filters and owner-privileged views that bypass the policy.
+- **RBAC vs. ABAC Access Control** (`rbac-vs-abac`) — Grant access through named roles, or through policies that evaluate user, data and context attributes at query time.
+  - *Aliases:* role-based vs attribute-based access; attribute-based access control; tag-based access policy; role explosion
+  - **Do:** Use a few functional roles for coarse grants and tag-driven attribute policies with default deny for sensitivity, region and purpose rules.
+  - **Avoid:** one role per request and allow-by-default policies on untagged data.
+- **Principle of Least Privilege for Data & Agents** (`least-privilege-data-access`) — Every person, service account and agent gets only the data access its job needs, for only as long as it needs it.
+  - *Aliases:* minimum necessary access; over-privileged service account; privilege creep; just-in-time data access
+  - **Do:** Give each workload its own identity with only the grants its job needs, and make elevated access time-boxed and logged.
+  - **Avoid:** shared all-powerful roles and standing grants left from one-off requests.
+- **Right to Erasure (GDPR / CCPA Deletion)** (`right-to-erasure-gdpr`) — Deleting one person's data everywhere it was copied, including warehouses, derived tables, snapshots and vendors.
+  - *Aliases:* right to be forgotten; DSAR deletion; data subject erasure request; consumer deletion request
+  - **Do:** Propagate erasure through lineage to every derived table, snapshot and destination, then log the outcome per system with documented exceptions.
+  - **Avoid:** source-only deletes, soft-delete flags and forgotten snapshots or backups.
+- **Data Retention & Archival Policies** (`data-retention-lifecycle`) — Rules for how long each class of data is kept, when it moves to cheaper storage and when it is deleted.
+  - *Aliases:* records retention schedule; storage lifecycle tiering; purge schedule; hot-warm-cold archival
+  - **Do:** Set retention, archival tier and purge rule per data class with a documented reason, and enforce them with automated partition-level jobs.
+  - **Avoid:** keep-forever defaults and purges that skip raw files, snapshots or backups.
+- **Data Product Ownership & Stewardship** (`data-stewardship-ownership`) — Naming who is accountable for a dataset's correctness and changes, and who governs its definitions and access.
+  - *Aliases:* dataset owner; data steward; RACI for datasets; accountable data owner
+  - **Do:** Record one accountable owner team, a business steward and an on-call route for every dataset as enforced metadata.
+  - **Avoid:** departments, departed employees or the central data team as default owners.
+- **Semantic Versioning for Datasets & Events** (`semantic-versioning-datasets`) — MAJOR.MINOR.PATCH version numbers on a dataset or event contract that tell consumers whether a change can break them.
+  - *Aliases:* dataset semver; major/minor/patch for data; contract version number; versioned dataset releases
+  - **Do:** Version every dataset and event contract as MAJOR.MINOR.PATCH, enforce the bump size in CI, and ship majors side by side with a migration window.
+  - **Avoid:** semantic changes shipped as patches and in-place major replacements.
+- **Tracking Plan Governance & Event Validation** (`event-tracking-plan-governance`) — A versioned spec of every analytics event and property, validated in code and at ingestion so bad events never reach reports.
+  - *Aliases:* tracking plan; event taxonomy; analytics instrumentation spec; event schema validation
+  - **Do:** Define every event in a versioned tracking plan, generate typed client calls from it, and quarantine non-conforming events at collection.
+  - **Avoid:** spreadsheet-only plans and downstream CASE fixes for naming drift.
+- **Graceful Table Deprecation & Sunset Protocol** (`shadow-table-deprecation`) — Retiring a table in announced stages: mark deprecated, run old and new in parallel, migrate readers, brown out, then drop.
+  - *Aliases:* table sunset; dataset deprecation window; brownout before drop; legacy table retirement
+  - **Do:** Retire datasets through announcement, a diffed shadow period, log-driven consumer migration and a brownout before dropping and archiving.
+  - **Avoid:** same-day drops and lineage-only consumer lists.
+- **Immutable Access & Query Audit Logging** (`audit-trail-access-logging`) — A tamper-evident record of who queried which data, when, through which role and tool, kept outside the reach of admins.
+  - *Aliases:* query audit trail; data access history; WORM audit log; who-accessed-what log
+  - **Do:** Log every data access, including denials, to a security-owned write-once store with a sequence or hash chain, attributed to a distinct identity per tool and agent.
+  - **Avoid:** admin-editable logs, success-only logging and shared service accounts.
+- **Data Clean Room** (`data-clean-room`) — A controlled environment where partners join their data and get only approved aggregate results, never each other's rows.
+  - *Aliases:* clean room collaboration; privacy-safe data collaboration; DCR; partner audience overlap
+  - **Do:** Share partner data through a clean room with approved templates, minimum aggregation thresholds and logged analyses, never through raw or hashed file swaps.
+  - **Avoid:** hashed-email file swaps and free-form partner SQL with no group-size floor.
+- **Differential Privacy (Epsilon Budget)** (`differential-privacy-noise`) — Adding calibrated noise to released statistics so no single person's presence measurably changes the output.
+  - *Aliases:* differential privacy; epsilon privacy budget; Laplace mechanism; noisy aggregate release
+  - **Do:** Release sensitive aggregates through a vetted differential privacy library with bounded contributions, a stated epsilon and a tracked budget ledger.
+  - **Avoid:** unquantified noise, unbounded contributions and per-query epsilon with no ledger.
+- **Synthetic & Anonymized Dev/CI Data** (`synthetic-test-data`) — Realistic but non-personal data for development and CI, so tests exercise real shapes without copying customer records.
+  - *Aliases:* synthetic test data; production data in dev; anonymized fixtures; test data management
+  - **Do:** Generate dev and CI data from production profiles with reserved-domain identifiers, coarsened quasi-identifiers and explicit edge cases, never from copied rows.
+  - **Avoid:** production copies, unsalted hashes passed off as anonymization and edge-case-free uniform fakes.
+- **Silent Data Corruption (Semantic Bugs)** (`silent-data-corruption`) — Data that passes every schema and null test but means something different, so numbers are wrong without any failure.
+  - *Aliases:* semantic data bug; valid but wrong data; upstream unit change; silent-failure; upstream-drift-bug
+  - **Do:** Encode units and semantic ranges in the contract and monitor distributions and reconciliations, not only schema, nulls and row counts.
+  - **Avoid:** schema-only tests and dashboard-side patches for upstream meaning changes.
+- **Certified Tier-1 Datasets & Trust Badges** (`golden-dataset-certification`) — A badge for datasets that meet published ownership, test, freshness and docs criteria, revoked when they lapse.
+  - *Aliases:* dataset certification; trust badge; Tier-1 dataset; endorsed table
+  - **Do:** Certify datasets only against published, automated criteria, revoke the badge when a criterion lapses, and prefer certified datasets in search and agents.
+  - **Avoid:** badges granted on request and badges that never expire.
+- **AI Agent Data Governance & Read-Only Scopes** (`ai-data-access-governance`) — Giving AI agents their own read-only, allowlisted, audited data access that inherits the user's row and column policies.
+  - *Aliases:* agent read-only credentials; LLM data access controls; AI query allowlist; agent service identity
+  - **Do:** Give data agents their own read-only role on allowlisted semantic-layer objects, enforce the requesting user's row and column policies, log every query and close all egress paths.
+  - **Avoid:** shared or human credentials, prompt-only restrictions and agents that can both read untrusted text and send data out.
+- **CI Breaking-Change Contract Gate** (`contract-ci-breaking-check`) — A required CI check that fails any PR dropping, renaming or narrowing a contracted column.
+  - *Aliases:* breaking change detection in ci; contract diff check; required contract status check; schema break gate
+  - **Do:** Gate producer PRs with a contract diff that fails on dropped, renamed, narrowed or de-guaranteed fields and names the affected consumers.
+  - **Avoid:** override flags for intentional breaks, or contract checks that only run after deploy.
+- **Contract Violation: Quarantine vs. Halt vs. Warn** (`contract-quarantine-vs-halt`) — Choose per dataset tier whether a contract violation stops the load, isolates bad rows, or alerts.
+  - *Aliases:* violation handling policy; fail open vs fail closed pipeline; halt quarantine warn; contract enforcement mode
+  - **Do:** Give every contract rule an explicit halt, quarantine (with a cap and replay path) or warn action chosen by dataset tier.
+  - **Avoid:** silent coercion of violations, or halting everything on low-severity rules.
+- **Expand-and-Contract Schema Migration** (`expand-and-contract-migration`) — Change a column safely: add the new one, dual-write, backfill, move readers, then drop the old.
+  - *Aliases:* parallel change; expand contract pattern; dual write column migration; zero downtime column rename
+  - **Do:** Ship breaking column changes as expand, dual-write, backfill, parity check, migrate readers, then drop the old column.
+  - **Avoid:** in-place renames or retypes, and drops scheduled by date instead of by observed reads.
+- **Semantic Drift Under Unchanged Schema** (`semantic-drift-unchanged-schema`) — A column keeps its name and type but changes meaning, like dollars to cents, so schema checks pass.
+  - *Aliases:* meaning drift in a column; unit change drift; status code reuse; same schema different meaning
+  - **Do:** Write units, time zones and code meanings into contracts and monitor value distributions, since schema checks cannot see meaning changes.
+  - **Avoid:** treating schema compatibility as proof of unchanged meaning, or fixing unit changes downstream in BI.
+- **Consumer-Driven Data Contract Testing** (`consumer-driven-contract-testing`) — Consumers register the fields and invariants they rely on; producer CI runs them before merge.
+  - *Aliases:* consumer-driven contracts; consumer expectations registry; pact-style data tests; downstream expectation tests
+  - **Do:** Let each consumer register the exact fields and invariants it depends on, and run all of them in the producer's CI.
+  - **Avoid:** consumers freezing whole schemas, or expectations the producer never executes.
+- **JSON/Event Envelope Contract Enforcement** (`unstructured-payload-contract`) — Validate nested event payloads with JSON Schema or Protobuf so properties blobs stay governed.
+  - *Aliases:* event payload validation; json schema for events; self-describing events; properties blob contract
+  - **Do:** Validate every event payload, nested properties included, against a versioned schema at ingestion and quarantine failures.
+  - **Avoid:** free-form JSON blobs parsed ad hoc downstream, or undeclared properties allowed through.
+- **Data Freshness SLO & Error Budget** (`dataset-sla-vs-slo-error-budget`) — Trade vague 'real-time' promises for a measured arrival target, like 95% of days by 07:00.
+  - *Aliases:* data error budget; p95 arrival target; dataset slo; data reliability target
+  - **Do:** Define freshness as an SLO on measured publish time (target, percentage, window) with an error budget and a written burn policy.
+  - **Avoid:** unmeasured 'real-time' promises or targets set at the median arrival time.
+- **Pseudonymization vs. True Anonymization** (`pseudonymization-vs-anonymization`) — Hashed or tokenized IDs are still personal data; only unlinkable, irreversible data is anonymous.
+  - *Aliases:* pseudonymous data; hashed pii is still pii; de-identification vs anonymization; gdpr recital 26
+  - **Do:** Treat hashed, tokenized or keyed identifiers as pseudonymous personal data; call data anonymous only after a re-identification risk test.
+  - **Avoid:** labeling hashed-email or ID-swapped exports as anonymous.
+- **Quasi-Identifier Re-Identification Attack** (`re-identification-quasi-identifier`) — Dropping names isn't enough: postcode + birth date + gender can still single people out.
+  - *Aliases:* linkage attack; quasi-identifiers; zip birthdate gender; singling out
+  - **Do:** Treat combinations of postcode, birth date, gender and similar columns as identifying, and measure equivalence-class sizes before any release.
+  - **Avoid:** calling a table anonymous just because direct identifiers were dropped.
+- **k-Anonymity & Small-Cell Suppression** (`k-anonymity-l-diversity`) — Suppress or generalize any published group with fewer than k people so no one is singled out.
+  - *Aliases:* k-anonymity; l-diversity; small cell suppression; minimum cell size rule
+  - **Do:** Suppress or generalize any released group with fewer than k individuals, including complementary cells, in every channel that serves aggregates.
+  - **Avoid:** publishing totals that undo suppression, or showing suppressed cells as zero.
+- **Column-Level Security (CLS) & Tag-Based Masking** (`column-level-security-cls`) — Attach masking policies to PII classification tags so every tagged column is masked automatically.
+  - *Aliases:* column-level security; tag-based masking policy; policy tags; classification-driven masking
+  - **Do:** Bind masking policies to classification tags and tag columns at deploy time, so new PII columns are masked without per-view work.
+  - **Avoid:** hand-maintained masked views, BI-only masking, or NULL masks on join keys.
+- **Vaulted Tokenization vs. Deterministic Hashing** (`format-preserving-tokenization`) — Use vaulted tokens when you must recover the original; use keyed hashes when you only need joins.
+  - *Aliases:* format-preserving encryption; token vault; keyed hmac pseudonym; reversible tokenization
+  - **Do:** Pick vaulted or format-preserving tokens when originals must be recovered and keyed HMACs when only joins are needed, with keys outside the warehouse.
+  - **Avoid:** unsalted hashes of low-entropy identifiers, or keys stored beside the data.
+- **Consent & Purpose-Limitation Enforcement** (`consent-purpose-limitation-tag`) — Filter rows by each person's consent (analytics, marketing, AI training) at the serving boundary.
+  - *Aliases:* purpose limitation; per-purpose consent flags; ai training opt-out; purpose-based access
+  - **Do:** Store consent as current per-purpose flags and serve each use (analytics, marketing, AI training) through a view that filters on its own purpose.
+  - **Avoid:** one blanket consent flag, signup-time consent joins, or defaulting new purposes to opted-in.
+- **Data Residency & Regional Sovereignty** (`data-residency-sovereignty-routing`) — Keep regulated data, its copies and its LLM calls inside the required region by design.
+  - *Aliases:* data residency; data sovereignty; in-region processing; cross-border transfer control
+  - **Do:** Keep regulated records, replicas, logs and LLM calls in their required region, and let only approved aggregates or pseudonymized data cross borders.
+  - **Avoid:** global replication of regulated data or sending it to out-of-region LLM endpoints.
+- **Crypto-Shredding for Immutable Backups** (`crypto-shredding-erasure`) — Per-person encryption keys: destroy the key to erase someone from immutable logs and backups.
+  - *Aliases:* crypto shredding; per-subject encryption keys; key deletion erasure; cryptographic erasure
+  - **Do:** Encrypt personal fields with per-subject keys at the producer and erase by destroying the key, keeping plaintext out of derived stores.
+  - **Avoid:** row deletes that leave plaintext in logs, snapshots, backups or decrypted marts.
+- **Upstream Root-Cause Lineage Triage** (`root-cause-lineage-triage`) — Trace downstream alerts up the lineage graph to the one broken source and suppress the echoes.
+  - *Aliases:* alert storm suppression; upstream root cause analysis; lineage-based alert grouping; incident deduplication by lineage
+  - **Do:** Group alerts by their most upstream failing ancestor in the lineage graph, open one incident there, and replay downstream in dependency order after the fix.
+  - **Avoid:** one ticket per downstream alert, or patching symptoms below a broken source.
+- **Null-Rate & Default-Value Spike Monitor** (`null-rate-spike-detection`) — Track NULL and sentinel shares (0, -1, 'N/A', 1970-01-01) per column so default-fills alert.
+  - *Aliases:* sentinel value detection; null share spike; default value spike; placeholder value check
+  - **Do:** Monitor NULL plus sentinel-value shares per column against their own history, and convert sentinels to NULL with a flag in staging.
+  - **Avoid:** treating passing not_null tests as completeness, or COALESCE-to-zero in staging.
+- **Referential Orphan Rate Monitoring** (`referential-orphan-rate`) — Track the share of fact rows whose foreign key has no dimension match; a rise flags broken CDC.
+  - *Aliases:* orphan foreign keys; orphaned fact rows; missing dimension members; fk match rate
+  - **Do:** Monitor orphan count, rate and amount per foreign key over time, keep orphans in totals via an unknown member, and alert on aged orphans.
+  - **Avoid:** inner joins that silently drop orphaned facts, or deleting orphans to pass tests.
+- **Cross-System Metric Reconciliation Alert** (`metric-reconciliation-drift-alert`) — Compare warehouse totals with billing or ERP daily and alert on persistent gaps, not only big ones.
+  - *Aliases:* source of truth reconciliation; warehouse vs billing check; ledger tie-out; cross-system totals check
+  - **Do:** Reconcile key metrics daily against the system of record on closed periods, with both a tolerance check and a cumulative-gap detector.
+  - **Avoid:** reconciling against upstream copies, or relying only on a wide daily tolerance.
+- **Data Incident Severity & Comms Runbook** (`data-incident-severity-runbook`) — SEV1–SEV3 for data issues: owners, response targets, dashboard banners and blameless reviews.
+  - *Aliases:* data incident management; sev levels for data; data postmortem; data outage comms
+  - **Do:** Classify data incidents by consumer impact into SEV levels with a named lead, response targets, dashboard banners and a blameless postmortem.
+  - **Avoid:** silent fixes, severity by technical difficulty, or postmortems with no new check.
+- **Seasonal Dynamic Thresholds vs. Static Bounds** (`statistical-threshold-vs-static-rule`) — Alert on deviation from a seasonal expectation, not fixed min/max bounds that fire every weekend.
+  - *Aliases:* dynamic thresholds; seasonality-aware alerting; static min max bounds; day-of-week baseline
+  - **Do:** Alert on residuals from a weekday- and holiday-aware baseline in robust units, fitted on history with incident days excluded.
+  - **Avoid:** fixed min/max row-count bounds or bands widened to silence seasonal false alarms.
+- **Active vs. Passive Metadata Catalog** (`active-vs-passive-metadata`) — Passive metadata documents data; active metadata drives lineage, freshness and policy at runtime.
+  - *Aliases:* passive vs active metadata; runtime metadata; metadata-driven automation; event-driven catalog
+  - **Do:** Generate metadata from system activity and wire it into enforcement points (CI, masking, alerting, agent context), not just documentation.
+  - **Avoid:** hand-curated catalogs that nothing reads automatically.
+- **AI-Eligibility & RAG-Indexing Classification** (`ai-context-data-classification`) — Tag which tables and documents may enter prompts, vector indexes or fine-tuning, and which may not.
+  - *Aliases:* ai eligibility tag; rag indexing policy; llm data classification; training corpus eligibility
+  - **Do:** Label every asset with an explicit AI-eligibility level and make indexing, retrieval and training jobs fail closed on it.
+  - **Avoid:** indexing whole drives, or reusing generic sensitivity tags to decide AI use.
+- **Governed Business Glossary Binding** (`semantic-glossary-business-term`) — Bind each business term, like 'Active Customer', to one owned metric that people and agents share.
+  - *Aliases:* business glossary; glossary to metric binding; governed term definitions; kpi definition registry
+  - **Do:** Resolve business terms through the governed glossary to their single bound metric before writing any SQL or answer.
+  - **Avoid:** definitions inferred from column names, or per-dashboard variants of the same term.
+- **Shadow Spreadsheet & Ungoverned Export Control** (`shadow-it-spreadsheet-sprawl`) — Find and replace manual CSV and spreadsheet pipelines that bypass lineage, masking and refresh.
+  - *Aliases:* shadow it; spreadsheet sprawl; ungoverned csv exports; excel pipelines
+  - **Do:** Detect recurring manual exports from audit logs and replace them with governed, refreshed, masked paths before restricting exports.
+  - **Avoid:** export bans without alternatives, or spreadsheets uploaded as untested sources.
+- **Dataset Deprecation & Sunset Protocol** (`data-deprecation-sunset-protocol`) — Retire tables safely: find consumers in query logs, notify, mark deprecated, brown out, then drop.
+  - *Aliases:* sunset protocol; deprecation notice; consumer discovery before drop; dataset retirement
+  - **Do:** Retire datasets by discovering consumers from access logs, marking deprecation with a date and replacement, running a brownout, and dropping only at zero reads with a recovery snapshot.
+  - **Avoid:** drops based on memory or dbt lineage alone, or without a recovery snapshot.
+- **Producer-Consumer Ownership Boundary** (`raci-producer-consumer-ownership`) — Name one accountable technical and business owner per data product so failures can't fall in gaps.
+  - *Aliases:* raci for data; data product ownership; single-threaded data owner; ownership gap
+  - **Do:** Assign exactly one accountable team per activity per data product and route alerts and requests to it automatically.
+  - **Avoid:** 'the data team' as a blanket owner, shared accountability, or individual-name owners.
+- **Regulatory Audit Reproducibility Snapshot** (`audit-reproducibility-snapshot`) — Pin snapshot IDs, code commit and parameters so any reported number can be rebuilt years later.
+  - *Aliases:* reproducible reporting; audit snapshot; report run manifest; point-in-time report reproduction
+  - **Do:** Write a run manifest (input snapshot IDs, code SHA, parameters, checksum) for every published figure and pin those snapshots for the audit retention period.
+  - **Avoid:** relying on default time travel or re-running current code on current tables to reproduce past figures.

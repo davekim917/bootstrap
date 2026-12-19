@@ -6,7 +6,7 @@
     "metric registry",
     "semantic layer",
     "golden",
-    "datalexicon.dev",
+    "references/lexicon/INDEX.md",
     "reframe_request",
     "get_term",
     "sharpen_spec",
@@ -21,6 +21,7 @@
     "references/data-principles.md"
   ],
   "required_references": [
-    "references/data-principles.md"
+    "references/data-principles.md",
+    "references/lexicon/INDEX.md"
   ]
 }

@@ -1,0 +1,310 @@
+# Machine Learning & Deep Learning — Canonical Vocabulary
+
+Leakage, thresholds, calibration, drift and error analysis — where backtests lie and models decay.
+
+Local DataLexicon reference for `wwdd`, used only when the DataLexicon MCP server is not
+installed. Each entry: **Term** (`slug`) — one-line meaning. *Aliases* help recognition.
+**Do** is the canonical rule; **Avoid** is the anti-pattern, applied as a hard constraint.
+Read only the entries your task needs, and look up companion terms by slug in the file
+named by [INDEX.md](INDEX.md).
+
+- **Data Leakage / Lookahead Bias** (`data-leakage`) — Future or target information sneaks into features, inflating backtests that collapse in production.
+  - *Aliases:* lookahead bias; target leakage; future leakage; train-test contamination; data-leakage-lookahead-bias
+  - **Do:** Use point-in-time feature joins (feature_ts <= prediction_ts) and fit all preprocessing inside each training fold.
+  - **Avoid:** fitting scalers before the split or aggregating features past the label date.
+- **Precision–Recall Tradeoff & Threshold Tuning** (`precision-recall-threshold`) — The best probability cutoff depends on business cost, not 0.50.
+  - *Aliases:* decision threshold; classification threshold; precision recall; PR-AUC; cost-sensitive threshold
+  - **Do:** Pick the decision threshold from an explicit FP/FN cost matrix on validation data; report precision, recall, PR-AUC.
+  - **Avoid:** threshold = 0.5 and accuracy on imbalanced classes.
+- **Probability Calibration (Platt / Isotonic)** (`calibration-curve`) — Predicted 30% should happen ~30% of the time — ranking well is not the same as being calibrated.
+  - *Aliases:* calibration; reliability diagram; Platt scaling; isotonic regression; Brier score
+  - **Do:** Calibrate probabilities (Platt/Isotonic on a held-out split) before using them in expected-value math; report Brier/ECE.
+  - **Avoid:** raw predict_proba() from resampled models multiplied by dollars.
+- **Data Drift vs. Concept Drift** (`concept-drift`) — Inputs shifting (data drift) is different from the input→outcome relationship changing (concept drift).
+  - *Aliases:* data drift; covariate shift; concept drift; model drift; PSI
+  - **Do:** Monitor input drift (PSI) and realized performance/residual drift; retrain on recent windows on concept drift.
+  - **Avoid:** input-only drift alerts that miss concept drift.
+- **Data-Centric AI (Label Quality vs. Model Tweaks)** (`data-centric-ai`) — Hold the model roughly fixed and improve the data, because inconsistent labels set an error floor no tuning can beat.
+  - *Aliases:* data-centric ai; label consistency first; fix the data not the model; data iteration loop
+  - **Do:** Measure label agreement and fix inconsistent labels on the failing slices before changing the model architecture or hyperparameters.
+  - **Avoid:** model sweeps on top of ambiguous, unaudited labels.
+- **Bias–Variance Tradeoff & Learning Curves** (`bias-variance-tradeoff`) — Expected error splits into bias, variance and noise; train and dev error tell you which one to attack next.
+  - *Aliases:* underfitting vs overfitting; high bias or high variance; train-dev error gap; bias-variance decomposition
+  - **Do:** Report training and dev error together and diagnose bias or variance from their levels and gap before proposing more data or a bigger model.
+  - **Avoid:** prescribing more data or more capacity without reading the train-dev gap.
+- **Systematic Error Analysis & Slice Evaluation** (`systematic-error-analysis`) — Hand-tag a sample of model mistakes by cause, count the buckets, and fix the biggest one instead of guessing.
+  - *Aliases:* error analysis spreadsheet; error bucketing; misclassification review; failure slice analysis
+  - **Do:** Tag a random sample of dev-set errors by cause, rank fixes by each bucket's share of errors, and report metrics per slice.
+  - **Avoid:** anecdote-driven fixes and single aggregate metrics.
+- **Train / Dev / Test Split & Distribution Alignment** (`train-val-test-split-hygiene`) — Dev and test sets must come from the same distribution as the data you will serve, or you tune toward the wrong target.
+  - *Aliases:* dev set; holdout set design; dev-test mismatch; train-dev split
+  - **Do:** Draw dev and test sets from the same production-like distribution, split by entity or time as deployment requires, and check their alignment with PSI before tuning.
+  - **Avoid:** dev and test sets drawn from different sources or random row splits for future-facing models.
+- **Regularization (L1 / L2 / Weight Decay / Dropout)** (`regularization-l1-l2-dropout`) — Penalties and noise that shrink a model's effective capacity, trading a little bias for a lot less variance.
+  - *Aliases:* weight decay; dropout; lasso and ridge penalty; L2 penalty
+  - **Do:** Tune regularization strength on a log grid against dev error, standardize features first, and exclude biases and norm parameters from weight decay.
+  - **Avoid:** untuned default penalties and regularizing a model that underfits.
+- **Gradient Descent, Learning Rate & Warmup Schedules** (`gradient-descent-lr-schedule`) — The learning rate sets each gradient step's size: too small never converges in budget, too large is noisy or diverges.
+  - *Aliases:* learning rate schedule; lr warmup; cosine decay; step size tuning; linear scaling rule
+  - **Do:** Tune the peak learning rate on a log grid for the actual batch size, warm up then decay it, and clip gradient norms.
+  - **Avoid:** copied learning rates and single-run conclusions.
+- **Batch Normalization vs. Layer Normalization** (`batch-norm-vs-layer-norm`) — BatchNorm normalizes each feature across the batch; LayerNorm normalizes each example across its features.
+  - *Aliases:* batchnorm; layernorm; rmsnorm; group normalization
+  - **Do:** Choose the normalization axis for the batch size and architecture, use LayerNorm or RMSNorm for sequence models, and run BatchNorm models in eval mode at inference.
+  - **Avoid:** BatchNorm with tiny or padded batches and train-mode inference.
+- **Vanishing & Exploding Gradients (Residual Connections)** (`vanishing-exploding-gradients`) — Backpropagated gradients shrink or blow up across many layers; residual paths and careful init keep them usable.
+  - *Aliases:* vanishing gradient problem; exploding gradients; gradient flow; saturating activations
+  - **Do:** Use non-saturating hidden activations, matched initialization, residual connections and gradient-norm clipping, and log per-layer gradient norms early in training.
+  - **Avoid:** deep stacks of saturating activations with no skip paths or clipping.
+- **Class Imbalance (ROC-AUC vs. PR-AUC & Focal Loss)** (`class-imbalance-pr-auc`) — With rare positives ROC-AUC stays flattering while precision collapses; PR-AUC and cost-aware thresholds tell the truth.
+  - *Aliases:* imbalanced classification; rare positive class; average precision; focal loss; imbalanced-data metrics
+  - **Do:** Report PR-AUC against its prevalence baseline and precision at the operating recall on a test set kept at true prevalence.
+  - **Avoid:** accuracy or ROC-AUC alone on rare-positive problems.
+- **Cost-Sensitive Confusion Matrix & Expected Value** (`confusion-matrix-cost-sensitive`) — Price each confusion-matrix cell and pick the threshold that minimizes expected cost, not the default 0.5.
+  - *Aliases:* expected value framework; cost matrix; misclassification costs; expected cost of errors
+  - **Do:** Price each confusion-matrix cell, calibrate the scores, and choose the threshold that minimizes expected cost within operational capacity.
+  - **Avoid:** default 0.5 thresholds and symmetric accuracy for asymmetric costs.
+- **Feature Store & Point-in-Time Correctness** (`feature-store-point-in-time`) — Training rows must use feature values as they were at prediction time; a feature store's as-of join enforces it.
+  - *Aliases:* point-in-time feature retrieval; as-of feature join; offline-online feature store; time-travel features
+  - **Do:** Build training sets with an as-of join on feature_ts <= label_ts per entity and apply the online TTL so stale features are null.
+  - **Avoid:** joins to current feature tables or snapshots taken after the label timestamp.
+- **Training–Serving Skew** (`training-serving-skew`) — The model sees features in production computed differently than in training, so accuracy drops with no drift in the world.
+  - *Aliases:* train-serve skew; online-offline feature mismatch; serving skew; feature parity bug; feature-skew
+  - **Do:** Compute features from one shared definition for training and serving, log served vectors, and diff them against offline recomputation.
+  - **Avoid:** duplicated feature logic and unmonitored default fills.
+- **Gradient Boosted Decision Trees (GBDT) on Tabular Data** (`gradient-boosted-trees-gbdt`) — An additive ensemble of shallow trees, each fit to the previous ensemble's errors; the default strong model for tabular data.
+  - *Aliases:* gradient boosting; XGBoost; LightGBM; CatBoost; boosted trees
+  - **Do:** Start tabular problems with a tuned GBDT using early stopping on a proper validation split, and decompose predictions in raw margin space.
+  - **Avoid:** mixing probability and log-odds spaces or tuning tree counts on test data.
+- **SHAP & Feature Attribution (Global vs. Local)** (`shap-feature-attribution`) — Splits a prediction into per-feature contributions summing to prediction minus base value; averages give global importance.
+  - *Aliases:* SHAP values; Shapley attribution; local explanation; TreeSHAP; mean absolute SHAP
+  - **Do:** Explain individual decisions with that row's SHAP values in margin space and rank features globally by mean absolute SHAP on the scoring population.
+  - **Avoid:** causal readings of attributions and rankings distorted by correlated duplicates.
+- **Hyperparameter Search & Validation Overfitting** (`hyperparameter-tuning-overfit`) — Pick the best of many configs on one validation set and its score is optimistic; the winner regresses on fresh data.
+  - *Aliases:* overfitting the validation set; winner's curse in tuning; nested cross-validation; hyperparameter optimization
+  - **Do:** Treat the best validation score from a search as optimistic and estimate final performance on an untouched test set or with nested cross-validation.
+  - **Avoid:** reporting the maximum validation score as expected performance.
+- **Learned Embeddings & Representation Spaces** (`embedding-representation-learning`) — Dense vectors learned so that similar items sit close together, letting models match meaning rather than exact tokens.
+  - *Aliases:* learned embeddings; vector representations; latent space; representation learning; dense vectors
+  - **Do:** Evaluate embeddings on your own relevance pairs, version vectors by encoder, and combine dense retrieval with lexical matching for exact identifiers.
+  - **Avoid:** dense-only retrieval for codes and mixed-encoder indexes.
+- **Transfer Learning & Freezing Layers** (`transfer-learning-fine-tuning`) — Reuse a pretrained network and retrain only what your data can support: a head, the top blocks, or everything.
+  - *Aliases:* fine-tuning a pretrained model; linear probe; frozen backbone; layer freezing
+  - **Do:** Start from a pretrained model with a frozen-backbone baseline, then unfreeze top blocks at a low learning rate only as labels and domain shift justify.
+  - **Avoid:** from-scratch training on small datasets and full fine-tuning at high learning rates.
+- **Self-Supervised Pretraining** (`self-supervised-pretraining`) — Learn representations from unlabeled data by predicting hidden parts of it, then fine-tune on a few labels.
+  - *Aliases:* self-supervised learning; pretext task; masked modeling; SSL pretraining
+  - **Do:** Deduplicate and decontaminate the unlabeled corpus against eval sets, choose a pretext task hard enough to avoid shortcuts, and measure value with low-label probes.
+  - **Avoid:** contaminated pretraining corpora and pretext loss as the only success metric.
+- **Contrastive Learning & Metric Spaces** (`contrastive-learning-triplets`) — Train an encoder to pull matching pairs together and push non-matches apart, so distance means similarity.
+  - *Aliases:* contrastive loss; triplet loss; InfoNCE; hard negative mining; metric learning
+  - **Do:** Train contrastive encoders on real positive pairs with mined, false-negative-filtered hard negatives, and evaluate recall@k against BM25.
+  - **Avoid:** random-only negatives and evaluation pairs that overlap training.
+- **Shadow Mode & Canary ML Deployments** (`shadow-deployment-canary-ml`) — Run a new model on mirrored traffic without affecting users, then expose a small canary slice with automatic rollback.
+  - *Aliases:* shadow deployment; dark launch for models; canary model release; champion-challenger rollout
+  - **Do:** Shadow a new model on asynchronously mirrored traffic, then canary it by stable user hash with predefined guardrails and automatic rollback.
+  - **Avoid:** synchronous shadows, per-request canary assignment and manual rollbacks.
+- **Online Real-Time vs. Batch ML Inference** (`online-vs-batch-inference`) — Precompute predictions on a schedule, or compute them at request time; freshness and request context cost latency and money.
+  - *Aliases:* batch scoring; real-time inference; online prediction; precomputed predictions; streaming inference
+  - **Do:** Choose batch, online or hybrid inference from each feature's freshness need, request-time context and the latency and cost budget.
+  - **Avoid:** real-time endpoints for slow-moving decisions and stale batch scores for request-dependent ones.
+- **Model Feedback Loops & Degenerate Retraining** (`feedback-loop-selection-bias`) — A model's own decisions decide which outcomes get observed, so naive retraining learns from a sample it biased itself.
+  - *Aliases:* degenerate feedback loop; selective labels problem; model-induced selection bias; self-fulfilling predictions
+  - **Do:** Log decision propensities, keep a randomized exploration slice, and correct retraining and evaluation for the logging policy.
+  - **Avoid:** retraining only on outcomes the previous model chose to observe.
+- **Active Learning & Uncertainty Sampling** (`active-learning-uncertainty`) — Let the model choose which unlabeled examples to label next, spending the budget where it is least certain.
+  - *Aliases:* uncertainty sampling; query by committee; label budget optimization; human-in-the-loop labeling
+  - **Do:** Seed with random labels, then query uncertain and diverse batches from the pool, and measure on a randomly sampled test set.
+  - **Avoid:** uncertainty sampling from tiny seeds and tests built from actively chosen items.
+- **Weak Supervision & Programmatic Labeling** (`weak-supervision-programmatic`) — Write heuristic labeling functions, combine their noisy, conflicting votes with a label model, and train on the result.
+  - *Aliases:* labeling functions; programmatic labeling; data programming; noisy label aggregation
+  - **Do:** Combine abstaining labeling functions with a learned label model, train an end model on probabilistic labels, and evaluate on an untouched hand-labeled test set.
+  - **Avoid:** majority votes over correlated rules and functions tuned on the test set.
+- **Stratified & Group K-Fold Cross-Validation** (`cross-validation-stratified-group`) — Split folds so class balance holds and no entity appears in both train and validation, or CV scores lie.
+  - *Aliases:* k-fold cross-validation; GroupKFold; StratifiedKFold; grouped cross-validation
+  - **Do:** Cross-validate with folds grouped by the production entity and stratified by class, and report mean and spread across folds.
+  - **Avoid:** row-level random folds when entities repeat.
+- **Double Descent & Interpolation Regime** (`double-descent-overparameterization`) — Test error can rise near the point where a model just fits the training data, then fall again as it grows larger.
+  - *Aliases:* double descent; interpolation threshold; benign overfitting; overparameterized regime
+  - **Do:** Sweep capacity well past the interpolation threshold with tuned regularization at each size before concluding that larger models generalize worse.
+  - **Avoid:** stopping size sweeps at the first validation bump.
+- **Knowledge Distillation & Model Pruning** (`model-compression-distillation`) — Shrink a model for serving by training a small student on a large teacher's outputs, or by removing weights.
+  - *Aliases:* knowledge distillation; teacher-student training; model pruning; model compression
+  - **Do:** Fix the serving budget first, then compress by quantization, distillation or structured pruning, benchmarking on target hardware and re-evaluating per slice.
+  - **Avoid:** sparsity claims without sparse kernels and aggregate-only accuracy checks.
+- **Simple Heuristic Baseline Before Complex ML** (`baseline-heuristic-first`) — Ship a rule or simple model first to set the bar, validate the pipeline, and learn whether ML is worth it.
+  - *Aliases:* heuristic baseline; rules before ML; simplest model first; non-ML baseline
+  - **Do:** Build and ship a heuristic and a simple-model baseline first, and justify any complex model by its measured gap over them.
+  - **Avoid:** complex models with no non-ML baseline for comparison.
+- **Out-of-Fold Smoothed Target Encoding** (`out-of-fold-target-encoding`) — Encode categories with target means from other folds, shrunk to the prior, never the full data.
+  - *Aliases:* target encoding leakage; mean encoding; likelihood encoding; oof target encoding; m-estimate encoding
+  - **Do:** Target-encode high-cardinality categoricals out-of-fold with smoothing toward the prior; give unseen levels the prior.
+  - **Avoid:** full-dataset GROUP BY target means joined back before the split.
+- **SMOTE & Oversampling Calibration Distortion** (`smote-calibration-distortion`) — Oversampling to 50/50 inflates predicted probabilities; use class weights or tuned thresholds.
+  - *Aliases:* smote probability distortion; oversampling miscalibration; resampling bias; synthetic minority oversampling
+  - **Do:** Prefer class weights or threshold tuning on the true prior; if resampling, do it in-fold and recalibrate probabilities.
+  - **Avoid:** SMOTE before the split or using resampled-model probabilities as real rates.
+- **Informative Missingness Indicator (MCAR / MAR / MNAR)** (`missingness-indicator-mnar`) — When missing income predicts default, add an is_missing flag instead of a bare median fill.
+  - *Aliases:* missing indicator; informative missingness; missing not at random; is null flag feature
+  - **Do:** Test whether missingness predicts the label and keep it as an is_missing indicator or native NaN handling.
+  - **Avoid:** blanket median fills or dropping rows with missing values.
+- **Monotonic & Interaction Constraints (GBDT)** (`monotonic-feature-constraints`) — Force GBDT predictions to only rise or fall with a feature so domain rules hold at every split.
+  - *Aliases:* monotone constraints; monotonic constraint; interaction constraints; shape constraints
+  - **Do:** Set monotone_constraints for features with a known direction and verify by sweeping each one.
+  - **Avoid:** unconstrained GBDT scores with reversals patched by post-hoc rules.
+- **ID / Timestamp Memorization Leakage** (`entity-id-memorization-leak`) — A 0.99 AUC driven by order_id or ingestion time means the model memorized when, not why.
+  - *Aliases:* id leakage; row id as feature; timestamp memorization; auto-increment id leak
+  - **Do:** Exclude ID and ingestion-metadata columns, split by time, and investigate any near-perfect single feature.
+  - **Avoid:** SELECT * feature frames or trusting AUC near 0.99 without a leak review.
+- **Permutation Importance vs. Split-Gain Bias** (`feature-importance-permutation-vs-gain`) — Split-gain importance over-ranks high-cardinality noise; permute columns on holdout instead.
+  - *Aliases:* permutation importance; gain importance bias; mdi bias; impurity importance bias
+  - **Do:** Rank features with holdout permutation importance (grouped for correlated features) against a random-noise floor.
+  - **Avoid:** default split-gain feature_importances_ presented as drivers.
+- **SHAP Collinearity & Interventional vs. Path-Dependent** (`correlated-feature-shap-dilution`) — Correlated features split SHAP credit arbitrarily; group them and choose the right SHAP flavor.
+  - *Aliases:* shap collinearity; correlated feature attribution; interventional shap; path-dependent treeshap; grouped shap
+  - **Do:** Group correlated features before reporting SHAP, name the perturbation mode, and check stability across seeds.
+  - **Avoid:** per-feature SHAP rankings for collinear features presented as drivers.
+- **Group + Temporal Split (Preventing Entity Overlap)** (`temporal-entity-split-hygiene`) — Keep each user, device or patient in one split, trained on the past, to measure new-user skill.
+  - *Aliases:* entity overlap; user leakage across folds; group temporal split; patient-level split
+  - **Do:** Split by entity group (and time when relevant) so no user, device or patient appears in both train and validation.
+  - **Avoid:** random row-level splits when entities contribute many rows.
+- **Feature Hashing (Hashing Trick) & Collisions** (`high-cardinality-hashing-trick`) — Hash unbounded IDs into fixed buckets: bounded memory and no vocabulary, at a collision cost.
+  - *Aliases:* hashing trick; feature hashing; hash collisions; hashed features
+  - **Do:** Size hash buckets from expected cardinality (load ≤ ~0.1), hash name=value with a stable seeded function, and keep train/serve parity.
+  - **Avoid:** process-salted hash() or tiny bucket counts for huge vocabularies.
+- **Unseen Category / Cold-Start Level Handling** (`categorical-unknown-level-handling`) — New SKUs, browsers or countries must map to an unknown bucket instead of crashing the scorer.
+  - *Aliases:* unknown category error; handle_unknown; unseen categorical level; infrequent category bucket
+  - **Do:** Fit every categorical encoder with a trained unknown/infrequent bucket and monitor its hit rate in production.
+  - **Avoid:** handle_unknown='error' or serving-time get_dummies.
+- **Post-Hoc Calibration: Platt Scaling vs. Isotonic Regression** (`platt-vs-isotonic-calibration`) — Refit raw scores into probabilities on held-out data: Platt for small sets, isotonic for large.
+  - *Aliases:* platt vs isotonic; post-hoc calibration; sigmoid calibration; temperature scaling; calibratedclassifiercv
+  - **Do:** Fit Platt (small data) or isotonic (≥1k rows) calibration on a held-out split and verify ECE on a separate test split.
+  - **Avoid:** calibrating on training data or isotonic on tiny calibration sets.
+- **Proper Scoring Rules (Log-Loss, Brier, ECE)** (`brier-score-log-loss-ece`) — When decisions use probability size, score with log-loss or Brier, not accuracy or F1 at 0.5.
+  - *Aliases:* proper scoring rule; log loss; cross-entropy loss metric; brier decomposition
+  - **Do:** Score probability models with log-loss or Brier (plus a base-rate skill score) and use ECE only as a diagnostic.
+  - **Avoid:** accuracy or F1 at 0.5 as the selection metric for probability outputs.
+- **Subgroup / Slice-Based Evaluation** (`slice-based-error-evaluation`) — Report metrics per slice; a better overall model can still fail on mobile Safari or new users.
+  - *Aliases:* slice evaluation; subgroup evaluation; per-segment metrics; worst-slice performance
+  - **Do:** Report per-slice metrics with counts for predefined critical slices and block releases on worst-slice regressions.
+  - **Avoid:** shipping on aggregate metrics alone.
+- **Nested Cross-Validation** (`nested-cross-validation`) — Tune in an inner CV loop and score in an outer one, so the reported number is not optimistic.
+  - *Aliases:* nested cv; double cross-validation; inner and outer cv loop
+  - **Do:** Report performance from nested CV (tuning inside each outer training fold), not from the tuning search's best score.
+  - **Avoid:** GridSearchCV.best_score_ quoted as generalization performance.
+- **Ranking Metrics: NDCG@K, MRR & MAP** (`ranking-metrics-ndcg-map-mrr`) — Search and recs need position-weighted metrics; a hit at slot 1 beats a hit at slot 40.
+  - *Aliases:* ndcg; mean average precision; map at k; position-discounted metrics; ranking evaluation metrics
+  - **Do:** Evaluate rankers with per-query NDCG@K, MRR or MAP at the surface's visible K, and Recall@K for retrieval stages.
+  - **Avoid:** classification accuracy or AUC as the ranking metric.
+- **Offline AUC vs. Online Business Lift Disconnect** (`offline-online-metric-disconnect`) — A +0.01 offline AUC often moves online revenue by nothing; only an online test settles it.
+  - *Aliases:* offline online gap; offline metric does not predict online; proxy metric mismatch; auc vs revenue
+  - **Do:** Use offline metrics only to shortlist candidates; decide launches on online tests with latency and guardrails.
+  - **Avoid:** projecting business lift from offline AUC deltas.
+- **Label Noise Auditing (Confident Learning)** (`label-noise-confident-learning`) — Find mislabeled rows with out-of-fold probabilities and fix them before trying a bigger model.
+  - *Aliases:* confident learning; label errors; noisy labels; cleanlab; mislabeled examples
+  - **Do:** Rank likely label errors with out-of-fold probabilities (confident learning), review them, and clean the eval set first.
+  - **Avoid:** auto-deleting flagged rows or scaling the model before auditing labels.
+- **Expected-Value Profit Curve Thresholding** (`expected-value-threshold-optimization`) — Pick the score cutoff that maximizes dollars from true and false positives, not 0.5 or max F1.
+  - *Aliases:* profit curve; expected value threshold; cost-benefit threshold; dollar-optimal cutoff
+  - **Do:** Choose the decision threshold that maximizes expected value from calibrated probabilities and real unit costs, within capacity.
+  - **Avoid:** default 0.5 or F1-max thresholds.
+- **Conformal Prediction Sets (Abstention / Deferral)** (`conformal-classification-prediction-sets`) — Output a set of plausible labels with guaranteed coverage, and route big sets to a human.
+  - *Aliases:* conformal prediction sets; prediction sets; abstain and defer; selective classification; split conformal classification
+  - **Do:** Use split conformal prediction sets on a held-out calibration split to guarantee 1−α coverage and defer large sets to review.
+  - **Avoid:** treating top-1 softmax probability as a coverage guarantee.
+- **Label-Preserving Augmentation Invariance** (`data-augmentation-invariance-check`) — Only augment with transforms that keep the label true; rotating a 6 makes it a 9.
+  - *Aliases:* label-preserving augmentation; augmentation invariance; destructive augmentation; augmentation sanity check
+  - **Do:** Use only augmentations that are true invariances of the label, and review rendered samples before training.
+  - **Avoid:** generic flip/rotate recipes on tasks where orientation defines the label.
+- **Mixed Precision (BF16 vs. FP16 & Loss Scaling)** (`mixed-precision-bf16-fp16-loss-scale`) — Prefer BF16 where supported; FP16 needs loss scaling to avoid underflow and NaN blowups.
+  - *Aliases:* mixed precision training; bf16 vs fp16; loss scaling; automatic mixed precision; gradscaler
+  - **Do:** Train with BF16 autocast where supported; use FP16 only with dynamic loss scaling and keep master weights in FP32.
+  - **Avoid:** model.half() without a scaler or clipping scaled gradients.
+- **Gradient Accumulation & Effective Batch Size** (`gradient-accumulation-effective-batch`) — Sum gradients over micro-batches to train a large batch on a small GPU; BatchNorm won't see it.
+  - *Aliases:* gradient accumulation; effective batch size; accumulation steps; micro-batching
+  - **Do:** Accumulate gradients with loss normalized over the full effective batch, step optimizer and scheduler once per effective batch.
+  - **Avoid:** per-micro-batch scheduler steps or relying on accumulation to fix BatchNorm.
+- **Gradient Norm Clipping** (`gradient-clipping-norm`) — Rescale gradients whose global norm exceeds a cap so one bad batch cannot blow up the weights.
+  - *Aliases:* gradient clipping; clip grad norm; max grad norm; loss spike guard
+  - **Do:** Clip the global gradient norm (unscaled) before each optimizer step and log pre-clip norms and clip rate.
+  - **Avoid:** per-value clipping, clipping scaled FP16 gradients, or caps that clip every step.
+- **Decoupled Weight Decay (AdamW vs. L2 in Adam)** (`weight-decay-adamw-decoupled`) — In Adam, L2 penalties get divided by adaptive moments; AdamW decays weights directly.
+  - *Aliases:* adamw; decoupled weight decay; l2 vs weight decay; adam l2 regularization
+  - **Do:** Use AdamW with decay on weight matrices only (no biases or norm weights) and tune it jointly with the learning rate.
+  - **Avoid:** Adam(weight_decay=…) treated as equivalent to decoupled decay.
+- **Linear Warmup + Cosine LR Decay** (`cosine-decay-warmup-schedule`) — Ramp LR up for the first steps, then cosine-decay it to a small floor matched to total steps.
+  - *Aliases:* warmup cosine schedule; linear warmup; cosine annealing; lr warmup steps
+  - **Do:** Use linear warmup then cosine decay to ~10% of peak, with the cycle length equal to total optimizer steps.
+  - **Avoid:** no warmup on transformers or cosine cycles longer than the run.
+- **Early Stopping Validation Overfit** (`early-stopping-val-leakage`) — Picking the best of dozens of early-stopped runs on one validation split overfits that split.
+  - *Aliases:* early stopping overfit; validation set reuse; best checkpoint selection bias; patience tuning leakage
+  - **Do:** Select checkpoints on validation but report the chosen run on an untouched test set, with the number of runs compared.
+  - **Avoid:** quoting the best validation score of many runs as expected performance.
+- **Weight Initialization & Activation Saturation** (`dead-neurons-initialization-scale`) — Step-0 loss should be −ln(1/C); oversized init saturates activations and wastes early training.
+  - *Aliases:* weight initialization; initial loss sanity check; dead relu; activation saturation; kaiming initialization
+  - **Do:** Verify initial loss ≈ −ln(1/C), use Kaiming/Xavier init, and shrink the final layer before training.
+  - **Avoid:** unscaled normal init or skipping the step-0 loss check.
+- **Overfit-One-Batch Sanity Check** (`overfit-single-batch-sanity-check`) — Before a long GPU run, prove the model can drive loss near zero on one tiny batch.
+  - *Aliases:* overfit one batch; single batch overfit test; memorize a tiny batch; training loop smoke test
+  - **Do:** Overfit one tiny batch to near-zero loss before any full training run; treat failure as a code bug.
+  - **Avoid:** launching long runs without a single-batch memorization check.
+- **Catastrophic Forgetting & Data Replay Mix** (`catastrophic-forgetting-replay`) — Fine-tuning on a narrow task can erase general skills; mix in replay data and bound the drift.
+  - *Aliases:* catastrophic forgetting; replay buffer mix; capability regression after fine-tuning; rehearsal data
+  - **Do:** Mix replay data into every fine-tuning batch, use a low LR, and gate checkpoints on a general-capability regression suite.
+  - **Avoid:** target-task-only evaluation after fine-tuning.
+- **Gradient / Activation Checkpointing** (`activation-checkpointing-memory`) — Recompute activations during backward to cut activation memory for about a third more compute.
+  - *Aliases:* activation checkpointing; gradient checkpointing; activation recomputation; rematerialization
+  - **Do:** Use selective or per-block activation checkpointing when memory-bound, and keep it only if measured throughput or context improves.
+  - **Avoid:** blanket checkpointing on models that already fit.
+- **Covariate Shift vs. Label Shift vs. Concept Drift** (`covariate-vs-label-vs-concept-drift`) — Name which distribution moved, P(X), P(Y) or P(Y given X), before choosing a fix.
+  - *Aliases:* label shift; prior probability shift; p(x) vs p(y|x) shift; dataset shift types
+  - **Do:** Classify drift as covariate, label or concept shift using input, prediction and labeled monitors, then apply the matching fix.
+  - **Avoid:** blind retraining or input-only monitors as proof of health.
+- **PSI, KS-Test & Jensen-Shannon Drift Detectors** (`psi-ks-jensen-shannon-drift`) — On big data, KS p-values always fire; alert on effect-size distances like PSI or JS instead.
+  - *Aliases:* psi thresholds; ks test drift; jensen-shannon distance; drift detector thresholds
+  - **Do:** Alert on effect-size drift distances (PSI, JS, KS statistic) with backtested thresholds and persistence, not on p-values.
+  - **Avoid:** KS p-value alerts on large windows or per-window rebinning.
+- **Delayed Ground-Truth Feedback Monitoring** (`delayed-ground-truth-monitoring`) — When fraud or churn labels land 30–90 days late, monitor proxies and only score mature cohorts.
+  - *Aliases:* delayed labels; label maturity; label latency; proxy metrics for delayed outcomes
+  - **Do:** Evaluate delayed-label models on cohorts past their maturity point, compared at equal age, with validated early proxies in between.
+  - **Avoid:** scoring immature cohorts or treating not-yet-labeled as negative.
+- **Serving-Time Feature Null & Timeout Fallback** (`feature-null-spike-fallback`) — When a feature lookup times out and fills zeros, the model scores garbage unless you fall back.
+  - *Aliases:* feature timeout default; silent default zeros; missing online features; feature fetch fallback
+  - **Do:** Mark missing or timed-out serving features explicitly, monitor default rates per feature, and route critical gaps to a fallback.
+  - **Avoid:** silent zero or mean fills in the online feature path.
+- **Model Artifact, Data Snapshot & Seed Reproducibility** (`model-registry-lineage-repro`) — Tie each deployed model to its data snapshot, code SHA, lockfile and seed for instant rollback.
+  - *Aliases:* model registry; model lineage; training reproducibility; model versioning
+  - **Do:** Register every model with data snapshot ID, code SHA, lockfile, config, seeds and eval report; train only from immutable inputs.
+  - **Avoid:** untracked pickles or training on moving latest tables.
+- **Champion-Challenger & Team-Draft Interleaving** (`champion-challenger-interleaving`) — Interleave two rankers' results in one list per user to pick a winner with far less traffic.
+  - *Aliases:* team-draft interleaving; interleaving experiment; interleaved ranking test; ranker preference test
+  - **Do:** Use team-draft interleaving to choose between rankers quickly, then A/B test the winner for business metrics.
+  - **Avoid:** treating interleaving preference as revenue impact.
+- **Position Bias & Inverse Propensity Scoring (IPS)** (`position-bias-propensity-debias`) — Top slots get clicks because they are seen; reweight clicks by examination propensity first.
+  - *Aliases:* position bias; inverse propensity scoring; unbiased learning to rank; click propensity; examination bias
+  - **Do:** Correct click training data for position bias with clipped IPS from randomized-swap propensities.
+  - **Avoid:** raw clicks as relevance labels or position as a serving feature.
+- **Cold-Start Routing (Content + Collaborative Hybrid)** (`cold-start-item-user-hybrid`) — Route new users and SKUs with no history to content features or bandits, not empty ID vectors.
+  - *Aliases:* cold start recommendations; new item cold start; new user cold start; hybrid recommender fallback
+  - **Do:** Route cold users and items to content, popularity or bandit paths and hand off to collaborative models past an interaction threshold.
+  - **Avoid:** empty or random ID embeddings for new entities.
+- **p99 Tail-Latency SLA & Feature Fan-Out Budget** (`batch-precompute-vs-ondemand-p99`) — Synchronous multi-hop feature lookups blow a 100 ms p99; precompute or parallelize them.
+  - *Aliases:* p99 latency budget; tail latency; feature fan-out; real-time scoring sla
+  - **Do:** Budget p99 latency per stage, precompute slow-changing features, and parallelize remaining lookups with timeouts.
+  - **Avoid:** sequential multi-hop feature fetches or mean-latency reporting against p99 SLAs.
+- **Scheduled vs. Drift-Triggered Retraining** (`continual-learning-retrain-cadence`) — Retrain on a schedule or a drift trigger, trading compute for freshness, behind an eval gate.
+  - *Aliases:* retraining cadence; drift-triggered retraining; scheduled retraining; continual training
+  - **Do:** Choose retraining cadence from measured staleness decay, add drift triggers, and promote only challengers that beat the champion.
+  - **Avoid:** auto-promoting retrains or retraining on purely self-selected feedback.
+- **Multi-Stage Retrieval → Pre-Rank → Full Ranker** (`two-tower-retrieval-vs-ranker`) — Narrow millions of items with cheap retrieval before a heavy ranker scores a few hundred.
+  - *Aliases:* two-tower retrieval; candidate generation; multi-stage ranking; retrieval and ranking funnel; pre-ranking
+  - **Do:** Build a retrieval → pre-rank → rank funnel and evaluate each stage (recall@K for retrieval, NDCG for ranking).
+  - **Avoid:** scoring the full catalog with the heavy ranker at request time.
+- **Automated Model Rollback & Heuristic Kill-Switch** (`model-rollback-kill-switch`) — When live guardrails breach, flip to the last good model or a rule baseline automatically.
+  - *Aliases:* model kill switch; automated rollback; heuristic fallback; prediction guardrail rollback
+  - **Do:** Deploy every model with automated guardrail-triggered rollback to the last good version or a rule baseline, tested regularly.
+  - **Avoid:** deployments without a warm, tested fallback path.
+- **Dynamic Inference Batching & GPU Utilization** (`gpu-utilization-batching-throughput`) — Batch-size-1 serving idles the GPU; dynamic batching trades a few ms of queueing for speed.
+  - *Aliases:* dynamic batching; inference batching; gpu utilization; max queue delay; triton dynamic batcher
+  - **Do:** Enable dynamic or continuous batching with a max queue delay tuned against the p99 SLA under realistic load.
+  - **Avoid:** batch-size-1 GPU serving or autoscaling GPUs on CPU metrics.

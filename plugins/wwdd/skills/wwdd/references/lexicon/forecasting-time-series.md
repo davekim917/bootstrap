@@ -1,0 +1,250 @@
+# Forecasting & Time Series — Canonical Vocabulary
+
+Decomposition, honest backtests, intervals and reconciliation — where point forecasts pretend to be certain.
+
+Local DataLexicon reference for `wwdd`, used only when the DataLexicon MCP server is not
+installed. Each entry: **Term** (`slug`) — one-line meaning. *Aliases* help recognition.
+**Do** is the canonical rule; **Avoid** is the anti-pattern, applied as a hard constraint.
+Read only the entries your task needs, and look up companion terms by slug in the file
+named by [INDEX.md](INDEX.md).
+
+- **Walk-Forward Cross-Validation (Time-Series CV)** (`walk-forward-validation`) — Train only on the past, test on the next horizon, step forward — never shuffle time.
+  - *Aliases:* rolling-origin validation; time series split; TimeSeriesSplit; backtesting; expanding window CV
+  - **Do:** Validate time-ordered models with walk-forward splits plus an embargo gap matching label maturity.
+  - **Avoid:** shuffled K-Fold or random train_test_split on time series.
+- **Prediction Interval vs. Point Forecast** (`prediction-interval`) — A point forecast is almost always wrong; a calibrated range that widens with horizon is actionable.
+  - *Aliases:* forecast interval; quantile forecast; P10/P50/P90; fan chart; uncertainty band
+  - **Do:** Return P10/P50/P90 (or 80/95%) prediction intervals and backtest their empirical coverage.
+  - **Avoid:** single point forecasts or confidence-of-the-mean bands.
+- **Time-Series Decomposition (Trend, Seasonality, Residual)** (`time-series-decomposition`) — Split a series into trend-cycle, seasonal and remainder parts to see which one is actually moving.
+  - *Aliases:* STL decomposition; trend-seasonal-remainder split; seasonally adjusted series; classical decomposition
+  - **Do:** Decompose the series with robust STL (log first if swings scale with the level), report trend and seasonal strength, and check the remainder for leftover pattern.
+  - **Avoid:** additive decompositions of multiplicative seasonality and treating the newest trend values as final.
+- **Stationarity & Differencing (ADF / KPSS)** (`stationarity-differencing`) — A stationary series has stable mean and variance; differencing removes trends and unit roots before ARIMA.
+  - *Aliases:* unit root test; augmented Dickey-Fuller; KPSS test; order of integration
+  - **Do:** Test stationarity with both KPSS and ADF, read their opposite nulls correctly, choose d and D by unit-root tests and check the differenced series for over-differencing.
+  - **Avoid:** reading a non-significant ADF as stationarity and stacking extra differences.
+- **Autocorrelation (ACF & PACF)** (`autocorrelation-acf-pacf`) — Correlation of a series with its own lags; ACF and PACF shapes reveal trend, seasonality and AR or MA order.
+  - *Aliases:* correlogram; ACF plot; partial autocorrelation; serial correlation
+  - **Do:** Read ACF and PACF only on a stationary series, against the ±1.96/√T band, and confirm candidate orders with AICc and residual checks.
+  - **Avoid:** reading model orders from a trending series or chasing single spikes at random lags.
+- **Naive & Seasonal Naive Baselines** (`naive-seasonal-naive-baseline`) — The simplest forecasts (last value, same week last year, mean, drift) that every real model must beat out of sample.
+  - *Aliases:* seasonal naive forecast; random walk forecast; drift method; SNAIVE benchmark
+  - **Do:** Benchmark every forecasting model against naive, seasonal naive, mean and drift on the same rolling-origin backtest and report MASE.
+  - **Avoid:** unbenchmarked accuracy numbers and comparisons against the easiest baseline only.
+- **Exponential Smoothing (ETS / Holt-Winters)** (`exponential-smoothing-ets`) — Forecasts as weighted averages of the past with geometrically decaying weights; ETS adds trend, season and error type.
+  - *Aliases:* Holt-Winters; simple exponential smoothing; Holt's linear trend; damped trend method; error-trend-season model
+  - **Do:** Fit ETS with components chosen by AICc, prefer a damped trend for longer horizons, and backtest against seasonal naive.
+  - **Avoid:** hand-tuned smoothing constants and undamped trends projected far ahead.
+- **ARIMA & Seasonal ARIMA (SARIMA)** (`arima-sarima`) — Models a differenced series with its own lags (AR) and past forecast errors (MA), plus seasonal counterparts.
+  - *Aliases:* Box-Jenkins model; ARIMA(p,d,q); seasonal ARIMA (P,D,Q)m; auto.arima
+  - **Do:** Fit ARIMA with d and D from unit-root tests and other orders from AICc, compare AICc only at equal differencing, and check residuals with Ljung-Box.
+  - **Avoid:** AICc comparisons across differencing orders and direct seasonal ARIMA on 52-week periods.
+- **Hierarchical Forecast Reconciliation (MinT)** (`hierarchical-reconciliation`) — Adjusts independent forecasts at every level of a hierarchy so they add up, using information from all levels.
+  - *Aliases:* MinT; coherent forecasts; minimum trace reconciliation; optimal combination forecasting
+  - **Do:** Forecast every level of the hierarchy, reconcile with MinT (shrinkage covariance), and evaluate coherent forecasts at every level in a rolling backtest.
+  - **Avoid:** independently published level forecasts that do not add up and ad hoc pro-rating of the gap.
+- **Bottom-Up vs. Top-Down vs. Middle-Out Forecasting** (`bottom-up-vs-top-down-forecast`) — Forecast one level of a hierarchy and derive the rest: sum the leaves, split the total, or start in the middle.
+  - *Aliases:* bottom-up forecasting; top-down forecasting; middle-out forecasting; proportional disaggregation
+  - **Do:** Compare bottom-up, top-down and middle-out against MinT reconciliation at every level of the hierarchy before choosing a single forecasting level.
+  - **Avoid:** fixed historical split shares applied to leaves whose mix is changing.
+- **Conformal Prediction Intervals for Time Series** (`conformal-prediction-intervals`) — Intervals sized from ranked calibration errors instead of a normal assumption, with a finite-sample coverage guarantee.
+  - *Aliases:* split conformal intervals; conformalized forecast intervals; adaptive conformal inference; distribution-free intervals
+  - **Do:** Build forecast intervals by split conformal calibration on rolling-origin errors per horizon, recalibrate on a sliding window and monitor realized coverage.
+  - **Avoid:** in-sample residual intervals and per-segment coverage claims from a marginal guarantee.
+- **Quantile Forecasting & Pinball Loss** (`quantile-forecasting-pinball`) — Forecast the demand level you need to cover, such as the 90th percentile, and score it with asymmetric pinball loss.
+  - *Aliases:* pinball loss; quantile loss; newsvendor quantile; check loss
+  - **Do:** Set the forecast quantile from the cost ratio of under- versus over-forecasting, train for that quantile and score it with pinball loss and coverage.
+  - **Avoid:** mean forecasts for asymmetric-cost decisions and quantiles scored with symmetric error metrics.
+- **MAPE Pitfalls vs. WAPE & MASE** (`mape-trap-vs-mase-wape`) — MAPE explodes on low-volume items and breaks at zero; WAPE and MASE give stable, comparable accuracy.
+  - *Aliases:* MAPE; WAPE; MASE; weighted absolute percentage error; mean absolute scaled error
+  - **Do:** Report WAPE and MASE (with bias) instead of MAPE, and use MASE against the seasonal naive benchmark to compare series of different scale.
+  - **Avoid:** item-averaged MAPE on low-volume or zero-heavy data.
+- **CRPS (Continuous Ranked Probability Score)** (`crps-probabilistic-scoring`) — One proper score for a whole forecast distribution that rewards calibration and sharpness, in the units of the data.
+  - *Aliases:* CRPS; continuous ranked probability score; ranked probability score; distributional forecast score
+  - **Do:** Score probabilistic forecasts with CRPS per horizon, report a skill score against seasonal naive, and pair it with a calibration check.
+  - **Avoid:** point-only error metrics or coverage-only checks for distribution forecasts.
+- **Exogenous Regressors (Promos, Holidays, Price)** (`exogenous-regressors-arimax`) — Adds known drivers such as promotions, holidays and price so the model stops mistaking them for noise or level.
+  - *Aliases:* ARIMAX; dynamic regression; regression with ARIMA errors; external demand drivers
+  - **Do:** Model known drivers as regressors with ARIMA errors, supply their future values for the whole horizon and backtest with only information available at each origin.
+  - **Avoid:** univariate models that absorb promotions into the level and regressors with no future values.
+- **Fourier Terms for Multiple Seasonalities** (`fourier-terms-multi-seasonality`) — Model long or multiple seasonal cycles with a few sine and cosine pairs instead of dozens of seasonal dummies.
+  - *Aliases:* harmonic regression; Fourier seasonal regressors; sine-cosine seasonal features; complex seasonality
+  - **Do:** Model long or multiple seasonal periods with Fourier terms per period, choose K by AICc, and add holiday dummies for moving events.
+  - **Avoid:** dozens of seasonal dummies and seasonal ARIMA with very long periods.
+- **Intermittent Demand Forecasting (Croston / SBA)** (`intermittent-demand-croston`) — Forecast items that sell in sporadic bursts by smoothing demand size and interval separately, then taking the ratio.
+  - *Aliases:* Croston's method; Syntetos-Boylan approximation; lumpy demand; TSB method; slow-moving item forecasting
+  - **Do:** Densify zero periods, classify items by ADI and CV², and forecast intermittent ones with SBA or TSB as a rate over the lead time.
+  - **Avoid:** averaging only non-zero periods and MAPE on zero-heavy series.
+- **Direct vs. Recursive Multi-Step Forecasting** (`direct-vs-recursive-multi-step`) — Recursive feeds one-step predictions back in; direct fits a model per horizon; multi-output predicts all steps at once.
+  - *Aliases:* recursive forecasting; iterated multi-step forecasting; direct multi-horizon models; MIMO forecasting; DirRec strategy
+  - **Do:** Choose recursive, direct or multi-output by backtesting accuracy per horizon step, and build direct models only from features known h steps before the target.
+  - **Avoid:** one-step test errors reported as multi-step accuracy and short lags inside long-horizon direct models.
+- **Global vs. Local Time-Series Models** (`global-vs-local-forecast-models`) — Fit one model per series (local) or one model across thousands of series (global) that learns shared patterns.
+  - *Aliases:* global forecasting model; cross-learning; one model for all series; local per-series models; pooled time-series regression
+  - **Do:** Benchmark a scaled global model, per-series local models and their ensemble on rolling origins, and report error by segment such as new, intermittent and mature series.
+  - **Avoid:** unscaled pooled training and per-series models fitted to a few weeks of history.
+- **Lag, Rolling & Expanding Window Features** (`lag-and-rolling-features`) — Turn past values into model inputs (lags, rolling and expanding stats), shifted so they use only data known at the origin.
+  - *Aliases:* lag features; rolling window features; expanding mean feature; autoregressive features; shifted window aggregates
+  - **Do:** Compute lag, rolling and expanding features per series on a densified calendar, shifted by at least the forecast horizon so no feature reads the target period.
+  - **Avoid:** rolling windows that include the current row and lags computed across series.
+- **Systematic Forecast Bias & Tracking Signal** (`forecast-bias-tracking-signal`) — Bias is forecast error that keeps the same sign; the tracking signal, cumulative error over MAD, flags it.
+  - *Aliases:* tracking signal; forecast bias; cumulative forecast error; mean forecast error; running sum of errors
+  - **Do:** Report signed bias next to an absolute error metric and monitor a smoothed tracking signal per series against explicit control limits.
+  - **Avoid:** absolute-only accuracy reporting and portfolio bias that nets out opposite errors.
+- **Residual Diagnostics & White Noise (Ljung-Box)** (`residual-diagnostics-ljung-box`) — Good residuals are uncorrelated with zero mean; Ljung-Box tests the first h residual autocorrelations jointly.
+  - *Aliases:* Ljung-Box test; portmanteau test; white noise residuals; residual autocorrelation check; Box-Pierce test
+  - **Do:** Check residuals with Ljung-Box at lag 10 or 2m (capped at T/5) with dof set to the model's ARMA parameters, and separately check their mean, variance and distribution.
+  - **Avoid:** dof = 0 on fitted ARMA models and a passed test read as proof the model is adequate.
+- **Structural Breaks & Regime Shifts** (`structural-breaks-regime-shift`) — A lasting change in level, trend or season makes pre-break history misleading unless you model it or drop it.
+  - *Aliases:* regime change; structural break test; Chow test; Bai-Perron breakpoints; break dummy
+  - **Do:** Check for structural breaks before fitting, and handle a confirmed one with a step or slope dummy or a shorter window chosen by backtest.
+  - **Avoid:** persistent post-break error treated as noise and seasonality-bearing history discarded without a test.
+- **Changepoint Detection** (`changepoint-detection`) — Algorithms that locate when a series' mean, variance or trend changed, offline over history or online as data arrive.
+  - *Aliases:* PELT; binary segmentation; CUSUM chart; Bayesian online changepoint detection; online change detection
+  - **Do:** Detect changepoints on deseasonalized residuals with a penalty or threshold tuned on known past events, and report detection delay together with the false-alarm rate.
+  - **Avoid:** changepoint searches on raw seasonal data and penalties tuned to find an expected answer.
+- **New-Product (Cold-Start) Demand Forecasting** (`cold-start-new-product-forecast`) — Forecast items with no sales history by borrowing from analog products, attributes and launch curves, then update fast.
+  - *Aliases:* new product forecasting; analog forecasting; like-for-like product method; launch curve forecasting; zero-history forecasting
+  - **Do:** Forecast new items from several attribute-matched, distribution-normalized analogs or an attribute-aware global model, with wide intervals and weekly re-forecasting after launch.
+  - **Avoid:** a single hit analog and point-only launch forecasts.
+- **Stockout-Censored Demand Uncensoring** (`stockout-censored-demand`) — Sales cap at stock on hand, so stockout periods understate demand; uncensor them before training a forecast.
+  - *Aliases:* demand uncensoring; lost sales estimation; unconstrained demand; censored demand; out-of-stock adjustment
+  - **Do:** Join inventory availability to sales, mark stockout periods as censored, and train and evaluate on uncensored demand rather than raw sales.
+  - **Avoid:** raw capped sales used as demand and accuracy scored on stocked-out periods.
+- **Forecast Value Added (FVA)** (`forecast-value-added-fva`) — Score each step of the forecasting process against the one before it to see whether overrides add or destroy accuracy.
+  - *Aliases:* FVA analysis; stairstep report; override value analysis; forecast process benchmarking; naive benchmark comparison
+  - **Do:** Snapshot every forecast version, compute error per process step against a naive baseline on the same items, and report the value each step adds or removes.
+  - **Avoid:** final-only accuracy reporting and overrides that overwrite the statistical version.
+- **Expanding vs. Sliding Training Windows** (`expanding-vs-sliding-window`) — Retrain on all history so far (expanding) or only the latest N periods (sliding); choose by stability versus recency.
+  - *Aliases:* sliding window training; fixed-length training window; growing training window; training window length; time-decay sample weights
+  - **Do:** Treat the training window as a tuned parameter: backtest expanding, sliding and decay-weighted windows on the same rolling origins, keeping at least two seasonal cycles.
+  - **Avoid:** default expanding windows through regime changes and sliding windows shorter than the seasonal cycles being estimated.
+- **Temporal Aggregation (Daily ↔ Weekly ↔ Monthly)** (`temporal-aggregation-mta`) — Forecast one series at daily, weekly and monthly grains and reconcile them so finer forecasts add up to coarser ones.
+  - *Aliases:* temporal hierarchies; multiple temporal aggregation; MAPA; temporal reconciliation; THieF
+  - **Do:** Forecast at each time grain that consumers need and reconcile them as a temporal hierarchy, so daily forecasts sum to weekly and monthly ones.
+  - **Avoid:** independent per-grain forecasts that disagree and flat divide-by-4.33 splits.
+- **Box-Cox & Log Variance Stabilization** (`box-cox-variance-stabilization`) — Power transforms (log at λ = 0) keep variance steady across levels; back-transform with bias adjustment to get means.
+  - *Aliases:* Box-Cox transformation; log transform; variance-stabilizing transformation; Guerrero lambda; bias-adjusted back-transform
+  - **Do:** Transform when variation scales with the level, choose λ on training data, and bias-adjust back-transformed forecasts whenever they are summed or reported as means.
+  - **Avoid:** summed median back-transforms and log transforms of series that contain zeros.
+- **Seasonal Time-Series Anomaly Detection** (`anomaly-detection-time-series`) — Flag points that break the expected seasonal pattern by testing residuals, not raw values, against a robust band.
+  - *Aliases:* seasonal anomaly detection; STL residual anomalies; seasonal hybrid ESD; residual z-score alerting; forecast-band outliers
+  - **Do:** Detect anomalies on residuals after removing seasonality, using a robust MAD-based band whose multiplier is tuned to the alert budget.
+  - **Avoid:** global thresholds on raw seasonal values and bands estimated from windows that contain the anomaly.
+- **Calendar & Trading-Day Adjustments** (`calendar-effects-trading-days`) — Months differ in weekdays, weekend days and holidays; adjust for those counts before reading growth or fitting models.
+  - *Aliases:* trading-day adjustment; working-day adjustment; days-in-month effect; moving holiday effect; calendar adjustment
+  - **Do:** Adjust period comparisons and forecasts for trading-day counts and moving holidays, using sales per trading day or day-count regressors.
+  - **Avoid:** raw month-over-month growth across months with different day counts.
+- **Future-Known vs. Unknown Exogenous Regressors** (`future-exogenous-leakage`) — Use only regressors known at the forecast origin; realized weather or traffic leaks the future.
+  - *Aliases:* future-known covariates; known future regressors; exogenous leakage; past-observed covariates; regressor availability at origin
+  - **Do:** Classify each regressor as known-future, past-only or forecast-required, and backtest with the values available at each forecast origin.
+  - **Avoid:** realized weather, traffic or redemptions as features for future horizons.
+- **Global Scaler / Normalization Leakage in Time Series** (`target-scaling-leakage-ts`) — Fit scalers, decompositions and imputers on training periods only, never on the full series.
+  - *Aliases:* scaler leakage; normalization leakage; fit_transform before split; full-series standardization; decomposition leakage
+  - **Do:** Fit every scaler, imputer and decomposition on the training window of each fold and apply it unchanged to the test window.
+  - **Avoid:** fit_transform or STL on the full series before the train/test split.
+- **Horizon-Specific Error Decay Curve** (`horizon-specific-error-curve`) — Report accuracy per horizon (h = 1, 7, 14, 28); one averaged number hides how fast error grows.
+  - *Aliases:* error by horizon; horizon-wise accuracy; forecast error decay; accuracy by lead time; per-horizon backtest
+  - **Do:** Report forecast error separately at each decision-relevant horizon (for example h = 1, 7, 14, 28) instead of one averaged figure.
+  - **Avoid:** a single accuracy number averaged across all horizons.
+- **Asymmetric Forecast Loss (Stockout vs. Overstock)** (`asymmetric-loss-under-vs-over`) — When stockouts cost more than overstock, forecast the quantile c_u/(c_u+c_o), not the mean.
+  - *Aliases:* newsvendor critical ratio; asymmetric cost of error; underforecast vs overforecast cost; cost-weighted forecast; critical fractile
+  - **Do:** Derive the target quantile q = c_u / (c_u + c_o) from per-unit shortage and excess costs, forecast that quantile, and evaluate with the same cost.
+  - **Avoid:** acting on the mean forecast when shortage and excess costs differ.
+- **Vintage Data (As-Known-At-Forecast-Time)** (`vintage-data-point-in-time-ts`) — Backtest on data as it was known at each forecast origin, not on later revised or restated values.
+  - *Aliases:* real-time data vintages; as-of data; first-release values; revision-aware backtest; data vintage
+  - **Do:** Rebuild each backtest origin's training data from values published on or before that origin, keeping vintage timestamps on all inputs.
+  - **Avoid:** backtesting on the latest revised or restated history.
+- **Purged & Embargoed Time-Series CV** (`purged-embargo-time-cv`) — Drop training rows whose labels overlap the test window, plus a gap after it, so folds don't leak.
+  - *Aliases:* purged cross-validation; embargo period; purged k-fold; label overlap leakage; combinatorial purged CV
+  - **Do:** Purge training rows whose label windows overlap each test block and embargo rows after it whose features read test-period values.
+  - **Avoid:** adjacent train and test folds when labels span multiple periods.
+- **Promotional Pull-Forward (Pantry Loading)** (`promotional-pantry-loading`) — Promos pull demand forward; flag post-promo weeks so the dip isn't read as a demand collapse.
+  - *Aliases:* pantry loading; promotional pull-forward; post-promotion dip; stockpiling effect; promo lead-lag effects
+  - **Do:** Model promotions with pre-promo, promo and post-promo indicators and report net lift across the full window.
+  - **Avoid:** promo-week-only flags that read the post-promo dip as organic decline.
+- **Lead-Time Demand Uncertainty** (`lead-time-demand-distribution`) — Size safety stock on demand over a variable lead time: both demand and supplier delay vary.
+  - *Aliases:* lead-time variability; demand during lead time; stochastic lead time; supplier lead-time variance; lead-time demand variance
+  - **Do:** Size safety stock on lead-time demand that combines forecast-error variance with measured lead-time variance.
+  - **Avoid:** a fixed deterministic lead time in the safety-stock formula.
+- **Tweedie / Zero-Inflated Loss for Sparse Demand** (`tweedie-zero-inflated-loss`) — Sparse SKU-store sales need Tweedie or zero-inflated losses, not MSE that ignores the zeros.
+  - *Aliases:* Tweedie objective; zero-inflated negative binomial; Poisson loss for counts; sparse demand loss; hurdle model
+  - **Do:** Use a count-aware objective (Poisson, negative binomial, Tweedie or zero-inflated) for sparse sales and evaluate with CRPS or pinball loss.
+  - **Avoid:** MSE or a Gaussian likelihood on zero-heavy count series.
+- **Syntetos-Boylan Demand Classification (ADI / CV²)** (`demand-intermittency-adi-cv2`) — Classify SKUs by ADI and CV² as smooth, erratic, intermittent or lumpy, then route each to a method.
+  - *Aliases:* ADI CV2 classification; Syntetos-Boylan-Croston classification; demand pattern classification; average demand interval; squared coefficient of variation
+  - **Do:** Classify each series by ADI and CV² (cut-offs 1.32 and 0.49) and route smooth, erratic, intermittent and lumpy classes to suitable methods.
+  - **Avoid:** one forecasting method for every SKU regardless of demand pattern.
+- **Cross-SKU Substitution & Cannibalization** (`sku-cannibalization-cross-effect`) — SKUs steal demand from siblings on price cuts and absorb it on stockouts; forecast them jointly.
+  - *Aliases:* cross-price elasticity; demand transference; substitution on stockout; sibling SKU cannibalization; cross-SKU effects
+  - **Do:** Model sibling prices, promotions and availability as cross-effects, and check that SKU forecasts sum to a credible category total.
+  - **Avoid:** forecasting every SKU in a category independently.
+- **Moving-Holiday & Pre/Post Event Windows** (`holiday-moving-event-windows`) — Model Easter, Lunar New Year and Black Friday with dated lead/lag windows, not fixed day-of-year.
+  - *Aliases:* moving holidays; event lead-lag windows; holiday regressors; pre-holiday ramp; floating holiday effects
+  - **Do:** Model moving holidays with lead and lag indicator windows tied to each year's actual event date.
+  - **Avoid:** fixed day-of-year or week-of-year effects for moving holidays.
+- **Bullwhip Effect (Order vs. POS Demand)** (`bullwhip-effect-amplification`) — Forecast consumer demand from POS sell-through, not orders; order variance amplifies upstream.
+  - *Aliases:* bullwhip effect; order variance amplification; sell-in vs sell-through; Forrester effect; shipment vs POS demand
+  - **Do:** Forecast end-consumer demand from POS or sell-through data and derive orders through explicit inventory and order-policy logic.
+  - **Avoid:** training demand models on wholesale shipments or order history.
+- **MinT (Minimum Trace) Optimal Reconciliation** (`mint-optimal-reconciliation`) — Reconcile hierarchies with MinT, weighting levels by forecast-error covariance, not bottom-up.
+  - *Aliases:* MinT shrink; trace minimization reconciliation; GLS forecast reconciliation; WLS reconciliation; optimal reconciliation
+  - **Do:** Reconcile hierarchical forecasts with MinT using a shrinkage estimate of the base-forecast error covariance, and evaluate every level.
+  - **Avoid:** bottom-up by default when upper-level models are more accurate.
+- **Coherent Probabilistic Forecast Reconciliation** (`probabilistic-reconciliation-samples`) — Quantiles don't add: reconcile sample paths, not P90s, so intervals stay coherent across levels.
+  - *Aliases:* coherent probabilistic forecasts; sample path reconciliation; quantile coherence; probabilistic hierarchical forecasting; joint predictive distribution
+  - **Do:** Reconcile hierarchical probabilistic forecasts through joint sample paths and read every node's quantiles from the reconciled paths.
+  - **Avoid:** adding lower-level quantiles to get aggregate quantiles.
+- **Zero-Shot Time-Series Foundation Models (Chronos/TimesFM)** (`foundation-time-series-zero-shot`) — Zero-shot TS foundation models help cold-start and short series; covariate-rich GBDTs win elsewhere.
+  - *Aliases:* time-series foundation model; Chronos; TimesFM; zero-shot forecasting; pretrained forecasting model
+  - **Do:** Benchmark zero-shot time-series foundation models against seasonal naive, ETS and a covariate GBDT on a rolling-origin backtest, segmented by history length.
+  - **Avoid:** adopting a pretrained forecaster on published benchmarks alone.
+- **Tree-Model Trend Extrapolation Failure** (`gbdt-trend-extrapolation-failure`) — Tree models can't predict beyond the training target range; detrend or forecast differences first.
+  - *Aliases:* tree extrapolation failure; GBDT flat-lining; XGBoost trend forecasting; LightGBM extrapolation; detrending for tree models
+  - **Do:** Detrend or difference the target before fitting tree-based forecasters and invert the transform at prediction time.
+  - **Avoid:** raw-level targets for GBDT forecasts of trending series.
+- **MSTL (Multiple Seasonal-Trend Decomposition)** (`stl-vs-mstl-multi-seasonality`) — Use MSTL to peel off daily, weekly and annual cycles in turn instead of one giant SARIMA.
+  - *Aliases:* MSTL; multiple seasonal decomposition; multi-seasonal STL; daily and weekly seasonality; hourly series decomposition
+  - **Do:** Decompose multi-seasonal series with MSTL using every seasonal period, then model the adjusted series and project each seasonal component.
+  - **Avoid:** a single seasonal period or a high-order SARIMA for hourly data.
+- **Forecast Combination / Equal-Weight Ensembling** (`forecast-ensembling-stacking`) — Averaging forecasts from diverse model families reliably beats picking a single 'best' model.
+  - *Aliases:* forecast combination; equal-weight ensemble; model averaging; forecast combination puzzle; stacking forecasts
+  - **Do:** Combine forecasts from diverse model families with equal weights by default, and evaluate the combination against the best single model on rolling origins.
+  - **Avoid:** picking a single winner from one validation split.
+- **State-Space & Kalman Filter Updating** (`state-space-kalman-filter`) — State-space models update level, trend and season with each new observation and skip gaps natively.
+  - *Aliases:* Kalman filter; state-space model; local level model; structural time-series model; online state updating
+  - **Do:** Use a state-space model with Kalman filtering for online updates and missing observations, leaving gaps missing rather than imputed.
+  - **Avoid:** imputing gaps before fitting, or using smoothed states as backtest features.
+- **VAR & Granger Predictive Causality** (`vector-autoregression-granger`) — Granger causality means X's past improves forecasts of Y, not that X causes Y.
+  - *Aliases:* Granger causality; vector autoregression; VAR model; predictive causality; lead-lag analysis
+  - **Do:** Treat Granger causality as predictive precedence only, control for shared seasonal drivers, and use a causal design for causal claims.
+  - **Avoid:** reading a Granger test as proof of cause and effect.
+- **Log / Box-Cox Back-Transformation Bias Adjustment** (`back-transformation-bias-adjustment`) — exp() of a log-scale forecast is the median, not the mean; bias-adjust before summing or planning.
+  - *Aliases:* log back-transformation bias; retransformation bias; smearing estimator; median vs mean forecast; Box-Cox bias adjustment
+  - **Do:** After log or Box-Cox modeling, report the bias-adjusted mean exp(ŷ + σ²/2) whenever forecasts are summed, budgeted or reconciled.
+  - **Avoid:** treating exp(ŷ) as the mean forecast.
+- **FVA Stepwise Process Waterfall** (`forecast-value-added-waterfall`) — Chart error after each step (naive, model, planner, exec) to catch edits that destroy value.
+  - *Aliases:* FVA waterfall; forecast process waterfall; step-by-step forecast accuracy; planner override audit; consensus adjustment value
+  - **Do:** Measure error after every forecasting step against the same items and periods, and flag steps whose value added is negative.
+  - **Avoid:** reporting only final accuracy without stepwise value added.
+- **Forecast Stability / Plan Nervousness** (`forecast-stability-nervousness`) — Track how much the forecast for a fixed period swings run to run; nervous plans whipsaw supply.
+  - *Aliases:* forecast nervousness; plan stability; forecast churn; forecast revision volatility; run-over-run forecast change
+  - **Do:** Measure run-to-run forecast revisions for fixed target periods alongside accuracy, and tune smoothing or freeze windows to control them.
+  - **Avoid:** optimizing accuracy alone while ignoring week-to-week forecast swings.
+- **Irregular Timestamp & Gap Imputation** (`missing-timestamp-imputation-ts`) — Separate zero sales on open days from closures and outages before building lags or averages.
+  - *Aliases:* gap filling; missing timestamps; irregular time series; closed vs zero sales; telemetry outage handling
+  - **Do:** Build a complete time spine and label each period as open with sales, open with zero, closed or outage before computing lags and averages.
+  - **Avoid:** treating missing rows, closures and outages as zero sales.
+- **Cyclical Sine/Cosine Time Encoding** (`cyclical-sin-cos-encoding`) — Encode hour, weekday or month as sin/cos pairs so 23:00 sits next to 00:00 and Dec next to Jan.
+  - *Aliases:* cyclical feature encoding; sine cosine encoding; circular time features; periodic feature encoding; hour of day encoding
+  - **Do:** Encode cyclical time fields as sin/cos pairs with the exact period, adding harmonics for sharp patterns.
+  - **Avoid:** integer hour, weekday or month codes in linear or neural models.
+- **Regime-Shift Retraining & Window Truncation** (`drift-triggered-retraining-ts`) — After a regime shift, truncate pre-shock history or decay its weight; don't train on a dead regime.
+  - *Aliases:* regime shift retraining; training window truncation; exponential decay weights; post-shock retraining; drift-triggered retrain
+  - **Do:** After a detected regime shift, choose between truncating, decay-weighting or level-shift modeling of history by backtesting from post-shift origins.
+  - **Avoid:** retraining on the full pre-shift history by default.
+- **Winkler Score & Interval Coverage Calibration** (`pinball-vs-winkler-interval-score`) — Score intervals on coverage and width: an 80% band must hold ~80% of outcomes and stay narrow.
+  - *Aliases:* Winkler score; interval score; empirical coverage; PIT histogram; interval calibration
+  - **Do:** Evaluate prediction intervals on empirical coverage per horizon and on the Winkler score, and inspect PIT histograms for over- or under-confidence.
+  - **Avoid:** judging intervals by width alone or on in-sample residuals.

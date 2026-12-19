@@ -1,0 +1,290 @@
+# Statistics, Experimentation & Causal Inference — Canonical Vocabulary
+
+A/B testing discipline and causal reasoning — where confident conclusions come from biased samples.
+
+Local DataLexicon reference for `wwdd`, used only when the DataLexicon MCP server is not
+installed. Each entry: **Term** (`slug`) — one-line meaning. *Aliases* help recognition.
+**Do** is the canonical rule; **Avoid** is the anti-pattern, applied as a hard constraint.
+Read only the entries your task needs, and look up companion terms by slug in the file
+named by [INDEX.md](INDEX.md).
+
+- **Survivorship Bias** (`survivorship-bias`) — Metrics computed only on entities that survived silently drop the ones that churned or failed.
+  - *Aliases:* survivor bias; denominator bias; missing churned users; selection bias
+  - **Do:** Compute per-user metrics from the full starting denominator with LEFT JOINs; never drop churned entities.
+  - **Avoid:** INNER JOINs that silently exclude non-converters.
+- **Simpson's Paradox** (`simpsons-paradox`) — An aggregate trend reverses inside every segment because the segment mix shifted.
+  - *Aliases:* mix shift; aggregation reversal; composition effect; traffic mix
+  - **Do:** Decompose top-line changes into rate vs. mix effects across device, channel, geo before concluding.
+  - **Avoid:** blended percentage changes reported without a mix check.
+- **Overall Evaluation Criterion (OEC)** (`overall-evaluation-criterion`) — The one pre-agreed metric, or weighted blend, an experiment must move; sensitive now and predictive of long-term value.
+  - *Aliases:* OEC; primary decision metric; experiment success metric; composite OEC
+  - **Do:** Name one pre-registered OEC per experiment, computed per randomization unit and validated against long-term outcomes, and treat every other metric as a guardrail or diagnostic.
+  - **Avoid:** post-hoc metric choice and gameable short-term proxies such as clicks or ad revenue.
+- **Experiment Guardrail Metrics** (`guardrail-metrics-experiment`) — Metrics a test must not harm, such as latency or checkout rate, tested for non-inferiority rather than non-significance.
+  - *Aliases:* guardrail metrics; do-no-harm metrics; non-inferiority guardrail; experiment harm checks
+  - **Do:** Test each guardrail for non-inferiority against a pre-registered margin with a one-sided bound, and never read a non-significant drop as safe.
+  - **Avoid:** absence of significance treated as evidence of no harm.
+- **Sample Ratio Mismatch (SRM)** (`sample-ratio-mismatch-srm`) — Arm sizes differ from the planned split by more than chance allows, a sign the experiment's data are broken.
+  - *Aliases:* SRM; srm-chi-square; traffic-split-bug; traffic split mismatch; unbalanced assignment
+  - **Do:** Run a chi-square sample ratio test against the configured split on every experiment readout and block the results when it fires.
+  - **Avoid:** eyeballed split checks, p < 0.05 SRM thresholds, and downsampling to rebalance.
+- **CUPED Variance Reduction** (`cuped-variance-reduction`) — Subtracts each user's predictable pre-experiment behavior from the metric, cutting variance by ρ² for faster tests.
+  - *Aliases:* CUPED; pre-experiment-covariate; variance-reduction; pre-period covariate adjustment; regression adjustment for A/B tests
+  - **Do:** Adjust experiment metrics with a pre-assignment covariate (CUPED) using a pooled theta, and report the variance reduction achieved.
+  - **Avoid:** covariates measured after assignment and dropping users without history.
+- **Statistical Power & Minimum Detectable Effect** (`statistical-power-mde`) — The smallest true effect a test can reliably detect at its sample size; plan it before launch, not after.
+  - *Aliases:* MDE; power analysis; sample size calculation; underpowered test
+  - **Do:** Fix the MDE, power, sample size per arm and stop date before launch from baseline variance and per-arm traffic.
+  - **Avoid:** post-hoc power and runtime estimates built on total rather than per-arm traffic.
+- **Optional Stopping (Peeking) & p-Hacking** (`peeking-problem-p-hacking`) — Checking a fixed-horizon test repeatedly and stopping at the first p < 0.05 pushes false positives far above 5%.
+  - *Aliases:* peeking; optional-stopping; early-stopping-inflation; p-hacking; data dredging
+  - **Do:** Analyze a fixed-horizon test once at its pre-registered sample size, or use a sequential method designed for repeated looks.
+  - **Avoid:** stopping at the first significant look and slicing until something is significant.
+- **Sequential Testing & Always-Valid p-Values** (`sequential-testing-always-valid`) — Tests built for continuous monitoring: stop whenever a boundary is crossed while keeping false positives at α.
+  - *Aliases:* mSPRT; always-valid inference; anytime-valid p-values; group sequential testing; alpha spending
+  - **Do:** Use a group-sequential or always-valid (mSPRT) test with a pre-set boundary and maximum sample whenever results will be monitored before the end.
+  - **Avoid:** fixed-horizon p-values compared with 0.05 at every dashboard refresh.
+- **Multiple Comparisons (Bonferroni & Benjamini-Hochberg)** (`multiple-testing-fdr-bonferroni`) — Testing many metrics or segments at α = 0.05 each all but guarantees false winners; correct with Bonferroni or BH.
+  - *Aliases:* Bonferroni correction; Benjamini-Hochberg; false discovery rate; family-wise error rate; look-elsewhere effect
+  - **Do:** Define the family of comparisons up front and control it with Bonferroni or Holm for FWER, or Benjamini-Hochberg for FDR, stating which.
+  - **Avoid:** uncorrected scans of many metrics or segments reported as wins.
+- **Twyman's Law (Too-Good-to-Be-True Results)** (`twymans-law`) — A surprising experiment win is more often a bug or noise than a breakthrough; audit and replicate before trusting it.
+  - *Aliases:* Twyman; too-good-to-be-true lift; false positive risk; winner's curse; surprising result audit
+  - **Do:** Treat surprisingly large experiment wins as suspect: run integrity checks, compare with past effect sizes, and replicate before acting on the lift.
+  - **Avoid:** celebrating or forecasting from a single surprising, unaudited result.
+- **Novelty & Primacy Effects** (`novelty-primacy-effects`) — Users react to change itself: early lifts fade (novelty) or early dips recover (primacy), so short tests misjudge.
+  - *Aliases:* novelty effect; primacy effect; change aversion; learning effect; newness bump
+  - **Do:** Report the treatment effect by days since first exposure and by new vs returning users, and base the decision on the steady-state effect.
+  - **Avoid:** first-week cumulative lifts projected as the long-run effect.
+- **SUTVA Violation & Network Interference** (`network-effects-sutva`) — When one user's treatment changes another's outcome, user-level A/B estimates are biased; randomize clusters or time.
+  - *Aliases:* SUTVA; interference between units; spillover effects; marketplace cannibalization; network interference
+  - **Do:** Check whether arms share a resource or network before randomizing by user, and switch to cluster, geo or switchback randomization when they do.
+  - **Avoid:** user-level treatment-vs-control gaps reported as launch effects in marketplaces or networks.
+- **Switchback & Geo-Cluster Experiments** (`switchback-experiment`) — Randomize whole regions or time blocks instead of users, so units that share supply or a network get the same arm.
+  - *Aliases:* switchback test; time-split experiment; geo experiment; cluster-randomized experiment; region-level randomization
+  - **Do:** When arms share supply or a network, randomize whole time blocks or regions, use burn-in windows, and analyze at the block or cluster level.
+  - **Avoid:** order-level analysis of cluster-randomized tests and fixed, non-random switching schedules.
+- **A/A Testing & Randomization Audit** (`aa-test-calibration`) — Test identical arms: p-values should be uniform with about 5% below 0.05, or the randomizer, logs or variance are broken.
+  - *Aliases:* A/A test; null experiment; p-value uniformity check; randomization audit; experiment platform calibration
+  - **Do:** Validate every experiment metric with many A/A splits through the production pipeline and require a uniform p-value distribution.
+  - **Avoid:** single A/A runs as validation and simulations that bypass production code.
+- **Ratio Metrics & Delta Method Variance** (`ratio-metrics-delta-method`) — Ratio metrics like CTR per page view need delta-method variance when users are randomized, or false positives soar.
+  - *Aliases:* delta method; ratio metric variance; unit-of-analysis mismatch; clustered standard errors for ratios
+  - **Do:** Compute ratio-metric variance with the delta method (or a user-level bootstrap) from per-user sums whenever the randomization unit differs from the analysis unit.
+  - **Avoid:** t-tests on page-view or session rows when users were randomized.
+- **Bayesian vs. Frequentist A/B Testing** (`bayesian-vs-frequentist-ab`) — Frequentist tests control long-run error rates; Bayesian tests report P(B > A) under a prior. Both can mislead.
+  - *Aliases:* Bayesian A/B test; probability to beat control; credible interval; Beta-Binomial test; chance to win
+  - **Do:** State the prior and the pre-set decision rule for any Bayesian A/B result, and do not treat P(B > A) as protection against optional stopping.
+  - **Avoid:** flat-prior posteriors sold as peeking-proof and p-values read as the probability B is better.
+- **Multi-Armed Bandit (Exploration vs. Exploitation)** (`multi-armed-bandit`) — Adaptive allocation that shifts traffic to the leading arm mid-test, trading clean inference for fewer lost conversions.
+  - *Aliases:* MAB; explore-exploit tradeoff; Thompson sampling; epsilon-greedy; UCB bandit
+  - **Do:** Use a bandit only for short-lived optimization, log assignment probabilities, and keep launch decisions in a fixed-allocation A/B test.
+  - **Avoid:** naive effect estimates read from adaptively allocated bandit logs.
+- **Causal DAG & Structural Causal Model** (`causal-dag-structural`) — A graph of assumed cause-and-effect arrows that tells you which variables to adjust for and which to leave alone.
+  - *Aliases:* causal graph; causal diagram; SCM; d-separation; graphical causal model
+  - **Do:** Draw the causal DAG first and derive the adjustment set from it before fitting any model.
+  - **Avoid:** kitchen-sink controls chosen without a causal graph.
+- **Confounding & the Backdoor Criterion** (`confounding-backdoor-criterion`) — A common cause of treatment and outcome fakes or hides an effect until every backdoor path into the treatment is blocked.
+  - *Aliases:* confounder; backdoor adjustment; omitted variable bias; common-cause bias; adjustment set
+  - **Do:** Identify confounders from a causal graph and adjust only for a set that blocks every backdoor path without including post-treatment variables.
+  - **Avoid:** adopter-versus-non-adopter gaps reported as causal effects.
+- **Collider Bias (Conditioning on a Collider)** (`collider-bias`) — Filtering on, or controlling for, a common effect of two variables manufactures a correlation between them.
+  - *Aliases:* Berkson's paradox; conditioning on a common effect; endogenous selection bias; M-bias
+  - **Do:** Never filter or control on a variable caused by the treatment or the outcome; estimate on the full assigned population.
+  - **Avoid:** readouts restricted to users who reached a post-treatment event.
+- **Mediator vs. Confounder Variable** (`mediator-vs-confounder`) — Adjust for a confounder; never for a mediator, which sits on the causal path and erases part of the effect.
+  - *Aliases:* overcontrol bias; bad controls; total vs direct effect; mediation analysis; post-treatment bias
+  - **Do:** Adjust only for pre-treatment confounders when estimating a total effect and never add post-treatment mediators as controls.
+  - **Avoid:** post-treatment controls that absorb part of the effect.
+- **Do-Calculus (Observation vs. Intervention)** (`do-calculus-intervention`) — P(Y | X) describes who happens to have X; P(Y | do(X)) describes what happens if you set X for everyone.
+  - *Aliases:* do-operator; seeing vs doing; interventional distribution; adjustment formula; P(y | do(x))
+  - **Do:** Express causal questions as P(Y | do(X)) and show the graph-based identification step before reporting any effect.
+  - **Avoid:** observational conditional rates presented as intervention effects.
+- **Counterfactuals & Potential Outcomes (ATE / CATE)** (`counterfactual-potential-outcomes`) — Each unit has an outcome with and without treatment but only one is seen, so effects are averages over groups or segments.
+  - *Aliases:* Rubin causal model; ATE; CATE; heterogeneous treatment effects; individual treatment effect
+  - **Do:** State the estimand (ATE, ATT or a pre-registered CATE) and report segment effects with intervals before recommending a full or targeted rollout.
+  - **Avoid:** ATE-only rollout calls that hide harmed segments.
+- **Difference-in-Differences (DiD) & Parallel Trends** (`difference-in-differences`) — Compare the treated group's before-after change with a control group's change; valid only if their trends were parallel.
+  - *Aliases:* DiD; diff-in-diff; parallel trends assumption; event study; two-way fixed effects
+  - **Do:** Show pre-period trends and an event-study check before reporting a difference-in-differences estimate, with errors clustered at the assignment level.
+  - **Avoid:** pre-post comparisons with no parallel-trends evidence.
+- **Propensity Score Matching & IPW** (`propensity-score-matching`) — Model each unit's probability of treatment, then match or reweight so treated and control groups look alike.
+  - *Aliases:* PSM; IPW; inverse propensity weighting; common support; covariate balance
+  - **Do:** Fit propensities on pre-treatment covariates only, enforce overlap, and show per-covariate balance before any matched or weighted effect.
+  - **Avoid:** matched estimates with no overlap check or balance table.
+- **Instrumental Variables (IV)** (`instrumental-variables`) — Use something that shifts treatment but reaches the outcome only through it to estimate effects despite hidden confounders.
+  - *Aliases:* IV; 2SLS; encouragement design; local average treatment effect; Wald estimator
+  - **Do:** State the instrument's relevance, independence and exclusion arguments, report the first-stage F, and describe the estimate as a complier effect.
+  - **Avoid:** weak or non-excludable instruments and LATEs reported as population effects.
+- **Regression Discontinuity Design (RDD)** (`regression-discontinuity`) — When treatment flips at a score cutoff, units just either side are comparable, so the jump at the cutoff is the effect.
+  - *Aliases:* RDD; RD design; sharp regression discontinuity; cutoff-based design; local linear RD
+  - **Do:** Estimate the cutoff effect with local linear fits, a data-driven bandwidth and a manipulation test, and limit claims to units near the cutoff.
+  - **Avoid:** global polynomials and above-versus-below mean comparisons.
+- **Synthetic Control Method** (`synthetic-control`) — Blend untreated units into a twin that tracks the treated unit before launch, then read the post-launch gap as the effect.
+  - *Aliases:* synthetic counterfactual; donor pool weighting; geo synthetic control; placebo-in-space test
+  - **Do:** Fit non-negative donor weights on a long pre-period, report pre-period RMSPE, and base inference on placebo runs across donors.
+  - **Avoid:** post-launch gaps read off a poorly fitted synthetic control.
+- **Regression to the Mean** (`regression-to-the-mean`) — Units picked for extreme values drift back toward average when remeasured, with no intervention needed.
+  - *Aliases:* RTM; reversion to the mean; regression fallacy; worst-performers rebound
+  - **Do:** Compare extreme-selected groups with a randomized control drawn from the same selection, not with their own earlier values.
+  - **Avoid:** before-after claims on groups chosen for extreme values.
+- **Selection Bias & Sample Truncation** (`selection-bias-truncation`) — When data only holds units that passed a filter tied to the outcome, estimates describe the filter, not the population.
+  - *Aliases:* sample truncation; Heckman selection; incidental truncation; truncated observation window; non-random sample
+  - **Do:** Start from the full population, state the inclusion filter, and correct for or bound any selection that depends on the outcome.
+  - **Avoid:** estimates from filtered samples presented as population values.
+- **Mean vs. Median & Trimmed Estimators under Skew** (`mean-vs-median-skewed`) — On skewed metrics a few large values drag the mean; medians and capped means describe the typical unit more stably.
+  - *Aliases:* trimmed mean; winsorized mean; skewed metric; outlier-robust average; heavy-tailed revenue
+  - **Do:** Report the median and a pre-registered capped mean beside the raw mean for skewed metrics, with the cap fixed before the readout.
+  - **Avoid:** raw means on heavy-tailed metrics and caps chosen after seeing results.
+- **Cluster-Randomized Experiment & Intracluster Correlation** (`cluster-randomized-experiment`) — Randomize stores or accounts and you must analyze at that level; correlation inflates variance.
+  - *Aliases:* cluster randomization; intracluster correlation; ICC; design effect; unit of randomization mismatch
+  - **Do:** Analyze at the randomization unit: aggregate to clusters or use cluster-robust SEs, and size the test on the number of clusters.
+  - **Avoid:** user-level tests on store-, market- or account-randomized experiments.
+- **Triggered Analysis vs. Overall Population Dilution** (`triggered-analysis-dilution`) — Analyze only users who reached the changed surface, then dilute the lift back to everyone.
+  - *Aliases:* triggered analysis; trigger condition; effect dilution; diluted lift; over-tracking
+  - **Do:** Restrict the analysis to users who triggered in either arm via counterfactual logging, then dilute the effect to the full population.
+  - **Avoid:** all-visitor readouts for small-surface changes and triggers defined on post-exposure behavior.
+- **Intention-to-Treat (ITT) vs. Per-Protocol Bias** (`intention-to-treat-vs-per-protocol`) — Analyze users as randomized; dropping non-compliers from treatment reintroduces selection bias.
+  - *Aliases:* intention to treat; ITT; per-protocol analysis; as-treated analysis; non-compliance
+  - **Do:** Analyze every user by assigned arm (ITT); estimate complier effects only with assignment as an instrument.
+  - **Avoid:** filtering treatment to compliers or analyzing users by what they actually received.
+- **Carryover Effect & Washout Period** (`carryover-effect-re-randomization`) — A previous arm's effect lingers into the next period; washouts and fresh randomization stop it.
+  - *Aliases:* carryover effect; residual treatment effect; washout period; re-randomization; learned behavior carryover
+  - **Do:** Discard a pre-registered washout after every switch and re-randomize users with a fresh salt for each experiment.
+  - **Avoid:** counting post-switch residual time as clean and reusing assignments across consecutive tests.
+- **Overlapping Experiment Interaction Effect** (`interaction-effect-overlapping-tests`) — Concurrent tests are safe when orthogonal; tests colliding on one surface need exclusion layers.
+  - *Aliases:* experiment interaction; overlapping experiments; mutual exclusion layer; orthogonal layers; test collision
+  - **Do:** Check concurrent tests for shared surfaces; exclude colliding pairs and estimate the A × B interaction for overlapping ones.
+  - **Avoid:** crediting each overlapping test with a joint effect, or serializing every test by default.
+- **Stratified Randomization & Blocking** (`stratified-randomization`) — Randomize within strata such as whale accounts so arms start balanced and variance drops.
+  - *Aliases:* stratified randomization; blocking; block randomization; pre-stratification; matched-pair randomization
+  - **Do:** Stratify randomization on strong pre-period predictors and include the strata in the analysis.
+  - **Avoid:** coin-flip assignment of a few heavy-tailed units and strata built from post-launch data.
+- **Non-Inferiority & Equivalence Testing (TOST)** (`non-inferiority-equivalence-test`) — Prove no harm against a pre-set margin; a non-significant p-value is not evidence of safety.
+  - *Aliases:* non-inferiority test; equivalence test; TOST; two one-sided tests; non-inferiority margin
+  - **Do:** Judge neutral launches by a pre-registered non-inferiority margin against the one-sided lower bound, not by p > 0.05.
+  - **Avoid:** treating a non-significant result as proof of no harm.
+- **Experiment Ramp-Up Simpson's Trap** (`ramp-up-schedule-simpson-srm`) — Pooling 10/90 ramp days with 50/50 days lets calendar mix fake a lift and an SRM alarm.
+  - *Aliases:* ramp-up bias; pooling ramp phases; traffic ramp srm; gradual rollout bias; allocation change mid-test
+  - **Do:** Analyze ramp phases separately and combine them with phase weights, or start the readout at the final allocation.
+  - **Avoid:** pooling users and conversions across different allocation phases.
+- **Metric Sensitivity & Winsorization/Capping** (`metric-sensitivity-variance`) — Cap heavy-tailed metrics at a pre-set percentile to gain power without changing who is counted.
+  - *Aliases:* metric sensitivity; winsorization; outlier capping; capped revenue metric; metric variance
+  - **Do:** Winsorize heavy-tailed metrics at a pre-registered pooled percentile for every user in both arms, and report the uncapped estimate too.
+  - **Avoid:** deleting outliers or choosing caps after the readout.
+- **Long-Term Holdback (Cumulative Lift)** (`holdback-long-term-validation`) — Keep a small group on the old experience for months to check whether shipped wins add up.
+  - *Aliases:* long-term holdback; universal holdout; cumulative lift validation; launch holdback; holdback group
+  - **Do:** Validate cumulative launch impact against a pre-assigned long-term holdback instead of summing experiment readouts.
+  - **Avoid:** adding up short-term experiment lifts as annual impact.
+- **Non-Parametric Bootstrap CI** (`bootstrap-confidence-interval`) — Resample your data with replacement to get intervals for medians, quantiles and messy ratios.
+  - *Aliases:* bootstrap; bootstrap confidence interval; percentile bootstrap; BCa interval; resampling
+  - **Do:** Bootstrap by resampling randomization units with replacement, and use percentile or BCa intervals when the distribution is skewed.
+  - **Avoid:** resampling events instead of units, and symmetric normal intervals on skewed bootstrap distributions.
+- **Exact Permutation / Randomization Test** (`permutation-randomization-test`) — Get valid p-values with few units by reshuffling labels over the possible assignments.
+  - *Aliases:* permutation test; randomization test; randomization inference; Fisher randomization test; exact p-value
+  - **Do:** With few randomized units, compute p-values by permuting assignments exactly as the design randomized them.
+  - **Avoid:** asymptotic z-tests on a handful of markets or stores.
+- **Statistical vs. Practical Significance** (`p-value-vs-effect-size`) — A tiny p-value says the effect is probably not zero, not that it is big enough to matter.
+  - *Aliases:* practical significance; effect size; minimum worthwhile effect; significant but negligible; clinical significance
+  - **Do:** Report effect sizes with intervals against a pre-declared minimum worthwhile effect; never decide on the p-value alone.
+  - **Avoid:** shipping significant-but-negligible effects or ranking tests by p-value.
+- **Winner's Curse (Type M / Type S Error)** (`winner-curse-magnitude-error`) — Significant wins from underpowered tests overstate the true lift, often by 2× or more.
+  - *Aliases:* winner's curse; type m error; type s error; exaggeration ratio; significance filter
+  - **Do:** Treat significant estimates from underpowered tests as inflated: shrink, replicate or validate them before forecasting.
+  - **Avoid:** taking the point estimate of a low-powered significant test as the true lift.
+- **Hierarchical Empirical Bayes Shrinkage** (`hierarchical-bayesian-shrinkage`) — Pull noisy small-segment estimates toward the overall mean so 3-of-5 doesn't rank first.
+  - *Aliases:* empirical bayes; shrinkage estimator; partial pooling; james-stein estimator; beta-binomial prior
+  - **Do:** Rank and report group-level rates or effects on empirical Bayes posteriors that shrink small groups toward the global mean.
+  - **Avoid:** ranking groups on raw rates from tiny samples.
+- **CUPAC (ML-Predicted Pre-Experiment Covariate)** (`cupac-ml-variance-reduction`) — CUPED with an ML prediction as the covariate: more variance explained, same unbiased estimator.
+  - *Aliases:* CUPAC; ML-based variance reduction; control using predictions as covariates; prediction-adjusted CUPED; machine-learning covariate adjustment
+  - **Do:** Use an ML prediction built only from pre-assignment features as the CUPED covariate, with θ pooled across arms.
+  - **Avoid:** post-exposure features or experiment-period training data in the covariate model.
+- **Contextual Bandit & Thompson Sampling** (`contextual-bandit-exploration`) — Allocate traffic per context to the likely-best arm, logging propensities for offline evaluation.
+  - *Aliases:* contextual bandit; personalized allocation; explore-exploit; LinUCB; propensity logging
+  - **Do:** Use a bandit to maximize cumulative reward, log every decision's propensity, and evaluate new policies offline with IPS.
+  - **Avoid:** reading adaptive-allocation logs as clean A/B effects or dropping propensities.
+- **Heavy-Tail CLT Breakdown** (`power-law-heavy-tail-clt`) — When a few whales dominate, sample means converge slowly and normal intervals mislead.
+  - *Aliases:* heavy tails; power law distribution; central limit theorem failure; fat-tailed metric; whale-driven variance
+  - **Do:** Check skewness and top-unit share before trusting normal-theory intervals; cap, transform or stratify heavy-tailed metrics.
+  - **Avoid:** t-tests on whale-dominated metrics justified only by a large N.
+- **Parallel Trends Assumption & Pre-Trend Check** (`parallel-trends-assumption`) — DiD is only as good as the claim that groups would have moved together; test the pre-period.
+  - *Aliases:* parallel trends; pre-trend test; event study plot; placebo test; common trends assumption
+  - **Do:** Show an event-study plot with flat pre-period leads and placebo checks before trusting any difference-in-differences estimate.
+  - **Avoid:** DiD estimates reported without pre-trend evidence.
+- **Staggered DiD & TWFE Negative-Weight Bias** (`staggered-did-twfe-bias`) — Naive TWFE on staggered rollouts uses already-treated units as controls and biases the effect.
+  - *Aliases:* staggered difference-in-differences; TWFE bias; negative weights; Callaway-Sant'Anna; forbidden comparison
+  - **Do:** For staggered adoption, estimate cohort-by-period effects against never- or not-yet-treated units and aggregate with explicit weights.
+  - **Avoid:** naive two-way fixed effects regressions on staggered rollouts with time-varying effects.
+- **Heterogeneous Treatment Effect (CATE / Uplift)** (`heterogeneous-treatment-effect-cate`) — The average effect hides who is helped and who is harmed; target persuadables, not sure things.
+  - *Aliases:* heterogeneous effects; causal targeting; conditional average treatment effect; segment-level effects; treatment effect heterogeneity
+  - **Do:** Estimate CATE on randomized data and target by predicted uplift, validated with a Qini curve on a holdout.
+  - **Avoid:** targeting by predicted outcome or mining many segments for post-hoc heterogeneity.
+- **Double / Debiased Machine Learning (DML)** (`double-machine-learning-dml`) — Residualize treatment and outcome with cross-fitted ML models, then regress residual on residual.
+  - *Aliases:* double machine learning; DML; debiased machine learning; cross-fitting; orthogonalized estimation
+  - **Do:** Estimate effects with cross-fitted outcome and treatment models on DAG-chosen pre-treatment confounders, then regress residual on residual.
+  - **Avoid:** treatment coefficients read from one regularized regression, or DML without cross-fitting.
+- **Positivity / Common Support Overlap** (`positivity-common-support`) — Causal estimates need comparable untreated units at every covariate value; check the overlap.
+  - *Aliases:* positivity; lack of overlap; overlap assumption; propensity overlap; extrapolation risk
+  - **Do:** Plot propensity overlap, trim to common support, and state that the estimate applies only to that population.
+  - **Avoid:** causal estimates for units that have no comparable counterparts.
+- **Inverse Probability of Treatment Weighting (IPW / AIPW)** (`inverse-probability-weighting-ipw`) — Reweight units by 1 ÷ propensity to mimic randomization; trim or stabilize extreme weights.
+  - *Aliases:* stabilized weights; inverse probability weights; AIPW; doubly robust estimation; weight trimming
+  - **Do:** Use stabilized weights with a pre-specified trim, inspect the weight distribution, and prefer a doubly robust AIPW estimator.
+  - **Avoid:** untrimmed weights where a few units dominate, and caps chosen after seeing results.
+- **Unobserved Confounding Sensitivity (E-Value / Rosenbaum)** (`sensitivity-analysis-unobserved`) — Ask how strong a hidden confounder must be to erase the effect, and report that breakdown point.
+  - *Aliases:* e-value; rosenbaum bounds; sensitivity analysis; unmeasured confounding; breakdown point
+  - **Do:** Report a breakdown point (E-value, Rosenbaum Γ or tolerated trend violation) with every observational causal estimate.
+  - **Avoid:** observational effects presented with no robustness to unmeasured confounding.
+- **Immortal Time Bias** (`immortal-time-bias`) — Labeling users by whether they ever adopted credits them with time they had to survive to adopt.
+  - *Aliases:* immortal time; guarantee-time bias; survivor treatment selection bias; landmark analysis; time-varying exposure
+  - **Do:** Align time zero with exposure: model adoption as time-varying or use a landmark date, never ever-adopted labels over the full window.
+  - **Avoid:** adopter versus non-adopter churn comparisons over the whole follow-up window.
+- **Surrogate / North-Star Metric Validation** (`goodhart-surrogate-metric-drift`) — Prove a short-term proxy moves causally with the long-term outcome before optimizing it.
+  - *Aliases:* surrogate metric; proxy metric validation; surrogate index; leading indicator validation; proxy drift
+  - **Do:** Validate proxies at the treatment-effect level on past experiments before optimizing them, and audit with long-term holdbacks.
+  - **Avoid:** optimizing proxies justified only by user-level correlation with the outcome.
+- **Bad Control (Post-Treatment Variable Bias)** (`bad-control-post-treatment`) — Never control for variables the treatment changes; it blocks the effect or opens a collider path.
+  - *Aliases:* bad control; post-treatment variable; overcontrol; controlling for a mediator; included variable bias
+  - **Do:** Adjust only for pre-treatment covariates; never condition on variables the treatment can change.
+  - **Avoid:** post-treatment controls in effect estimates.
+- **Front-Door Criterion** (`front-door-criterion`) — Identify an effect through a fully mediating, unconfounded mechanism despite hidden confounding.
+  - *Aliases:* front-door adjustment; front-door formula; mediator-based identification; identification through a mechanism; front door
+  - **Do:** Use front-door adjustment only with a DAG-justified, fully mediating and unconfounded mediator; estimate both steps and bootstrap.
+  - **Avoid:** front-door estimates through partial or confounded mediators.
+- **Local Average Treatment Effect (LATE / Compliers)** (`local-average-treatment-effect`) — An instrument estimates the effect only for compliers, not for always-takers or never-takers.
+  - *Aliases:* LATE; complier average causal effect; CACE; compliers; IV estimand
+  - **Do:** Report IV results as the effect for compliers (LATE) alongside the first stage, never as the population ATE.
+  - **Avoid:** extrapolating complier effects to always-takers and never-takers.
+- **Berkson's Paradox (Conditioning on a Collider)** (`berksons-paradox-selection`) — Filtering to winners, such as closed-won deals, creates negative correlations that aren't real.
+  - *Aliases:* berkson bias; selection-induced correlation; filtered cohort correlation; conditioning on success; admission bias
+  - **Do:** Before interpreting a correlation in a filtered cohort, recompute it on the unfiltered population or model the filter.
+  - **Avoid:** trade-off conclusions drawn from outcome-filtered data.
+- **Ecological Fallacy (Group-to-Individual Inference)** (`ecological-fallacy`) — Store- or zip-level correlations can't tell you how individual customers behave.
+  - *Aliases:* aggregation bias; ecological inference; group-level correlation; cross-level inference; store-level fallacy
+  - **Do:** Answer individual-level questions with individual-level data or multilevel models that separate within- and between-group effects.
+  - **Avoid:** inferring individual behavior from group-level correlations.
+- **Base Rate Neglect (Bayesian Posterior)** (`base-rate-neglect`) — A 95%-accurate detector on a 0.5% base rate is wrong on most of its flags; start from the prior.
+  - *Aliases:* base rate fallacy; false positive paradox; positive predictive value; prior probability neglect; precision at low prevalence
+  - **Do:** Compute precision or false-positive risk from the base rate with Bayes' rule before interpreting any flag or significant result.
+  - **Avoid:** reading accuracy or 1 − α as the probability that a flag is correct.
+- **Right-Censoring Bias** (`right-censoring-bias`) — Averaging only finished durations ignores users still waiting, so times-to-event look too short.
+  - *Aliases:* right censoring; censored observations; incomplete follow-up; still-active users; censoring bias
+  - **Do:** Treat unfinished durations as censored and estimate time-to-event with survival methods, not averages of completed events.
+  - **Avoid:** means of completed durations, or censored users coded as failures.
+- **Multicollinearity & Variance Inflation (VIF)** (`multicollinearity-vif`) — Correlated predictors make coefficients unstable, flip their signs and inflate standard errors.
+  - *Aliases:* multicollinearity; variance inflation factor; VIF; collinear predictors; coefficient instability
+  - **Do:** Check VIFs before interpreting coefficients, and combine, drop or regularize collinear predictors.
+  - **Avoid:** interpreting individual coefficients of highly collinear predictors.
+- **Spurious Correlation of Non-Stationary Trends** (`spurious-time-series-correlation`) — Two trending KPIs correlate at R² 0.9 by accident; difference or detrend before regressing.
+  - *Aliases:* spurious regression; nonsense correlation; trending series correlation; non-stationary correlation; cointegration check
+  - **Do:** Test time series for unit roots and correlate differences or growth rates, or test cointegration, before interpreting a correlation.
+  - **Avoid:** regressions or correlations on trending levels.
+- **Benford's Law & Digit-Distribution Audit** (`benfords-law-anomaly-check`) — Leading digits of natural amounts follow Benford's curve; big deviations flag broken or faked data.
+  - *Aliases:* benford's law; first-digit test; digit distribution audit; newcomb-benford law; fabricated data check
+  - **Do:** Screen naturally ranging amounts with a first-digit Benford test, localize deviations by source, and treat hits as leads, not proof.
+  - **Avoid:** Benford tests on bounded or assigned numbers, and fraud claims from deviations alone.
+- **Stratified Confounder Check Before Aggregating** (`yule-simpson-aggregation-check`) — When the total contradicts the segments, decompose by device, geo and channel before acting.
+  - *Aliases:* mix-shift decomposition; rate vs mix effect; subgroup decomposition; segment reversal check; stratified kpi check
+  - **Do:** Decompose any KPI move into segment rate and mix effects, and recompute the total at a fixed mix, before acting on it.
+  - **Avoid:** acting on blended KPI changes without a segment-level check.
