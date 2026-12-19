@@ -76,7 +76,7 @@
     },
     {
       "name": "wwdd",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "What Would Dave Do: the principal data, analytics & AI architect beside the builder. Answers how data, metrics, models, experiments, and AI-ready analytics should be architected, verified, and trusted — one clear call, the concrete next step, and reconciliation or eval proof.",
       "source": {
         "source": "local",
