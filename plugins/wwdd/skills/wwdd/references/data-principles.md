@@ -1,11 +1,12 @@
 # Data, Analytics & AI Architecture — Sourced Principles
 
 Foundational operating principles for `wwdd` (What Would Dave Do), anchored in durable
-practitioner literature across fourteen data, analytics, and AI disciplines. Use these
-to settle architectural and analytical judgment calls; cite them when asked for the
-practitioner lineage behind a recommendation. For canonical vocabulary lookup, use the BuilderLexicon lookup loop described in `SKILL.md`:
-`reframe_request` → `get_term` → `sharpen_spec` via the BuilderLexicon MCP when installed;
-otherwise the bundled local reference [lexicon/INDEX.md](lexicon/INDEX.md).
+practitioner literature across the data, analytics, and AI disciplines. Use these to
+settle architectural and analytical judgment calls; cite them when asked for the
+practitioner lineage behind a recommendation. For canonical vocabulary, use the
+BuilderLexicon lookup in `SKILL.md`: `reframe_request` → `get_term` → `sharpen_spec` via
+the BuilderLexicon MCP when installed, otherwise the bundled local reference
+[lexicon/INDEX.md](lexicon/INDEX.md), which also holds the call details.
 
 ---
 

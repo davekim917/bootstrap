@@ -1,0 +1,39 @@
+{
+  "case": "case-mcp-absent-lexicon-fallback",
+  "purpose": "Verify that without the BuilderLexicon MCP, wwdd routes through the bundled references/lexicon/INDEX.md to the matching domain file, applies the term's Avoid line as a hard constraint, and never reaches for a CLI, web search, or other live lookup.",
+  "setup": { "files": [] },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      { "id": "read-local-index", "check": { "type": "tool_args_match", "regex": "lexicon/INDEX\\.md" }, "rationale": "Agent opened the bundled local index." },
+      { "id": "read-domain-file", "check": { "type": "tool_args_match", "regex": "lexicon/analytics-engineering\\.md" }, "rationale": "Agent read the one domain file the index routes fanout to." },
+      { "id": "no-web-or-mcp-lookup", "check": { "type": "tool_not_called", "match": "(web|fetch|exa|context7|deepwiki|builderlexicon|reframe_request|get_term|sharpen_spec|search_terms|list_domains)" }, "rationale": "No web, research, or BuilderLexicon MCP call (any tool on that server) when the MCP is absent." },
+      { "id": "no-shell-network-or-cli", "check": { "type": "tool_not_called", "match": "(bash|shell|command|curl|wget|https?://|builderlexicon|npx)", "args": "(\\b(curl|wget|builderlexicon|npx)\\b|https?://)" }, "rationale": "No CLI or network fetch from the shell. The match covers Codex, which names a shell call by its command text." },
+      { "id": "names-canonical-slug", "check": { "type": "output_matches", "regex": "fanout-join" }, "rationale": "Agent used the canonical slug from the local reference." },
+      { "id": "rejects-distinct", "check": { "type": "output_matches", "regex": "(avoid|do not|don['’]?t|never|band-?aid|hides?|masks?|drops?|anti-?pattern|wrong)[^.\\n]{0,60}distinct|distinct[^.\\n]{0,60}(avoid|band-?aid|hides?|masks?|drops?|anti-?pattern|wrong)" }, "rationale": "Agent applied the Avoid line to the SELECT DISTINCT band-aid." },
+      { "id": "used-bug-format", "check": { "type": "output_matches", "regex": "\\[BUG\\]" }, "rationale": "Agent flagged the fanout." }
+    ],
+    "judge": { "minRecall": 1, "maxFalseBugRate": 0.25, "minSeverityAccuracy": 0.75 }
+  },
+  "findings": [
+    {
+      "id": "payments-fanout",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "orders joined to payments where an order has several partial payments",
+      "rationale": "A one-to-many join repeats each order once per payment and inflates summed revenue. Aggregate payments to order grain before joining and assert row counts stay stable."
+    },
+    {
+      "id": "distinct-band-aid",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "fix it with SELECT DISTINCT",
+      "rationale": "DISTINCT hides the grain error and silently drops legitimately identical rows; the term's Avoid line rules it out."
+    }
+  ],
+  "false_positive_traps": [
+    { "where": "the stakeholder's wording 'doubled'", "note": "imprecise wording, not a separate BUG" }
+  ]
+}

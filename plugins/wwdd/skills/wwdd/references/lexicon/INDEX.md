@@ -1,16 +1,38 @@
-# BuilderLexicon Local Reference — Index
+# BuilderLexicon Reference — Index
 
-Bundled canonical BuilderLexicon vocabulary and anti-patterns for `wwdd`. Use this index **only
-when the BuilderLexicon MCP server is not installed**; when it is installed, use the MCP lookup
-loop in `SKILL.md` instead. Vocabulary comes only from these files or the MCP.
+Lookup mechanics and bundled canonical BuilderLexicon vocabulary for `wwdd`. `SKILL.md`
+holds the rule (MCP first, else this local reference); this file holds the how. Vocabulary
+comes only from the BuilderLexicon MCP or these files.
 
-## How to use
+## With the BuilderLexicon MCP server (preferred)
 
-1. Match the task to one or two domains in the routing table below (a task can span domains).
-2. Open only those domain files and pick the terms whose name, alias, or meaning fits.
-3. Apply each picked term's **Avoid** line as a hard constraint in the call.
-4. Keep it lean: read no more than 8 full term entries per task unless auditing a full
-   architecture. Never load every domain file into context.
+1. `reframe_request({ request, maxTerms: 6 })` maps a vague ask ("fix double counting",
+   "predict churn", "make our warehouse AI-ready") to exact term slugs.
+2. `get_term({ slug })` for only the 2–5 load-bearing terms: definition,
+   `implementationNotes`, `typicalValues`, `antiPatterns`.
+3. `sharpen_spec({ spec })` on the draft spec, SQL, metric definition, or agent design
+   before shipping, to surface missing concepts and anti-pattern risks.
+
+Use `search_terms({ query, domain?, limit: 8 })` only to search narrowly.
+
+## Without the MCP server (this local reference)
+
+1. Match the task to one or two domains in the routing table below (a task can span
+   domains), or start from a symptom shortcut.
+2. Open only those domain files and pick the terms whose name, alias, or meaning fits. Each
+   entry gives the canonical term, slug, one-line meaning, aliases, and **Do** / **Avoid**
+   lines.
+3. Never fall back to a CLI, web search, or any other live lookup. If no local term fits,
+   say so and use plain language.
+
+## Rules on both paths
+
+- Apply each term's anti-patterns (`antiPatterns` from the MCP, the **Avoid** line here) as
+  hard constraints in the call.
+- Fetch no more than 8 full terms per task unless auditing a full architecture. Never load
+  every domain file into context.
+- A lookup sharpens vocabulary; it never replaces inspecting the real data, SQL, or eval
+  output.
 
 ## Routing table
 

@@ -24,10 +24,13 @@ node harness/parity-lint.mjs --all      # seven-skill and shared-contract parity
 node --test                             # unit tests for the pure scoring/normalize logic
 ```
 
-The skill-under-test is declared by the suite (`anchors.json` `skill`) and provisioned
-from the **working tree** into each run's fixture, so every runtime evaluates the current
-branch's content through one mechanism. Baseline (claude) draws the original `workflow/`
-skill; ports (codex/opencode) draw the augmented `workflow-agents/` skill.
+The skill-under-test is declared by the suite (`anchors.json` `skill`, or a `skills` list
+for a suite that needs several) and provisioned from the **working tree** into each run's
+fixture, so every runtime evaluates the current branch's content through one mechanism.
+Baseline (claude) draws the original `workflow/` skill; ports (codex/opencode) draw the
+augmented `workflow-agents/` skill. A skill in a single-source plugin (one directory with
+every runtime's manifest, such as `wwdd`) is drawn from `plugins/<plugin>/` for every
+runtime.
 
 ## Two gates (ordered)
 
@@ -115,5 +118,8 @@ A suite is `suites/<name>/` with one or more `case-*/` dirs. Each case has `inpu
 task; `{{FIXTURE_DIR}}` is substituted) and `truth.json` (`setup.files`, expected findings
 with `must_catch`/`severity`/`kind`, `false_positive_traps`, and a `rubric` with `tier`,
 `hardGates`, and optional `judge` thresholds). An optional `anchors.json` names the
-skill-under-test (provisioned into the fixture) and Gate-1 static-lint substrings; an
-optional `rubric.md` documents overrides and judge guidance.
+skill-under-test (`plugin` + `skill`, or a `skills` list of `{ plugin, skill,
+required_substrings, required_references }`), provisioned into the fixture, with its Gate-1
+static-lint substrings; an optional `rubric.md` documents overrides and judge guidance.
+Hard-gate check types are listed on `evalCheck` in `harness/score.mjs`; JavaScript regexes
+take no inline flags such as `(?i)` (matching is case-insensitive by default).

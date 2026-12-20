@@ -117,7 +117,7 @@ function sessionStartCommands(manifestRelativePath) {
  *      empty path and the session silently starts with no directive.
  *
  * `analytics-verify` and `test-audit` ship a directive today. `bootstrap-orchestrate`,
- * `wwpd` and `wwed` deliberately do not.
+ * `wwpd`, `wwed` and `wwdd` deliberately do not.
  */
 function checkAlwaysOnDelivery() {
   const SKIP_DIRS = new Set(['.git', 'node_modules']);
@@ -502,7 +502,7 @@ if (wwddClaudeManifest?.version !== wwddCodexManifest?.version) {
 if (!exists('plugins/wwdd/skills/wwdd/SKILL.md')) {
   fail('plugins/wwdd must ship skills/wwdd/SKILL.md');
 }
-// wwpd and wwed are advisory skills loaded by name or description, never a standing nudge.
+// wwpd, wwed and wwdd are advisory skills loaded by name or description, never a standing nudge.
 for (const [plugin, claudeM, codexM] of [
   ['wwpd', wwpdClaudeManifest, wwpdCodexManifest],
   ['wwed', wwedClaudeManifest, wwedCodexManifest],
@@ -1370,6 +1370,7 @@ checkSkillMarkdownLinks(codexSkillsRoot);
 checkSkillMarkdownLinks(orchestrateSkillsRoot);
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwpd/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwed/skills'));
+checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwdd/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/test-audit/skills'));
 checkSkillMarkdownLinks(claudeSkillsRoot);
 

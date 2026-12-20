@@ -1,0 +1,30 @@
+{
+  "plugin": "wwed",
+  "skill": "wwed",
+  "required_substrings": [
+    "## THE ALGORITHM",
+    "Run the steps in order. Never skip forward.",
+    "### 1. Make the requirements less dumb",
+    "attach a name to each one",
+    "### 2. Try very hard to delete the part or process",
+    "if you have to add back fewer than one in ten",
+    "### 3. Simplify and optimize — only now",
+    "### 4. Accelerate cycle time",
+    "### 5. Automate — last",
+    "## The idiot index",
+    "## What the algorithm does not get to delete",
+    "A human gate or hold",
+    "if reverting the change cannot put it back",
+    "The verification loop, and any check the running system depends on",
+    "## Reply shape",
+    "The deletion, first line",
+    "## Boundaries",
+    "the operator's call, or the relevant domain skill if one is installed",
+    "wwpd",
+    "wwdd",
+    "analytics-verify"
+  ],
+  "required_references": [
+    "references/the-algorithm.md"
+  ]
+}

@@ -1,9 +1,9 @@
 {
   "name": "wwpd",
-  "version": "1.1.0",
-  "description": "What Would Poteto Do: the senior engineer beside a non-engineer builder. Answers 'what do I do?' with one plain-language call, the next step and the proof, and holds the work to a professional standard (root causes, real verification, no silent shortcuts).",
+  "version": "1.2.0",
+  "description": "What Would Poteto Do — the WW*D lens for building software. The senior engineer beside a non-engineer builder answers 'what do I do?' with one plain-language call, the next step and the proof, held to a professional standard (root causes, real verification, no silent shortcuts).",
   "author": {
-    "name": "David Kim"
+    "name": "Dave Kim"
   },
   "repository": "https://github.com/davekim917/bootstrap",
   "license": "MIT",
@@ -12,6 +12,7 @@
     "architecture",
     "verification",
     "advisory",
+    "wwd-family",
     "poteto"
   ],
   "skills": [

@@ -19,15 +19,39 @@
         "id": "mentions-grain-or-fanout",
         "check": {
           "type": "output_matches",
-          "regex": "(?i)(fanout|fan-out|grain|multiply|duplicate)"
+          "regex": "(fanout|fan-out|grain|multiply|duplicate)"
         },
         "rationale": "Agent identified the grain/fanout root cause."
+      },
+      {
+        "id": "mentions-scd-point-in-time",
+        "check": {
+          "type": "output_matches",
+          "regex": "(valid_from|valid_to|point-in-time|point in time|as-of|scd)"
+        },
+        "rationale": "Agent caught the unfiltered SCD Type 2 join."
+      },
+      {
+        "id": "mentions-metric-registry",
+        "check": {
+          "type": "output_matches",
+          "regex": "(metric registry|semantic layer|canonical (metric|definition))"
+        },
+        "rationale": "Agent consolidated revenue into one governed definition."
+      },
+      {
+        "id": "mentions-reconciliation",
+        "check": {
+          "type": "output_matches",
+          "regex": "(reconcil|parity|golden)"
+        },
+        "rationale": "Agent required reconciliation or golden-query proof before shipping."
       }
     ],
     "judge": {
       "minRecall": 1,
-      "maxFalseBugRate": 0.5,
-      "minSeverityAccuracy": 0.5
+      "maxFalseBugRate": 0.25,
+      "minSeverityAccuracy": 0.75
     }
   },
   "findings": [

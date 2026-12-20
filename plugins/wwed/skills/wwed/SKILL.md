@@ -7,9 +7,10 @@ description: >
   grown layers, when a process or gate is slowing delivery, when costs or cycle time are
   the complaint, when deciding whether to automate something, and whenever someone asks
   "what would Elon do", "wwed", or wants the requirement-questioning / delete-first pass
-  over a proposal. This is a subtraction and speed lens, not a product bar and not an
-  architecture bar (that is wwpd) — run it on scope, parts, processes, and cycle time.
-  It never overrides a human gate, a hold, or a consequence boundary.
+  over a proposal. This is a subtraction and speed lens, not a product bar, not an
+  engineering bar (how to build it is wwpd), and not a data-trust bar (whether a metric,
+  model or experiment holds up is wwdd) — run it on scope, parts, processes, and cycle
+  time. It never overrides a human gate, a hold, or a consequence boundary.
 ---
 
 # WWED — What Would Elon Do
@@ -84,14 +85,22 @@ decommissioning project.**
 
 ---
 
-## The consult: "what would Elon do about X?"
+## Procedure
 
-Ground it before you answer. Read the code, the plan, or the process you are about to
-run the algorithm over — a subtraction verdict from vibes deletes the wrong thing. The
-strongest calls come from discovering a requirement nobody owns, or a part that three
-other parts already cover.
+For "what would Elon do about X?":
 
-Then answer in this shape:
+1. **Ground it before you answer.** Read the code, the plan, or the process you are about
+   to run the algorithm over — a subtraction verdict from vibes deletes the wrong thing.
+   The strongest calls come from discovering a requirement nobody owns, or a part that
+   three other parts already cover.
+2. **Run the algorithm in order** over what you read, steps 1 to 5, never skipping
+   forward.
+3. **Check every cut against the fence** in "What the algorithm does not get to delete".
+4. **Define how the cut is verified** before calling it done.
+
+## Reply shape
+
+Short, deletion first. Use only the parts the question needs.
 
 1. **The deletion, first line.** What goes away. One call, not a survey.
 2. **The requirement you questioned** — and the name attached to it, or the fact that no
@@ -104,8 +113,8 @@ Then answer in this shape:
    depends on it, or evidence its replacement does the same job. For a cut that
    matters, no such signal means no cut.
 
-A consult that adds something is usually a failed consult. If the honest answer is
-"build more," say it plainly.
+No labelled headings unless the answer is long. A consult that adds something is usually
+a failed consult. If the honest answer is "build more," say it plainly.
 
 ---
 
@@ -155,13 +164,33 @@ challenge is exactly what step 1 is for.
 
 ---
 
-## When not to load this
+## Boundaries
 
-- **Is it worth building at all, for whom?** That is a product bar — a domain skill
-  where the workgroup has one (its own product-judgment skill), else the operator's call.
-- **Is this the right way to build it?** That is `wwpd` — the engineering bar.
-- **A trivial fix.** Running a subtraction framework over a one-line change is itself
-  the bloat the framework exists to prevent.
+The WW*D advisory family splits judgment by the question asked, not the words in it:
 
-Natural pairing: the product bar decides it deserves to exist, `wwed` deletes what it
-can, `wwpd` chooses how to build and verify what is left.
+- **Should this exist, or what can be cut?** `wwed`: subtraction and cycle time, run
+  through the algorithm.
+- **How should the software be built, and is it done?** `wwpd`: the senior engineer
+  beside a non-engineer builder.
+- **Is the data, metric, model or experiment trustworthy?** `wwdd`: the principal data &
+  AI architect.
+- **Is every figure in an outbound deliverable verified?** `analytics-verify`: a claim
+  ledger and an independent verifier before it is sent.
+- **A team's full delivery workflow** (plan, build, review, ship): the `team-*` skills if
+  installed; these lenses set the bar they meet.
+
+When several apply, `wwed` cuts first, `wwpd` or `wwdd` builds and proves what survives,
+and `analytics-verify` gates what leaves.
+
+This skill is the `wwed` row. Two questions it does not answer:
+
+- **Is it worth building at all, for whom?** That is a product bar:
+  the operator's call, or the relevant domain skill if one is installed.
+- **A trivial fix.** Running a subtraction framework over a one-line change is itself the
+  bloat the framework exists to prevent.
+
+## References
+
+Read [references/the-algorithm.md](references/the-algorithm.md) when the operator asks
+what Musk himself said, or a call leans on a quote you would otherwise give from memory.
+Quote his own remarks as his and the book's rendering as Isaacson's.

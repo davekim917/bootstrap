@@ -1,0 +1,51 @@
+{
+  "frontmatter_only": true,
+  "skills": [
+    {
+      "plugin": "wwed",
+      "skill": "wwed",
+      "required_substrings": [
+        "The WW*D advisory family splits judgment by the question asked",
+        "**Should this exist, or what can be cut?** `wwed`",
+        "**How should the software be built, and is it done?** `wwpd`",
+        "**Is the data, metric, model or experiment trustworthy?** `wwdd`",
+        "**Is every figure in an outbound deliverable verified?** `analytics-verify`",
+        "This skill is the `wwed` row."
+      ]
+    },
+    {
+      "plugin": "wwpd",
+      "skill": "wwpd",
+      "required_substrings": [
+        "The WW*D advisory family splits judgment by the question asked",
+        "**Should this exist, or what can be cut?** `wwed`",
+        "**How should the software be built, and is it done?** `wwpd`",
+        "**Is the data, metric, model or experiment trustworthy?** `wwdd`",
+        "**Is every figure in an outbound deliverable verified?** `analytics-verify`",
+        "This skill is the `wwpd` row."
+      ]
+    },
+    {
+      "plugin": "wwdd",
+      "skill": "wwdd",
+      "required_substrings": [
+        "The WW*D advisory family splits judgment by the question asked",
+        "**Should this exist, or what can be cut?** `wwed`",
+        "**How should the software be built, and is it done?** `wwpd`",
+        "**Is the data, metric, model or experiment trustworthy?** `wwdd`",
+        "**Is every figure in an outbound deliverable verified?** `analytics-verify`",
+        "This skill is the `wwdd` row."
+      ]
+    },
+    {
+      "plugin": "analytics-verify",
+      "skill": "analytics-verify",
+      "required_substrings": ["claim ledger", "independent verifier"]
+    },
+    {
+      "plugin": "workflow",
+      "skill": "team-plan",
+      "required_substrings": ["Ground a technical plan"]
+    }
+  ]
+}

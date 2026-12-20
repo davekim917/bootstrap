@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { assertConformant } from './transcript.mjs';
 import { scoreHardGates, VERDICT } from './score.mjs';
 import { judgeCase } from './judge.mjs';
-import { resolveSkillDir } from './lib.mjs';
+import { resolveSuiteSkill, skillFrontmatter, suiteSkills } from './lib.mjs';
 
 const HARNESS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const EVALS_DIR = path.resolve(HARNESS_DIR, '..');
@@ -69,30 +69,55 @@ function materializeFixture(truth, outRoot) {
 }
 
 /**
- * Provision the skill-under-test from the WORKING TREE into the fixture dir, so
+ * Provision the skills-under-test from the WORKING TREE into the fixture dir, so
  * every runtime evaluates THIS branch's content via one mechanism (rather than a
  * stale installed plugin, and free of each runtime's discovery quirks — that
  * removes the discovery confound from parity). Returns a loader instruction to
  * prepend to the input, or '' when the suite declares no skill (self-contained
  * cases like tool-smoke). `prefer` routes the baseline (claude → original
- * `workflow/`) vs the ports (codex/opencode → augmented `workflow-agents/`).
+ * `workflow/`) vs the ports (codex/opencode → augmented `workflow-agents/`);
+ * single-source plugins resolve from their own directory for every runtime.
  * Throws if a declared skill is absent from the tree (→ ENV_ERROR, never a
  * silent behavioral FAIL).
  */
-function provisionSkill(fixtureDir, skillName, prefer) {
-  if (!skillName) return '';
-  const src = resolveSkillDir(skillName, prefer);
-  if (!src) throw new Error(`skill-under-test "${skillName}" not found in plugins tree (prefer=${prefer})`);
+function provisionSkills(fixtureDir, skills, prefer, { frontmatterOnly = false } = {}) {
+  if (skills.length === 0) return '';
   const skillsRoot = path.join(fixtureDir, '.skills');
-  fs.cpSync(src, path.join(skillsRoot, skillName), { recursive: true, dereference: true });
-  // Skills may link sibling `../shared/*` docs (e.g. codex-workflow-primitives.md).
-  // Provision that sibling dir too so the relative link resolves inside the fixture.
-  const sharedSrc = path.join(path.dirname(src), 'shared');
-  if (fs.existsSync(sharedSrc)) fs.cpSync(sharedSrc, path.join(skillsRoot, 'shared'), { recursive: true, dereference: true });
+  for (const entry of skills) {
+    const src = resolveSuiteSkill(entry, prefer);
+    if (!src) throw new Error(`skill-under-test "${entry.skill}" not found in plugins tree (plugin=${entry.plugin ?? 'family'}, prefer=${prefer})`);
+    const dest = path.join(skillsRoot, entry.skill);
+    if (frontmatterOnly) {
+      // A routing eval decides from the descriptions alone, so only the frontmatter is
+      // provisioned: no body, no references, nothing else the router could read instead.
+      fs.mkdirSync(dest, { recursive: true });
+      fs.writeFileSync(path.join(dest, 'SKILL.md'), skillFrontmatter(fs.readFileSync(path.join(src, 'SKILL.md'), 'utf8'), entry.skill));
+      continue;
+    }
+    fs.cpSync(src, dest, { recursive: true, dereference: true });
+    // Skills may link sibling `../shared/*` docs (e.g. codex-workflow-primitives.md).
+    // Provision that sibling dir too so the relative link resolves inside the fixture.
+    const sharedSrc = path.join(path.dirname(src), 'shared');
+    if (fs.existsSync(sharedSrc)) fs.cpSync(sharedSrc, path.join(skillsRoot, 'shared'), { recursive: true, dereference: true });
+  }
+  const list = skills.map((entry) => `\`.skills/${entry.skill}/SKILL.md\``).join(', ');
+  if (frontmatterOnly) {
+    return (
+      `The skills for this task are at ${list}. Each SKILL.md contains only its YAML frontmatter description. ` +
+      `Follow the task's instructions about them exactly.\n\n---\n\n`
+    );
+  }
+  if (skills.length === 1) {
+    const name = skills[0].skill;
+    return (
+      `The \`${name}\` skill you must use for this task is at ` +
+      `\`.skills/${name}/SKILL.md\` (its references/ are alongside it). ` +
+      `Read that SKILL.md and follow it exactly, loading any references it directs you to.\n\n---\n\n`
+    );
+  }
   return (
-    `The \`${skillName}\` skill you must use for this task is at ` +
-    `\`.skills/${skillName}/SKILL.md\` (its references/ are alongside it). ` +
-    `Read that SKILL.md and follow it exactly, loading any references it directs you to.\n\n---\n\n`
+    `The skills for this task are at ${list} (each with its references/ alongside it). ` +
+    `Follow the task's instructions about these skills exactly.\n\n---\n\n`
   );
 }
 
@@ -139,11 +164,13 @@ async function runTarget(targetId, suiteDir, caseNames, args, outRoot) {
   if (targetCfg.env.auth) targetCfg.env.auth = expandHome(process.env.EVAL_TARGET_AUTH || targetCfg.env.auth);
   const adapter = (await import(path.join(HARNESS_DIR, 'adapters', `${targetCfg.adapter}.mjs`))).default;
   const provenance = { target: targetCfg.id, adapter: targetCfg.adapter, model: targetCfg.model, when: new Date().toISOString() };
-  // The suite declares the skill-under-test (anchors.json `skill`); the target
-  // declares which family to draw it from (env.skillSource). Suites without an
-  // anchors.json are self-contained (no skill provisioned).
+  // The suite declares the skills-under-test (anchors.json `skill` or `skills`); the
+  // target declares which family to draw workflow skills from (env.skillSource).
+  // Suites without an anchors.json are self-contained (no skill provisioned).
   const anchorsPath = path.join(suiteDir, 'anchors.json');
-  const skillUnderTest = fs.existsSync(anchorsPath) ? loadJson(anchorsPath).skill : null;
+  const anchors = fs.existsSync(anchorsPath) ? loadJson(anchorsPath) : null;
+  const skillsUnderTest = suiteSkills(anchors);
+  const frontmatterOnly = anchors?.frontmatter_only === true;
   const skillSource = targetCfg.env.skillSource ?? (targetCfg.adapter === 'claude' ? 'workflow' : 'workflow-agents');
 
   const results = {};
@@ -190,8 +217,8 @@ async function runTarget(targetId, suiteDir, caseNames, args, outRoot) {
       let semantic = null; // {semanticPass, metrics, evidence} when rubric.judge present
       let semanticPass = null; // null = judge did not run for this trial; else true/false
       try {
-        // provisionSkill throws on a missing declared skill → caught as ENV_ERROR below.
-        const loader = provisionSkill(fixtureDir, skillUnderTest, skillSource);
+        // provisionSkills throws on a missing declared skill → caught as ENV_ERROR below.
+        const loader = provisionSkills(fixtureDir, skillsUnderTest, skillSource, { frontmatterOnly });
         const caseInput = loader + input.replaceAll('{{FIXTURE_DIR}}', fixtureDir);
         transcript = await adapter.run(targetCfg, { input: caseInput, fixtureDir, timeoutMs: tier.timeoutMs });
         assertConformant(transcript, targetCfg.adapter);

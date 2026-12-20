@@ -1,8 +1,8 @@
 {
   "name": "wwdd",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "displayName": "WWDD — What Would Dave Do",
-  "description": "What Would Dave Do: the principal data, analytics & AI architect beside the builder. Answers how data, metrics, models, experiments, and AI-ready analytics should be architected, verified, and trusted — one clear call, the concrete next step, and reconciliation or eval proof.",
+  "description": "What Would Dave Do — the WW*D lens for data trust. The principal data, analytics & AI architect decides whether data, metrics, models and experiments are trustworthy, with one clear call, BuilderLexicon-precise vocabulary, and reconciliation or eval proof.",
   "author": {
     "name": "Dave Kim"
   },
