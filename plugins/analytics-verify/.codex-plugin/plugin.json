@@ -1,9 +1,9 @@
 {
   "name": "analytics-verify",
-  "version": "1.14.0",
+  "version": "2.0.0",
   "description": "Verification loop for analytics and research deliverables: claim ledger, mechanical check script, independent verifier on a fresh context, re-check of every fix, and a receipt bound to the exact file sent.",
   "author": {
-    "name": "David Kim"
+    "name": "Dave Kim"
   },
   "repository": "https://github.com/davekim917/bootstrap",
   "license": "MIT",
@@ -21,7 +21,7 @@
     "displayName": "Analytics verify",
     "shortDescription": "Claim ledger, check script and independent verifier for analytics",
     "longDescription": "Binds every number and fact in an analytics deliverable to its source, checks the binding with a script, hands the deliverable to an independent verifier on a fresh context, re-checks every fix, and ties the verifier's receipt to the exact file that is sent.",
-    "developerName": "David Kim",
+    "developerName": "Dave Kim",
     "category": "Productivity",
     "capabilities": [
       "Interactive"

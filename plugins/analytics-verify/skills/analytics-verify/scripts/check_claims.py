@@ -11,12 +11,14 @@ source, a misread menu, or a false sentence built from correct numbers all pass.
   changed   OLD NEW [--old-ledger A --new-ledger B [--old-report R]]
   hash      FILE...
   labels    LEDGER DELIVERABLE...   each shown number beside what its source calls it
-  receipt   REPORT LEDGER DELIVERABLE...
-  round     LEDGER                  start the next of ten verifier rounds; the tenth checks a cut
-  verify    LEDGER DELIVERABLE... --notes FILE [--cut] [--fresh]
-                                    round, then run the verifier to its report and print the receipt
+  receipt   REPORT LEDGER DELIVERABLE...  the report's verdict block covers these exact files, CLEAR
+  verdict   REPORT [--ledger LEDGER]  check a verdict block against the schema
+  round     LEDGER [--unreachable REPORT]  the deliverable's rounds and wall clock left
+  verify    LEDGER DELIVERABLE... --notes FILE --author-family F [--runner codex|subagent] [--cut] [--fresh]
+                                    start the next round, run the verifier to its report, print the receipt
+  terminal  CORE_LEDGER --verified-ledger L --pair VERIFIED CORE...  after END, ship the verified core
 
-Exit status: 0 pass, 1 findings, 2 unusable input; verify adds 3 no report, 4 timeout. Ledger format: ../references/ledger.md
+Exit status: 0 pass, 1 findings, 2 unusable input; verify adds 3 no report, 4 timeout, 5 subagent started. Ledger format: ../references/ledger.md
 """
 from __future__ import annotations
 
@@ -30,6 +32,7 @@ import difflib
 import hashlib
 import html.parser
 import json
+import math
 import os
 import re
 import shutil
@@ -1079,7 +1082,7 @@ def check_ledger(ledger, base, today, stale_days, f: Findings):
             f.fail('claim', f'claims[{i}] is not an object')
             continue
         cid = raw.get('id')
-        if not isinstance(cid, str) or not _ID.match(cid):
+        if not isinstance(cid, str) or not _ID.fullmatch(cid):
             f.fail('claim', f'claims[{i}]: id must look like a variable name (letters, digits, _)')
             continue
         if cid in by_id:
@@ -1255,6 +1258,10 @@ def _check_ask_shape(ask, f: Findings):
     author choices whose headline and alternatives are well formed, the only ones the
     claim checks read."""
     reruns = []
+    did = ask.get('deliverable_id')
+    if did is not None and not (isinstance(did, str) and _DELIVERABLE_ID.fullmatch(did)):
+        f.fail('ask', '"ask.deliverable_id" is 3 to 80 letters, digits, "_", "." or "-", starting with a letter '
+                      'or digit: the name verify logs every round under')
     ref = ask.get('reference')
     if not isinstance(ref, dict) or not (_text(ref.get('none')) or all(_text(ref.get(k)) for k in ('what', 'where', 'claim'))):
         f.fail('ask', '"ask" needs "reference": the number the requester already reads for this measure '
@@ -1278,6 +1285,10 @@ def _check_ask_shape(ask, f: Findings):
                              'convention that settles it')
         elif who == 'author' and _text(ch.get('no_alternative')) and 'alternatives' in ch:
             f.fail('choice', f'{label}: gives "no_alternative" and "alternatives"; it is one or the other')
+        elif who == 'author' and 'rel_tolerance' in ch and not (
+                (tol := dec(ch['rel_tolerance'])) is not None and 0 < tol <= 10):
+            f.fail('choice', f'{label}: "rel_tolerance" is the relative shift this choice may move the headline '
+                             'before both readings are shown, a number above 0 and at most 10')
         elif who == 'author' and not _text(ch.get('no_alternative')):
             alts = ch.get('alternatives')
             if not _text(ch.get('headline')) or not isinstance(alts, list) or not alts or not all(
@@ -1287,6 +1298,10 @@ def _check_ask_shape(ask, f: Findings):
                                  'under that alternative; or "no_alternative" with the reason')
             else:
                 reruns.append(ch)
+                if 'rel_tolerance' in ch and dec(ch['rel_tolerance']) != MATERIAL_SHIFT:
+                    f.note('choice', f'{label}: "rel_tolerance" {ch["rel_tolerance"]} replaces the default '
+                                     f'{MATERIAL_SHIFT}, so an alternative may move the headline that much before both '
+                                     'readings are shown; the verifier judges whether that width is justified')
     return reruns
 
 
@@ -1328,6 +1343,31 @@ def _sign(value: Decimal):
     return (value > 0) - (value < 0)
 
 
+MATERIAL_SHIFT = Decimal('0.25')
+
+
+_RATIO_SCALE = {**{u: Decimal(1) for u in PCT_UNITS}, 'ratio': Decimal(100)}
+
+
+def _scale(claim):
+    """The factor that puts a percentage claim in percent (1 for a % unit, 100 for a ratio), or None when the
+    claim is not a percentage."""
+    return _RATIO_SCALE.get((claim.unit or '').strip().lower())
+
+
+def _shift(head: Decimal, res: Decimal):
+    """How far an alternative moves the headline's size, the same either way: the larger size over the smaller,
+    minus one, so a halving and a doubling are both 1 (100%). Called only after the signs agree, so both are
+    zero or neither is."""
+    if head == res:
+        return Decimal(0)
+    try:
+        ratio = res / head
+        return max(ratio, 1 / ratio) - 1
+    except ArithmeticError:
+        return Decimal('Infinity')
+
+
 def _check_ask_claims(ask, reruns, by_id, sources, f: Findings):
     """The reference is shown beside the answer, each author choice's alternatives read
     cells of their own, and an alternative that flips the headline's sign is shown."""
@@ -1353,10 +1393,23 @@ def _check_ask_claims(ask, reruns, by_id, sources, f: Findings):
                                  'numeric claim in the ledger')
             elif problem := _not_a_rerun(res, head, by_id, sources):
                 f.fail('choice', f'{ch["name"]}: {problem}')
-            elif _sign(res.value) != _sign(head.value) and not res.raw.get('anchors'):
+            elif res.raw.get('anchors'):
+                continue
+            elif (_scale(head) is None) != (_scale(res) is None):
+                f.fail('choice', f'{ch["name"]}: result "{res.id}" for "{alt.get("value")}" has unit '
+                                 f'{json.dumps(res.unit)} but the headline has {json.dumps(head.unit)}: one is a '
+                                 'percentage and the other is not, so their sizes can\'t be compared; give both the '
+                                 'same kind of unit')
+            elif _sign(res.value) != _sign(head.value):
                 f.fail('choice', f'{ch["name"]}: under "{alt.get("value")}" the headline is {res.raw.get("value")}, '
-                                 f'not {head.raw.get("value")}: the answer depends on this choice, so show both '
-                                 'readings, not one')
+                                 f'not {head.raw.get("value")}: the sign flips; the answer depends on this '
+                                 'choice, so show both readings, not one')
+            elif (shift := _shift(head.value * (_scale(head) or 1), res.value * (_scale(res) or 1))) >= (
+                    tol := dec(ch.get('rel_tolerance', MATERIAL_SHIFT))):
+                f.fail('choice', f'{ch["name"]}: under "{alt.get("value")}" the headline is {res.raw.get("value")}, '
+                                 f'not {head.raw.get("value")}, a {shift * 100:.0f}% shift in size, larger over '
+                                 f'smaller (material at {tol * 100:.0f}%): the answer depends on this choice, so show '
+                                 'both readings, not one')
 
 
 def _check_derivation_roots(by_id, f: Findings):
@@ -1959,7 +2012,7 @@ def cmd_labels(args):
         head = _flat(section) + ' > ' if section else ''
         print(f'\n{head}{line}{missing}\n    <- {label}  ({cid}, {sid})')
     print('\nRead every entry: the words beside each number must name the same row, series and unit as '
-          'its source. The right number under the wrong label is Wrong.')
+          'its source. The right number under the wrong label is Blocking.')
     return 0
 
 
@@ -2289,30 +2342,10 @@ def _prior_report_path(old_doc_hash, old_ledger_hash, old_base):
     return max(matched)[1] if matched else None
 
 
-def _finding_quotes(lines):
-    """Text an open finding quotes from the deliverable: a table's "Deliverable says" cell,
-    or quoted text in any other line under Wrong, Stale or Unsupported."""
-    quotes, current, column = [], None, None
-    for line in lines:
-        heading = re.match(r'^\s*#{1,3}\s+(.*)$', line)
-        if heading:
-            current = next((k for k in _OPEN_SECTIONS if heading.group(1).strip().lower().startswith(k)), None)
-            column = None
-            continue
-        if current is None:
-            continue
-        s = line.strip()
-        if s.startswith('|'):
-            cells = [c.strip() for c in s.strip('|').split('|')]
-            low = [c.lower() for c in cells]
-            if 'deliverable says' in low:
-                column = low.index('deliverable says')
-                continue
-            if column is not None and column < len(cells) and not re.fullmatch(r'[\s:|-]+', s):
-                quotes.append(cells[column])
-                continue
-        quotes += re.findall(r'["\N{LEFT DOUBLE QUOTATION MARK}]([^"\N{RIGHT DOUBLE QUOTATION MARK}]+)["\N{RIGHT DOUBLE QUOTATION MARK}]', s)
-    return [q for q in quotes if _words(q)]
+def _finding_quotes(v):
+    """Text the open Blocking items of a verdict quote from the deliverable: each item's "says"."""
+    return [b['says'] for b in v.get('blocking') or []
+            if isinstance(b, dict) and isinstance(b.get('says'), str) and _words(b['says'])]
 
 
 def _words(text):
@@ -2323,8 +2356,10 @@ def _edits_no_finding_matched(report, hunks):
     """+ units that share four words in a row (or a whole short quote) with no open finding of
     the prior report, and neither does the removed unit they most resemble. Paraphrased fixes
     land here too."""
-    lines, i, _ = _read_report(report)
-    quotes = [_words(q) for q in _finding_quotes(lines[i:])]
+    v, why = read_verdict(report)
+    if v is None:
+        raise InputError(f'{os.path.basename(report)}: {why}')
+    quotes = [_words(q) for q in _finding_quotes(v)]
     runs = {tuple(q[n:n + 4]) for q in quotes if len(q) >= 4 for n in range(len(q) - 3)}
     short = [' '.join(q) for q in quotes if len(q) < 4]
 
@@ -2355,166 +2390,293 @@ def cmd_hash(args):
     return 0
 
 
-_META = re.compile(r'^\s*(artifact-sha256|ledger-sha256|evidence-sha256|verifier|family|verdict)\s*:\s*(.*?)\s*$', re.I)
-_OPEN_SECTIONS = ('wrong', 'stale', 'unsupported')
-
-
-def _open_findings(lines):
-    """Lines of real content under the Wrong / Stale / Unsupported headings, including
-    their subheadings. A table's first row counts as its header only when a separator
-    row follows it."""
-    counts, current, level = {}, None, 0
-    for n, line in enumerate(lines):
-        heading = re.match(r'^\s*(#{1,6})\s*(.*)$', line)
-        if heading:
-            depth, title = len(heading.group(1)), heading.group(2).strip().lower()
-            if current and depth > level:
-                counts[current] += 1  # a finding written as a subheading is still a finding
-                continue
-            current = next((k for k in _OPEN_SECTIONS if title.startswith(k)), None)
-            level = depth
-            if current:
-                counts.setdefault(current, 0)
-            continue
-        if current is None:
-            continue
-        s = line.strip()
-        if not s or re.fullmatch(r'[-*]?\s*\(?(none|n/a|nothing)\)?\.?', s, re.I):
-            continue
-        if s.startswith('|') and re.fullmatch(r'\|?[\s:|-]+\|?', s):
-            continue
-        nxt = lines[n + 1].strip() if n + 1 < len(lines) else ''
-        if s.startswith('|') and re.fullmatch(r'\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?', nxt):
-            continue  # a header row
-        counts[current] += 1
-    return counts
-
-
-_FRAME_FIELDS = ('question', 'measure', 'choices', 'reference', 'answers it')
-_FRAME_CLEAR = {'choices': r'ok\b', 'reference': r'(reconciled|bridged|none)\b', 'answers it': r'yes\b'}
-
-
-def _frame(body):
-    """The report's opening Frame: (what it is missing, its field values).
-
-    The first non-blank line after the header must be exactly "## Frame", and the
-    section under it must give one value for each of "Question:", "Measure:", "Choices:",
-    "Reference:" and "Answers it:", once each (list markers, quote markers and bold allowed; a value in <angle brackets> is
-    the template's placeholder). Position decides which heading counts, so an example
-    quoted further down can't stand in for it. This shows the Frame names a question and
-    a measure, not that they are right: that is the reader's call."""
-    rest = [line for line in body if line.strip()]
-    if not rest or not re.fullmatch(r'##[ \t]+frame[ \t]*', rest[0], re.I):
-        return ['a "## Frame" heading as the first line after the header'], {}
-    found = {}
-    for line in rest[1:]:
-        if line.lstrip().startswith('#'):
-            break
-        m = re.match(r'^[\s>+-]*(question|measure|choices|reference|answers it)\s*:\s*(.*)$', re.sub(r'[*_]', '', line), re.I)
-        if m:
-            found.setdefault(m.group(1).lower(), []).append(m.group(2).strip())
-    gaps, values = [], {}
-    for field in _FRAME_FIELDS:
-        got = found.get(field, [])
-        if len(got) > 1:
-            gaps.append(f'exactly one "{field.capitalize()}:" line (found {len(got)})')
-        elif not got or not re.search(r'[^\W\d_]', got[0]) or got[0].startswith('<'):
-            gaps.append(f'a "{field.capitalize()}:" line')
-        else:
-            values[field] = got[0]
-    return gaps, values
-
-
-def _frame_open(frame):
-    return [k for k, pattern in _FRAME_CLEAR.items() if not re.match(pattern, frame.get(k, ''), re.I)]
-
-
-def _read_report(path):
-    """(lines, index of the first line after the header, header fields)."""
-    with open(path, encoding='utf-8') as fh:
-        lines = fh.read().splitlines()
-    i = 0
-    while i < len(lines) and not lines[i].strip():
-        i += 1
-    fields: dict[str, list[str]] = {}
-    while i < len(lines) and _META.match(lines[i]):
-        key, value = _META.match(lines[i]).groups()
-        fields.setdefault(key.lower(), []).append(value.strip('`* '))
-        i += 1
-    return lines, i, fields
-
-
 _ROUND = re.compile(r'verify-r(\d+)\.md')
 
+# ---------------------------------------------------------------- verdict block
 
-def _unfinished(report):
-    """A verify-r<N>.md that verify launched but never recorded as cleanly published with these bytes."""
-    stem = report[:-len('.md')]
-    if not (_ROUND.fullmatch(os.path.basename(report)) and os.path.exists(stem + '.launch')):
-        return False
+VERDICT_SCHEMA = 'analytics-verify.verdict/2'
+VERDICT_FENCE = '```json verdict'
+_VERDICT_OPEN = re.compile(r'^[ \t>]*(`{3,}|~{3,})[ \t]*json[ \t]+verdict\b', re.I)
+FAMILIES = ('anthropic', 'openai', 'google', 'other')
+EFFORTS = ('minimal', 'low', 'medium', 'high', 'xhigh', 'max')
+_EFFORT_RANK = {'unknown': -1, **{e: n for n, e in enumerate(EFFORTS)}}
+BLOCKING_CATEGORIES = ('number', 'measure', 'label', 'fact', 'dropped', 'conclusion', 'unestablished',
+                       'decision_fit', 'mechanical')
+FIRST_ROUND_BASES = ('initial',)
+LATER_ROUND_BASES = ('carried', 'changed_line', 'dependent_claim', 'material_defect')
+_SETTLED_REFERENCE = ('reconciled', 'bridged', 'none')
+_BLOCKING_ID = re.compile(r'B[1-9]\d*')
+_NOTE_ID = re.compile(r'N[1-9]\d*')
+_TOP_KEYS = ('schema', 'round', 'deliverable_id', 'artifacts', 'ledger', 'evidence', 'verifier', 'verdict',
+             'frame', 'blocking', 'notes', 'core_stands')
+_FRAME_KEYS = ('question', 'measure', 'choices', 'reference', 'answers_it', 'decision', 'decision_fit',
+               'decision_rationale')
+_BLOCKING_KEYS = ('id', 'category', 'basis', 'where', 'says', 'actually', 'evidence', 'fix', 'claims', 'caveat')
+
+
+class _DuplicateKey(ValueError):
+    pass
+
+
+def _unique_keys(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise _DuplicateKey(key)
+        out[key] = value
+    return out
+
+
+def _no_constant(name):
+    raise ValueError(f'{name} is not a JSON number')
+
+
+def verdict_block(text):
+    """(the report's verdict object, None), or (None, why it can't be read). The report holds exactly one
+    block opened by a line that is exactly "```json verdict" and closed by the next line that is exactly
+    "```". Nothing else in the report is read: the prose around it is for people."""
+    lines = text.splitlines()
+    opens = [n for n, line in enumerate(lines) if _VERDICT_OPEN.match(line)]
+    if not opens:
+        return None, f'the report has no verdict block (a line "{VERDICT_FENCE}", the JSON, then "```")'
+    if len(opens) > 1:
+        return None, f'the report has {len(opens)} verdict blocks; it holds exactly one'
+    start = opens[0]
+    if lines[start].rstrip() != VERDICT_FENCE:
+        return None, f'the verdict block opens with a line that is exactly "{VERDICT_FENCE}"'
+    end = next((n for n in range(start + 1, len(lines)) if lines[n].rstrip() == '```'), None)
+    if end is None:
+        return None, 'the verdict block is never closed by a "```" line'
     try:
-        return _completion(stem)[0] != sha256(report)
-    except OSError:
-        return True
+        obj = json.loads('\n'.join(lines[start + 1:end]), object_pairs_hook=_unique_keys,
+                         parse_constant=_no_constant)
+    except _DuplicateKey as exc:
+        return None, f'the verdict block repeats the key "{exc}"'
+    except ValueError as exc:
+        return None, f'the verdict block is not valid JSON ({exc})'
+    if not isinstance(obj, dict):
+        return None, 'the verdict block must hold one JSON object'
+    return obj, None
 
 
-def _completion(stem):
-    """A report's completion record, which only verify writes: (the sha256 it published, the mode the verifier
-    ran in, or None when the record names none). Raises OSError when there is no record."""
-    with open(stem + '.complete', encoding='utf-8') as fh:
-        lines = fh.read().splitlines()
-    mode = next((line.split(':', 1)[1].strip() for line in lines[1:] if line.startswith('mode:')), None)
-    return (lines[0].strip() if lines else ''), mode
+def read_verdict(path):
+    with open(path, encoding='utf-8') as fh:
+        return verdict_block(fh.read())
 
 
-def _resumed_run(report):
-    """Whether verify published this report from a resumed verifier session: its completion record says so,
-    or, when that names no mode, its session record does."""
-    stem = report[:-len('.md')] if report.endswith('.md') else report
-    try:
-        mode = _completion(stem)[1]
-    except (OSError, UnicodeError):
-        mode = None
-    if mode:
-        return mode == 'resumed'
-    try:
-        with open(stem + '.session', encoding='utf-8') as fh:
-            record = json.load(fh)
-    except (OSError, UnicodeError, ValueError):
-        return False
-    return isinstance(record, dict) and record.get('mode') == 'resumed'
+def _keys(obj, where, required, optional=()):
+    if not isinstance(obj, dict):
+        return [f'{where} must be an object']
+    return ([f'{where} needs "{k}"' for k in required if k not in obj]
+            + [f'{where} has unknown key "{k}"' for k in obj if k not in required and k not in optional])
 
 
-def _open_cross_family_frame(report):
-    """The highest-numbered cross-family round (verify-r<k>.md) beside this report, if it
-    left the Frame open or is a CLEAR from a resumed session. The current report's own name
-    plays no part."""
-    folder = os.path.dirname(os.path.abspath(report))
-    rounds = sorted(((int(m.group(1)), name) for name in os.listdir(folder)
-                     if (m := _ROUND.fullmatch(name)) and not os.path.samefile(os.path.join(folder, name), report)),
-                    reverse=True)
-    for _, name in rounds:
-        if _unfinished(os.path.join(folder, name)):
+def _nonempty(obj, key, where):
+    value = obj.get(key) if isinstance(obj, dict) else None
+    return [] if isinstance(value, str) and value.strip() else [f'{where}.{key} must be a non-empty string']
+
+
+def _one_of(obj, key, allowed, where):
+    value = obj.get(key) if isinstance(obj, dict) else None
+    if isinstance(value, str) and value in allowed:
+        return []
+    return [f'{where}.{key} must be one of {", ".join(allowed)} (got {json.dumps(value)[:40]})']
+
+
+def _figure(text):
+    """The first token of text holding a digit, or None: Notes and caveats state no number of any kind."""
+    m = re.search(r'\S*\d\S*', text) if isinstance(text, str) else None
+    return m.group(0) if m else None
+
+
+def _digest_entries(value, where, need_one=False):
+    if not isinstance(value, list) or (need_one and not value):
+        return [f'{where} must be a {"non-empty " if need_one else ""}list of {{"path", "sha256"}}']
+    out = []
+    for n, item in enumerate(value):
+        here = f'{where}[{n}]'
+        out += _keys(item, here, ('path', 'sha256'))
+        if isinstance(item, dict):
+            out += _nonempty(item, 'path', here)
+            if not (isinstance(item.get('sha256'), str) and _SHA256_RE.fullmatch(item['sha256'])):
+                out.append(f'{here}.sha256 must be 64 lowercase hex characters')
+    return out
+
+
+def _frame_refusals(frame):
+    """Why the Frame refuses CLEAR: each gate it fails."""
+    if not isinstance(frame, dict):
+        return []
+    status = {k: frame[k].get('status') if isinstance(frame.get(k), dict) else None
+              for k in ('choices', 'reference', 'answers_it')}
+    out = []
+    if status['choices'] != 'ok':
+        out.append(f'choices is "{status["choices"]}", not ok')
+    if status['reference'] not in _SETTLED_REFERENCE:
+        out.append(f'reference is "{status["reference"]}", not reconciled, bridged or none')
+    if status['answers_it'] != 'yes':
+        out.append(f'answers_it is "{status["answers_it"]}", not yes')
+    if frame.get('decision_fit') != 'yes':
+        out.append(f'decision_fit is "{frame.get("decision_fit")}", not yes')
+    return out
+
+
+def verdict_problems(v, claim_ids=None):
+    """Every way one verdict object breaks the schema in references/verifier-brief.md: required keys, exact
+    types, no unknown keys, enums, non-empty strings, IDs, and the rules that tie the verdict to its
+    Blocking items and Frame. claim_ids, when given, are the ledger's claim IDs a Blocking item may name."""
+    out = _keys(v, 'verdict', _TOP_KEYS)
+    if not isinstance(v, dict):
+        return out
+    if v.get('schema') != VERDICT_SCHEMA:
+        out.append(f'verdict.schema must be "{VERDICT_SCHEMA}"')
+    rnd = v.get('round')
+    if isinstance(rnd, bool) or not isinstance(rnd, int) or rnd < 1:
+        out.append('verdict.round must be a whole number from 1, the round verify named')
+        rnd = None
+    if not (isinstance(v.get('deliverable_id'), str) and _DELIVERABLE_ID.fullmatch(v['deliverable_id'])):
+        out.append('verdict.deliverable_id must be the ledger\'s ask.deliverable_id')
+    out += _digest_entries(v.get('artifacts'), 'verdict.artifacts', need_one=True)
+    out += _keys(v.get('ledger'), 'verdict.ledger', ('path', 'sha256'))
+    if isinstance(v.get('ledger'), dict):
+        out += _digest_entries([v['ledger']], 'verdict.ledger')
+    out += _digest_entries(v.get('evidence'), 'verdict.evidence')
+    who = v.get('verifier')
+    out += _keys(who, 'verdict.verifier', ('family', 'model', 'effort', 'run'))
+    if isinstance(who, dict):
+        out += _one_of(who, 'family', FAMILIES, 'verdict.verifier')
+        out += _nonempty(who, 'model', 'verdict.verifier') + _nonempty(who, 'run', 'verdict.verifier')
+        out += _one_of(who, 'effort', EFFORTS + ('unknown',), 'verdict.verifier')
+    out += _one_of(v, 'verdict', ('CLEAR', 'CHANGES'), 'verdict')
+    out += _one_of(v, 'core_stands', ('yes', 'no'), 'verdict')
+    frame = v.get('frame')
+    out += _keys(frame, 'verdict.frame', _FRAME_KEYS)
+    if isinstance(frame, dict):
+        for key in ('question', 'measure', 'decision', 'decision_rationale'):
+            out += _nonempty(frame, key, 'verdict.frame')
+        out += _one_of(frame, 'decision_fit', ('yes', 'no'), 'verdict.frame')
+        for key, allowed in (('choices', ('ok', 'open')), ('reference', ('reconciled', 'bridged', 'none', 'gap')),
+                             ('answers_it', ('yes', 'partly', 'no'))):
+            here = f'verdict.frame.{key}'
+            out += _keys(frame.get(key), here, ('status', 'detail'))
+            if isinstance(frame.get(key), dict):
+                out += _one_of(frame[key], 'status', allowed, here) + _nonempty(frame[key], 'detail', here)
+    blocking, seen = v.get('blocking'), set()
+    if not isinstance(blocking, list):
+        out.append('verdict.blocking must be a list ([] when nothing blocks)')
+        blocking = []
+    for n, item in enumerate(blocking):
+        here = f'verdict.blocking[{n}]'
+        basis = item.get('basis') if isinstance(item, dict) else None
+        out += _keys(item, here, _BLOCKING_KEYS + (('justification',) if basis == 'material_defect' else ()))
+        if not isinstance(item, dict):
             continue
-        lines, i, fields = _read_report(os.path.join(folder, name))
-        if (fields.get('family') or [''])[0].lower() != 'other':
+        bid = item.get('id')
+        if not (isinstance(bid, str) and _BLOCKING_ID.fullmatch(bid)):
+            out.append(f'{here}.id must be B1, B2, ...')
+        elif bid in seen:
+            out.append(f'{here}.id {bid} is used twice')
+        seen.add(bid)
+        out += _one_of(item, 'category', BLOCKING_CATEGORIES, here)
+        allowed = FIRST_ROUND_BASES if rnd == 1 else LATER_ROUND_BASES
+        if rnd is not None and basis not in allowed:
+            out.append(f'{here}.basis must be one of {", ".join(allowed)} in round {rnd} (got {json.dumps(basis)}): '
+                       + ('every round-one item is initial' if rnd == 1 else
+                          'after round one a Blocking item carries an earlier one forward, sits on a changed line '
+                          'or a claim that depends on one, or is a material defect with its justification; '
+                          'anything else is a Note'))
+        if basis == 'material_defect' and 'justification' in item:
+            out += _nonempty(item, 'justification', here)
+        for key in ('where', 'says', 'actually', 'evidence', 'fix', 'caveat'):
+            out += _nonempty(item, key, here)
+        if (fig := _figure(item.get('caveat'))):
+            out.append(f'{here}.caveat holds a digit ("{fig}"): the caveat is the figure-free line the requester '
+                       'reads beside a verified core, so it states no number')
+        claims = item.get('claims')
+        if not isinstance(claims, list) or not all(isinstance(c, str) and _ID.fullmatch(c) for c in claims):
+            out.append(f'{here}.claims must be a list of ledger claim IDs ([] when the item names none)')
+        elif len(set(claims)) != len(claims):
+            out.append(f'{here}.claims names a claim twice')
+        elif claim_ids is not None and (missing := [c for c in claims if c not in claim_ids]):
+            out.append(f'{here}.claims names {", ".join(missing)}, not in the ledger')
+    notes, seen = v.get('notes'), set()
+    if not isinstance(notes, list):
+        out.append('verdict.notes must be a list ([] when there are none)')
+        notes = []
+    for n, item in enumerate(notes):
+        here = f'verdict.notes[{n}]'
+        out += _keys(item, here, ('id', 'where', 'note'))
+        if not isinstance(item, dict):
             continue
-        gaps, frame = _frame(lines[i:])
-        verdict = (fields.get('verdict') or [''])[0].upper()
-        resumed = verdict == 'CLEAR' and _resumed_run(os.path.join(folder, name))
-        return name if gaps or _frame_open(frame) or resumed else None
-    return None
+        nid = item.get('id')
+        if not (isinstance(nid, str) and _NOTE_ID.fullmatch(nid)):
+            out.append(f'{here}.id must be N1, N2, ...')
+        elif nid in seen:
+            out.append(f'{here}.id {nid} is used twice')
+        seen.add(nid)
+        out += _nonempty(item, 'where', here) + _nonempty(item, 'note', here)
+        if (fig := _figure(item.get('note'))):
+            out.append(f'{here}.note holds a digit ("{fig}"): a Note states no number and never disputes a shown '
+                       'one (its location goes in "where"); a number the verifier thinks is wrong is Blocking')
+    verdict = v.get('verdict')
+    if verdict == 'CLEAR' and blocking:
+        out.append(f'CLEAR with {len(blocking)} Blocking item(s): CLEAR means nothing blocks')
+    if verdict == 'CHANGES' and not blocking:
+        out.append('CHANGES with no Blocking item: Notes never hold a deliverable, so with nothing Blocking the '
+                   'verdict is CLEAR')
+    if verdict == 'CLEAR':
+        out += [f'CLEAR, but the Frame says {why}' for why in _frame_refusals(frame)]
+        if v.get('core_stands') == 'no':
+            out.append('CLEAR, but core_stands is "no"')
+    if isinstance(frame, dict) and isinstance(blocking, list):
+        fit_items = [b for b in blocking if isinstance(b, dict) and b.get('category') == 'decision_fit']
+        if frame.get('decision_fit') == 'no' and not fit_items:
+            out.append('decision_fit is "no" but no Blocking item has category decision_fit: a deliverable that '
+                       'does not serve the requester\'s decision blocks')
+        if frame.get('decision_fit') == 'yes' and fit_items:
+            out.append('a Blocking item has category decision_fit but the Frame says decision_fit "yes"')
+    return out
 
 
-def _parse_evidence_header(fields):
-    parsed, malformed = [], []
-    for v in fields.get('evidence-sha256', []):
-        parts = v.split(None, 1)
-        if len(parts) != 2 or not _SHA256_RE.fullmatch(parts[0].lower()) or not parts[1].strip():
-            malformed.append(v)
+def blocking_ids(v):
+    return [b['id'] for b in v.get('blocking') or [] if isinstance(b, dict) and isinstance(b.get('id'), str)]
+
+
+def freeze_problems(v, earlier):
+    """Round two onward: a carried Blocking item keeps an ID the last finished round raised, and a new one
+    takes an ID no earlier round used. earlier is [(round, verdict)] of finished earlier rounds, oldest
+    first, each one that reads."""
+    if not isinstance(v, dict) or not isinstance(v.get('round'), int) or v['round'] < 2:
+        return []
+    last = set(blocking_ids(earlier[-1][1])) if earlier else set()
+    used = {bid for _, old in earlier for bid in blocking_ids(old)}
+    out = []
+    for item in v.get('blocking') or []:
+        if not isinstance(item, dict) or not isinstance(item.get('id'), str):
             continue
-        parsed.append((parts[0].lower(), parts[1].strip()))
-    return parsed, malformed
+        if item.get('basis') == 'carried' and item['id'] not in last:
+            out.append(f'{item["id"]} is "carried" but the last finished round raised no Blocking item with that ID')
+        elif item.get('basis') != 'carried' and item['id'] in used:
+            out.append(f'{item["id"]} is new in round {v["round"]} but an earlier round used that ID: a new '
+                       'Blocking item takes the next unused ID, and a carried one says "carried"')
+    return out
+
+
+def _verdict_hashes(v):
+    """(artifact digests, ledger digest, [(digest, path)] evidence, why the hashes can't be read or None)."""
+    arts, ev = set(), []
+    for item in v.get('artifacts') if isinstance(v.get('artifacts'), list) else []:
+        if isinstance(item, dict) and isinstance(item.get('sha256'), str):
+            arts.add(item['sha256'].lower())
+    led = v.get('ledger')
+    ledger_hash = led.get('sha256', '').lower() if isinstance(led, dict) and isinstance(led.get('sha256'), str) else ''
+    bad = (_digest_entries(v.get('artifacts'), 'verdict.artifacts', need_one=True)
+           + _digest_entries([led] if isinstance(led, dict) else None, 'verdict.ledger')
+           + _digest_entries(v.get('evidence'), 'verdict.evidence'))
+    for item in v.get('evidence') if isinstance(v.get('evidence'), list) else []:
+        if isinstance(item, dict) and isinstance(item.get('sha256'), str) and isinstance(item.get('path'), str):
+            ev.append((item['sha256'].lower(), item['path']))
+    return arts, ledger_hash, ev, (bad[0] if bad else None)
 
 
 def _evidence_digests_for(parsed, target_full, base):
@@ -2522,37 +2684,22 @@ def _evidence_digests_for(parsed, target_full, base):
     return {digest for digest, label in parsed if _evidence_path(label, base) == target}
 
 
-def _report_artifact_hashes(fields):
-    out = set()
-    for v in fields.get('artifact-sha256', []):
-        parts = v.split()
-        if parts and _SHA256_RE.fullmatch(parts[0].lower()):
-            out.add(parts[0].lower())
-    return out
-
-
-def _report_ledger_hashes(fields):
-    return [v.split()[0].lower() for v in fields.get('ledger-sha256', []) if v.split()]
-
-
 def _inspect_prior_report(path, old_doc_hash, old_ledger_hash):
     try:
-        lines, i, fields = _read_report(path)
+        v, why = read_verdict(path)
     except UnicodeError as exc:
         return None, f'not valid UTF-8 ({exc})', False
-    ledger_hashes = _report_ledger_hashes(fields)
-    arts = _report_artifact_hashes(fields)
-    matches_pair = old_ledger_hash in ledger_hashes and old_doc_hash in arts
-    if any(_META.match(line) for line in lines[i:]):
-        return None, 'header fields appear outside the top header block', matches_pair
-    if len(fields.get('ledger-sha256', [])) != 1 or ledger_hashes != [old_ledger_hash]:
-        return None, 'ledger-sha256 does not match --old-ledger', matches_pair
+    if v is None:
+        return None, why, False
+    arts, ledger_hash, ev, bad = _verdict_hashes(v)
+    matches_pair = ledger_hash == old_ledger_hash and old_doc_hash in arts
+    if bad:
+        return None, bad, matches_pair
+    if ledger_hash != old_ledger_hash:
+        return None, 'its verdict ledger sha256 does not match --old-ledger', matches_pair
     if old_doc_hash not in arts:
-        return None, 'artifact-sha256 does not match the old deliverable', matches_pair
-    parsed_ev, bad_ev = _parse_evidence_header(fields)
-    if bad_ev:
-        return None, f'malformed evidence-sha256 line ({bad_ev[0]!r})', matches_pair
-    return parsed_ev, None, True
+        return None, 'no verdict artifact sha256 matches the old deliverable', matches_pair
+    return ev, None, True
 
 
 def _evidence_digest_map(parsed_ev, base):
@@ -2593,218 +2740,679 @@ def _find_prior_report(old_doc_hash, old_ledger_hash, old_base):
     return matched[-1][1], None
 
 
-# ---------------------------------------------------------------- rounds
+# ---------------------------------------------------------------- deliverable log
 
-BUDGET = 10
 RETRIES = 3
-ROUND_LOG = 'verify-rounds.log'
-_LOG_LINE = re.compile(r'round (\d+) started (\S+) report (verify-r\d+\.md)( cut)?')
-_UNREACHABLE_LINE = re.compile(r'round (\d+) unreachable (\S+)')
+STATE_ENV = 'ANALYTICS_VERIFY_STATE_DIR'
+_DELIVERABLE_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{2,79}')
+_RUNNERS = ('codex', 'subagent')
+_EVENTS = ('open', 'start', 'unreachable', 'timeout', 'complete')
 
 
-def _log_lock(folder):
+def _now():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _iso(when):
+    return when.isoformat(timespec='seconds')
+
+
+def state_dir(explicit=None, create=True):
+    """Where the deliverable logs live: --state-dir, else $ANALYTICS_VERIFY_STATE_DIR, else
+    $XDG_STATE_HOME/analytics-verify (~/.local/state/analytics-verify when that is unset)."""
+    path = explicit or os.environ.get(STATE_ENV)
+    if not path:
+        base = os.environ.get('XDG_STATE_HOME') or os.path.join(os.path.expanduser('~'), '.local', 'state')
+        path = os.path.join(base, 'analytics-verify')
+    if create:
+        os.makedirs(path, exist_ok=True)
+    return os.path.abspath(path)
+
+
+def deliverable_key(ledger):
+    """(ask.deliverable_id, a fingerprint of the request and where it came from). The log matches a
+    deliverable by either, so a new folder, a new ID or a reworded request alone does not start a new count."""
+    ask = ledger.get('ask') if isinstance(ledger, dict) else None
+    if not isinstance(ask, dict):
+        raise InputError('the ledger needs "ask" before any verifier round')
+    did = ask.get('deliverable_id')
+    if not (isinstance(did, str) and _DELIVERABLE_ID.fullmatch(did)):
+        raise InputError('"ask.deliverable_id" names the deliverable across every folder and round: 3 to 80 '
+                         'letters, digits, "_", "." or "-", starting with a letter or digit')
+    if not (_text(ask.get('request')) and _text(ask.get('from'))):
+        raise InputError('"ask" needs "request" and "from" before any verifier round')
+    norm = [' '.join(str(ask[k]).split()).lower() for k in ('request', 'from')]
+    return did, hashlib.sha256(json.dumps(norm).encode('utf-8')).hexdigest()
+
+
+def _when(value, where):
+    try:
+        stamp = dt.datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise InputError(f'{where}: "at" is not an ISO time')
+    if stamp.tzinfo is None:
+        raise InputError(f'{where}: "at" has no offset')
+    return stamp
+
+
+class Deliverable:
+    """One deliverable's rounds, read from its log: every start, wherever its folder, with whether it was
+    unreachable and what verify published for it. The budget (rounds, wall clock, lowest full effort) is fixed
+    when the first round starts, so a later edit to verifier.json can't stretch a deliverable already running."""
+
+    def __init__(self, state, did, fp):
+        self.state, self.id, self.fp = state, did, fp
+        self.path = os.path.join(state, did + '.log')
+        self.opened = None
+        self.max_rounds = self.deadline_minutes = None
+        self.min_effort = 'high'
+        self.starts = []
+        self.logged_ask = None
+        if os.path.exists(self.path):
+            self._read()
+        if self.opened is None or self.logged_ask != self.fp:
+            self._refuse_alias()
+
+    def _refuse_alias(self):
+        for name in sorted(os.listdir(self.state)):
+            if not name.endswith('.log') or name == self.id + '.log':
+                continue
+            try:
+                with open(os.path.join(self.state, name), encoding='utf-8') as fh:
+                    first = json.loads(fh.readline() or 'null')
+            except (OSError, UnicodeError, ValueError):
+                raise InputError(f'{os.path.join(self.state, name)} cannot be read, so whether it already holds '
+                                 'this request is unknown; leave the deliverable logs as round wrote them')
+            if isinstance(first, dict) and first.get('ask') == self.fp:
+                raise InputError(f'this request and its source are already deliverable "{first.get("id")}": keep '
+                                 'its ask.deliverable_id, since a new ID does not start a new count. A revision the '
+                                 'requester asks for after a send has a new request, and so a new deliverable')
+
+    def _read(self):
+        def bad(n, why):
+            return InputError(f'{self.path} line {n}: {why}; this file belongs to the round command, so leave it '
+                              'as written')
+        with open(self.path, encoding='utf-8') as fh:
+            rows = [line for line in fh.read().splitlines()]
+        reports = set()
+        for n, line in enumerate(rows, 1):
+            if not line.strip():
+                continue
+            try:
+                e = json.loads(line, object_pairs_hook=_unique_keys, parse_constant=_no_constant)
+            except ValueError as exc:
+                raise bad(n, f'not one JSON event ({exc})')
+            if not isinstance(e, dict) or e.get('event') not in _EVENTS:
+                raise bad(n, 'not an event of this log')
+            kind = e['event']
+            if (kind == 'open') != (self.opened is None):
+                raise bad(n, 'the log opens once, on its first line')
+            if kind == 'open':
+                if e.get('id') != self.id or not isinstance(e.get('ask'), str):
+                    raise bad(n, 'it opens another deliverable')
+                mr, dm = e.get('max_rounds'), e.get('deadline_minutes')
+                if (isinstance(mr, bool) or not isinstance(mr, int) or mr < 2 or isinstance(dm, bool)
+                        or not isinstance(dm, (int, float)) or dm <= 0 or e.get('min_effort') not in EFFORTS):
+                    raise bad(n, 'its budget is not readable')
+                self.opened, self.max_rounds, self.deadline_minutes = _when(e.get('at'), self.path), mr, dm
+                self.min_effort, self.logged_ask = e['min_effort'], e['ask']
+                continue
+            last = self.starts[-1] if self.starts else None
+            if kind == 'start':
+                if any(s['cut'] for s in self.spent()):
+                    raise bad(n, 'a round starts after the cut round ran')
+                spent = len(self.spent())
+                if (e.get('round') != spent + 1 or not isinstance(e.get('report'), str)
+                        or not _ROUND.fullmatch(e['report']) or not isinstance(e.get('folder'), str)
+                        or (e['folder'], e['report']) in reports or e.get('runner') not in _RUNNERS
+                        or e.get('author_family') not in FAMILIES or not isinstance(e.get('verifier'), dict)
+                        or not isinstance(e.get('cut'), bool)):
+                    raise bad(n, f'not "start" of round {spent + 1} with a new report')
+                reports.add((e['folder'], e['report']))
+                self.starts.append({**e, 'at': _when(e.get('at'), self.path),
+                                    'deadline_at': _when(e.get('deadline_at'), self.path),
+                                    'unreachable': False, 'timeout': False, 'complete': None})
+            elif not last or e.get('report') != last['report'] or last['unreachable'] or last['complete']:
+                raise bad(n, f'it marks no open start ({kind})')
+            elif kind == 'unreachable':
+                if last['timeout']:
+                    raise bad(n, 'it marks a start that timed out as unreachable')
+                last['unreachable'] = True
+            elif kind == 'timeout':
+                if last['timeout']:
+                    raise bad(n, 'it records the same timeout twice')
+                last['timeout'] = True
+            else:
+                if (last['timeout'] or not isinstance(e.get('sha256'), str)
+                        or e.get('mode') not in ('fresh', 'resumed') or not isinstance(e.get('verifier'), dict)):
+                    raise bad(n, 'it completes no open start')
+                last['complete'] = e
+
+    def spent(self):
+        return [s for s in self.starts if not s['unreachable']]
+
+    def deadline_at(self):
+        return self.opened + dt.timedelta(minutes=self.deadline_minutes) if self.opened else None
+
+    def unreachable_run(self):
+        run = 0
+        for s in reversed(self.starts):
+            if not s['unreachable']:
+                break
+            run += 1
+        return run
+
+    def ended(self, now):
+        """Why no round may start, or None."""
+        if (tries := self.unreachable_run()) > RETRIES:
+            return f'the verifier was unreachable {tries} times in a row'
+        spent = self.spent()
+        if any(s['cut'] for s in spent):
+            return 'the cut round has run'
+        if self.max_rounds is not None and len(spent) >= self.max_rounds:
+            return f'the round budget is spent, {len(spent)} rounds for this deliverable'
+        if self.opened is not None and now >= self.deadline_at():
+            minutes = (now - self.opened).total_seconds() / 60
+            return (f'the wall-clock budget is spent, {minutes:.0f} min since the first round started '
+                    f'(the circuit breaker is {self.deadline_minutes:g} min)')
+        return None
+
+    def find(self, folder, report):
+        return next((s for s in self.starts if s['folder'] == folder and s['report'] == report), None)
+
+    def finished_before(self, start):
+        """[(start, verdict object or None)] for every published round before this start, oldest first."""
+        out = []
+        for s in self.starts:
+            if s is start:
+                break
+            if not s['complete']:
+                continue
+            try:
+                v, _ = read_verdict(_report_of(s)) if _as_published(s) else (None, None)
+            except (OSError, UnicodeError):
+                v = None
+            out.append((s, v))
+        return out
+
+    def altered_before(self, start):
+        """The reports of published rounds before this start that are gone or no longer the bytes verify
+        published."""
+        return [s['report'] for s, _ in self.finished_before(start) if not _as_published(s)]
+
+    def append(self, event):
+        with open(self.path, 'a', encoding='utf-8') as fh:
+            fh.write(json.dumps(event, sort_keys=True) + '\n')
+
+
+def _report_of(start):
+    return os.path.join(start['folder'], start['report'])
+
+
+def _as_published(start):
+    """Whether a completed start's report is still the bytes verify published."""
+    try:
+        return sha256(_report_of(start)) == start['complete']['sha256']
+    except OSError:
+        return False
+
+
+def _lock(state):
     try:
         import fcntl
     except ImportError:
         raise InputError('round needs a POSIX file lock (fcntl) to count rounds safely')
-    lock = open(os.path.join(folder, ROUND_LOG + '.lock'), 'a', encoding='utf-8')
+    lock = open(os.path.join(state, '.lock'), 'a', encoding='utf-8')
     fcntl.flock(lock, fcntl.LOCK_EX)
     return lock
 
 
-def _read_log(path):
-    """The rounds `round` has started, in order, and the highest report number it has named:
-    ([{'report', 'cut', 'unreachable'}], top)."""
-    if not os.path.exists(path):
-        return [], 0
-    out, total, names = [], 0, set()
-    with open(path, encoding='utf-8') as fh:
-        for n, line in enumerate(fh, 1):
-            if not line.strip():
-                continue
-            m = _LOG_LINE.fullmatch(line.strip())
-            u = _UNREACHABLE_LINE.fullmatch(line.strip())
-            if m and int(m.group(1)) == total + 1 and m.group(3) not in names:
-                total += 1
-                names.add(m.group(3))
-                out.append({'report': m.group(3), 'cut': bool(m.group(4)), 'unreachable': False})
-            elif u and out and int(u.group(1)) == total and not out[-1]['unreachable']:
-                out[-1]['unreachable'] = True
-            else:
-                raise InputError(f'{path} line {n} is not "round {total + 1} started <time> report <name>"; '
-                                 'this file belongs to the round command, so leave it as written')
-    return out, max((int(_ROUND.fullmatch(r).group(1)) for r in names), default=0)
+def _deliverable_for(ledger_path, explicit_state=None, create=True):
+    if not os.path.isfile(ledger_path):
+        raise InputError(f'{ledger_path} does not exist')
+    did, fp = deliverable_key(load_json(ledger_path))
+    state = state_dir(explicit_state, create)
+    return state, did, fp
 
 
-def _unreachable_run(window):
-    run = 0
-    for r in reversed(window):
-        if not r['unreachable']:
-            break
-        run += 1
-    return run
+def cross_family(start):
+    return bool(start['complete']) and start['complete']['verifier'].get('family') != start['author_family']
 
 
-_NOT_SENT = ('nothing with figures goes out: post the requester now, with an @-mention and no figure, '
-             '"Not sent: blocked by" and what blocks it, and close the deliverable.')
+def low_effort(start, minimum):
+    effort = (start['complete'] or {}).get('verifier', {}).get('effort', 'unknown')
+    return _EFFORT_RANK.get(effort, -1) < _EFFORT_RANK[minimum]
 
 
-def _mark_unreachable(log, folder, window, total, report):
-    if (not window or window[-1]['report'] != report or window[-1]['unreachable']
+def stamp(d, start):
+    """The line the requester's stamp repeats: who checked, how hard, and whether it was a check that can
+    stand for a cross-family, full-effort one."""
+    who = start['complete']['verifier']
+    flags = ['cross-family' if cross_family(start) else 'SAME-FAMILY CHECK',
+             'LOW-EFFORT CHECK' if low_effort(start, d.min_effort) else f'effort at or above {d.min_effort}']
+    return (f'verifier {who.get("model", "unknown")} ({who.get("family")}) at {who.get("effort", "unknown")} effort '
+            f'via {start["runner"]}, round {start["round"]} of {d.max_rounds}; ' + '; '.join(flags))
+
+
+END_NEXT = ('no verifier round starts. Ship the verified core through `terminal` (every disputed or unverified '
+            'item flagged, no figure that failed verification), or, if terminal says NOT_SENT, post the requester '
+            'now, with an @-mention and no figure, "Not sent: blocked by" and what blocks it, and close the '
+            'deliverable.')
+
+
+def _mark_unreachable(d, folder, report):
+    last = d.starts[-1] if d.starts else None
+    if (not last or last['report'] != report or last['folder'] != folder or last['unreachable'] or last['complete']
             or any(os.path.exists(os.path.join(folder, report[:-len('.md')] + s)) for s in _DRAFT_SUFFIXES.values())
             or os.path.exists(os.path.join(folder, report))):
-        raise InputError(f'--unreachable {report} marks the last round started, by the report name round gave it, '
+        raise InputError(f'--unreachable {report} marks the last round started, by the report name verify gave it, '
                          'before any report for it exists')
-    with open(log, 'a', encoding='utf-8') as fh:
-        fh.write(f'round {total} unreachable {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}\n')
-    window[-1]['unreachable'] = True
-    tries = _unreachable_run(window)
+    if last['timeout'] or _now() >= last['deadline_at']:
+        raise InputError(f'{report} ' + ('timed out' if last['timeout'] else 'is past its run\'s deadline')
+                         + ': the verifier had its run, so the start counts and can\'t be marked unreachable')
+    d.append({'event': 'unreachable', 'report': report, 'at': _iso(_now())})
+    last['unreachable'] = True
+    tries = d.unreachable_run()
     if tries > RETRIES:
-        print(f'END: the verifier was unreachable {tries} times in a row; {_NOT_SENT}')
+        print(f'END: the verifier was unreachable {tries} times in a row; {END_NEXT}')
         return 1
-    print(f'UNREACHABLE round {total} does not count against the budget. Retry silently: post nothing to the '
-          'person. Schedule the retry yourself (wait or '
-          f'continue_work, {RETRIES - tries + 1} more at most, spread over about an hour) and carry on with other '
-          'work. If you can\'t schedule it, ' + _NOT_SENT)
+    print(f'UNREACHABLE round {last["round"]} does not count against the round budget (the wall clock still runs). '
+          'Retry silently: post nothing to the person. Schedule the retry yourself (wait or continue_work, '
+          f'{RETRIES - tries + 1} more at most, inside the deliverable\'s wall clock) and carry on with other work. '
+          'If you can\'t schedule it, run round for the next step.')
     return 0
 
 
-def _start_round(args):
-    """Start the next round: (exit status, report name, cut, the rounds before it), or (status, None, False,
-    the rounds before it) when none starts."""
-    if not os.path.isfile(args.ledger):
-        raise InputError(f'{args.ledger} does not exist')
-    folder = os.path.dirname(os.path.abspath(args.ledger))
-    log = os.path.join(folder, ROUND_LOG)
-    with _log_lock(folder):
-        window, top = _read_log(log)
-        total = len(window)
-        if args.unreachable is not None:
-            return _mark_unreachable(log, folder, window, total, args.unreachable), None, False, window
-        if (tries := _unreachable_run(window)) > RETRIES:
-            print(f'END: the verifier was unreachable {tries} times in a row; {_NOT_SENT}')
-            return 1, None, False, window
-        spent = [r for r in window if not r['unreachable']]
-        if any(r['cut'] for r in spent):
-            print(f'END: the cut round has run; {_NOT_SENT}')
-            return 1, None, False, window
-        if len(spent) >= BUDGET:
-            print(f'END: the budget is spent, {len(spent)} rounds for this deliverable; {_NOT_SENT}')
-            return 1, None, False, window
+def start_round(ledger_path, *, cut, cfg, runner, author_family, verifier, explicit_state=None,
+                per_run_minutes=None):
+    """Start the next round in the deliverable's log: (exit status, the start, the deliverable), with the start
+    None when none starts. Only verify calls this."""
+    state, did, fp = _deliverable_for(ledger_path, explicit_state)
+    folder = os.path.dirname(os.path.abspath(ledger_path))
+    with _lock(state):
+        d = Deliverable(state, did, fp)
+        now = _now()
+        if d.opened is None:
+            d.append({'event': 'open', 'id': did, 'ask': fp, 'at': _iso(now), 'max_rounds': cfg['max_rounds'],
+                      'deadline_minutes': cfg['deliverable_deadline_minutes'], 'min_effort': cfg['min_effort']})
+            d = Deliverable(state, did, fp)
+        if (why := d.ended(now)):
+            print(f'END: {why}; {END_NEXT}')
+            return 1, None, d
+        spent = d.spent()
         n = len(spent) + 1
-        cut = args.cut or n >= BUDGET or any(r['cut'] for r in window)
+        per_run = dt.timedelta(minutes=per_run_minutes or cfg['deadline_minutes'])
+        left = d.deadline_at() - now
+        squeezed = left < per_run
+        cut = bool(cut or n >= d.max_rounds or squeezed or (d.starts and d.starts[-1]['cut']))
         taken = [int(m.group(1)) for name in os.listdir(folder) if (m := _ROUND.fullmatch(name))]
-        report = f'verify-r{max([*taken, top]) + 1}.md'
-        with open(log, 'a', encoding='utf-8') as fh:
-            fh.write(f'round {total + 1} started {dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")} '
-                     f'report {report}{" cut" if cut else ""}\n')
-    last = window[-1] if window else None
-    if last and not last['unreachable'] and not os.path.exists(os.path.join(folder, last['report'])):
-        print(f'NOTE no report  {last["report"]} was never written, so that attempt counts (a timeout does). '
+        logged = [int(_ROUND.fullmatch(s['report']).group(1)) for s in d.starts]
+        report = f'verify-r{max([0, *taken, *logged]) + 1}.md'
+        event = {'event': 'start', 'round': n, 'report': report, 'folder': folder, 'at': _iso(now),
+                 'deadline_at': _iso(now + min(per_run, left)), 'cut': cut, 'runner': runner,
+                 'author_family': author_family, 'verifier': verifier}
+        d.append(event)
+        start = {**event, 'at': now, 'deadline_at': now + min(per_run, left), 'unreachable': False, 'timeout': False,
+                 'complete': None}
+        prior = list(d.starts)
+        d.starts.append(start)
+    last = prior[-1] if prior else None
+    if last and not last['unreachable'] and not last['complete']:
+        print(f'NOTE no report  {last["report"]} was never published, so that attempt counts (a timeout does). '
               'When the verifier can\'t be reached, run round --unreachable <report> before the next start instead.')
+    minutes = left.total_seconds() / 60
     if cut:
-        print(f'ROUND {n} of {BUDGET} is the cut round, and the last. Cut every claim with an open finding and '
-              'everything that rests on it, re-run the checks, and give the verifier the cut file and the report '
-              f'name {report}. Send only with a receipt, if what is left still answers the request, naming what was '
-              'cut. Otherwise ' + _NOT_SENT)
+        why = ' (the wall clock leaves room for one more run)' if squeezed and n < d.max_rounds else ''
+        print(f'ROUND {n} of {d.max_rounds} is the cut round, and the last{why}. Cut every claim with an open Blocking '
+              'item and everything that rests on it, re-run the checks, and verify the cut file under the report '
+              f'name {report}. Send only with a receipt PASS, or the verified core through terminal. Otherwise '
+              + END_NEXT)
     else:
-        print(f'ROUND {n} of {BUDGET}: give the verifier the report name {report}; it never overwrites an existing '
-              'report.' + (f' If it doesn\'t end CLEAR, round {BUDGET} is the cut.' if n == BUDGET - 1 else ''))
+        print(f'ROUND {n} of {d.max_rounds}: the verifier writes the report {report}; it never overwrites an '
+              f'existing report. {minutes:.0f} min of the deliverable\'s wall clock left.'
+              + (f' If it doesn\'t end CLEAR, round {d.max_rounds} is the cut.' if n == d.max_rounds - 1 else ''))
     print('The round number is for your own log; post nothing about this round to the person.')
-    return 0, report, cut, window
-
-
-def _report_shape(lines, i, fields):
-    """Why a report's header can't be read: header fields outside the header block, or a header without
-    exactly one of each required field."""
-    problems = [f'"{line.strip()[:60]}" is outside the header block at the top of the report'
-                for line in lines[i:] if _META.match(line)]
-    problems += [f'the header needs exactly one "{key}:" line (found {len(fields.get(key, []))})'
-                 for key in ('ledger-sha256', 'verifier', 'family', 'verdict') if len(fields.get(key, [])) != 1]
-    return problems
+    return 0, start, d
 
 
 def cmd_round(args):
-    return _start_round(args)[0]
+    """The deliverable's budget and what comes next; with --unreachable, mark the last start as never run."""
+    state, did, fp = _deliverable_for(args.ledger, args.state_dir)
+    folder = os.path.dirname(os.path.abspath(args.ledger))
+    with _lock(state):
+        d = Deliverable(state, did, fp)
+        if args.unreachable is not None:
+            return _mark_unreachable(d, folder, args.unreachable)
+    now = _now()
+    if d.opened is None:
+        print(f'ROUNDS: deliverable {did} has not started; verify starts round 1.')
+        return 0
+    if (why := d.ended(now)):
+        print(f'END: {why}; {END_NEXT}')
+        return 1
+    left = (d.deadline_at() - now).total_seconds() / 60
+    print(f'ROUNDS: deliverable {did} has used {len(d.spent())} of {d.max_rounds} rounds and has {left:.0f} min of '
+          f'its {d.deadline_minutes:g}-minute wall clock left; verify starts the next one.')
+    return 0
+
+
+def _report_start(d, report):
+    return d.find(os.path.dirname(os.path.abspath(report)), os.path.basename(report))
+
+
+def _round_problems(d, start, v, report):
+    """Why this report can't stand for its round: not started or not published by verify, past the budget,
+    or out of step with its log."""
+    name = os.path.basename(report)
+    if start is None:
+        return [f'{name} was not started by verify for deliverable "{d.id}" in this folder: every verifier run, a '
+                'subagent included, goes through verify, which logs the round and publishes the report']
+    out = []
+    if start['unreachable']:
+        out.append(f'{name} belongs to a start marked unreachable')
+    if not start['complete'] or start['complete']['sha256'] != sha256(report):
+        out.append(f'{name} was not published by verify with these bytes: a report written by hand, by a subagent '
+                   'run outside verify, or edited after verify published it gets no receipt')
+    if start['round'] > d.max_rounds:
+        out.append(f'{name} is round {start["round"]}, past the {d.max_rounds}-round budget')
+    if start['at'] >= d.deadline_at():
+        out.append(f'{name} started after the deliverable\'s {d.deadline_minutes:g}-minute wall clock tripped')
+    if isinstance(v, dict):
+        if v.get('round') != start['round']:
+            out.append(f'the verdict says round {v.get("round")}, but verify started {name} as round {start["round"]}')
+        if v.get('deliverable_id') != d.id:
+            out.append(f'the verdict names deliverable {v.get("deliverable_id")}, not {d.id}')
+        if start['complete']:
+            logged = start['complete']['verifier']
+            who = v.get('verifier') if isinstance(v.get('verifier'), dict) else {}
+            if who.get('family') != logged.get('family'):
+                out.append(f'the verdict says verifier family {who.get("family")}, but verify ran a '
+                           f'{logged.get("family")} verifier: a report can\'t claim another family')
+            if (start['runner'] == 'codex' and logged.get('effort') not in (None, 'unknown')
+                    and who.get('effort') != logged.get('effort')):
+                out.append(f'the verdict says effort {who.get("effort")}, but the run header says '
+                           f'{logged.get("effort")}: a report can\'t claim more effort than its run had')
+        out += [f'{gone}, an earlier round, is gone or no longer the bytes verify published, so this round\'s '
+                'Blocking IDs can\'t be checked against it: restore it as published' for gone in d.altered_before(start)]
+        earlier = [(s['round'], old) for s, old in d.finished_before(start) if isinstance(old, dict)
+                   and not verdict_problems(old)]
+        out += freeze_problems(v, earlier)
+    return out
+
+
+def _open_cross_family(d, start):
+    """The latest finished cross-family round before this one, if it left the deliverable's Frame open or is a
+    resumed CLEAR. A round whose report no longer reads counts as open."""
+    for s, v in reversed(d.finished_before(start)):
+        if not cross_family(s):
+            continue
+        if not isinstance(v, dict) or verdict_problems(v):
+            return s['report']
+        if _frame_refusals(v.get('frame')) or (v.get('verdict') == 'CLEAR' and s['complete']['mode'] == 'resumed'):
+            return s['report']
+        return None
+    return None
+
+
+def _evidence_problems(ledger, ledger_path, ev):
+    out = []
+    base = os.path.normpath(os.path.dirname(os.path.abspath(ledger_path)))
+    evidence, errors = _ledger_evidence(ledger, base)
+    out += errors
+    for sid, field, rel, full in evidence:
+        if not os.path.isfile(full):
+            out.append(f'{rel} ({field} on source {sid}) does not exist')
+            continue
+        try:
+            actual = sha256(full)
+        except OSError as exc:
+            out.append(f'cannot read {rel} ({field} on source {sid}): {exc}')
+            continue
+        digests = _evidence_digests_for(ev, full, base)
+        if len(digests) > 1:
+            out.append(f'conflicting verdict evidence digests for {rel} ({field} on source {sid})')
+        elif not digests or next(iter(digests)) != actual:
+            out.append(f'{rel} ({field} on source {sid}) is not the file that was verified '
+                       '(edited after the check, or never checked)')
+    return out
+
+
+def _print_notes(v):
+    notes = [n.get('note') for n in (v or {}).get('notes') or [] if isinstance(n, dict) and isinstance(n.get('note'), str)]
+    print('Notes for the requester (non-blocking):' + ('' if notes else ' none'))
+    for note in notes:
+        print(_printable('- ' + note))
 
 
 def cmd_receipt(args):
     if _DRAFT.search(os.path.basename(args.report)):
         raise InputError(f'{args.report} is a verifier draft from a run that did not finish cleanly; no receipt reads it')
-    lines, i, fields = _read_report(args.report)
-    f = Findings()
-    if _unfinished(args.report):
-        f.fail('receipt', f'{os.path.basename(args.report)} came from a verify run with no completion record for '
-                   'these bytes: the run did not finish cleanly, or the report changed after it published')
-    for problem in _report_shape(lines, i, fields):
-        f.fail('receipt', problem)
-    arts = {v.split()[0].lower() for v in fields.get('artifact-sha256', []) if v}
-    for p in args.deliverables:
-        if sha256(p) not in arts:
-            f.fail('receipt', f'{p} is not the file that was verified (edited after the check, or never checked)')
-    print('Declared identifiers (numbers inside are not read; review them like exemptions): '
-          + (', '.join(declared_identifiers(load_json(args.ledger))) or 'none'))
-    ledger_hash = (fields.get('ledger-sha256') or [''])[0].split()
-    if not ledger_hash or ledger_hash[0].lower() != sha256(args.ledger):
-        f.fail('receipt', f'{args.ledger} is not the ledger that was verified')
     ledger = load_json(args.ledger)
-    ledger_base = os.path.normpath(os.path.dirname(os.path.abspath(args.ledger)))
-    evidence, ev_errors = _ledger_evidence(ledger, ledger_base)
-    for err in ev_errors:
-        f.fail('receipt', err)
-    parsed_ev, bad_ev = _parse_evidence_header(fields)
-    for raw in bad_ev:
-        f.fail('receipt', f'evidence-sha256 needs "<64-hex sha256>  <path>" (got {raw!r})')
-    for sid, field, rel, full in evidence:
-        if not os.path.isfile(full):
-            f.fail('receipt', f'{rel} ({field} on source {sid}) does not exist')
-            continue
-        try:
-            actual = sha256(full)
-        except OSError as exc:
-            f.fail('receipt', f'cannot read {rel} ({field} on source {sid}): {exc}')
-            continue
-        digests = _evidence_digests_for(parsed_ev, full, ledger_base)
-        if len(digests) > 1:
-            f.fail('receipt', f'conflicting evidence-sha256 lines for {rel} ({field} on source {sid})')
-        elif not digests or next(iter(digests)) != actual:
-            f.fail('receipt', f'{rel} ({field} on source {sid}) is not the file that was verified '
-                              '(edited after the check, or never checked)')
-    verdict = (fields.get('verdict') or [''])[0].upper()
-    who = (fields.get('verifier') or [''])[0]
-    if verdict != 'CLEAR':
-        f.fail('receipt', f'verdict is {verdict or "missing"}, not CLEAR')
-    if not who:
-        f.fail('receipt', 'no verifier named')
-    family = (fields.get('family') or [''])[0].lower()
-    if family not in ('other', 'same'):
-        f.fail('receipt', '"family:" is other or same: whether the verifier is a different model family from the author')
-    elif family == 'same' and verdict == 'CLEAR' and (earlier := _open_cross_family_frame(args.report)):
-        f.fail('receipt', f'{earlier}, a cross-family round, left the Frame open or is a resumed CLEAR; a '
-                          'same-family round can\'t clear it. Send the re-check back to a different model family')
-    if verdict == 'CLEAR' and _resumed_run(args.report):
-        f.fail('receipt', f'{os.path.basename(args.report)} came from a resumed verifier session, and a resumed '
-                          'round can\'t clear: run verify again, and it runs a fresh verifier to confirm')
-    gaps, frame = _frame(lines[i:])
-    if gaps:
-        f.fail('receipt', 'the report must open with its Frame, the question the verifier checked the deliverable '
-                          'against; missing: ' + ', '.join(gaps))
-    elif verdict == 'CLEAR':
-        for field in _frame_open(frame):
-            f.fail('receipt', f'CLEAR, but the Frame says "{field.capitalize()}: {frame[field][:40]}": a finding '
-                              'is still open')
-    open_counts = _open_findings(lines[i:])
-    for section in _OPEN_SECTIONS:
-        if section not in open_counts:
-            f.fail('receipt', f'the report has no "{section.capitalize()}" section')
-        elif open_counts[section] and verdict == 'CLEAR':
-            f.fail('receipt', f'CLEAR with {open_counts[section]} open item(s) under "{section.capitalize()}"')
+    state, did, fp = _deliverable_for(args.ledger, args.state_dir)
+    d = Deliverable(state, did, fp)
+    f = Findings()
+    v, why = read_verdict(args.report)
+    print('Declared identifiers (numbers inside are not read; review them like exemptions): '
+          + (', '.join(declared_identifiers(ledger)) or 'none'))
+    if v is None:
+        f.fail('receipt', why)
+    else:
+        claim_ids = {c.get('id') for c in ledger.get('claims') or [] if isinstance(c, dict)}
+        for problem in verdict_problems(v, claim_ids):
+            f.fail('verdict', problem)
+    start = _report_start(d, args.report)
+    for problem in _round_problems(d, start, v, args.report):
+        f.fail('round', problem)
+    if v is not None:
+        arts, ledger_hash, ev, _ = _verdict_hashes(v)
+        for p in args.deliverables:
+            if sha256(p) not in arts:
+                f.fail('receipt', f'{p} is not the file that was verified (edited after the check, or never checked)')
+        if ledger_hash != sha256(args.ledger):
+            f.fail('receipt', f'{args.ledger} is not the ledger that was verified')
+        for problem in _evidence_problems(ledger, args.ledger, ev):
+            f.fail('receipt', problem)
+        if v.get('verdict') != 'CLEAR':
+            f.fail('receipt', f'verdict is {v.get("verdict") or "missing"}, not CLEAR')
+        elif start is not None and start['complete']:
+            if start['complete']['mode'] == 'resumed':
+                f.fail('receipt', f'{os.path.basename(args.report)} came from a resumed verifier session, and a '
+                                  'resumed round can\'t clear: run verify again, and it runs a fresh verifier to confirm')
+            if not cross_family(start) and (earlier := _open_cross_family(d, start)):
+                f.fail('receipt', f'{earlier}, a cross-family round, left the Frame open or is a resumed CLEAR; a '
+                                  'same-family round can\'t clear it. Send the re-check back to a different model family')
     for line in f.fails:
         print(line)
+    good = start is not None and start['complete']
+    if good:
+        print('STAMP: ' + stamp(d, start))
     if f.fails:
         print('RESULT: FAIL: this receipt does not cover these exact files with a clean verdict.')
+    else:
+        flags = [flag for flag, on in (('SAME-FAMILY CHECK', not cross_family(start)),
+                                       ('LOW-EFFORT CHECK', low_effort(start, d.min_effort))) if on]
+        who = start['complete']['verifier']
+        print(f'RESULT: PASS: verified as-is by {who.get("model", "unknown")} ({who.get("family")}, '
+              f'{who.get("effort", "unknown")} effort)' + (f' [{", ".join(flags)}: say so in the stamp]' if flags else '')
+              + '. A receipt shows what a verifier wrote, not who wrote it.')
+    _print_notes(v)
+    return 1 if f.fails else 0
+
+
+def cmd_verdict(args):
+    """Check a verdict block against the schema before the report is final; the verifier runs it on its draft."""
+    with open(args.report, encoding='utf-8') as fh:
+        v, why = verdict_block(fh.read())
+    problems = [why] if v is None else []
+    if v is not None:
+        claim_ids = None
+        if args.ledger:
+            ledger = load_json(args.ledger)
+            claim_ids = {c.get('id') for c in ledger.get('claims') or [] if isinstance(c, dict)}
+            state, did, fp = _deliverable_for(args.ledger, args.state_dir, create=False)
+            if v.get('deliverable_id') != did:
+                problems.append(f'verdict.deliverable_id must be "{did}"')
+            if os.path.exists(os.path.join(state, did + '.log')):
+                d = Deliverable(state, did, fp)
+                earlier = [(s['round'], old) for s, old in d.finished_before(_report_start(d, args.report))
+                           if isinstance(old, dict) and not verdict_problems(old)]
+                problems += freeze_problems(v, earlier)
+        problems = verdict_problems(v, claim_ids) + problems
+    for p in problems:
+        print(f'FAIL verdict   {p}')
+    print(f'RESULT: {"FAIL" if problems else "PASS"}: {len(problems)} problem(s) in the verdict block.')
+    return 1 if problems else 0
+
+
+# ---------------------------------------------------------------- terminal
+
+_UNRESOLVED_HEADING = re.compile(r'[#*_\s]*(unresolved|not verified)[^\w]*', re.I)
+_LINE_MARKER = re.compile(r'^\s*(?:[-*\u2022+]|\d{1,3}[.)])\s+')
+
+
+def _core_line(line):
+    return _LINE_MARKER.sub('', line).strip().strip('*_').strip()
+
+
+def _ledger_subset(verified, core):
+    """Why the core ledger is not the verified ledger with claims only removed or moved from anchors to omit."""
+    out = []
+    for key in ('ask', 'sources'):
+        if json.dumps(verified.get(key), sort_keys=True, default=str) != json.dumps(core.get(key), sort_keys=True, default=str):
+            out.append(f'the core ledger changed "{key}"; a verified core only removes')
+    for key in ('relations', 'exempt', 'identifiers'):
+        before = {json.dumps(x, sort_keys=True, default=str) for x in verified.get(key) or []}
+        added = [x for x in core.get(key) or [] if json.dumps(x, sort_keys=True, default=str) not in before]
+        if added:
+            out.append(f'the core ledger adds to "{key}" ({str(added[0])[:50]}); a verified core only removes')
+    by_id = {c.get('id'): c for c in verified.get('claims') or [] if isinstance(c, dict)}
+    for c in core.get('claims') or []:
+        old = by_id.get(c.get('id')) if isinstance(c, dict) else None
+        if old is None:
+            out.append(f'core claim {c.get("id") if isinstance(c, dict) else c} is not in the verified ledger')
+            continue
+        strip = lambda claim: {k: val for k, val in claim.items() if k not in ('anchors', 'omit')}
+        if json.dumps(strip(old), sort_keys=True, default=str) != json.dumps(strip(c), sort_keys=True, default=str):
+            out.append(f'core claim {c["id"]} differs from the verified one beyond moving it to "omit"')
+        elif 'anchors' in c and c.get('anchors') != old.get('anchors'):
+            out.append(f'core claim {c["id"]} changed its anchors')
+    return out
+
+
+def _resting_on(disputed, *ledgers):
+    """{claim ID: the disputed claim it rests on} for every disputed claim and every claim whose `expr` derives
+    from one, directly or through other derived claims, across the claims of all the ledgers given."""
+    exprs = {}
+    for ledger in ledgers:
+        for c in ledger.get('claims') or []:
+            if isinstance(c, dict) and isinstance(c.get('id'), str) and 'expr' in c:
+                exprs.setdefault(c['id'], set()).update(expr_names(str(c['expr'])))
+    out = {cid: cid for cid in disputed}
+    grew = True
+    while grew:
+        grew = False
+        for cid, names in exprs.items():
+            if cid not in out and (hit := sorted(names & set(out))):
+                out[cid], grew = out[hit[0]], True
+    return out
+
+
+def cmd_terminal(args):
+    """The graceful end: after END, ship what the last finished round verified, with every open Blocking item
+    flagged in an unresolved section and every figure that failed verification left out."""
+    state, did, fp = _deliverable_for(args.ledger, args.state_dir)
+    core_ledger, verified_ledger = load_json(args.ledger), load_json(args.verified_ledger)
+    reasons = []
+    with _lock(state):
+        d = Deliverable(state, did, fp)
+    if d.opened is None or not d.ended(_now()):
+        print('RESULT: NOT_READY: the deliverable has not reached END; keep verifying. terminal is the last step, '
+              'not a way around a round.')
         return 1
-    print(f'RESULT: PASS: verified as-is by {who}. A receipt shows what a verifier wrote, not who wrote it.')
+    finished = [s for s in d.starts if s['complete']]
+    if not finished:
+        print(f'RESULT: NOT_SENT: no round of deliverable {did} was ever published, so nothing is verified. '
+              'Post the requester, with an @-mention and no figure, "Not sent: blocked by" and what blocks it.')
+        return 1
+    start = finished[-1]
+    report = os.path.join(start['folder'], start['report'])
+    try:
+        v, why = read_verdict(report) if sha256(report) == start['complete']['sha256'] else (None, 'it changed after verify published it')
+    except (OSError, UnicodeError) as exc:
+        v, why = None, str(exc)
+    if v is None:
+        reasons.append(f'the last finished round, {start["report"]}, cannot be read ({why})')
+    else:
+        verified_ids = {c.get('id') for c in verified_ledger.get('claims') or [] if isinstance(c, dict)}
+        reasons += [f'{start["report"]}: {p}' for p in verdict_problems(v, verified_ids)]
+        reasons += [f'{start["report"]}: {p}' for p in _round_problems(d, start, v, report)]
+    if start['complete']['mode'] == 'resumed':
+        reasons.append(f'{start["report"]} came from a resumed verifier session: a resumed round can\'t clear, and a '
+                       'verified core is what it cleared, so only a fresh round can stand for one')
+    if not cross_family(start) and (open_round := _open_cross_family(d, start)):
+        reasons.append(f'{open_round}, a cross-family round, left the Frame open or is a resumed CLEAR; the '
+                       f'same-family {start["report"]} can\'t stand for it')
+    if v is not None and not reasons:
+        arts, ledger_hash, ev, _ = _verdict_hashes(v)
+        if v.get('core_stands') != 'yes':
+            reasons.append(f'{start["report"]} says core_stands "no": nothing verified stands on its own')
+        if sha256(args.verified_ledger) != ledger_hash:
+            reasons.append(f'{args.verified_ledger} is not the ledger {start["report"]} verified')
+        reasons += _evidence_problems(core_ledger, args.ledger, ev)
+        reasons += _ledger_subset(verified_ledger, core_ledger)
+        open_items = [b for b in v.get('blocking') or []]
+        core_claims = {c.get('id'): c for c in core_ledger.get('claims') or [] if isinstance(c, dict)}
+        disputed = {cid: b['id'] for b in open_items for cid in b['claims']}
+        for cid, why in sorted(_resting_on(disputed, verified_ledger, core_ledger).items()):
+            if cid in core_claims and core_claims[cid].get('anchors'):
+                reasons.append(f'{disputed[cid]} disputes claim {cid}, which the core still shows' if cid in disputed
+                               else f'claim {cid} derives from {why}, which {disputed[why]} disputes, and the core '
+                                    'still shows it')
+        caveats = {b['id']: b['caveat'].strip() for b in open_items}
+        flagged = set()
+        core_texts = []
+        for verified_path, core_path in args.pair:
+            if sha256(verified_path) not in arts:
+                reasons.append(f'{verified_path} is not a file {start["report"]} verified')
+                continue
+            with open(verified_path, encoding='utf-8') as fh:
+                before = fh.read().splitlines()
+            with open(core_path, encoding='utf-8') as fh:
+                text = fh.read()
+            core_texts.append(text)
+            sm = difflib.SequenceMatcher(None, before, text.splitlines(), autojunk=False)
+            for op, _, _, j1, j2 in sm.get_opcodes():
+                for line in text.splitlines()[j1:j2] if op in ('insert', 'replace') else []:
+                    body = _core_line(line)
+                    hit = [bid for bid, cav in caveats.items() if body == cav]
+                    if not body or _UNRESOLVED_HEADING.fullmatch(line) or hit:
+                        flagged.update(hit)
+                        continue
+                    reasons.append(f'{core_path} adds "{line.strip()[:60]}": a verified core only removes lines '
+                                   'and adds the unresolved heading and the caveat lines the verifier wrote')
+        for bid in sorted(set(caveats) - flagged, key=lambda b: int(b[1:])):
+            reasons.append(f'{bid} is not flagged: its caveat "{caveats[bid][:60]}" is not a line of the core')
+        for b in open_items:
+            says = b['says'].strip()
+            if len(says) >= 4 and any(says in t for t in core_texts):
+                reasons.append(f'{b["id"]}: the disputed text "{says[:60]}" is still in the core')
+        f = Findings()
+        claims = check_ledger(core_ledger, os.path.dirname(os.path.abspath(args.ledger)), dt.date.today(), 365, f)
+        check_deliverables([core for _, core in args.pair], claims, core_ledger.get('exempt'), f,
+                           core_ledger.get('identifiers'))
+        reasons += [line for line in f.fails]
+    for r in reasons:
+        print(_printable(f'FAIL terminal  {r}'))
+    if reasons:
+        print('RESULT: NOT_SENT: no verified core can go out. Post the requester now, with an @-mention and no '
+              'figure, "Not sent: blocked by" and what blocks it, and close the deliverable.')
+        return 1
+    print('STAMP: ' + stamp(d, start))
+    unresolved = ', '.join(b['id'] for b in v.get('blocking') or []) or 'none'
+    print(f'RESULT: VERIFIED_CORE: what {start["report"]} verified, with every open Blocking item flagged '
+          f'(unresolved: {unresolved}) and no disputed text left in. Send the core files as they are, say in the '
+          'stamp that it is a verified core after END, and name what was cut.')
+    _print_notes(v)
     return 0
 
 
@@ -2827,8 +3435,14 @@ def _in_agent_container():
     return bool(os.environ.get('NANOCLAW_ASSISTANT_NAME')) and os.path.exists(CONTAINER_MARKER)
 
 
+def _positive(cfg, key):
+    value = cfg.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise InputError(f'{VERIFIER_CONFIG} needs "{key}", a positive finite number')
+    return value
+
+
 def _verifier_config():
-    import math
     try:
         with open(VERIFIER_CONFIG, encoding='utf-8') as fh:
             cfg = json.load(fh)
@@ -2836,11 +3450,17 @@ def _verifier_config():
         raise InputError(f'{VERIFIER_CONFIG} cannot be read: {exc}')
     if not isinstance(cfg, dict):
         raise InputError(f'{VERIFIER_CONFIG} must hold a JSON object')
-    effort, model = cfg.get('effort'), cfg.get('model', 'sol')
-    tier, deadline = cfg.get('service_tier'), cfg.get('deadline_minutes')
+    effort, model, family = cfg.get('effort'), cfg.get('model', 'sol'), cfg.get('family')
+    tier = cfg.get('service_tier')
     sandbox = cfg.get('container_sandbox') if _in_agent_container() else cfg.get('sandbox')
-    if not isinstance(effort, str) or not effort.strip():
-        raise InputError(f'{VERIFIER_CONFIG} needs an "effort" string')
+    if effort not in EFFORTS:
+        raise InputError(f'{VERIFIER_CONFIG} needs "effort", one of {", ".join(EFFORTS)}')
+    if cfg.get('min_effort') not in EFFORTS:
+        raise InputError(f'{VERIFIER_CONFIG} needs "min_effort", one of {", ".join(EFFORTS)}: below it a '
+                         'round is stamped a low-effort check')
+    if family not in FAMILIES:
+        raise InputError(f'{VERIFIER_CONFIG} needs "family", the codex verifier\'s model family, one of '
+                         f'{", ".join(FAMILIES)}')
     if not isinstance(model, str) or not model.strip():
         raise InputError(f'{VERIFIER_CONFIG} "model" must be a non-empty string')
     if tier is not None and (not isinstance(tier, str) or not tier.strip()):
@@ -2848,32 +3468,41 @@ def _verifier_config():
     if sandbox not in _SANDBOXES:
         key = 'container_sandbox' if _in_agent_container() else 'sandbox'
         raise InputError(f'{VERIFIER_CONFIG} needs "{key}", one of {", ".join(_SANDBOXES)}')
-    if (isinstance(deadline, bool) or not isinstance(deadline, (int, float))
-            or not math.isfinite(deadline) or deadline <= 0):
-        raise InputError(f'{VERIFIER_CONFIG} needs "deadline_minutes", a positive finite number')
-    return {'effort': effort, 'model': model, 'service_tier': tier, 'sandbox': sandbox, 'deadline_minutes': deadline}
+    rounds = cfg.get('max_rounds')
+    if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 2:
+        raise InputError(f'{VERIFIER_CONFIG} needs "max_rounds", a whole number of rounds from 2, the cut round '
+                         'included')
+    return {'effort': effort, 'model': model, 'family': family, 'service_tier': tier, 'sandbox': sandbox,
+            'deadline_minutes': _positive(cfg, 'deadline_minutes'),
+            'deliverable_deadline_minutes': _positive(cfg, 'deliverable_deadline_minutes'),
+            'max_rounds': rounds, 'min_effort': cfg['min_effort']}
 
 
-def _verification_lines(folder, report, ledger, deliverables, cut, author, changed_sources=()):
-    """The "This verification" block: (its lines before the author's notes, its lines after them)."""
-    family = 'same' if author == 'openai' else 'other'
+def _verification_lines(folder, report, ledger, deliverables, cut, author, run, changed_sources=()):
+    """The "This verification" block: (its lines before the author's notes, its lines after them). run holds
+    the round, the deliverable, the verifier's family and the Blocking IDs earlier rounds used."""
     before = ['', '---', '## This verification', '',
               f'Working folder: {folder}',
               f'Deliverables: {", ".join(os.path.abspath(p) for p in deliverables)}. '
-              f'Ledger: {os.path.abspath(ledger)}.']
+              f'Ledger: {os.path.abspath(ledger)}.',
+              f'Deliverable: {run["deliverable_id"]}. This is round {run["round"]}.']
+    if run.get('last_ids') or run.get('used_ids'):
+        before.append('Blocking IDs the last finished round raised: ' + (', '.join(run['last_ids']) or 'none')
+                      + '. IDs used so far: ' + (', '.join(run['used_ids']) or 'none') + '.')
     if cut:
         before.append('This is the cut round: check only that what remains is still true and not misleading.')
     if changed_sources:
         before.append(f'Source files changed since your last report: {", ".join(changed_sources)}. Re-verify '
                       'every claim that rests on them, and every claim derived from those.')
-    after = [f'The author is {author}. Write `family: {family}` in your header.',
+    after = [f'The author is {author}. Write "verifier": {{"family": "{run["family"]}", ...}}, '
+             f'"round": {run["round"]} and "deliverable_id": "{run["deliverable_id"]}" in your verdict block.',
              f'Write your report to {os.path.join(folder, report)} and to no other report file. '
              'Do not edit the deliverables or the ledger.']
     return before, after
 
 
-def _verifier_prompt(folder, report, ledger, deliverables, brief, author_notes, cut, author, changed_sources=()):
-    before, after = _verification_lines(folder, report, ledger, deliverables, cut, author, changed_sources)
+def _verifier_prompt(folder, report, ledger, deliverables, brief, author_notes, cut, author, run, changed_sources=()):
+    before, after = _verification_lines(folder, report, ledger, deliverables, cut, author, run, changed_sources)
     return brief.rstrip() + '\n' + '\n'.join(before + ['', author_notes, ''] + after) + '\n'
 
 
@@ -2883,11 +3512,11 @@ _RECHECK_LEAD = ("Your full instructions follow for reference; this round is a r
                  "rounds' section.")
 
 
-def _recheck_prompt(folder, report, ledger, deliverables, brief, author_notes, changed_sources, author):
+def _recheck_prompt(folder, report, ledger, deliverables, brief, author_notes, changed_sources, author, run):
     """A resumed verifier's prompt: one line saying this round is a re-check, then all a fresh run gets, with
     the source files changed since its last report."""
     return _RECHECK_LEAD + '\n\n' + _verifier_prompt(folder, report, ledger, deliverables, brief, author_notes, False,
-                                                     author, changed_sources)
+                                                     author, run, changed_sources)
 
 
 _ANSI = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
@@ -2895,10 +3524,13 @@ _SESSION_ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 _SESSION_LINE = re.compile(r'session id:\s*(' + _SESSION_ID.pattern + r')', re.I)
 
 
-def _session_id(lines):
-    """The session id in codex exec's run header, from the last header before the verifier's first
-    shell call, or None (also when that header has none)."""
-    found, rules = None, None
+_HEADER_FIELD = re.compile(r'(model|reasoning effort|service tier|provider):\s*(.*)', re.I)
+
+
+def _run_header(lines):
+    """{field: value} from codex exec's run header: the last header before the verifier's first shell call,
+    lowercase field names, the session id only when it is one. Empty when no header was printed."""
+    fields, rules = {}, None
     for raw in lines:
         line = _ANSI.sub('', raw).strip()
         # codex-exec.sh reruns an attempt that hit a usage limit before it acted, under a new
@@ -2906,12 +3538,21 @@ def _session_id(lines):
         if line == 'exec':
             break
         if line.startswith('OpenAI Codex v'):
-            found, rules = None, 0
-        elif rules is not None and re.fullmatch(r'-{4,}', line):
+            fields, rules = {}, 0
+        elif rules is None:
+            continue
+        elif re.fullmatch(r'-{4,}', line):
             rules = None if rules else 1
-        elif rules is not None and (m := _SESSION_LINE.fullmatch(line)):
-            found = m.group(1).lower()
-    return found
+        elif (m := _SESSION_LINE.fullmatch(line)):
+            fields['session id'] = m.group(1).lower()
+        elif (m := _HEADER_FIELD.fullmatch(line)):
+            fields[m.group(1).lower()] = m.group(2).strip()
+    return fields
+
+
+def _session_id(lines):
+    """The session id in codex exec's run header, or None (also when that header has none)."""
+    return _run_header(lines).get('session id')
 
 
 _SOURCE_FILES = ('sql', 'result', 'path', 'code', 'diagnostics')
@@ -2945,29 +3586,31 @@ def _changed_files(before, after):
 
 def _prior_session(folder, prior):
     """(the session record, None) for a re-check to continue the session of the last round that ran, or
-    (None, why it runs fresh); (None, None) when no round has run yet. That round's report must still be the
-    bytes its completion record names and read as a report, and the record must have been written for it."""
+    (None, why it runs fresh); (None, None) when no round has run yet. That round must be a codex round in this
+    folder whose report is still the bytes verify published and reads as a verdict, and the record must have been
+    written for it."""
     ran = [r for r in prior if not r['unreachable']]
     if not ran:
         return None, None
-    report = ran[-1]['report']
+    last = ran[-1]
+    report = last['report']
+    if last['folder'] != folder:
+        return None, f'{report} from the prior round is in another folder'
+    if last['runner'] != 'codex':
+        return None, f'{report} from the prior round was a {last["runner"]} run, not a codex session'
     stem = os.path.join(folder, report[:-len('.md')])
     name = os.path.basename(stem) + '.session'
     if not os.path.isfile(stem + '.md'):
         return None, f'{report} from the prior round does not exist'
-    try:
-        complete = _completion(stem)[0]
-    except FileNotFoundError:
+    if not last['complete']:
         return None, f'{report} has no completion record'
-    except (OSError, UnicodeError) as exc:
-        return None, f'{os.path.basename(stem)}.complete cannot be read ({exc})'
     digest = sha256(stem + '.md')
-    if complete != digest:
+    if last['complete']['sha256'] != digest:
         return None, f'{report} changed after it was published'
-    lines, i, fields = _read_report(stem + '.md')
-    if shape := _report_shape(lines, i, fields):
-        return None, f'{report} does not read as a report ({shape[0]})'
-    if fields['verdict'][0].upper() == 'CLEAR' and _resumed_run(stem + '.md'):
+    v, why = read_verdict(stem + '.md')
+    if v is None or (problems := verdict_problems(v)):
+        return None, f'{report} does not read as a report ({why or problems[0]})'
+    if v['verdict'] == 'CLEAR' and last['complete']['mode'] == 'resumed':
         return None, 'confirming a resumed CLEAR'
     try:
         with open(stem + '.session', encoding='utf-8') as fh:
@@ -3152,22 +3795,155 @@ def _log_lines(path, offset=0):
         return []
 
 
+def _run_context(d, start, family):
+    """What the verifier is told about this round: its number, the deliverable, its family, and the Blocking IDs
+    earlier rounds used, so it can carry one forward or number a new one."""
+    earlier = [v for _, v in d.finished_before(start) if isinstance(v, dict)]
+    used = sorted({bid for v in earlier for bid in blocking_ids(v)}, key=lambda b: int(b[1:]))
+    return {'round': start['round'], 'deliverable_id': d.id, 'family': family,
+            'last_ids': blocking_ids(earlier[-1]) if earlier else [], 'used_ids': used}
+
+
+def _taken(folder, stem, report, extra=()):
+    report_path = os.path.join(folder, report)
+    return (os.path.lexists(stem + '.log') or os.path.lexists(report_path)
+            or any(os.path.lexists(stem + s) for s in (*_DRAFT_SUFFIXES.values(), '.prompt.md', *extra)))
+
+
+def _complete(state, did, fp, start, report_path, mode, verifier):
+    """Record in the deliverable log that verify published this report, with who checked it."""
+    with _lock(state):
+        d = Deliverable(state, did, fp)
+        live = d.find(start['folder'], start['report'])
+        if live is None or live is not d.starts[-1] or live['complete'] or live['unreachable']:
+            raise InputError(f'{start["report"]} is no longer the open round of deliverable {did}; it stays '
+                             'published but unrecorded, and no receipt accepts it')
+        d.append({'event': 'complete', 'report': start['report'], 'at': _iso(_now()), 'sha256': sha256(report_path),
+                  'mode': mode, 'verifier': verifier})
+
+
+def _record_timeout(state, did, fp, start):
+    """Record in the deliverable log that this round timed out, once, so it can't later be marked unreachable."""
+    with _lock(state):
+        d = Deliverable(state, did, fp)
+        live = d.find(start['folder'], start['report'])
+        if live is not None and live is d.starts[-1] and not (live['complete'] or live['unreachable'] or live['timeout']):
+            d.append({'event': 'timeout', 'report': start['report'], 'at': _iso(_now())})
+
+
+def _lower_effort(*efforts):
+    return min(efforts, key=lambda e: _EFFORT_RANK.get(e, -1)) if efforts else 'unknown'
+
+
+def _finish(args, report_path, mode):
+    v, why = read_verdict(report_path)
+    verdict = v.get('verdict') if isinstance(v, dict) and isinstance(v.get('verdict'), str) else 'unreadable'
+    print(f'VERDICT: {verdict} ({os.path.basename(report_path)})' + ('' if v is not None else f': {why}'))
+    if mode == 'resumed' and verdict == 'CLEAR':
+        print("a resumed round can't clear; the next verify runs fresh to confirm")
+    result = cmd_receipt(argparse.Namespace(report=report_path, ledger=args.ledger, deliverables=args.deliverables,
+                                            state_dir=args.state_dir))
+    return result or (1 if mode == 'resumed' and verdict == 'CLEAR' else 0)
+
+
+def _collect(args):
+    """Publish the report a subagent verifier wrote for the open subagent round, inside its deadline."""
+    for p in [args.ledger, *args.deliverables]:
+        if not os.path.isfile(p):
+            raise InputError(f'{p} does not exist')
+    state, did, fp = _deliverable_for(args.ledger, args.state_dir)
+    folder = os.path.dirname(os.path.abspath(args.ledger))
+    d = Deliverable(state, did, fp)
+    start = d.starts[-1] if d.starts else None
+    if (start is None or start['runner'] != 'subagent' or start['unreachable'] or start['complete']
+            or start['folder'] != folder):
+        raise InputError('--collect publishes the open subagent round verify started in this folder; there is none')
+    report_path = os.path.join(folder, start['report'])
+    stem = report_path[:-len('.md')]
+    draft = stem + _DRAFT_SUFFIXES['fresh']
+    if _now() > start['deadline_at']:
+        _record_timeout(state, did, fp, start)
+        print(f'VERDICT: TIMEOUT: the subagent verifier did not finish by {_iso(start["deadline_at"])} (the per-run '
+              'deadline, or the deliverable\'s wall clock, whichever came first). This is not a pass and the start '
+              f'counts.{_left(draft)}')
+        return 4
+    if not os.path.exists(draft):
+        print(f'ERROR: no {os.path.basename(draft)}: the subagent has not written its report. Collect again when it '
+              f'has, before {_iso(start["deadline_at"])}.')
+        return 3
+    v, _ = read_verdict(draft)
+    reported = v.get('verifier') if isinstance(v, dict) and isinstance(v.get('verifier'), dict) else {}
+    asked = start['verifier']
+    effort = _lower_effort(asked.get('effort', 'unknown'),
+                           reported.get('effort') if reported.get('effort') in EFFORTS else 'unknown')
+    model = reported.get('model') if isinstance(reported.get('model'), str) and reported['model'].strip() else 'unknown'
+    _publish(draft, report_path)
+    _complete(state, did, fp, start, report_path, 'fresh',
+              {'family': asked.get('family'), 'model': model, 'effort': effort, 'requested_model': asked.get('model'),
+               'requested_effort': asked.get('effort')})
+    return _finish(args, report_path, 'fresh')
+
+
+def _launch_subagent(args, cfg, brief, author_notes, state, did, fp, start, d):
+    folder = start['folder']
+    report = start['report']
+    stem = os.path.join(folder, report[:-len('.md')])
+    prompt_path = stem + '.prompt.md'
+    run = _run_context(d, start, args.verifier_family)
+    with open(prompt_path, 'x', encoding='utf-8') as fh:
+        fh.write(_verifier_prompt(folder, os.path.basename(stem) + _DRAFT_SUFFIXES['fresh'], args.ledger,
+                                  args.deliverables, brief, author_notes, start['cut'], args.author_family, run))
+    same = args.verifier_family == args.author_family
+    print(f'SUBAGENT round {start["round"]}: start one fresh-context subagent ({args.verifier_model}, effort '
+          f'{args.verifier_effort}, set explicitly) with exactly the text of {os.path.basename(prompt_path)} as its '
+          f'task, and nothing of your own research. It writes {os.path.basename(stem)}.draft.md. When it ends, run '
+          f'verify --collect with the same ledger and deliverables before {_iso(start["deadline_at"])}; a report '
+          'collected later, or written anywhere else, gets no receipt.'
+          + (' This is a SAME-FAMILY CHECK and the receipt says so.' if same else ''))
+    if _EFFORT_RANK[args.verifier_effort] < _EFFORT_RANK[d.min_effort]:
+        print(f'LOW-EFFORT CHECK: {args.verifier_effort} is below {d.min_effort}; the receipt says so.')
+    return 5
+
+
 def cmd_verify(args):
     import signal
     import tempfile
     import time
+    if args.collect:
+        return _collect(args)
+    if args.notes is None:
+        raise InputError('verify needs --notes, your notes for this round (the brief is added for you)')
+    if args.author_family is None:
+        raise InputError('verify needs --author-family, the model family that wrote the deliverable')
     for p in [args.ledger, args.notes, *args.deliverables]:
         if not os.path.isfile(p):
             raise InputError(f'{p} does not exist')
     cfg = _verifier_config()
+    if args.runner == 'subagent':
+        missing = [flag for flag, value in (('--verifier-family', args.verifier_family),
+                                            ('--verifier-model', args.verifier_model),
+                                            ('--verifier-effort', args.verifier_effort)) if not value]
+        if missing:
+            raise InputError('a subagent verifier needs ' + ', '.join(missing) + ': the receipt stamps them')
+        asked = {'family': args.verifier_family, 'model': args.verifier_model, 'effort': args.verifier_effort}
+    else:
+        asked = {'family': cfg['family'], 'model': cfg['model'], 'effort': cfg['effort']}
+    if args.deadline_minutes is not None and not (math.isfinite(args.deadline_minutes) and args.deadline_minutes > 0):
+        raise InputError('--deadline-minutes must be a positive finite number')
     with open(VERIFIER_BRIEF, encoding='utf-8') as fh:
         brief = fh.read()
     with open(args.notes, encoding='utf-8') as fh:
         author_notes = fh.read().strip()
     folder = os.path.dirname(os.path.abspath(args.ledger))
-    code, report, cut, prior = _start_round(argparse.Namespace(ledger=args.ledger, cut=args.cut, unreachable=None))
-    if report is None:
+    code, start, d = start_round(args.ledger, cut=args.cut, cfg=cfg, runner=args.runner,
+                                 author_family=args.author_family, verifier=asked, explicit_state=args.state_dir,
+                                 per_run_minutes=args.deadline_minutes)
+    if start is None:
         return code
+    state, did, fp = d.state, d.id, d.fp
+    report = start['report']
+    cut = start['cut']
+    prior = d.starts[:-1]
     report_path = os.path.join(folder, report)
     stem = report_path[:-len('.md')]
     log_path = stem + '.log'
@@ -3176,11 +3952,11 @@ def cmd_verify(args):
     unreachable = (f'If it could not be reached (login, quota, network), run round --unreachable {report}; '
                    'otherwise this start counts against the budget.')
     inputs = {os.path.abspath(p) for p in [args.ledger, args.notes, *args.deliverables]}
-    if os.path.realpath(log_path) in {os.path.realpath(p) for p in inputs} or os.path.lexists(log_path) \
-            or os.path.lexists(report_path) or any(os.path.lexists(d) for d in drafts.values()) \
-            or os.path.lexists(stem + '.launch'):
+    if os.path.realpath(log_path) in {os.path.realpath(p) for p in inputs} or _taken(folder, stem, report):
         print(f'ERROR: {os.path.basename(log_path)} or {report} is already taken; the verifier did not start. {unreachable}')
         return 3
+    if args.runner == 'subagent':
+        return _launch_subagent(args, cfg, brief, author_notes, state, did, fp, start, d)
     codex = shutil.which('codex')
     if codex is None:
         print(f'ERROR: no codex on PATH; the verifier did not start. {unreachable}')
@@ -3197,8 +3973,7 @@ def cmd_verify(args):
     session = record['session'] if record else None
     sources_at_launch = _source_hashes(args.ledger)
     changed_sources = _changed_files(record['sources'], sources_at_launch) if record else []
-    with open(stem + '.launch', 'x', encoding='utf-8') as fh:
-        fh.write(f'{report} started by verify\n')
+    run = _run_context(d, start, cfg['family'])
     work = tempfile.mkdtemp(prefix='verify-')
     prompt_path = os.path.join(work, 'prompt.md')
     model = ['-m', cfg['model'], '-c', f'model_reasoning_effort={cfg["effort"]}']
@@ -3213,14 +3988,14 @@ def cmd_verify(args):
             return (folder, [codex, 'exec', 'resume', session, *model, '-c', f'sandbox_mode={cfg["sandbox"]}',
                              '--skip-git-repo-check', '--output-last-message', done, '-'],
                     _recheck_prompt(folder, draft, args.ledger, args.deliverables, brief, author_notes,
-                                    changed_sources, args.author_family),
+                                    changed_sources, args.author_family, run),
                     f'verifier mode: resumed {session}' + (
                         f'\nsources changed since {record["report"]}, for the verifier to re-check: '
                         + ', '.join(changed_sources) if changed_sources else ''))
         return (None, [codex, 'exec', *model, '-s', cfg['sandbox'], '-C', folder, '--skip-git-repo-check',
                        '--output-last-message', done, '-'],
                 _verifier_prompt(folder, draft, args.ledger, args.deliverables, brief, author_notes, cut,
-                                 args.author_family),
+                                 args.author_family, run),
                 'verifier mode: fresh' + (f' ({why_fresh})' if why_fresh else ''))
 
     cancelled = []
@@ -3229,6 +4004,9 @@ def cmd_verify(args):
     previous, proc, running, outcome, turn_done, seen = {}, None, None, None, False, {}
     survivors, unsignalled, offset, deadline_at = [], [], 0, None
     mode = 'resumed' if session else 'fresh'
+    budget_seconds = max(0.0, (start['deadline_at'] - _now()).total_seconds())
+    clock_bound = start['deadline_at'] < start['at'] + dt.timedelta(
+        minutes=args.deadline_minutes or cfg['deadline_minutes'])
     try:
         for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             previous[s] = signal.signal(s, on_signal)
@@ -3251,7 +4029,7 @@ def cmd_verify(args):
                     print(f'ERROR: the verifier could not start ({exc}). {unreachable}')
                     return 3
             if deadline_at is None:
-                deadline_at = time.monotonic() + cfg['deadline_minutes'] * 60
+                deadline_at = time.monotonic() + budget_seconds
             outcome = None
             while outcome is None:
                 _track(seen, _proc_table())
@@ -3297,8 +4075,11 @@ def cmd_verify(args):
         print(f'CANCELLED: signal {cancelled[0]} stopped the verifier; not a pass.{_left(draft_path)} {unreachable}')
         return 128 + cancelled[0]
     if outcome == 'timeout':
-        print(f'VERDICT: TIMEOUT: the verifier did not finish within {cfg["deadline_minutes"]:g} min and was '
-              f'stopped. This is not a pass and the start counts.{_left(draft_path)} Output: {log_path}')
+        _record_timeout(state, did, fp, start)
+        limit = ('the deliverable\'s wall clock' if clock_bound else
+                 f'{args.deadline_minutes or cfg["deadline_minutes"]:g} min')
+        print(f'VERDICT: TIMEOUT: the verifier did not finish within {limit} and was stopped. This is not a pass '
+              f'and the start counts.{_left(draft_path)} Output: {log_path}')
         return 4
     if not turn_done and proc.returncode != 0:
         print(f'ERROR: the verifier failed (status {proc.returncode}) before finishing its turn.{_left(draft_path)} '
@@ -3312,16 +4093,24 @@ def cmd_verify(args):
         print('\n'.join('  ' + line for line in _log_tail(log_path)))
         print(unreachable)
         return 3
-    _, _, draft_fields = _read_report(draft_path)
-    family = 'same' if args.author_family == 'openai' else 'other'
-    if [f.lower() for f in draft_fields.get('family', [])] != [family]:
-        raise InputError(f'{os.path.basename(draft_path)} says family {draft_fields.get("family")}, but an '
-                         f'{args.author_family} author needs "family: {family}"; the draft stays unpublished')
     _publish(draft_path, report_path)
-    with open(stem + '.complete', 'x', encoding='utf-8') as fh:
-        fh.write(f'{sha256(report_path)}\nmode: {mode}\n')
     run_lines = _log_lines(log_path, offset)
-    sid = _session_id(run_lines) or (session if mode == 'resumed' else None)
+    header = _run_header(run_lines)
+    for key in ('model', 'reasoning effort', 'service tier', 'provider'):
+        if key in header:
+            print(_printable(f'verifier run {key}: {header[key]}'))
+    ran_effort = header.get('reasoning effort', '').lower()
+    ran_effort = ran_effort if ran_effort in EFFORTS else 'unknown'
+    ran_model = header.get('model') or 'unknown'
+    if ran_effort == 'unknown' or ran_model == 'unknown':
+        print('WARNING: the run header shows no ' + ' or '.join(
+            k for k, v in (('model', ran_model), ('reasoning effort', ran_effort)) if v == 'unknown')
+              + ' it recognizes; the receipt records it as unknown' + (
+                  ', and an unknown effort is a LOW-EFFORT CHECK' if ran_effort == 'unknown' else ''))
+    _complete(state, did, fp, start, report_path, mode,
+              {'family': cfg['family'], 'model': ran_model, 'effort': ran_effort,
+               'requested_model': cfg['model'], 'requested_effort': cfg['effort']})
+    sid = header.get('session id') or (session if mode == 'resumed' else None)
     moved = _changed_files(sources_at_launch, _source_hashes(args.ledger))
     unsaved = ('no session id in the run header' if not sid else
                f'source files changed while the verifier ran: {", ".join(moved)}' if moved else None)
@@ -3337,16 +4126,7 @@ def cmd_verify(args):
     if unsaved:
         print(f'WARNING: {os.path.basename(stem)}.session not saved ({unsaved}); the next round can\'t continue this '
               'verifier session.')
-    for line in run_lines[:40]:
-        if re.match(r'(model|reasoning effort|service tier|provider):', line.strip(), re.I):
-            print('verifier run ' + line.strip())
-    _, _, fields = _read_report(report_path)
-    verdict = (fields.get('verdict') or ['none'])[0]
-    print(f'VERDICT: {verdict} ({report})')
-    if mode == 'resumed' and verdict.upper() == 'CLEAR':
-        print("a resumed round can't clear; the next verify runs fresh to confirm")
-    result = cmd_receipt(argparse.Namespace(report=report_path, ledger=args.ledger, deliverables=args.deliverables))
-    return result or (1 if mode == 'resumed' and verdict.upper() == 'CLEAR' else 0)
+    return _finish(args, report_path, mode)
 
 
 # ---------------------------------------------------------------- main
@@ -3383,7 +4163,7 @@ def main(argv=None):
     p.add_argument('new')
     p.add_argument('--old-ledger')
     p.add_argument('--new-ledger')
-    p.add_argument('--old-report', help='prior verify-r<N>.md holding baseline evidence-sha256 digests')
+    p.add_argument('--old-report', help='prior verify-r<N>.md whose verdict block\'s "evidence" holds the baseline digests')
     p.set_defaults(fn=cmd_changed)
 
     p = sub.add_parser('hash', help='sha256 of files, for a verification receipt')
@@ -3395,29 +4175,58 @@ def main(argv=None):
     p.add_argument('deliverables', nargs='+')
     p.set_defaults(fn=cmd_labels)
 
-    p = sub.add_parser('round', help='start the next of ten verifier rounds; the tenth checks a cut')
+    state_help = (f'folder of the deliverable logs (default ${STATE_ENV}, else $XDG_STATE_HOME/analytics-verify); '
+                  'tests point it at a temporary folder')
+
+    p = sub.add_parser('round', help="the deliverable's rounds and wall clock left; --unreachable marks a start never run")
     p.add_argument('ledger')
-    p.add_argument('--cut', action='store_true', help='this round checks a cut and is the last, at any round')
     p.add_argument('--unreachable', metavar='REPORT',
                    help='mark the last round started, by its report name, as never run: the verifier was unreachable')
+    p.add_argument('--state-dir', help=state_help)
     p.set_defaults(fn=cmd_round)
 
-    p = sub.add_parser('verify', help='start the next round, run the verifier to its report, and print the receipt')
+    p = sub.add_parser('verify', help='start the next round and run the verifier (codex, or a subagent) to its report')
     p.add_argument('ledger')
     p.add_argument('deliverables', nargs='+')
-    p.add_argument('--notes', required=True, help="the author's notes for this round; the brief is added for you")
-    p.add_argument('--author-family', required=True, choices=('anthropic', 'openai', 'google', 'other'),
-                   help="the model family that wrote the deliverable; the Codex verifier is OpenAI's")
+    p.add_argument('--notes', help="the author's notes for this round; the brief is added for you")
+    p.add_argument('--author-family', choices=FAMILIES,
+                   help="the model family that wrote the deliverable; the Codex verifier's is verifier.json's family")
+    p.add_argument('--runner', choices=_RUNNERS, default='codex',
+                   help='codex runs codex exec to its report; subagent writes the prompt for a subagent and '
+                        'returns 5, then --collect publishes its report')
+    p.add_argument('--verifier-family', choices=FAMILIES, help='a subagent verifier: its model family')
+    p.add_argument('--verifier-model', help='a subagent verifier: the model you start it on')
+    p.add_argument('--verifier-effort', choices=EFFORTS, help='a subagent verifier: the effort you set on it')
+    p.add_argument('--collect', action='store_true',
+                   help='publish the report the open subagent round wrote, inside its deadline, and print the receipt')
     p.add_argument('--cut', action='store_true', help='this round checks a cut and is the last, at any round')
     p.add_argument('--fresh', action='store_true',
                    help="start a new verifier session instead of continuing the one an earlier round saved")
+    p.add_argument('--deadline-minutes', type=float,
+                   help="this run's deadline, instead of verifier.json's; the deliverable's wall clock still caps it")
+    p.add_argument('--state-dir', help=state_help)
     p.set_defaults(fn=cmd_verify)
 
-    p = sub.add_parser('receipt', help='confirm a verification report covers these exact files')
+    p = sub.add_parser('receipt', help='confirm a verification report covers these exact files with a clean verdict')
     p.add_argument('report')
     p.add_argument('ledger')
     p.add_argument('deliverables', nargs='+')
+    p.add_argument('--state-dir', help=state_help)
     p.set_defaults(fn=cmd_receipt)
+
+    p = sub.add_parser('verdict', help="check a report's verdict block against the schema (the verifier runs it)")
+    p.add_argument('report')
+    p.add_argument('--ledger', help='also check the deliverable ID, claim IDs and the round-two freeze')
+    p.add_argument('--state-dir', help=state_help)
+    p.set_defaults(fn=cmd_verdict)
+
+    p = sub.add_parser('terminal', help='after END, ship the verified core with every open Blocking item flagged')
+    p.add_argument('ledger', help='the core ledger: the verified one with disputed claims removed or omitted')
+    p.add_argument('--verified-ledger', required=True, help='the ledger the last finished round verified')
+    p.add_argument('--pair', nargs=2, action='append', required=True, metavar=('VERIFIED', 'CORE'),
+                   help='a file the last round verified and its core; repeat for each file sent')
+    p.add_argument('--state-dir', help=state_help)
+    p.set_defaults(fn=cmd_terminal)
 
     args = ap.parse_args(argv)
     try:

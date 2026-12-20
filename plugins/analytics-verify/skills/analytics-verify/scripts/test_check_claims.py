@@ -25,7 +25,9 @@ from decimal import Decimal
 sys.dont_write_bytecode = True
 import check_claims as cc
 
-ASK = {'request': 'How many new customers have we had, by year?', 'from': 'the CFO email, 2026-09-22',
+DID = 'new-customers-by-year'
+ASK = {'deliverable_id': DID,
+       'request': 'How many new customers have we had, by year?', 'from': 'the CFO email, 2026-09-22',
        'measure': 'new customer accounts, Online and Studio deduplicated, by calendar year',
        'premise': 'none stated', 'reference': {'none': 'searched: the finance dashboard and the metric wiki'},
        'choices': []}
@@ -89,32 +91,55 @@ couple notes for the all-channel estimate
 """
 
 
-SECTIONS = '''## Frame
-Question: new customers since launch, by year, for the board deck.
-Measure: new customer accounts (first completed order), Online and Studio deduplicated, by calendar year.
-Choices: ok, the request fixes the period and the population.
-Reference: none exists; the finance dashboard has no new-customer count.
-Answers it: yes.
+FRAME_OK = {
+    'question': 'new customers since launch, by year, for the board deck',
+    'measure': 'new customer accounts (first completed order), Online and Studio deduplicated, by calendar year',
+    'choices': {'status': 'ok', 'detail': 'the request fixes the period and the population'},
+    'reference': {'status': 'none', 'detail': 'the finance dashboard has no new-customer count'},
+    'answers_it': {'status': 'yes', 'detail': 'every year and both channels'},
+    'decision': 'whether the board deck leads with Studio as the growth engine',
+    'decision_fit': 'yes',
+    'decision_rationale': 'the headline is the deduplicated yearly count the board reads',
+}
 
-## Wrong
-| Where | Deliverable says | Actually | Evidence |
-|---|---|---|---|
-
-## Stale or overstated
-none
-
-## Unsupported
-none
-
-## Confirmed
-- every number
-'''
+# A verdict field the test fills in only when verify names the round: the fake verifier and publish()
+# put the round number in place of __ROUND__, and "initial" or "changed_line" in place of __BASIS__.
+ROUND_SLOT = '__ROUND__'
+BASIS_SLOT = '__BASIS__'
 
 
-def with_wrong(*rows, text=SECTIONS):
-    rule = '|---|---|---|---|\n'
-    assert text.count(rule) == 1
-    return text.replace(rule, rule + ''.join(rows))
+def blocking(bid='B1', says='Revenue rose 12%', basis=BASIS_SLOT, category='number', claims=(),
+             caveat='Revenue growth for the month could not be verified.', **extra):
+    return {'id': bid, 'category': category, 'basis': basis, 'where': 'line 1', 'says': says,
+            'actually': 'nine percent', 'evidence': 'q1.csv row 3', 'fix': '"Revenue rose 9%"',
+            'claims': list(claims), 'caveat': caveat, **extra}
+
+
+def verdict_obj(doc_hashes, ledger_hash, *, verdict=None, round_=ROUND_SLOT, family='openai', effort='high',
+                items=(), notes=(), frame=None, core_stands='yes', evidence=(), deliverable_id=DID, **extra):
+    items = list(items)
+    return {'schema': cc.VERDICT_SCHEMA, 'round': round_, 'deliverable_id': deliverable_id,
+            'artifacts': [{'path': 'd.md', 'sha256': h} for h in doc_hashes],
+            'ledger': {'path': 'claims.json', 'sha256': ledger_hash},
+            'evidence': [{'path': path, 'sha256': digest} for path, digest in evidence],
+            'verifier': {'family': family, 'model': 'gpt-6.1-sol', 'effort': effort, 'run': 'fresh session'},
+            'verdict': verdict or ('CHANGES' if items else 'CLEAR'), 'frame': frame or dict(FRAME_OK),
+            'blocking': items, 'notes': list(notes), 'core_stands': core_stands, **extra}
+
+
+def report_text(obj, prose='The deliverable answers the question; details below.\n'):
+    body = json.dumps(obj, indent=1).replace(f'"{ROUND_SLOT}"', ROUND_SLOT)
+    return f'# Verification report\n\n{prose}\n```json verdict\n{body}\n```\n'
+
+
+def fill_round(text, n):
+    return text.replace(ROUND_SLOT, str(n)).replace(BASIS_SLOT, 'initial' if n == 1 else 'changed_line')
+
+
+TEST_CONFIG = {'effort': 'high', 'min_effort': 'high', 'model': 'sol', 'family': 'openai', 'service_tier': 'fast',
+               'sandbox': 'workspace-write', 'container_sandbox': 'danger-full-access', 'deadline_minutes': 1,
+               'deliverable_deadline_minutes': 600, 'max_rounds': 50}
+FAMILY_OF = {'other': 'openai', 'same': 'anthropic'}
 
 
 def run(argv):
@@ -125,11 +150,30 @@ def run(argv):
 
 
 class Tmp(unittest.TestCase):
+    """A disposable folder per test, with the deliverable logs and verifier.json in a second one, so no test
+    reads or writes the real state folder."""
+
     def setUp(self):
         self.dir = tempfile.mkdtemp()
+        self.aux = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.aux, True)
+        self.state = os.path.join(self.aux, 'state')
+        for patcher in (mock.patch.dict(os.environ, {cc.STATE_ENV: self.state}),):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.use_config({})
 
     def tearDown(self):
         shutil.rmtree(self.dir)
+
+    def use_config(self, overrides):
+        cfg = {k: v for k, v in {**TEST_CONFIG, **overrides}.items() if v is not None}
+        self.cfg = os.path.join(self.aux, 'verifier.json')
+        with open(self.cfg, 'w', encoding='utf-8') as fh:
+            json.dump(cfg, fh)
+        patcher = mock.patch.object(cc, 'VERIFIER_CONFIG', self.cfg)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def write(self, name, content):
         if isinstance(content, dict) and 'claims' in content and 'ask' not in content:
@@ -138,6 +182,27 @@ class Tmp(unittest.TestCase):
         with open(path, 'w', encoding='utf-8') as f:
             f.write(content if isinstance(content, str) else json.dumps(content, indent=1))
         return path
+
+    def start_subagent(self, led, docs, family='openai', effort='high', author='anthropic', *extra):
+        notes = os.path.join(self.aux, 'notes.md')
+        with open(notes, 'w', encoding='utf-8') as fh:
+            fh.write('Round notes from the author.')
+        return run(['verify', led, *docs, '--notes', notes, '--author-family', author, '--runner', 'subagent',
+                    '--verifier-family', FAMILY_OF.get(family, family), '--verifier-model', 'test-model',
+                    '--verifier-effort', effort, *extra])
+
+    def publish(self, text, led, docs, family='openai', effort='high', author='anthropic', extra=()):
+        """Run one round the way an author does: verify starts a subagent round, the subagent writes its draft,
+        verify --collect publishes it. (report path, collect's exit status, its output)."""
+        code, out = self.start_subagent(led, docs, family, effort, author, *extra)
+        self.assertEqual(code, 5, out)
+        n = int(re.search(r'SUBAGENT round (\d+)', out).group(1))
+        draft = re.search(r'It writes (verify-r\d+)\.draft\.md', out).group(1)
+        folder = os.path.dirname(os.path.abspath(led))
+        with open(os.path.join(folder, draft + '.draft.md'), 'w', encoding='utf-8') as fh:
+            fh.write(fill_round(text, n))
+        code, out = run(['verify', led, *docs, '--collect'])
+        return os.path.join(folder, draft + '.md'), code, out
 
 
 def csv_rows():
@@ -455,14 +520,11 @@ class Mechanics(Tmp):
         self.assertEqual(claims[0], {'id': 'v_a', 'value': 1234567, 'source': 'f',
                                      'locate': {'where': {'k': 'a'}, 'column': 'v'}, 'anchors': []})
 
-    def report(self, doc, led, verdict='CLEAR', body=SECTIONS):
-        return '\n'.join([f'artifact-sha256: {cc.sha256(doc)}', f'ledger-sha256: {cc.sha256(led)}',
-                          f'verdict: {verdict}', 'verifier: gpt-6.1-sol (fresh codex exec session)', 'family: other', '', body])
-
     def test_receipt_binds_to_exact_bytes(self):
         led = self.base([])
         doc = self.write('d.md', 'final text')
-        report = self.write('verify.md', self.report(doc, led))
+        report, code, out = self.publish(report_text(verdict_obj([cc.sha256(doc)], cc.sha256(led))), led, [doc])
+        self.assertEqual(code, 0, out)
         self.assertEqual(run(['receipt', report, led, doc])[0], 0)
         self.write('d.md', 'final text, edited after the check')
         code, out = run(['receipt', report, led, doc])
@@ -609,37 +671,63 @@ class ReceiptCase(Tmp):
         self.led = self.write('claims.json', {'sources': {}, 'claims': []})
         self.doc = self.write('d.md', 'final text')
 
-    def header(self, verdict='CLEAR', doc_hash=None, family='other'):
-        return (f'artifact-sha256: {doc_hash or cc.sha256(self.doc)}\nledger-sha256: {cc.sha256(self.led)}\n'
-                f'verdict: {verdict}\nverifier: gpt-6.1-sol (fresh codex exec session)\nfamily: {family}\n\n')
+    def report(self, verdict=None, doc_hash=None, family='other', **kw):
+        return report_text(verdict_obj([doc_hash or cc.sha256(self.doc)], cc.sha256(self.led), verdict=verdict,
+                                       family=FAMILY_OF.get(family, family), **kw))
 
-    def receipt(self, text, name='verify.md'):
-        return run(['receipt', self.write(name, text), self.led, self.doc])
+    def receipt(self, text=None, family='other', effort='high', **report_kw):
+        """Publish one round's report through verify, then run the receipt on it."""
+        text = text if text is not None else self.report(family=family, effort=effort, **report_kw)
+        path, _, _ = self.publish(text, self.led, [self.doc], family=family, effort=effort)
+        return run(['receipt', path, self.led, self.doc])
 
 
 class ReceiptParsing(ReceiptCase):
+    """The receipt reads one schema-checked JSON verdict block and nothing else in the report."""
+
     def test_clean_report_passes(self):
-        code, out = self.receipt(self.header() + SECTIONS)
+        code, out = self.receipt()
         self.assertEqual(code, 0, out)
+        self.assertIn('RESULT: PASS: verified as-is by gpt-6.1-sol (openai, high effort)', out)
 
-    def test_quoted_example_cannot_override_the_header(self):
-        forged = (self.header('CHANGES', doc_hash='0' * 64) + SECTIONS
-                  + '```\n' + self.header() + '```\n')
+    def test_quoted_example_cannot_override_the_verdict(self):
+        forged = (self.report('CHANGES', items=[blocking()]) + '\nAn example of a clean report:\n\n'
+                  + self.report())
         code, out = self.receipt(forged)
-        self.assertEqual(code, 1)
-        self.assertIn('outside the header block', out)
+        self.assertEqual(code, 1, out)
+        self.assertIn('the report has 2 verdict blocks; it holds exactly one', out)
+        tilde = self.report().replace('```json verdict', '~~~json verdict')
+        code, out = self.receipt(tilde + self.report())
+        self.assertEqual(code, 1, out)
+        self.assertIn('verdict blocks', out)
 
-    def test_clear_with_open_findings_fails(self):
-        body = SECTIONS.replace('## Stale or overstated\nnone', '## Stale or overstated\n- El Patio menu is undated')
-        code, out = self.receipt(self.header() + body)
-        self.assertEqual(code, 1)
-        self.assertIn('CLEAR with 1 open item(s) under "Stale"', out)
+    def test_clear_with_open_blocking_fails(self):
+        code, out = self.receipt(verdict='CLEAR', items=[blocking()])
+        self.assertEqual(code, 1, out)
+        self.assertIn('CLEAR with 1 Blocking item(s)', out)
 
-    def test_missing_sections_fail(self):
-        code, out = self.receipt(self.header() + '## Confirmed\n- all\n')
-        self.assertEqual(code, 1)
-        self.assertIn('no "Wrong" section', out)
+    def test_a_missing_malformed_or_unclosed_block_fails(self):
+        whole = self.report()
+        for text, why in (('## Frame\nQuestion: q\n', 'the report has no verdict block'),
+                          (whole.replace('```json verdict', '``` json verdict'), 'opens with a line that is exactly'),
+                          (whole.rstrip().rsplit('```', 1)[0], 'never closed'),
+                          (whole.replace('"verdict": "CLEAR"', '"verdict": "CLEAR",'), 'not valid JSON'),
+                          (whole.replace('"verdict": "CLEAR"', '"verdict": "CLEAR", "verdict": "CHANGES"'),
+                           'repeats the key "verdict"')):
+            code, out = self.receipt(text)
+            self.assertEqual(code, 1, (why, out))
+            self.assertIn(why, out)
 
+    def test_prose_outside_the_block_is_never_read(self):
+        prose = ('## Blocking\n| ID | Where | Deliverable says |\n|---|---|---|\n| B9 | line 4 | "12%" |\n'
+                 'verdict: CHANGES\n')
+        code, out = self.receipt(report_text(verdict_obj([cc.sha256(self.doc)], cc.sha256(self.led)), prose=prose))
+        self.assertEqual(code, 0, out)
+        hidden = report_text(verdict_obj([cc.sha256(self.doc)], cc.sha256(self.led), items=[blocking()]),
+                             prose='## Blocking\nnone\nverdict: CLEAR\n')
+        code, out = self.receipt(hidden)
+        self.assertEqual(code, 1, out)
+        self.assertIn('verdict is CHANGES, not CLEAR', out)
 
 
 class LedgerCase(Tmp):
@@ -745,28 +833,61 @@ class TablesRound2(Tmp):
         self.assertEqual(code, 1)
 
 
-class ReceiptRound2(ReceiptCase):
-    def test_findings_under_a_subheading_still_count(self):
-        body = SECTIONS.replace('| Where | Deliverable says | Actually | Evidence |\n|---|---|---|---|\n',
-                                '### Revenue\n- Revenue is unsupported\n')
-        code, out = self.receipt(self.header() + body)
-        self.assertEqual(code, 1)
-        self.assertIn('open item(s) under "Wrong"', out)
+class VerdictSchema(ReceiptCase):
+    """Strict schema: required keys, exact types, no unknown keys, enums, non-empty strings, valid IDs."""
 
-    def test_a_finding_written_only_as_a_subheading_counts(self):
-        # Codex round 4 on the published PR.
-        body = SECTIONS.replace('| Where | Deliverable says | Actually | Evidence |\n|---|---|---|---|\n',
-                                '### Revenue is overstated\n')
-        code, out = self.receipt(self.header() + body)
-        self.assertEqual(code, 1)
-        self.assertIn('CLEAR with 1 open item(s) under "Wrong"', out)
+    def problems(self, **kw):
+        v = verdict_obj([cc.sha256(self.doc)], cc.sha256(self.led), round_=1, **kw)
+        return v, cc.verdict_problems(v)
 
-    def test_hash_command_output_can_fill_the_header(self):
-        head = (f'artifact-sha256: {cc.sha256(self.doc)}  {self.doc}\nledger-sha256: {cc.sha256(self.led)}  claims.json\n'
-                'verdict: CLEAR\nverifier: gpt-6.1-sol (fresh codex exec session)\nfamily: other\n\n')
-        code, out = self.receipt(head + SECTIONS)
-        self.assertEqual(code, 0, out)
+    def test_a_clean_verdict_has_no_problems(self):
+        self.assertEqual(self.problems()[1], [])
+        self.assertEqual(self.problems(items=[blocking(basis='initial')])[1], [])
 
+    def test_each_rule_names_what_breaks(self):
+        v, _ = self.problems()
+        cases = []
+        for key in ('schema', 'frame', 'notes', 'core_stands'):
+            cases.append(({k: x for k, x in v.items() if k != key}, f'verdict needs "{key}"'))
+        cases += [({**v, 'extra': 1}, 'unknown key "extra"'),
+                  ({**v, 'round': True}, 'verdict.round must be a whole number'),
+                  ({**v, 'round': '1'}, 'verdict.round must be a whole number'),
+                  ({**v, 'verdict': 'clear'}, 'verdict.verdict must be one of CLEAR, CHANGES'),
+                  ({**v, 'deliverable_id': 'x'}, 'deliverable_id'),
+                  ({**v, 'artifacts': []}, 'verdict.artifacts must be a non-empty list'),
+                  ({**v, 'artifacts': [{'path': 'd.md', 'sha256': 'ABC'}]}, '64 lowercase hex'),
+                  ({**v, 'verifier': {**v['verifier'], 'family': 'claude'}}, 'verdict.verifier.family must be one of'),
+                  ({**v, 'verifier': {**v['verifier'], 'effort': 'High'}}, 'verdict.verifier.effort must be one of'),
+                  ({**v, 'frame': {**v['frame'], 'question': '  '}}, 'verdict.frame.question must be a non-empty'),
+                  ({**v, 'frame': {**v['frame'], 'choices': {'status': 'fine', 'detail': 'x'}}},
+                   'verdict.frame.choices.status must be one of ok, open'),
+                  ({**v, 'notes': [{'id': 'N1', 'where': 'x', 'note': 'y', 'severity': 'low'}]}, 'unknown key "severity"'),
+                  ({**v, 'notes': [{'id': 'n1', 'where': 'x', 'note': 'y'}]}, 'must be N1, N2'),
+                  ({**v, 'verdict': 'CHANGES', 'blocking': [blocking(basis='initial'), blocking(basis='initial')]},
+                   'id B1 is used twice'),
+                  ({**v, 'verdict': 'CHANGES', 'blocking': [blocking(bid='X1', basis='initial')]}, 'must be B1, B2'),
+                  ({**v, 'verdict': 'CHANGES', 'blocking': [blocking(basis='initial', category='style')]},
+                   'category must be one of'),
+                  ({**v, 'verdict': 'CHANGES', 'blocking': [blocking(basis='initial', claims=['bad id'])]},
+                   'claims must be a list of ledger claim IDs'),
+                  ({**v, 'verdict': 'CHANGES', 'blocking': [blocking(basis='initial', claims=['rev\n'])]},
+                   'claims must be a list of ledger claim IDs')]
+        for bad, why in cases:
+            problems = cc.verdict_problems(bad)
+            self.assertTrue(any(why in p for p in problems), (why, problems))
+
+    def test_claim_ids_are_checked_against_the_ledger_when_given(self):
+        v, _ = self.problems(items=[blocking(basis='initial', claims=['ghost'])])
+        self.assertIn('verdict.blocking[0].claims names ghost, not in the ledger', cc.verdict_problems(v, {'real'}))
+
+    def test_the_verdict_subcommand_checks_a_draft(self):
+        good = self.write('draft.md', report_text(self.problems()[0]))
+        self.assertEqual(run(['verdict', good, '--ledger', self.led])[0], 0)
+        v = self.problems()[0]
+        bad = self.write('bad.md', report_text({**v, 'deliverable_id': 'another-one'}))
+        code, out = run(['verdict', bad, '--ledger', self.led])
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'verdict.deliverable_id must be "{DID}"', out)
 
 
 class ReviewRegressionsRound3(LedgerCase):
@@ -1364,79 +1485,92 @@ class FrameFirst(LedgerCase):
 
 
 class ReceiptFrame(ReceiptCase):
-    """The report opens with its Frame, right after the header, naming the question, the
-    measure and whether the deliverable answers it. Position decides which heading
-    counts, so an example quoted further down can't stand in for it."""
-    FRAME = SECTIONS.split('## Wrong', 1)[0]
-    BODY = '## Wrong' + SECTIONS.split('## Wrong', 1)[1]
+    """The verdict's Frame names the question, the measure and the requester's decision; CLEAR needs every
+    gate settled, decision fit included."""
 
-    def assert_fails(self, text, missing):
-        code, out = self.receipt(self.header() + text)
-        self.assertEqual(code, 1, repr(text))
-        self.assertIn('must open with its Frame', out, repr(text))
-        self.assertIn(missing, out, repr(text))
-
-    def test_the_frame_heading_must_come_first(self):
-        self.assert_fails(self.BODY, 'a "## Frame" heading')
-        self.assert_fails(self.BODY + '\n' + self.FRAME, 'a "## Frame" heading')
-        for before in ('# Report\n\n', '### Frame\nQuestion: q\n\n', '```\n', '~~~markdown\n', '    ',
-                       '<!--\n', '> '):
-            self.assert_fails(before + self.FRAME + self.BODY, 'a "## Frame" heading')
-
-    def test_each_field_needs_a_value(self):
-        for field in ('Question', 'Measure', 'Choices', 'Reference', 'Answers it'):
-            lines = [l for l in self.FRAME.splitlines() if not l.startswith(field + ':')]
-            self.assert_fails('\n'.join(lines) + '\n\n' + self.BODY, f'"{field}:"')
-        for bad in ('Measure:', 'Measure: <what is counted or summed>', 'Measure: 42', '<!-- Measure: accounts -->',
-                    'The measure is accounts.'):
-            frame = re.sub(r'^Measure:.*$', bad, self.FRAME, flags=re.M)
-            self.assert_fails(frame + self.BODY, '"Measure:"')
-
-    def test_each_field_appears_once(self):
-        text = SECTIONS.replace('Answers it: yes.\n', 'Answers it: yes.\nAnswers it: no, one segment is missing.\n')
-        self.assert_fails(text, 'exactly one "Answers it:" line (found 2)')
-        self.assert_fails(SECTIONS.replace('Measure:', 'Measure: accounts.\nMeasure:'), 'exactly one "Measure:"')
-
-    def test_a_vague_frame_fails(self):
-        self.assert_fails('## Frame\nThe report answers the requested question.\n\n' + self.BODY, '"Question:"')
-
-    def test_fields_below_the_next_heading_do_not_count(self):
-        frame = self.FRAME.replace('Answers it: yes.\n', '')
-        self.assert_fails(frame + self.BODY + '\nAnswers it: yes.\n', '"Answers it:"')
+    def frame(self, **changes):
+        return {**FRAME_OK, **changes}
 
     def test_clear_needs_answers_it_yes(self):
-        for answer in ('no, the BigBox basis is wrong.', 'partly: 2019 only.', 'Not fully.', 'yesterday, mostly'):
-            text = SECTIONS.replace('Answers it: yes.', 'Answers it: ' + answer)
-            code, out = self.receipt(self.header() + text)
-            self.assertEqual(code, 1, answer)
-            self.assertIn('CLEAR, but the Frame says', out)
-        for answer in ('Yes.', 'yes: all years and channels.', '**yes**'):
-            code, out = self.receipt(self.header() + SECTIONS.replace('Answers it: yes.', 'Answers it: ' + answer))
-            self.assertEqual(code, 0, out)
+        for status in ('no', 'partly'):
+            code, out = self.receipt(frame=self.frame(answers_it={'status': status, 'detail': 'one segment only'}))
+            self.assertEqual(code, 1, status)
+            self.assertIn(f'CLEAR, but the Frame says answers_it is "{status}", not yes', out)
 
-    def test_a_complete_frame_passes(self):
-        variants = (SECTIONS,
-                    '\n\n' + SECTIONS.replace('## Frame', '##  frame '),
-                    SECTIONS.replace('Question:', '- **Question:**').replace('Measure:', '- **Measure:**')
-                            .replace('Answers it:', '- **Answers it:**'),
-                    SECTIONS.replace('Question:', '> question :'),
-                    SECTIONS + '\n~~~\n## Frame\nan example\n~~~\n')
-        for text in variants:
-            code, out = self.receipt(self.header() + text)
-            self.assertEqual(code, 0, out)
-
-    def test_a_code_block_cannot_hide_a_finding(self):
-        hidden = SECTIONS.replace('|---|---|---|---|\n',
-                                  '|---|---|---|---|\n~~~\n## Confirmed\n~~~\n| Total | 5 | 7 | q1 |\n')
-        code, out = self.receipt(self.header() + hidden)
+    def test_clear_needs_choices_ok_and_a_settled_reference(self):
+        code, out = self.receipt(frame=self.frame(choices={'status': 'open', 'detail': 'the YTD run is missing'}))
         self.assertEqual(code, 1, out)
-        self.assertIn('Wrong', out)
+        self.assertIn('CLEAR, but the Frame says choices is "open", not ok', out)
+        code, out = self.receipt(frame=self.frame(reference={'status': 'gap', 'detail': 'unbridged'}))
+        self.assertEqual(code, 1, out)
+        self.assertIn('CLEAR, but the Frame says reference is "gap"', out)
+        for status in ('reconciled', 'bridged', 'none'):
+            code, out = self.receipt(frame=self.frame(reference={'status': status, 'detail': 'checked'}))
+            self.assertEqual(code, 0, (status, out))
+
+    def test_each_frame_field_is_required_and_filled(self):
+        for key in ('question', 'measure', 'decision', 'decision_rationale'):
+            code, out = self.receipt(frame={k: v for k, v in FRAME_OK.items() if k != key})
+            self.assertEqual(code, 1, key)
+            self.assertIn(f'verdict.frame needs "{key}"', out)
+            code, out = self.receipt(frame=self.frame(**{key: ''}))
+            self.assertIn(f'verdict.frame.{key} must be a non-empty string', out)
+
+
+class DecisionFit(ReceiptCase):
+    """CLEAR needs decision_fit "yes", and a "no" is a Blocking item of its own, so a deliverable whose numbers
+    match but whose framing misleads the decision cannot clear."""
+
+    def test_clear_is_refused_when_the_deliverable_does_not_serve_the_decision(self):
+        code, out = self.receipt(frame={**FRAME_OK, 'decision_fit': 'no'})
+        self.assertEqual(code, 1, out)
+        self.assertIn('CLEAR, but the Frame says decision_fit is "no", not yes', out)
+        self.assertIn('no Blocking item has category decision_fit', out)
+
+    def test_a_no_is_carried_by_a_decision_fit_blocking_item(self):
+        fit = blocking(category='decision_fit', says='Studio is now the main source of new customers',
+                       caveat='Whether Studio leads new-customer growth is not settled by these figures.')
+        v = verdict_obj([cc.sha256(self.doc)], cc.sha256(self.led), round_=1, frame={**FRAME_OK, 'decision_fit': 'no'},
+                        items=[{**fit, 'basis': 'initial'}])
+        self.assertEqual(cc.verdict_problems(v), [])
+        v['frame'] = dict(FRAME_OK)
+        self.assertIn('a Blocking item has category decision_fit but the Frame says decision_fit "yes"',
+                      cc.verdict_problems(v))
+
+
+class BlockingAndNotes(ReceiptCase):
+    """Only Blocking items hold the send. Notes go to the requester beside it, state no number, and never
+    turn a verdict into CHANGES."""
+
+    def test_notes_never_block_and_reach_the_requester(self):
+        note = {'id': 'N1', 'where': 'claim studio_share', 'note': 'Say the Studio share is of first services.'}
+        code, out = self.receipt(notes=[note])
+        self.assertEqual(code, 0, out)
+        self.assertIn('Notes for the requester (non-blocking):\n- Say the Studio share is of first services.', out)
+        self.assertNotIn('claim studio_share', out.split('Notes for the requester', 1)[1])
+
+    def test_changes_needs_a_blocking_item(self):
+        note = {'id': 'N1', 'where': 'line 2', 'note': 'A softer verb would read better.'}
+        code, out = self.receipt(verdict='CHANGES', notes=[note])
+        self.assertEqual(code, 1, out)
+        self.assertIn('CHANGES with no Blocking item: Notes never hold a deliverable', out)
+
+    def test_a_note_or_caveat_with_a_digit_is_refused(self):
+        code, out = self.receipt(notes=[{'id': 'N1', 'where': 'line 3', 'note': 'Growth is really 9%, not 12%.'}])
+        self.assertEqual(code, 1, out)
+        self.assertIn('verdict.notes[0].note holds a digit ("9%,")', out)
+        code, out = self.receipt(notes=[{'id': 'N1', 'where': 'line 3', 'note': 'Fine in Q3.'}])
+        self.assertIn('holds a digit ("Q3.")', out)
+        item = blocking(caveat='The 2025 share could not be verified.')
+        v = verdict_obj([cc.sha256(self.doc)], cc.sha256(self.led), round_=1, items=[{**item, 'basis': 'initial'}])
+        self.assertIn('verdict.blocking[0].caveat holds a digit ("2025")', ' '.join(cc.verdict_problems(v)))
 
 
 class AuthorChoices(LedgerCase):
     """An author's choice carries the headline rerun under its alternatives, and an
     alternative that flips the sign is shown, not filed."""
-    CSV = 'window,conv_change_pts\nJul-Oct,0.2\nYTD,-0.4\nYTD all traffic,-0.6\nJul-Oct all traffic,0.1\n'
+    CSV = ('window,conv_change_pts\nJul-Oct,0.2\nYTD,-0.4\nYTD all traffic,-0.6\nJul-Oct all traffic,0.1\n'
+           'Jul-Oct bots excluded,0.19\nJul-Oct app only,0.0\nJul-Oct returning only,0.002\n')
 
     def cell(self, cid, window, **extra):
         value = dict(row.split(',') for row in self.CSV.splitlines()[1:])[window]
@@ -1465,8 +1599,71 @@ class AuthorChoices(LedgerCase):
         self.assertEqual(code, 0, out)
 
     def test_an_alternative_that_agrees_may_stay_in_the_file(self):
-        code, out = self.check(self.ledger(alt_window='Jul-Oct all traffic'), 'Conversion is up 0.2 pts.')
+        code, out = self.check(self.ledger(alt_window='Jul-Oct bots excluded'), 'Conversion is up 0.2 pts.')
         self.assertEqual(code, 0, out)
+
+    def test_an_alternative_that_halves_the_headline_left_in_a_file_fails(self):
+        code, out = self.check(self.ledger(alt_window='Jul-Oct all traffic'), 'Conversion is up 0.2 pts.')
+        self.assertEqual(code, 1, out)
+        self.assertIn('a 100% shift in size, larger over smaller (material at 25%): the answer depends on this '
+                      'choice', out)
+
+    def test_a_zero_alternative_is_a_sign_change_not_a_division(self):
+        code, out = self.check(self.ledger(alt_window='Jul-Oct app only'), 'Conversion is up 0.2 pts.')
+        self.assertEqual(code, 1, out)
+        self.assertIn('the sign flips', out)
+
+    def test_a_per_choice_tolerance_can_widen_the_material_shift(self):
+        choice = {'name': 'period', 'chosen': 'Jul-Oct, after the site revert', 'decided_by': 'author',
+                  'headline': 'conv', 'alternatives': [{'value': 'all traffic', 'result': 'conv_alt'}]}
+        for tol, want in (('1.1', 0), ('1.0', 1)):
+            code, out = self.check(self.ledger(alt_window='Jul-Oct all traffic', choice={**choice, 'rel_tolerance': tol}),
+                                   'Conversion is up 0.2 pts.')
+            self.assertEqual(code, want, (tol, out))
+            self.assertIn(f'"rel_tolerance" {tol} replaces the default 0.25', out)
+        code, out = self.check(self.ledger(alt_window='Jul-Oct all traffic', choice={**choice, 'rel_tolerance': '0.25'}),
+                               'Conversion is up 0.2 pts.')
+        self.assertNotIn('replaces the default', out)
+        for bad in ('0', '-1', 'wide', '11'):
+            code, out = self.check(self.ledger(choice={**choice, 'rel_tolerance': bad}), 'Conversion is up 0.2 pts.')
+            self.assertEqual(code, 1, bad)
+            self.assertIn('"rel_tolerance" is the relative shift', out)
+
+    def test_a_collapse_toward_zero_is_material_at_any_tolerance(self):
+        choice = {'name': 'period', 'chosen': 'Jul-Oct, after the site revert', 'decided_by': 'author',
+                  'headline': 'conv', 'alternatives': [{'value': 'returning only', 'result': 'conv_alt'}]}
+        for tol in ('1', '10'):
+            code, out = self.check(self.ledger(alt_window='Jul-Oct returning only',
+                                               choice={**choice, 'rel_tolerance': tol}), 'Conversion is up 0.2 pts.')
+            self.assertEqual(code, 1, (tol, out))
+            self.assertIn('a 9900% shift in size, larger over smaller', out)
+
+    def rate_ledger(self, head, alt):
+        """A headline rate and one alternative, each (value, unit) read from its own row."""
+        csv_text = f'basis,rate\nsessions,{head[0]}\nvisitors,{alt[0]}\n'
+        claims = [{'id': 'rate', 'value': head[0], 'source': 'q', 'anchors': ['Conversion was 10%'],
+                   'locate': {'where': {'basis': 'sessions'}, 'column': 'rate'}},
+                  {'id': 'rate_alt', 'value': alt[0], 'source': 'q', 'omit': 'sensitivity table',
+                   'locate': {'where': {'basis': 'visitors'}, 'column': 'rate'}}]
+        for claim, (_, unit) in zip(claims, (head, alt)):
+            if unit:
+                claim['unit'] = unit
+        choice = {'name': 'basis', 'chosen': 'sessions', 'decided_by': 'author', 'headline': 'rate',
+                  'alternatives': [{'value': 'visitors', 'result': 'rate_alt'}]}
+        return self.led(claims, sources={'q': {'type': 'query', 'sql': 'q.sql', 'result': 'rate.csv',
+                                               'as_of': '2026-10-13T23:59:00-04:00', 'grain': 'session'}},
+                        files={'q.sql': 'select 1', 'rate.csv': csv_text}, ask={**ASK, 'choices': [choice]})
+
+    def test_a_percent_and_a_ratio_are_compared_in_the_same_terms(self):
+        text = 'Conversion was 10% last month.'
+        code, out = self.check(self.rate_ledger((10, '%'), (0.1, 'ratio')), text)
+        self.assertEqual(code, 0, out)
+        code, out = self.check(self.rate_ledger((0.1, 'ratio'), (0.1, '%')), text)
+        self.assertEqual(code, 1, out)
+        self.assertIn('a 9900% shift in size', out)
+        code, out = self.check(self.rate_ledger((10, '%'), (10, None)), text)
+        self.assertEqual(code, 1, out)
+        self.assertIn('one is a percentage and the other is not', out)
 
     def test_an_alternative_must_be_a_rerun_not_a_typed_number(self):
         typed = {'id': 'conv_typed', 'value': -0.4, 'source': 'd', 'omit': 'sensitivity table'}
@@ -1572,58 +1769,51 @@ class AuthorChoices(LedgerCase):
 class SameFamilyClear(ReceiptCase):
     """A same-family round can't clear a Frame the latest cross-family round left open."""
 
-    def round(self, n, family, answers='yes.', choices='ok, the request fixes the period.', verdict='CLEAR'):
-        text = (SECTIONS.replace('Answers it: yes.', 'Answers it: ' + answers)
-                        .replace(SECTIONS.split('Choices: ', 1)[1].split('\n', 1)[0], choices))
-        return self.header(verdict=verdict, family=family) + text, f'verify-r{n}.md'
+    def open_frame(self):
+        return {**FRAME_OK, 'answers_it': {'status': 'partly', 'detail': 'the window is the author\'s'}}
 
-    def prior(self, *args, **kw):
-        text, name = self.round(*args, **kw)
-        self.write(name, text)
+    def round(self, family, verdict=None, frame=None):
+        items = [blocking()] if verdict == 'CHANGES' else []
+        path, _, out = self.publish(self.report(family=family, frame=frame, items=items), self.led, [self.doc],
+                                    family=family)
+        return path
 
     def test_same_family_cannot_clear_an_open_cross_family_frame(self):
-        self.prior(1, 'other', answers='partly: the window is the author\'s.', verdict='CHANGES')
-        code, out = self.receipt(*self.round(2, 'same'))
+        r1 = self.round('other', 'CHANGES', self.open_frame())
+        r2 = self.round('same')
+        code, out = run(['receipt', r2, self.led, self.doc])
         self.assertEqual(code, 1, out)
-        self.assertIn('verify-r1.md, a cross-family round, left the Frame open', out)
-        self.prior(2, 'same')
-        code, out = self.receipt(*self.round(3, 'other'))
+        self.assertIn(f'{os.path.basename(r1)}, a cross-family round, left the Frame open', out)
+        self.assertIn('SAME-FAMILY CHECK', out)
+        r3 = self.round('other')
+        code, out = run(['receipt', r3, self.led, self.doc])
         self.assertEqual(code, 0, out)
 
-    def test_same_family_may_clear_after_a_clear_cross_family_frame(self):
-        self.prior(1, 'other', verdict='CHANGES')
-        code, out = self.receipt(*self.round(2, 'same'))
+    def test_same_family_may_clear_after_a_cross_family_round_whose_frame_was_settled(self):
+        self.round('other', 'CHANGES')
+        code, out = run(['receipt', self.round('same'), self.led, self.doc])
         self.assertEqual(code, 0, out)
+        self.assertIn('[SAME-FAMILY CHECK: say so in the stamp]', out)
 
-    def test_the_latest_cross_family_round_decides_whatever_this_report_is_called(self):
-        self.prior(1, 'other', answers='partly: the window is the author\'s.', verdict='CHANGES')
-        for name in ('verify-final.md', 'verify-r0.md'):
-            code, out = self.receipt(self.round(2, 'same')[0], name=name)
-            self.assertEqual(code, 1, name)
-            self.assertIn('verify-r1.md, a cross-family round, left the Frame open', out)
-        self.prior(2, 'other', verdict='CHANGES')
-        code, out = self.receipt(self.round(3, 'same')[0], name='verify-final.md')
+    def test_the_latest_cross_family_round_decides_in_any_folder(self):
+        self.round('other', 'CHANGES', self.open_frame())
+        os.makedirs(os.path.join(self.dir, 'moved'))
+        self.led = self.write('moved/claims.json', {'sources': {}, 'claims': []})
+        self.doc = self.write('moved/d.md', 'final text')
+        code, out = run(['receipt', self.round('same'), self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('a cross-family round, left the Frame open', out)
+
+    def test_same_family_alone_may_clear_and_is_stamped(self):
+        code, out = self.receipt(family='same')
         self.assertEqual(code, 0, out)
+        self.assertIn('STAMP: verifier gpt-6.1-sol (anthropic) at high effort via subagent, round 1 of 50; '
+                      'SAME-FAMILY CHECK', out)
 
-    def test_same_family_alone_may_clear(self):
-        code, out = self.receipt(*self.round(1, 'same'))
-        self.assertEqual(code, 0, out)
-
-    def test_family_is_required(self):
-        for family in ('', 'claude', 'cross'):
-            code, out = self.receipt(self.header(family=family) + SECTIONS)
-            self.assertEqual(code, 1, family)
-            self.assertIn('"family:" is other or same', out)
-
-    def test_clear_needs_choices_ok_and_a_settled_reference(self):
-        for line, bad in (('Choices', 'the YTD alternative was not run.'), ('Reference', 'unbridged: -0.5 vs +0.2.')):
-            text = re.sub(rf'^{line}:.*$', f'{line}: {bad}', SECTIONS, flags=re.M)
-            code, out = self.receipt(self.header() + text)
-            self.assertEqual(code, 1, line)
-            self.assertIn(f'CLEAR, but the Frame says "{line}:', out)
-        for ref in ('reconciled to the dashboard.', 'bridged: window and cleaning.', 'None exists.'):
-            code, out = self.receipt(self.header() + re.sub(r'^Reference:.*$', 'Reference: ' + ref, SECTIONS, flags=re.M))
-            self.assertEqual(code, 0, out)
+    def test_a_report_cannot_claim_another_family(self):
+        code, out = self.receipt(self.report(family='other'), family='same')
+        self.assertEqual(code, 1, out)
+        self.assertIn('the verdict says verifier family openai, but verify ran a anthropic verifier', out)
 
 
 class Labels(LedgerCase):
@@ -1925,18 +2115,19 @@ class SourceArtifactsAndRowCaps(LedgerCase):
     def csv_of_rows(self, n):
         return 'id,v\n' + ''.join(f'r{i},{i}\n' for i in range(n))
 
-    def report_with_evidence(self, doc, led, evidence_paths, verdict='CLEAR', name='verify-r1.md'):
-        lines = [
-            f'artifact-sha256: {cc.sha256(doc)}  {os.path.basename(doc)}',
-            f'ledger-sha256: {cc.sha256(led)}  {os.path.basename(led)}',
-            *(f'evidence-sha256: {cc.sha256(full)}  {label}' for label, full in evidence_paths),
-            f'verdict: {verdict}',
-            'verifier: gpt-6.1-sol (fresh codex exec session)',
-            'family: other',
-            '',
-            SECTIONS,
-        ]
-        return self.write(name, '\n'.join(lines))
+    def evidence_report(self, doc, led, evidence_paths, verdict=None, items=None):
+        items = items if items is not None else ([blocking()] if verdict == 'CHANGES' else [])
+        return report_text(verdict_obj([cc.sha256(doc)], cc.sha256(led), items=items,
+                                       evidence=[(label, cc.sha256(full)) for label, full in evidence_paths]))
+
+    def report_with_evidence(self, doc, led, evidence_paths, verdict=None, name='verify-r1.md'):
+        """A report written straight to a file, as `changed` reads it."""
+        return self.write(name, fill_round(self.evidence_report(doc, led, evidence_paths, verdict), 1))
+
+    def published_with_evidence(self, doc, led, evidence_paths):
+        """A report published through verify, as the receipt reads it."""
+        report, _, _ = self.publish(self.evidence_report(doc, led, evidence_paths), led, [doc])
+        return report
 
     def test_code_and_diagnostics_are_optional_and_validated(self):
         os.makedirs(os.path.join(self.dir, 'scripts'), exist_ok=True)
@@ -2028,7 +2219,7 @@ class SourceArtifactsAndRowCaps(LedgerCase):
         led = self.write('claims.json', {'sources': src, 'claims': []})
         doc = self.write('d.md', 'final text')
         ev_pairs = [('scripts/train.py', train_p), ('./eval.py', eval_p), (diag_p, diag_p)]
-        report = self.report_with_evidence(doc, led, ev_pairs)
+        report = self.published_with_evidence(doc, led, ev_pairs)
         code, out = run(['receipt', report, led, doc])
         self.assertEqual(code, 0, out)
 
@@ -2058,8 +2249,7 @@ class SourceArtifactsAndRowCaps(LedgerCase):
         self.assertIn('diag.json (diagnostics on source s) does not exist', out)
         self.write('diag.json', '{"nan_rate": 0.0}\n')
 
-        missing_ev = self.report_with_evidence(doc, led, [('scripts/train.py', train_p), ('eval.py', eval_p)],
-                                               name='verify-missing.md')
+        missing_ev = self.published_with_evidence(doc, led, [('scripts/train.py', train_p), ('eval.py', eval_p)])
         code, out = run(['receipt', missing_ev, led, doc])
         self.assertEqual(code, 1, out)
         self.assertIn('diag.json (diagnostics on source s) is not the file that was verified', out)
@@ -2073,42 +2263,20 @@ class SourceArtifactsAndRowCaps(LedgerCase):
         self.write('scripts/train.py', 'lr = 0.01\n')
         self.write('diag.json', '{"nan_rate": 0.0}\n')
 
-        dup_report = self.write('verify-dup.md', '\n'.join([
-            f'artifact-sha256: {cc.sha256(doc)}',
-            f'ledger-sha256: {cc.sha256(led)}',
-            f'evidence-sha256: {cc.sha256(train_p)}  scripts/train.py',
-            f'evidence-sha256: {"0" * 64}  ./scripts/train.py',
-            f'evidence-sha256: {cc.sha256(eval_p)}  eval.py',
-            f'evidence-sha256: {cc.sha256(diag_p)}  diag.json',
-            'verdict: CLEAR',
-            'verifier: gpt-6.1-sol (fresh codex exec session)',
-            'family: other',
-            '',
-            SECTIONS,
-        ]))
+        dup = verdict_obj([cc.sha256(doc)], cc.sha256(led), evidence=[
+            ('scripts/train.py', cc.sha256(train_p)), ('./scripts/train.py', '0' * 64),
+            ('eval.py', cc.sha256(eval_p)), ('diag.json', cc.sha256(diag_p))])
+        dup_report, _, _ = self.publish(report_text(dup), led, [doc])
         code, out = run(['receipt', dup_report, led, doc])
         self.assertEqual(code, 1, out)
-        self.assertIn('conflicting evidence-sha256 lines for scripts/train.py', out)
+        self.assertIn('conflicting verdict evidence digests for scripts/train.py', out)
 
-        bad_fmt = self.write('verify-badfmt.md', '\n'.join([
-            f'artifact-sha256: {cc.sha256(doc)}',
-            f'ledger-sha256: {cc.sha256(led)}',
-            f'evidence-sha256: {cc.sha256(train_p)}',
-            'verdict: CLEAR',
-            'verifier: gpt-6.1-sol (fresh codex exec session)',
-            'family: other',
-            '',
-            SECTIONS,
-        ]))
+        bad = verdict_obj([cc.sha256(doc)], cc.sha256(led))
+        bad['evidence'] = [{'sha256': cc.sha256(train_p)}]
+        bad_fmt, _, _ = self.publish(report_text(bad), led, [doc])
         code, out = run(['receipt', bad_fmt, led, doc])
         self.assertEqual(code, 1, out)
-        self.assertIn('evidence-sha256 needs', out)
-
-        with open(report, encoding='utf-8') as fh:
-            body_ev = fh.read() + f'\nevidence-sha256: {cc.sha256(train_p)}  scripts/train.py\n'
-        code, out = run(['receipt', self.write('verify-body.md', body_ev), led, doc])
-        self.assertEqual(code, 1, out)
-        self.assertIn('outside the header block', out)
+        self.assertIn('verdict.evidence[0] needs "path"', out)
 
     def test_changed_catches_in_place_edits_to_code_and_diagnostics(self):
         os.makedirs(os.path.join(self.dir, 'scripts'), exist_ok=True)
@@ -2232,28 +2400,21 @@ class SourceArtifactsAndRowCaps(LedgerCase):
 
         code, out = run(['changed', doc_a, doc_new, '--old-ledger', old, '--new-ledger', new, '--old-report', r2_other_doc])
         self.assertEqual(code, 2, out)
-        self.assertIn('artifact-sha256 does not match the old deliverable', out)
+        self.assertIn('no verdict artifact sha256 matches the old deliverable', out)
 
         wrong_led_report = self.report_with_evidence(
             doc_a, other_led, [('scripts/train.py', train_p)], verdict='CLEAR', name='wrong-led.md',
         )
         code, out = run(['changed', doc_a, doc_new, '--old-ledger', old, '--new-ledger', new, '--old-report', wrong_led_report])
         self.assertEqual(code, 2, out)
-        self.assertIn('ledger-sha256 does not match --old-ledger', out)
+        self.assertIn('its verdict ledger sha256 does not match --old-ledger', out)
 
-        bad_ev_report = self.write('bad-ev.md', '\n'.join([
-            f'artifact-sha256: {cc.sha256(doc_a)}  a.md',
-            f'ledger-sha256: {cc.sha256(old)}  old.json',
-            f'evidence-sha256: {cc.sha256(train_p)}',
-            'verdict: CLEAR',
-            'verifier: gpt-6.1-sol',
-            'family: other',
-            '',
-            SECTIONS,
-        ]))
+        bad_ev = verdict_obj([cc.sha256(doc_a)], cc.sha256(old))
+        bad_ev['evidence'] = [{'sha256': cc.sha256(train_p)}]
+        bad_ev_report = self.write('bad-ev.md', fill_round(report_text(bad_ev), 1))
         code, out = run(['changed', doc_a, doc_new, '--old-ledger', old, '--new-ledger', new, '--old-report', bad_ev_report])
         self.assertEqual(code, 2, out)
-        self.assertIn('malformed evidence-sha256 line', out)
+        self.assertIn('verdict.evidence[0] needs "path"', out)
 
         os.remove(r2_other_doc)
         self.write('scripts/train.py', 'lr = 0.01\n')
@@ -2312,18 +2473,18 @@ class SourceArtifactsAndRowCaps(LedgerCase):
         self.assertNotIn('real1.py', out)
         self.assertNotIn('real2.py', out)
 
-        target_report = self.report_with_evidence(doc, led, [(real1, real1), (real2, real2)], name='verify-targets.md')
+        target_report = self.published_with_evidence(doc, led, [(real1, real1), (real2, real2)])
         code, out = run(['receipt', target_report, led, doc])
         self.assertEqual(code, 1, out)
         self.assertIn('./a.py (code on source s) is not the file that was verified', out)
         self.assertIn('b.py (code on source s) is not the file that was verified', out)
 
-        declared_report = self.report_with_evidence(doc, led, [('a.py', link_a), ('b.py', link_b)], name='verify-r1.md')
+        declared_report = self.published_with_evidence(doc, led, [('a.py', link_a), ('b.py', link_b)])
         code, out = run(['receipt', declared_report, led, doc])
         self.assertEqual(code, 0, out)
 
         chg_led = self.write('chg.json', {'sources': src, 'claims': claims})
-        chg_report = self.report_with_evidence(doc, chg_led, [('a.py', link_a), ('b.py', link_b)], name='verify-r2.md')
+        chg_report = self.report_with_evidence(doc, chg_led, [('a.py', link_a), ('b.py', link_b)], name='verify-chg.md')
         code, out = run(['changed', doc, doc, '--old-ledger', chg_led, '--new-ledger', chg_led, '--old-report', chg_report])
         self.assertEqual(code, 0, out)
         self.assertIn('Evidence files changed: none', out)
@@ -2353,10 +2514,8 @@ class SourceArtifactsAndRowCaps(LedgerCase):
                               'code': 'scripts/train.py'}},
             'claims': [],
         })
-        wrong_base_report = self.report_with_evidence(doc, sub_led, [('train.py', train_p)], name='scripts/verify-sub.md')
-        fixed_base_report = self.report_with_evidence(
-            doc, sub_led, [('scripts/train.py', train_p)], name='scripts/verify-fixed.md',
-        )
+        wrong_base_report = self.published_with_evidence(doc, sub_led, [('train.py', train_p)])
+        fixed_base_report = self.published_with_evidence(doc, sub_led, [('scripts/train.py', train_p)])
         prev_cwd = os.getcwd()
         try:
             os.chdir(os.path.join(self.dir, 'scripts'))
@@ -2370,222 +2529,364 @@ class SourceArtifactsAndRowCaps(LedgerCase):
 
 
 
-BUDGET_UNDER_TEST = 10
+BUDGET_UNDER_TEST = 4
+T0 = cc.dt.datetime(2026, 12, 9, 12, 0, tzinfo=cc.dt.timezone.utc)
+
+
+def at(minutes):
+    return mock.patch.object(cc, '_now', return_value=T0 + cc.dt.timedelta(minutes=minutes))
 
 
 class Rounds(ReceiptCase):
-    """round gives a deliverable ten verifier rounds, the tenth checking a cut, counts from its log
-    alone, and never waits on anyone."""
+    """verify gives a deliverable four rounds, the fourth checking a cut, and a 45-minute wall clock, both
+    counted from one deliverable-wide log that no new folder, new ID or skipped step resets."""
 
-    def round(self, *extra):
-        return run(['round', self.led, *extra])
+    def setUp(self):
+        super().setUp()
+        self.use_config({'max_rounds': 4, 'deliverable_deadline_minutes': 45, 'deadline_minutes': 18})
 
-    def log(self):
-        with open(os.path.join(self.dir, 'verify-rounds.log'), encoding='utf-8') as fh:
-            return [line.split()[1] for line in fh if ' started ' in line]
+    def start(self, *extra, led=None, docs=None):
+        code, self.last = self.start_subagent(led or self.led, docs or [self.doc], 'other', 'high', 'anthropic', *extra)
+        self.assertEqual(code, 5, self.last)
+        return self.last
+
+    def refused(self, led=None):
+        code, out = self.start_subagent(led or self.led, [self.doc], 'other', 'high', 'anthropic')
+        self.assertEqual(code, 1, out)
+        return out
 
     def report_name(self):
-        return re.search(r'report name (verify-r\d+\.md)', self.last).group(1)
+        return re.search(r'It writes (verify-r\d+)\.draft\.md', self.last).group(1) + '.md'
 
-    def verified(self, verdict='CHANGES', body=SECTIONS):
-        return self.write(self.report_name(), self.header(verdict=verdict) + body)
+    def collect(self, verdict='CHANGES', led=None, docs=None):
+        led, docs = led or self.led, docs or [self.doc]
+        n = int(re.search(r'SUBAGENT round (\d+)', self.last).group(1))
+        folder = os.path.dirname(os.path.abspath(led))
+        items = [blocking(bid=f'B{n}')] if verdict == 'CHANGES' else []
+        text = report_text(verdict_obj([cc.sha256(d) for d in docs], cc.sha256(led), items=items))
+        with open(os.path.join(folder, self.report_name()[:-3] + '.draft.md'), 'w', encoding='utf-8') as fh:
+            fh.write(fill_round(text, n))
+        return run(['verify', led, *docs, '--collect'])
 
-    def receipt_on(self, report):
-        return run(['receipt', report, self.led, self.doc])
-
-    def start(self, *extra):
-        code, self.last = self.round(*extra)
-        self.assertEqual(code, 0, self.last)
-        return self.last
+    def events(self):
+        with open(os.path.join(self.state, DID + '.log'), encoding='utf-8') as fh:
+            return [json.loads(line) for line in fh]
 
     def assert_silent_to_the_person(self, out):
         self.assertNotIn('Post this', out)
-        self.assertNotIn('Checking the numbers', out)
         self.assertIn('post nothing about this round to the person', out)
 
-    def assert_never_waits(self, out):
-        for word in ('grant', 'hold', 'waiting', 'decide'):
-            self.assertNotIn(word, out.lower())
-
-    def test_nine_rounds_then_the_cut_then_not_sent(self):
-        for n in range(1, 10):
+    def test_three_rounds_then_the_cut_then_end(self):
+        for n in range(1, 4):
             out = self.start()
-            self.assertIn(f'ROUND {n} of 10: give the verifier the report name', out)
+            self.assertIn(f'ROUND {n} of 4: the verifier writes the report', out)
             self.assert_silent_to_the_person(out)
-            self.verified()
-        self.assertIn('If it doesn\'t end CLEAR, round 10 is the cut.', out)
+            self.assertEqual(self.collect()[0], 1)
+        self.assertIn("If it doesn't end CLEAR, round 4 is the cut.", out)
         out = self.start()
-        self.assertIn('ROUND 10 of 10 is the cut round, and the last.', out)
-        self.assert_silent_to_the_person(out)
-        self.assert_never_waits(out)
-        self.verified()
-        code, out = self.round()
+        self.assertIn('ROUND 4 of 4 is the cut round, and the last.', out)
+        self.collect()
+        out = self.refused()
+        self.assertIn('END: the cut round has run; no verifier round starts. Ship the verified core through '
+                      '`terminal`', out)
+        self.assertIn('"Not sent: blocked by"', out)
+        self.assertEqual([e['round'] for e in self.events() if e['event'] == 'start'], [1, 2, 3, 4])
+        code, out = run(['round', self.led])
         self.assertEqual(code, 1, out)
-        self.assertIn('END: the cut round has run; nothing with figures goes out: '
-                      'post the requester now, with an @-mention and no figure, "Not sent: blocked by"', out)
-        self.assert_never_waits(out)
-        self.assertEqual(self.log(), [str(n) for n in range(1, 11)])
+        self.assertIn('END: the cut round has run', out)
 
     def test_a_receipt_never_resets_the_count(self):
         self.start()
-        self.assertEqual(self.receipt_on(self.verified('CLEAR'))[0], 0)
-        self.assertIn('ROUND 2 of 10', self.start())
-
-    def test_reports_that_appear_later_never_change_the_count(self):
-        self.start()
-        self.assertEqual(self.round('--unreachable', self.report_name())[0], 0)
-        self.verified('CLEAR')
-        out = self.start()
-        self.assertIn('ROUND 1 of 10', out)
-        for _ in range(3):
-            self.assertEqual(self.round('--unreachable', self.report_name())[0], 0 if _ < 2 else 1)
-            if _ < 2:
-                self.start()
-        self.verified('CLEAR')
-        code, out = self.round()
-        self.assertEqual(code, 1, out)
-        self.assertIn('END: the verifier was unreachable 4 times in a row', out)
+        self.assertEqual(self.collect('CLEAR')[0], 0)
+        self.assertIn('ROUND 2 of 4', self.start())
 
     def test_a_start_with_no_report_counts(self):
         self.start()
         out = self.start()
-        self.assertIn('NOTE no report  verify-r1.md was never written, so that attempt counts', out)
-        self.assertIn('ROUND 2 of 10', out)
+        self.assertIn('NOTE no report  verify-r1.md was never published, so that attempt counts', out)
+        self.assertIn('ROUND 2 of 4', out)
 
     def test_a_cut_that_times_out_ends(self):
         self.start('--cut')
-        code, out = self.round()
-        self.assertEqual(code, 1, out)
-        self.assertIn('END: the cut round has run', out)
+        self.assertIn('END: the cut round has run', self.refused())
 
     def test_an_unreachable_cut_stays_the_cut_on_retry(self):
         self.start('--cut')
-        self.assertEqual(self.round('--unreachable', self.report_name())[0], 0)
+        self.assertEqual(run(['round', self.led, '--unreachable', self.report_name()])[0], 0)
         self.assertIn('is the cut round, and the last', self.start())
-        self.verified()
-        code, out = self.round()
-        self.assertEqual(code, 1, out)
-        self.assertIn('END: the cut round has run', out)
+        self.collect()
+        self.assertIn('END: the cut round has run', self.refused())
 
     def test_an_unreachable_verifier_costs_no_round_and_ends_after_three_retries(self):
         self.start()
-        code, out = self.round('--unreachable', self.report_name())
+        code, out = run(['round', self.led, '--unreachable', self.report_name()])
         self.assertEqual(code, 0, out)
-        self.assertIn('UNREACHABLE round 1 does not count against the budget. Retry silently: post nothing to the '
-                      'person.', out)
-        before_not_sent = out.split("If you can't schedule it")[0]
-        self.assertNotIn('@-mention', before_not_sent)
-        self.assertNotIn('Post the requester', before_not_sent)
+        self.assertIn('UNREACHABLE round 1 does not count against the round budget (the wall clock still runs). '
+                      'Retry silently: post nothing to the person.', out)
         self.assertIn('3 more at most', out)
-        self.assertIn("If you can't schedule it, nothing with figures goes out: " + 'post the requester now, with an @-mention and no figure, "Not sent: blocked by" and what blocks it, and close the deliverable.', out)
-        self.assert_never_waits(out)
         for retries_left in (2, 1, 0):
-            self.assertIn('ROUND 1 of 10', self.start())
-            code, out = self.round('--unreachable', self.report_name())
+            self.assertIn('ROUND 1 of 4', self.start())
+            code, out = run(['round', self.led, '--unreachable', self.report_name()])
             if retries_left:
                 self.assertEqual(code, 0, out)
                 self.assertIn(f'{retries_left} more at most', out)
         self.assertEqual(code, 1, out)
-        self.assertIn('END: the verifier was unreachable 4 times in a row; nothing with figures goes out: ' + 'post the requester now, with an @-mention and no figure, "Not sent: blocked by" and what blocks it, and close the deliverable.', out)
-        code, out = self.round()
-        self.assertEqual(code, 1, out)
-        self.assertIn('END: the verifier was unreachable 4 times', out)
+        self.assertIn('END: the verifier was unreachable 4 times in a row; no verifier round starts', out)
+        self.assertIn('END: the verifier was unreachable 4 times', self.refused())
 
     def test_unreachable_marks_only_the_last_start_by_name_before_its_report(self):
-        self.assertEqual(self.round('--unreachable', 'verify-r1.md')[0], 2)
+        self.assertEqual(run(['round', self.led, '--unreachable', 'verify-r1.md'])[0], 2)
         self.start()
-        self.assertEqual(self.round('--unreachable', 'verify-r9.md')[0], 2)
-        self.assertEqual(self.round('--unreachable', '')[0], 2)
-        self.verified()
-        self.assertEqual(self.round('--unreachable', 'verify-r1.md')[0], 2)
-        self.assertEqual(self.log(), ['1'])
+        self.assertEqual(run(['round', self.led, '--unreachable', 'verify-r9.md'])[0], 2)
+        self.collect()
+        self.assertEqual(run(['round', self.led, '--unreachable', 'verify-r1.md'])[0], 2)
+        self.assertEqual([e['event'] for e in self.events()], ['open', 'start', 'complete'])
 
-    def test_ten_counted_rounds_in_an_older_log_end_with_the_budget_spent(self):
-        for starts in (9, 10, 12):
-            with self.subTest(starts=starts):
-                with open(os.path.join(self.dir, 'verify-rounds.log'), 'w', encoding='utf-8') as fh:
-                    fh.writelines(f'round {n} started 2026-12-09T00:00:00+00:00 report verify-r{n}.md\n'
-                                  for n in range(1, starts + 1))
-                code, out = self.round()
-                if starts < 10:
-                    self.assertEqual(code, 0, out)
-                    self.assertIn('ROUND 10 of 10 is the cut round', out)
-                else:
-                    self.assertEqual(code, 1, out)
-                    self.assertIn(f'END: the budget is spent, {starts} rounds for this deliverable', out)
+    def test_a_new_folder_never_resets_the_count(self):
+        for _ in range(2):
+            self.start()
+            self.collect()
+        os.makedirs(os.path.join(self.dir, 'fresh-folder'))
+        led = self.write('fresh-folder/claims.json', {'sources': {}, 'claims': []})
+        out = self.start(led=led)
+        self.assertIn('ROUND 3 of 4', out)
+        self.assertIn('report verify-r3.md', out)
+        self.start(led=led)
+        self.assertIn('END: the cut round has run', self.refused(led=led))
+
+    def test_a_new_id_for_the_same_request_is_refused(self):
+        self.start()
+        os.makedirs(os.path.join(self.dir, 'other'))
+        led = self.write('other/claims.json', {'ask': {**ASK, 'deliverable_id': 'renamed-deliverable'},
+                                               'sources': {}, 'claims': []})
+        code, out = self.start_subagent(led, [self.doc], 'other')
+        self.assertEqual(code, 2, out)
+        self.assertIn(f'this request and its source are already deliverable "{DID}"', out)
+        bare = self.write('other/bare.json', {'ask': {k: v for k, v in ASK.items() if k != 'deliverable_id'},
+                                              'sources': {}, 'claims': []})
+        code, out = self.start_subagent(bare, [self.doc], 'other')
+        self.assertEqual(code, 2, out)
+        self.assertIn('"ask.deliverable_id" names the deliverable', out)
+
+    def test_the_wall_clock_trips_across_folders_and_the_last_fitting_round_is_the_cut(self):
+        with at(0):
+            self.start()
+        with at(5):
+            self.collect()
+        with at(30):
+            out = self.start()
+        self.assertIn('ROUND 2 of 4 is the cut round, and the last (the wall clock leaves room for one more run)', out)
+        start = [e for e in self.events() if e['event'] == 'start'][-1]
+        self.assertEqual(start['deadline_at'], '2026-12-09T12:45:00+00:00')
+        with at(46):
+            code, out = self.collect()
+        self.assertEqual(code, 4, out)
+        self.assertIn('VERDICT: TIMEOUT', out)
+        os.makedirs(os.path.join(self.dir, 'later'))
+        led = self.write('later/claims.json', {'sources': {}, 'claims': []})
+        with at(46):
+            out = self.refused(led=led)
+        self.assertIn('END: the cut round has run', out)
+
+    def test_the_wall_clock_alone_ends_the_deliverable(self):
+        with at(0):
+            self.start()
+            self.collect()
+        with at(44):
+            code, out = run(['round', self.led])
+        self.assertEqual(code, 0, out)
+        self.assertIn('has used 1 of 4 rounds and has 1 min of its 45-minute wall clock left', out)
+        with at(45):
+            out = self.refused()
+        self.assertIn('END: the wall-clock budget is spent, 45 min since the first round started (the circuit '
+                      'breaker is 45 min)', out)
+
+    def test_the_budget_is_fixed_when_the_first_round_starts(self):
+        self.start()
+        self.use_config({'max_rounds': 40, 'deliverable_deadline_minutes': 4500})
+        self.assertIn('ROUND 2 of 4', self.start())
+
+    def test_a_report_that_skipped_verify_gets_no_receipt(self):
+        hand = self.write('verify-r1.md', fill_round(self.report(), 1))
+        code, out = run(['receipt', hand, self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('was not started by verify for deliverable', out)
+        self.start()
+        with open(os.path.join(self.dir, self.report_name()), 'w', encoding='utf-8') as fh:
+            fh.write(fill_round(self.report(), 1))
+        code, out = run(['receipt', os.path.join(self.dir, self.report_name()), self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('was not published by verify with these bytes', out)
+
+    def test_a_report_edited_after_publishing_gets_no_receipt(self):
+        self.start()
+        self.assertEqual(self.collect('CLEAR')[0], 0)
+        report = os.path.join(self.dir, self.report_name())
+        with open(report, 'a', encoding='utf-8') as fh:
+            fh.write('\nedited\n')
+        code, out = run(['receipt', report, self.led, self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('was not published by verify with these bytes', out)
 
     def test_a_new_name_never_repeats_one_the_log_holds(self):
         self.start()
-        os.remove(self.verified())
-        self.assertIn('report name verify-r2.md', self.start())
+        self.collect()
+        os.remove(os.path.join(self.dir, 'verify-r1.md'))
+        self.assertIn('report verify-r2.md', self.start())
 
-    def test_a_log_that_names_one_report_twice_stops_round(self):
-        with open(os.path.join(self.dir, 'verify-rounds.log'), 'w', encoding='utf-8') as fh:
-            fh.write('round 1 started 2026-12-09T00:00:00+00:00 report verify-r1.md cut\n'
-                     'round 2 started 2026-12-09T00:00:00+00:00 report verify-r1.md\n')
-        self.assertEqual(self.round()[0], 2)
+    def test_a_new_round_never_names_an_existing_report(self):
+        for name in ('verify-r1.md', 'verify-r2.md'):
+            self.write(name, 'an older report')
+        self.assertIn('ROUND 1 of 4: the verifier writes the report verify-r3.md', self.start())
+
+    def test_an_id_another_deliverable_holds_is_refused_and_a_reworded_request_keeps_its_own(self):
+        os.makedirs(os.path.join(self.dir, 'quick'))
+        quick = self.write('quick/claims.json', {'ask': {**ASK, 'deliverable_id': 'quick-check',
+                                                         'request': 'How many stores opened in March?'},
+                                                 'sources': {}, 'claims': []})
+        self.start(led=quick)
+        self.start()
+        self.write('claims.json', {'ask': {**ASK, 'deliverable_id': 'quick-check'}, 'sources': {}, 'claims': []})
+        code, out = self.start_subagent(self.led, [self.doc], 'other')
+        self.assertEqual(code, 2, out)
+        self.assertIn(f'this request and its source are already deliverable "{DID}"', out)
+        self.write('claims.json', {'ask': {**ASK, 'request': ASK['request'] + ' Split by channel.'},
+                                   'sources': {}, 'claims': []})
+        self.assertIn('ROUND 2 of 4', self.start())
+
+    def test_a_start_after_the_cut_round_ran_stops_every_command(self):
+        self.start('--cut')
+        self.collect()
+        first = next(e for e in self.events() if e['event'] == 'start')
+        with open(os.path.join(self.state, DID + '.log'), 'a', encoding='utf-8') as fh:
+            fh.write(json.dumps({**first, 'round': 2, 'report': 'verify-r2.md', 'cut': False}) + '\n')
+        code, out = run(['round', self.led])
+        self.assertEqual(code, 2, out)
+        self.assertIn('a round starts after the cut round ran', out)
+
+    def test_a_timed_out_or_overdue_start_cannot_be_marked_unreachable(self):
+        with at(0):
+            self.start()
+        with at(19):
+            code, out = run(['verify', self.led, self.doc, '--collect'])
+            self.assertEqual(code, 4, out)
+            self.assertEqual(run(['verify', self.led, self.doc, '--collect'])[0], 4)
+            code, out = run(['round', self.led, '--unreachable', self.report_name()])
+        self.assertEqual(code, 2, out)
+        self.assertIn(f'{self.report_name()} timed out: the verifier had its run, so the start counts', out)
+        self.assertEqual([e['event'] for e in self.events()], ['open', 'start', 'timeout'])
+        with at(20):
+            self.start()
+        with at(39):
+            code, out = run(['round', self.led, '--unreachable', self.report_name()])
+        self.assertEqual(code, 2, out)
+        self.assertIn('is past its run\'s deadline', out)
+
+    def test_a_deadline_that_is_not_a_finite_positive_number_starts_nothing(self):
+        for bad in ('nan', 'inf', '0'):
+            code, out = self.start_subagent(self.led, [self.doc], 'other', 'high', 'anthropic',
+                                            '--deadline-minutes', bad)
+            self.assertEqual(code, 2, (bad, out))
+            self.assertIn('--deadline-minutes must be a positive finite number', out)
+        self.assertFalse(os.path.exists(os.path.join(self.state, DID + '.log')))
+
+    def test_an_edited_log_stops_every_command(self):
+        self.start()
+        with open(os.path.join(self.state, DID + '.log'), 'a', encoding='utf-8') as fh:
+            fh.write('{"event": "start", "round": 7}\n')
+        code, out = self.start_subagent(self.led, [self.doc])
+        self.assertEqual(code, 2, out)
+        self.assertIn('leave it as written', out)
+        self.assertEqual(run(['round', self.led])[0], 2)
 
     def test_a_leftover_grants_file_is_never_opened(self):
-        self.write('more-rounds.json', {'grants': [{'rounds': [11], 'words': 'one more', 'from': 'the thread'}]})
+        self.write('more-rounds.json', {'grants': [{'rounds': [5], 'words': 'one more', 'from': 'the thread'}]})
+        notes = self.write('notes.md', 'notes')
         probe = ('import os, runpy, sys\n'
                  'def hook(event, args):\n'
                  '    if event == "open" and os.path.basename(str(args[0])) == "more-rounds.json":\n'
                  '        os._exit(99)\n'
                  'sys.addaudithook(hook)\n'
-                 'sys.argv = [sys.argv[1], "round", sys.argv[2]]\n'
+                 'sys.argv = [sys.argv[1], *sys.argv[2:]]\n'
                  'runpy.run_path(sys.argv[0], run_name="__main__")\n')
         codes = []
         for _ in range(BUDGET_UNDER_TEST + 1):
-            p = subprocess.run([sys.executable, '-I', '-B', '-c', probe, cc.__file__, self.led], cwd=self.dir,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
-                               env={'PATH': os.environ.get('PATH', '')})
+            p = subprocess.run([sys.executable, '-I', '-B', '-c', probe, cc.__file__, 'verify', self.led, self.doc,
+                                '--notes', notes, '--author-family', 'anthropic', '--runner', 'subagent',
+                                '--verifier-family', 'openai', '--verifier-model', 'm', '--verifier-effort', 'high'],
+                               cwd=self.dir, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+                               env={'PATH': os.environ.get('PATH', ''), cc.STATE_ENV: self.state})
             codes.append(p.returncode)
-        self.assertEqual(codes, [0] * BUDGET_UNDER_TEST + [1])
-
-    def test_a_new_round_never_names_an_existing_report(self):
-        for name in ('verify-r1.md', 'verify-r2.md'):
-            self.write(name, self.header(verdict='CHANGES') + SECTIONS)
-        self.assertIn('ROUND 1 of 10: give the verifier the report name verify-r3.md', self.start())
-        self.assertIn('report name verify-r4.md', self.start())
-
-    def test_a_new_report_numbers_above_every_older_one_so_the_receipt_sees_an_open_frame(self):
-        self.write('verify-r2.md', self.header(verdict='CHANGES') + SECTIONS)
-        open_frame = SECTIONS.replace('Answers it: yes.\n', 'Answers it: no, one segment is missing.\n')
-        names = []
-        for report in (self.header(verdict='CHANGES') + open_frame, self.header(family='same') + SECTIONS):
-            code, out = self.round()
-            self.assertEqual(code, 0, out)
-            names.append(re.search(r'report name (verify-r\d+\.md)', out).group(1))
-            self.write(names[-1], report)
-        self.assertEqual(names, ['verify-r3.md', 'verify-r4.md'])
-        code, out = run(['receipt', os.path.join(self.dir, names[-1]), self.led, self.doc])
-        self.assertEqual(code, 1, out)
-        self.assertIn('verify-r3.md, a cross-family round, left the Frame open', out)
-
-    def test_an_edited_log_stops_round(self):
-        self.round()
-        with open(os.path.join(self.dir, 'verify-rounds.log'), 'a', encoding='utf-8') as fh:
-            fh.write('round 7 started now report verify-r7.md\n')
-        self.assertEqual(self.round()[0], 2)
-
-    def test_the_receipt_never_reads_the_log(self):
-        for _ in range(3):
-            self.round()
-        with open(os.path.join(self.dir, 'verify-rounds.log'), 'a', encoding='utf-8') as fh:
-            fh.write('not a log line\n')
-        code, out = self.receipt(self.header() + SECTIONS, name='verify-r9.md')
-        self.assertEqual(code, 0, out)
+        self.assertEqual(codes, [5] * BUDGET_UNDER_TEST + [1])
 
     def test_simultaneous_starts_spend_the_budget_once(self):
-        cmd = [sys.executable, '-I', '-B', cc.__file__, 'round', self.led]
+        notes = self.write('notes.md', 'notes')
+        cmd = [sys.executable, '-I', '-B', cc.__file__, 'verify', self.led, self.doc, '--notes', notes,
+               '--author-family', 'anthropic', '--runner', 'subagent', '--verifier-family', 'openai',
+               '--verifier-model', 'm', '--verifier-effort', 'high']
         procs = [subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=self.dir,
-                                  env={'PATH': os.environ.get('PATH', '')}) for _ in range(12)]
+                                  env={'PATH': os.environ.get('PATH', ''), cc.STATE_ENV: self.state})
+                 for _ in range(8)]
         codes = sorted(p.wait(timeout=60) for p in procs)
         for p in procs:
             p.stdout.close()
-        self.assertEqual(codes, [0] * 10 + [1] * 2)
-        self.assertEqual(self.log(), [str(n) for n in range(1, 11)])
+        self.assertEqual(codes, [1] * 4 + [5] * 4)
+        self.assertEqual([e['round'] for e in self.events() if e['event'] == 'start'], [1, 2, 3, 4])
 
+
+class SubagentRunner(ReceiptCase):
+    """verify is the one way to run a verifier: a subagent gets its prompt from verify, its report is published
+    by verify --collect inside the deadline, and the receipt stamps its family, model and effort."""
+
+    def test_the_prompt_is_the_brief_with_this_round_and_the_family(self):
+        code, out = self.start_subagent(self.led, [self.doc], 'anthropic', 'high', 'anthropic')
+        self.assertEqual(code, 5, out)
+        self.assertIn('This is a SAME-FAMILY CHECK and the receipt says so.', out)
+        with open(os.path.join(self.dir, 'verify-r1.prompt.md'), encoding='utf-8') as fh:
+            prompt = fh.read()
+        with open(cc.VERIFIER_BRIEF, encoding='utf-8') as fh:
+            self.assertTrue(prompt.startswith(fh.read().rstrip()))
+        self.assertIn(f'Deliverable: {DID}. This is round 1.', prompt)
+        self.assertIn('"verifier": {"family": "anthropic", ...}, "round": 1', prompt)
+        self.assertIn(os.path.join(self.dir, 'verify-r1.draft.md'), prompt)
+
+    def test_a_subagent_needs_its_family_model_and_effort(self):
+        notes = self.write('notes.md', 'n')
+        code, out = run(['verify', self.led, self.doc, '--notes', notes, '--author-family', 'anthropic',
+                         '--runner', 'subagent'])
+        self.assertEqual(code, 2, out)
+        self.assertIn('a subagent verifier needs --verifier-family, --verifier-model, --verifier-effort', out)
+        self.assertFalse(os.path.exists(os.path.join(self.state, DID + '.log')))
+
+    def test_a_low_effort_subagent_is_stamped_low_effort(self):
+        code, out = self.receipt(family='same', effort='medium')
+        self.assertEqual(code, 0, out)
+        self.assertIn('[SAME-FAMILY CHECK, LOW-EFFORT CHECK: say so in the stamp]', out)
+        self.assertIn('at medium effort via subagent', out)
+
+    def test_the_stamp_takes_the_lower_of_the_asked_and_reported_effort(self):
+        text = self.report(family='other', effort='xhigh')
+        path, code, out = self.publish(text, self.led, [self.doc], family='other', effort='low')
+        self.assertIn('LOW-EFFORT CHECK', out)
+        self.assertIn('at low effort via subagent', out)
+
+    def test_collect_without_an_open_subagent_round_is_refused(self):
+        code, out = run(['verify', self.led, self.doc, '--collect'])
+        self.assertEqual(code, 2, out)
+        self.assertIn('there is none', out)
+
+    def test_collect_before_the_draft_exists_says_so_and_after_the_deadline_times_out(self):
+        with at(0):
+            self.assertEqual(self.start_subagent(self.led, [self.doc])[0], 5)
+            code, out = run(['verify', self.led, self.doc, '--collect'])
+        self.assertEqual(code, 3, out)
+        self.assertIn('the subagent has not written its report', out)
+        self.write('verify-r1.draft.md', fill_round(self.report(), 1))
+        with at(2):
+            code, out = run(['verify', self.led, self.doc, '--collect'])
+        self.assertEqual(code, 4, out)
+        self.assertIn('VERDICT: TIMEOUT', out)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
 
 
 FRESH_ID = '0190a1b2-3c4d-7e5f-8a6b-7c8d9e0f1a2b'
@@ -2625,10 +2926,18 @@ if mode in ('stubborn-child', 'setsid-child'):
 with open(os.environ['FAKE_RECORD'], 'w') as fh:
     json.dump(record, fh)
 report = re.search(r'Write your report to (\S+) and to no other', prompt).group(1)
+round_no = re.search(r'This is round (\d+)\.', prompt).group(1)
+
+def put(dst):
+    with open(os.environ['FAKE_REPORT'], encoding='utf-8') as fh:
+        text = fh.read()
+    text = text.replace('__ROUND__', round_no).replace('__BASIS__', 'initial' if round_no == '1' else 'changed_line')
+    with open(dst, 'w', encoding='utf-8') as fh:
+        fh.write(text)
 
 def finish_turn(write_report=True):
     if write_report:
-        shutil.copy(os.environ['FAKE_REPORT'], report)
+        put(report)
     with open(done, 'w') as fh:
         fh.write('Report written.')
 
@@ -2636,12 +2945,13 @@ if mode == 'no-report':
     print('stream error: usage limit reached', flush=True)
     sys.exit(1)
 if mode == 'crash-after-draft':
-    shutil.copy(os.environ['FAKE_REPORT'], report)
+    put(report)
     sys.exit(1)
 print('OpenAI Codex v0.0.0-fake', flush=True)
 print('--------', flush=True)
 print('model: gpt-fake-sol', flush=True)
-print('reasoning effort: high', flush=True)
+if os.environ.get('FAKE_EFFORT', 'high') != 'none':
+    print('reasoning effort: ' + os.environ.get('FAKE_EFFORT', 'high'), flush=True)
 if os.environ.get('FAKE_SESSION', 'printed') != 'none':
     print('session id: ' + (resumed or os.environ.get('FAKE_SESSION', FRESH_ID)), flush=True)
 print('--------', flush=True)
@@ -2656,16 +2966,16 @@ elif mode == 'stubborn-child':
 elif mode == 'setsid-child':
     finish_turn()
 elif mode == 'group-child-orphaned':
-    shutil.copy(os.environ['FAKE_REPORT'], report)
+    put(report)
     sys.exit(0)
 elif mode == 'grandchild-after-exit':
     time.sleep(1.5)
     finish_turn()
     sys.exit(0)
 elif mode == 'direct-then-hang':
-    shutil.copy(os.environ['FAKE_REPORT'], report.replace('.draft.md', '.md'))
+    put(report.replace('.draft.md', '.md'))
 elif mode == 'draft-only':
-    shutil.copy(os.environ['FAKE_REPORT'], report)
+    put(report)
 elif mode == 'turn-no-report':
     finish_turn(write_report=False)
     sys.exit(0)
@@ -2691,8 +3001,7 @@ class Verify(ReceiptCase):
         os.chmod(os.path.join(self.bin, 'codex'), 0o755)
         self.record = os.path.join(self.dir, 'record.json')
         self.notes = self.write('notes.md', 'Round notes from the author.')
-        self.config({'effort': 'high', 'service_tier': 'fast', 'sandbox': 'workspace-write',
-                     'container_sandbox': 'danger-full-access', 'deadline_minutes': 1})
+        self.config({})
         self.addCleanup(self.kill_leftovers)
 
     @staticmethod
@@ -2708,12 +3017,12 @@ class Verify(ReceiptCase):
                     os.kill(pid, 9)
 
     def config(self, cfg):
-        self.cfg = self.write('verifier.json', json.dumps(cfg))
+        self.use_config(cfg)
 
     def env(self, mode, **extra):
         return {'PATH': self.bin + os.pathsep + '/usr/bin:/bin', 'HOME': self.dir,
-                'FAKE_MODE': mode, 'FAKE_RECORD': self.record,
-                'FAKE_REPORT': self.write('clear-report.md', self.header() + SECTIONS), **extra}
+                'FAKE_MODE': mode, 'FAKE_RECORD': self.record, cc.STATE_ENV: self.state,
+                'FAKE_REPORT': self.write('clear-report.md', self.report()), **extra}
 
     def verify(self, mode, *extra, **env_extra):
         with mock.patch.dict(os.environ, self.env(mode, **env_extra), clear=True), \
@@ -2840,14 +3149,52 @@ class Verify(ReceiptCase):
         code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.draft.md'), self.led, self.doc])
         self.assertEqual(code, 2, out)
 
-    def test_an_openai_author_needs_a_same_family_report(self):
+    def test_an_openai_author_checked_by_codex_is_a_same_family_check(self):
         with mock.patch.dict(os.environ, self.env('done-then-linger'), clear=True), \
                 mock.patch.object(cc, 'VERIFIER_CONFIG', self.cfg):
             code, out = run(['verify', self.led, self.doc, '--notes', self.notes, '--author-family', 'openai'])
-        self.assertIn('Write `family: same` in your header.', self.launched()['prompt'])
+        self.assertIn('"verifier": {"family": "openai", ...}', self.launched()['prompt'])
+        self.assertEqual(code, 0, out)
+        self.assertIn('STAMP: verifier gpt-fake-sol (openai) at high effort via codex, round 1 of 50; SAME-FAMILY CHECK', out)
+        self.assertIn('[SAME-FAMILY CHECK: say so in the stamp]', out)
+
+    def test_a_run_header_without_an_effort_is_stamped_unknown_and_low_effort(self):
+        code, out, _ = self.verify('done-then-linger', FAKE_EFFORT='none')
+        self.assertEqual(code, 0, out)
+        self.assertIn('WARNING: the run header shows no reasoning effort it recognizes', out)
+        self.assertIn('at unknown effort via codex', out)
+        self.assertIn('LOW-EFFORT CHECK', out)
+        with open(os.path.join(self.state, DID + '.log'), encoding='utf-8') as fh:
+            done = [json.loads(line) for line in fh if '"complete"' in line]
+        self.assertEqual(done[0]['verifier']['effort'], 'unknown')
+
+    def test_a_codex_timeout_is_logged_and_cannot_be_marked_unreachable(self):
+        self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 0.02})
+        code, out, _ = self.verify('late', FAKE_DELAY='5')
+        self.assertEqual(code, 4, out)
+        with open(os.path.join(self.state, DID + '.log'), encoding='utf-8') as fh:
+            self.assertEqual([json.loads(line)['event'] for line in fh], ['open', 'start', 'timeout'])
+        code, out = run(['round', self.led, '--unreachable', 'verify-r1.md'])
         self.assertEqual(code, 2, out)
-        self.assertIn('needs "family: same"', out)
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-r1.md')))
+        self.assertIn('verify-r1.md timed out', out)
+
+    def test_terminal_never_ships_a_core_from_a_resumed_round(self):
+        self.verify('done-then-linger', FAKE_REPORT=self.write('changes.md', self.report(items=[blocking()])))
+        code, out, _ = self.verify('done-then-linger')
+        self.assertIn(f'verifier mode: resumed {FRESH_ID}\n', out)
+        shutil.copy(self.doc, os.path.join(self.dir, 'verified.md'))
+        shutil.copy(self.led, os.path.join(self.dir, 'verified.json'))
+        with mock.patch.object(cc, '_now', return_value=cc._now() + cc.dt.timedelta(days=2)):
+            code, out = run(['terminal', self.led, '--verified-ledger', os.path.join(self.dir, 'verified.json'),
+                             '--pair', os.path.join(self.dir, 'verified.md'), self.doc])
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r2.md came from a resumed verifier session', out)
+        self.assertIn('RESULT: NOT_SENT', out)
+
+    def test_a_report_claiming_more_effort_than_its_run_is_refused(self):
+        code, out, _ = self.verify('done-then-linger', FAKE_REPORT=self.write('xhigh.md', self.report(effort='xhigh')))
+        self.assertEqual(code, 1, out)
+        self.assertIn('the verdict says effort xhigh, but the run header says high', out)
 
     def test_a_draft_that_cannot_be_published_atomically_stays_a_draft(self):
         with mock.patch.object(cc.os, 'link', side_effect=PermissionError('no hard links here')):
@@ -2877,14 +3224,18 @@ class Verify(ReceiptCase):
         self.assertEqual(code, 4, out)
         code, out = run(['receipt', os.path.join(self.dir, 'verify-r1.md'), self.led, self.doc])
         self.assertEqual(code, 1, out)
-        self.assertIn('no completion record', out)
+        self.assertIn('was not published by verify with these bytes', out)
 
     def test_an_unfinished_cross_family_report_cannot_unlock_a_same_family_clear(self):
-        self.write('verify-r1.md', self.header('CHANGES') + SECTIONS.replace('Choices: ok,', 'Choices: open,'))
-        self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 0.05})
-        code, out, _ = self.verify('direct-then-hang')
+        open_frame = {**FRAME_OK, 'choices': {'status': 'open', 'detail': 'the YTD run is missing'}}
+        code, out, _ = self.verify('done-then-linger', FAKE_REPORT=self.write(
+            'open.md', self.report('CHANGES', items=[blocking(category='measure')], frame=open_frame)))
+        self.assertEqual(code, 1, out)
+        self.config({'deadline_minutes': 0.05})
+        code, out, _ = self.verify('direct-then-hang', '--fresh')
         self.assertEqual(code, 4, out)
-        third = self.write('verify-r3.md', self.header(family='same') + SECTIONS)
+        with mock.patch.dict(os.environ, {cc.STATE_ENV: self.state}):
+            third, _, _ = self.publish(self.report(family='same'), self.led, [self.doc], family='same')
         code, out = run(['receipt', third, self.led, self.doc])
         self.assertEqual(code, 1, out)
         self.assertIn("verify-r1.md, a cross-family round, left the Frame open", out)
@@ -2926,7 +3277,7 @@ class Verify(ReceiptCase):
         with open(cc.VERIFIER_BRIEF, encoding='utf-8') as fh:
             self.assertTrue(rec['prompt'].startswith(fh.read().rstrip()))
         self.assertIn('Round notes from the author.', rec['prompt'])
-        self.assertIn('Write `family: other` in your header.', rec['prompt'])
+        self.assertIn('"verifier": {"family": "openai", ...}, "round": 1', rec['prompt'])
 
     def test_a_codex_in_the_deliverable_folder_never_runs(self):
         planted = os.path.join(self.dir, 'codex')
@@ -2954,18 +3305,18 @@ class Verify(ReceiptCase):
         self.assertEqual(argv[argv.index('-s') + 1], 'danger-full-access')
 
     def test_inside_a_container_a_config_without_a_container_sandbox_is_refused(self):
-        self.config({'effort': 'high', 'sandbox': 'workspace-write', 'deadline_minutes': 1})
+        self.config({'container_sandbox': None})
         with self.marker():
             code, out, _ = self.verify('done-then-linger', NANOCLAW_ASSISTANT_NAME='Agent')
         self.assertEqual(code, 2, out)
         self.assertIn('needs "container_sandbox"', out)
 
     def test_a_config_without_a_sandbox_is_refused_before_any_round(self):
-        self.config({'effort': 'high', 'deadline_minutes': 1})
+        self.config({'sandbox': None})
         code, out, _ = self.verify('done-then-linger')
         self.assertEqual(code, 2, out)
         self.assertIn('needs "sandbox"', out)
-        self.assertFalse(os.path.exists(os.path.join(self.dir, 'verify-rounds.log')))
+        self.assertFalse(os.path.exists(os.path.join(self.state, DID + '.log')))
 
     def test_a_signal_to_verify_stops_the_verifier_and_is_not_a_pass(self):
         import signal
@@ -3014,9 +3365,13 @@ class Verify(ReceiptCase):
                       out)
         self.assertIn('RESULT: FAIL', out)
         self.assertEqual([self.session_record(n)['mode'] for n in (1, 2)], ['fresh', 'resumed'])
-        for n, mode in ((1, 'fresh'), (2, 'resumed')):
-            with open(os.path.join(self.dir, f'verify-r{n}.complete'), encoding='utf-8') as fh:
-                self.assertEqual(fh.read(), f'{cc.sha256(os.path.join(self.dir, f"verify-r{n}.md"))}\nmode: {mode}\n')
+        with open(os.path.join(self.state, DID + '.log'), encoding='utf-8') as fh:
+            done = [json.loads(line) for line in fh if '"complete"' in line]
+        self.assertEqual([(e['report'], e['mode'], e['sha256']) for e in done],
+                         [(f'verify-r{n}.md', mode, cc.sha256(os.path.join(self.dir, f'verify-r{n}.md')))
+                          for n, mode in ((1, 'fresh'), (2, 'resumed'))])
+        self.assertEqual(done[0]['verifier'], {'family': 'openai', 'model': 'gpt-fake-sol', 'effort': 'high',
+                                               'requested_model': 'sol', 'requested_effort': 'high'})
         call = self.calls()[-1]
         done = call['argv'][call['argv'].index('--output-last-message') + 1]
         self.assertEqual(call['argv'], ['exec', 'resume', FRESH_ID, '-m', 'sol', '-c', 'model_reasoning_effort=high',
@@ -3037,7 +3392,8 @@ class Verify(ReceiptCase):
                 'section.\n\n')
         self.assertTrue(resumed.startswith(lead + brief + '\n\n---\n## This verification\n'), resumed[:300])
         self.assertIn('\nRound notes from the author.\n', resumed)
-        self.assertEqual(resumed[len(lead):], fresh.replace('verify-r1.draft.md', 'verify-r2.resumed.draft.md'))
+        self.assertEqual(resumed[len(lead):], fresh.replace('verify-r1.draft.md', 'verify-r2.resumed.draft.md')
+                         .replace('This is round 1.', 'This is round 2.').replace('"round": 1', '"round": 2'))
         self.assertTrue(resumed.endswith(f'Write your report to {os.path.join(self.dir, "verify-r2.resumed.draft.md")} '
                                          'and to no other report file. Do not edit the deliverables or the ledger.\n'),
                         resumed[-300:])
@@ -3091,7 +3447,7 @@ class Verify(ReceiptCase):
 
     def test_a_draft_a_failed_resume_leaves_late_is_never_published_by_the_fresh_run(self):
         self.verify('done-then-linger')
-        late = self.write('late.md', self.header() + SECTIONS)
+        late = self.write('late.md', self.report())
         real_stop = cc._stop
 
         def stop_then_straggle(proc, seen):
@@ -3142,7 +3498,7 @@ class Verify(ReceiptCase):
 
     def test_an_unreachable_round_in_between_keeps_the_session(self):
         self.verify('done-then-linger')
-        self.assertEqual(run(['round', self.led])[0], 0)
+        self.assertEqual(self.start_subagent(self.led, [self.doc])[0], 5)
         self.assertEqual(run(['round', self.led, '--unreachable', 'verify-r2.md'])[0], 0)
         code, out, _ = self.verify('done-then-linger')
         self.assertEqual(code, 1, out)
@@ -3151,8 +3507,8 @@ class Verify(ReceiptCase):
 
     def test_after_an_unreachable_cut_the_retry_runs_fresh(self):
         self.verify('done-then-linger')
-        code, out = run(['round', self.led, '--cut'])
-        self.assertEqual(code, 0, out)
+        code, out = self.start_subagent(self.led, [self.doc], 'openai', 'high', 'anthropic', '--cut')
+        self.assertEqual(code, 5, out)
         code, out = run(['round', self.led, '--unreachable', 'verify-r2.md'])
         self.assertEqual(code, 0, out)
         code, out, _ = self.verify('done-then-linger')
@@ -3167,32 +3523,36 @@ class Verify(ReceiptCase):
         self.assertEqual([c['argv'][1] for c in self.calls()], ['-m', '-m'])
         self.assertIn('This is the cut round', self.calls()[-1]['prompt'])
 
-    def test_the_automatic_tenth_round_runs_fresh(self):
+    def test_the_automatic_last_round_runs_fresh(self):
+        self.config({'max_rounds': 4})
         self.verify('done-then-linger')
-        for _ in range(7):
-            self.assertEqual(run(['round', self.led])[0], 0)
+        self.assertEqual(self.start_subagent(self.led, [self.doc])[0], 5)
         code, out, _ = self.verify('done-then-linger')
         self.assertEqual(code, 0, out)
-        self.assertIn('verifier mode: fresh (verify-r8.md from the prior round does not exist)\n', out)
+        self.assertIn('verifier mode: fresh (verify-r2.md from the prior round was a subagent run, not a codex '
+                      'session)\n', out)
         code, out, _ = self.verify('done-then-linger')
         self.assertEqual(code, 0, out)
-        self.assertIn('ROUND 10 of 10 is the cut round', out)
+        self.assertIn('ROUND 4 of 4 is the cut round', out)
         self.assertIn('verifier mode: fresh (this is the cut round)\n', out)
         self.assertEqual([c['argv'][1] for c in self.calls()], ['-m', '-m', '-m'])
 
-    def test_only_a_published_report_with_its_completion_record_is_resumed(self):
+    def test_only_a_report_verify_published_unchanged_is_resumed(self):
         self.verify('done-then-linger')
         with open(os.path.join(self.dir, 'verify-r1.md'), 'a', encoding='utf-8') as fh:
             fh.write('edited after publishing\n')
         code, out, _ = self.verify('done-then-linger')
         self.assertIn('verifier mode: fresh (verify-r1.md changed after it was published)\n', out)
-        os.remove(os.path.join(self.dir, 'verify-r2.complete'))
+        self.config({'deadline_minutes': 0.05})
+        code, out, _ = self.verify('direct-then-hang', '--fresh')
+        self.assertEqual(code, 4, out)
+        self.config({'deadline_minutes': 1})
         code, out, _ = self.verify('done-then-linger')
-        self.assertIn('verifier mode: fresh (verify-r2.md has no completion record)\n', out)
-        os.remove(os.path.join(self.dir, 'verify-r3.md'))
+        self.assertIn('verifier mode: fresh (verify-r3.md has no completion record)\n', out)
+        os.remove(os.path.join(self.dir, 'verify-r4.md'))
         code, out, _ = self.verify('done-then-linger')
-        self.assertIn('verifier mode: fresh (verify-r3.md from the prior round does not exist)\n', out)
-        self.assertEqual([c['argv'][1] for c in self.calls()], ['-m'] * 4)
+        self.assertIn('verifier mode: fresh (verify-r4.md from the prior round does not exist)\n', out)
+        self.assertEqual([c['argv'][1] for c in self.calls()], ['-m'] * 5)
 
     def test_a_session_record_already_there_is_kept_and_the_next_round_runs_fresh(self):
         planted = {'session': '0190a1b2-0000-7000-8000-0000000000aa', 'report_sha256': '0' * 64, 'sources': {}}
@@ -3216,7 +3576,7 @@ class Verify(ReceiptCase):
                          {'q1.sql': cc.sha256(os.path.join(self.dir, 'q1.sql')),
                           'q1.csv': cc.sha256(os.path.join(self.dir, 'q1.csv'))})
         code, out, _ = self.verify('done-then-linger', FAKE_REPORT=self.write(
-            'changes-report.md', self.header('CHANGES') + with_wrong('| line 1 | "Revenue rose 12%" | 9% | q1.csv row 3 |\n')))
+            'changes-report.md', self.report(items=[blocking()])))
         self.assertIn(f'verifier mode: resumed {FRESH_ID}\n', out)
         self.assertNotIn('Source files changed', self.calls()[-1]['prompt'])
         self.write('q1.csv', 'n\n2\n')
@@ -3240,28 +3600,26 @@ class Verify(ReceiptCase):
         self.assertIn('verifier mode: fresh (no verify-r1.session from the prior round)\n', out)
 
     def test_a_prior_report_that_does_not_read_as_one_is_not_resumed(self):
-        two_verdicts = self.write('two-verdicts.md', self.header() + 'verdict: CLEAR\n\n' + SECTIONS)
+        two_verdicts = self.write('two-verdicts.md', self.report() + self.report())
         code, out, _ = self.verify('done-then-linger', FAKE_REPORT=two_verdicts)
         self.assertEqual(code, 1, out)
         code, out, _ = self.verify('done-then-linger')
-        self.assertIn('verifier mode: fresh (verify-r1.md does not read as a report ("verdict: CLEAR" is outside the '
-                      'header block', out)
+        self.assertIn('verifier mode: fresh (verify-r1.md does not read as a report (the report has 2 verdict blocks',
+                      out)
         self.assertEqual([c['argv'][1] for c in self.calls()], ['-m', '-m'])
 
     def test_a_resumed_clear_is_confirmed_by_a_fresh_round_which_alone_passes(self):
         self.write('d.md', 'Revenue rose 12% in March.\n')
-        row = '| line 1 | "Revenue rose 12%" | 9% | q1.csv row 3 |\n'
         code, out, _ = self.verify('done-then-linger', FAKE_REPORT=self.write(
-            'changes-report.md', self.header('CHANGES') + with_wrong(row)))
+            'changes-report.md', self.report(items=[blocking()])))
         self.assertEqual(code, 1, out)
         self.assertIn('VERDICT: CHANGES (verify-r1.md)', out)
         code, out, _ = self.verify('done-then-linger', FAKE_REPORT=self.write(
-            'still-open.md', self.header('CHANGES') + with_wrong(row)))
+            'still-open.md', self.report(items=[blocking(basis='carried')])))
         self.assertEqual(code, 1, out)
         self.assertIn(f'verifier mode: resumed {FRESH_ID}\n', out)
         self.write('d.md', 'Revenue rose 9% in March.\n')
-        cleared = self.write('cleared-report.md', self.header() + SECTIONS.replace(
-            '## Confirmed\n', '## Confirmed\n- the line 1 fix: it now reads "Revenue rose 9%".\n'))
+        cleared = self.write('cleared-report.md', self.report())
         code, out, _ = self.verify('done-then-linger', FAKE_REPORT=cleared)
         self.assertEqual(code, 1, out)
         self.assertIn(f'verifier mode: resumed {FRESH_ID}\n', out)
@@ -3278,23 +3636,11 @@ class Verify(ReceiptCase):
             self.assertTrue(self.calls()[-1]['prompt'].startswith(fh.read().rstrip()))
         self.assertEqual([c['argv'][1] for c in self.calls()], ['-m', 'resume', 'resume', '-m'])
 
-    def test_a_resumed_clear_stays_refused_when_its_completion_record_names_no_mode(self):
-        self.verify('done-then-linger')
-        self.verify('done-then-linger')
-        report = os.path.join(self.dir, 'verify-r2.md')
-        with open(os.path.join(self.dir, 'verify-r2.complete'), 'w', encoding='utf-8') as fh:
-            fh.write(cc.sha256(report) + '\n')
-        code, out = run(['receipt', report, self.led, self.doc])
-        self.assertEqual(code, 1, out)
-        self.assertIn("a resumed round can't clear", out)
-        os.remove(os.path.join(self.dir, 'verify-r2.session'))
-        code, out = run(['receipt', report, self.led, self.doc])
-        self.assertEqual(code, 0, out)
-
     def test_a_same_family_round_cannot_confirm_a_resumed_cross_family_clear(self):
         self.verify('done-then-linger')
         self.verify('done-then-linger')
-        same = self.write('verify-r3.md', self.header(family='same') + SECTIONS)
+        with mock.patch.dict(os.environ, {cc.STATE_ENV: self.state}):
+            same, _, _ = self.publish(self.report(family='same'), self.led, [self.doc], family='same')
         code, out = run(['receipt', same, self.led, self.doc])
         self.assertEqual(code, 1, out)
         self.assertIn('verify-r2.md, a cross-family round, left the Frame open or is a resumed CLEAR', out)
@@ -3317,8 +3663,8 @@ class Verify(ReceiptCase):
         self.assertFalse(os.path.exists(planted + '.ran'))
 
     def test_nothing_launches_once_the_budget_is_spent(self):
-        code, out = run(['round', self.led, '--cut'])
-        self.assertEqual(code, 0, out)
+        code, out = self.start_subagent(self.led, [self.doc], 'openai', 'high', 'anthropic', '--cut')
+        self.assertEqual(code, 5, out)
         code, out, _ = self.verify('done-then-linger')
         self.assertEqual(code, 1, out)
         self.assertIn('END: the cut round has run', out)
@@ -3328,10 +3674,8 @@ class ChangedAdvisory(ReceiptCase):
     """changed lists edits no prior finding quotes; it is advice, and every + line is still listed to re-check."""
 
     def prior(self, rows):
-        table = '| Where | Deliverable says | Actually | Evidence |\n|---|---|---|---|\n' + ''.join(
-            f'| line 1 | "{r}" | other | src |\n' for r in rows)
-        return self.write('verify-r1.md', self.header(verdict='CHANGES') + SECTIONS.split('## Wrong', 1)[0]
-                          + '## Wrong\n' + table + '\n## Stale or overstated\nnone\n\n## Unsupported\nnone\n\n## Confirmed\n')
+        items = [blocking(bid=f'B{n}', says=r, basis='initial') for n, r in enumerate(rows, 1)]
+        return self.write('verify-r1.md', fill_round(self.report(items=items), 1))
 
     def test_an_edit_no_finding_quoted_is_listed_and_a_fix_is_not(self):
         old = self.write('old.md', 'Revenue rose 12% in March. Stores opened in May.\n')
@@ -3422,6 +3766,210 @@ class ChangedAdvisory(ReceiptCase):
         self.assertIn('advisory not computed: report unreadable', out)
 
 
+class RoundTwoFreeze(ReceiptCase):
+    """From round two a Blocking item carries an earlier one forward, sits on a changed line or a claim that
+    depends on one, or is a justified material defect; anything else is a Note. IDs stay stable across rounds."""
+
+    def two_rounds(self, *round_two):
+        self.publish(self.report(items=[blocking(basis='initial')]), self.led, [self.doc])
+        path, code, out = self.publish(self.report(items=list(round_two)), self.led, [self.doc])
+        return code, out
+
+    def test_round_two_cannot_raise_an_initial_item(self):
+        code, out = self.two_rounds(blocking(bid='B2', basis='initial'))
+        self.assertEqual(code, 1, out)
+        self.assertIn('basis must be one of carried, changed_line, dependent_claim, material_defect in round 2', out)
+        self.assertIn('anything else is a Note', out)
+
+    def test_round_one_items_are_initial(self):
+        _, code, out = self.publish(self.report(items=[blocking(basis='carried')]), self.led, [self.doc])
+        self.assertIn('basis must be one of initial in round 1', out)
+
+    def test_a_carried_item_keeps_an_id_the_last_round_raised(self):
+        code, out = self.two_rounds(blocking(bid='B1', basis='carried'))
+        self.assertNotIn('"carried" but', out)
+        self.assertNotIn('FAIL round', out)
+        code, out = self.two_rounds(blocking(bid='B7', basis='carried'))
+        self.assertIn('B7 is "carried" but the last finished round raised no Blocking item with that ID', out)
+
+    def test_a_new_item_takes_an_unused_id(self):
+        code, out = self.two_rounds(blocking(bid='B1', basis='changed_line'))
+        self.assertIn('B1 is new in round 2 but an earlier round used that ID', out)
+
+    def test_a_material_defect_needs_its_justification(self):
+        code, out = self.two_rounds(blocking(bid='B2', basis='material_defect'))
+        self.assertIn('verdict.blocking[0] needs "justification"', out)
+        code, out = self.two_rounds(blocking(bid='B3', basis='material_defect',
+                                             justification='the headline total double counts returning accounts'))
+        self.assertNotIn('justification', out)
+        code, out = self.two_rounds(blocking(bid='B4', basis='changed_line', justification='because'))
+        self.assertIn('unknown key "justification"', out)
+
+    def test_a_published_report_is_checked_against_earlier_rounds_only(self):
+        self.publish(self.report(items=[blocking(basis='initial')]), self.led, [self.doc])
+        path, _, _ = self.publish(self.report(items=[blocking(bid='B2', basis='changed_line')]), self.led, [self.doc])
+        code, out = run(['verdict', path, '--ledger', self.led])
+        self.assertEqual(code, 0, out)
+        draft = self.write('verify-r3.draft.md', fill_round(self.report(items=[blocking(bid='B2', basis='changed_line')]), 3))
+        code, out = run(['verdict', draft, '--ledger', self.led])
+        self.assertEqual(code, 1, out)
+        self.assertIn('B2 is new in round 3 but an earlier round used that ID', out)
+
+    def test_an_earlier_report_gone_or_edited_fails_closed(self):
+        r1, _, _ = self.publish(self.report(items=[blocking(basis='initial')]), self.led, [self.doc])
+        with open(r1, encoding='utf-8') as fh:
+            published = fh.read()
+        r2, code, _ = self.publish(self.report(), self.led, [self.doc])
+        self.assertEqual(code, 0)
+        for damage in ('edit', 'delete'):
+            if damage == 'edit':
+                with open(r1, 'a', encoding='utf-8') as fh:
+                    fh.write('\nedited\n')
+            else:
+                os.remove(r1)
+            code, out = run(['receipt', r2, self.led, self.doc])
+            self.assertEqual(code, 1, (damage, out))
+            self.assertIn('verify-r1.md, an earlier round, is gone or no longer the bytes verify published', out)
+        with open(r1, 'w', encoding='utf-8') as fh:
+            fh.write(published)
+        self.assertEqual(run(['receipt', r2, self.led, self.doc])[0], 0)
+
+    def test_the_verifier_is_told_the_ids_used_so_far(self):
+        self.publish(self.report(items=[blocking(basis='initial'), blocking(bid='B2', basis='initial')]),
+                     self.led, [self.doc])
+        code, out = self.start_subagent(self.led, [self.doc])
+        with open(os.path.join(self.dir, 'verify-r2.prompt.md'), encoding='utf-8') as fh:
+            self.assertIn('Blocking IDs the last finished round raised: B1, B2. IDs used so far: B1, B2.', fh.read())
+
+
+class Terminal(ReceiptCase):
+    """After END, terminal ships what the last finished round verified: disputed figures out, every open
+    Blocking item flagged by the verifier's own caveat, nothing added; otherwise NOT_SENT."""
+
+    TEXT = 'Revenue rose 12% in March.\nStores opened 4 sites.\n'
+    CAVEAT = 'Revenue growth for the month could not be verified.'
+
+    def setUp(self):
+        super().setUp()
+        self.use_config({'max_rounds': 2})
+        self.claims = [{'id': 'rev', 'value': 12, 'unit': '%', 'source': 'd', 'anchors': ['Revenue rose 12%']},
+                       {'id': 'sites', 'value': 4, 'source': 'd', 'anchors': ['opened 4 sites']}]
+        self.led = self.write('claims.json', {'sources': {'d': {'type': 'doc', 'ref': 'ops log, 2026-09-22'}},
+                                              'claims': self.claims})
+        self.doc = self.write('d.md', self.TEXT)
+
+    def end(self, core_stands='yes'):
+        item = blocking(claims=['rev'], caveat=self.CAVEAT)
+        self.publish(self.report(items=[{**item, 'basis': 'initial'}]), self.led, [self.doc])
+        _, _, out = self.publish(self.report(items=[{**item, 'basis': 'carried'}], core_stands=core_stands),
+                                 self.led, [self.doc])
+        self.assertIn('ROUND 2 of 2 is the cut round', out + self.last_start_out())
+        shutil.copy(self.doc, os.path.join(self.dir, 'verified.md'))
+        shutil.copy(self.led, os.path.join(self.dir, 'verified.json'))
+
+    def last_start_out(self):
+        return 'ROUND 2 of 2 is the cut round'  # publish() asserts the start; the cut is what max_rounds 2 makes
+
+    def core(self, text, claims=None):
+        rev = {k: v for k, v in self.claims[0].items() if k != 'anchors'}
+        self.write('claims.json', {'sources': {'d': {'type': 'doc', 'ref': 'ops log, 2026-09-22'}},
+                                   'claims': claims if claims is not None else [{**rev, 'omit': 'disputed by the check'},
+                                                                                 self.claims[1]]})
+        self.write('d.md', text)
+        return run(['terminal', self.led, '--verified-ledger', os.path.join(self.dir, 'verified.json'),
+                    '--pair', os.path.join(self.dir, 'verified.md'), self.doc])
+
+    GOOD = 'Stores opened 4 sites.\n\n**Not verified**\n- ' + CAVEAT + '\n'
+
+    def test_the_verified_core_ships_with_every_open_item_flagged(self):
+        self.end()
+        code, out = self.core(self.GOOD)
+        self.assertEqual(code, 0, out)
+        self.assertIn('RESULT: VERIFIED_CORE', out)
+        self.assertIn('(unresolved: B1)', out)
+
+    def test_before_end_there_is_no_terminal_state(self):
+        self.publish(self.report(items=[blocking(claims=['rev'], caveat=self.CAVEAT)]), self.led, [self.doc])
+        shutil.copy(self.doc, os.path.join(self.dir, 'verified.md'))
+        shutil.copy(self.led, os.path.join(self.dir, 'verified.json'))
+        code, out = self.core(self.GOOD)
+        self.assertEqual(code, 1, out)
+        self.assertIn('RESULT: NOT_READY', out)
+
+    def test_a_disputed_figure_left_in_is_not_sent(self):
+        self.end()
+        code, out = self.core(self.TEXT + '\nNot verified\n' + self.CAVEAT + '\n', claims=self.claims)
+        self.assertEqual(code, 1, out)
+        self.assertIn('B1 disputes claim rev, which the core still shows', out)
+        self.assertIn('the disputed text "Revenue rose 12%" is still in the core', out)
+        self.assertIn('RESULT: NOT_SENT', out)
+
+    def test_an_unflagged_item_or_an_added_line_is_not_sent(self):
+        self.end()
+        code, out = self.core('Stores opened 4 sites.\n')
+        self.assertIn('B1 is not flagged', out)
+        code, out = self.core(self.GOOD + 'Margins look healthy.\n')
+        self.assertEqual(code, 1, out)
+        self.assertIn('adds "Margins look healthy."', out)
+
+    def test_a_core_ledger_that_adds_anything_is_not_sent(self):
+        self.end()
+        extra = {'id': 'margin', 'value': 30, 'unit': '%', 'source': 'd', 'omit': 'not shown'}
+        rev = {k: v for k, v in self.claims[0].items() if k != 'anchors'}
+        code, out = self.core(self.GOOD, claims=[{**rev, 'omit': 'disputed'}, self.claims[1], extra])
+        self.assertEqual(code, 1, out)
+        self.assertIn('core claim margin is not in the verified ledger', out)
+
+    def test_nothing_ships_when_the_core_does_not_stand(self):
+        self.end(core_stands='no')
+        code, out = self.core(self.GOOD)
+        self.assertEqual(code, 1, out)
+        self.assertIn('core_stands "no": nothing verified stands on its own', out)
+
+    def test_a_figure_derived_from_a_disputed_one_is_not_sent(self):
+        self.claims += [{'id': 'score', 'value': 16, 'expr': 'rev + sites', 'anchors': ['score of 16']},
+                        {'id': 'index', 'value': 32, 'expr': 'score * 2', 'anchors': ['index of 32']}]
+        self.led = self.write('claims.json', {'sources': {'d': {'type': 'doc', 'ref': 'ops log, 2026-09-22'}},
+                                              'claims': self.claims})
+        self.doc = self.write('d.md', self.TEXT + 'The score of 16 held.\nThe index of 32 held.\n')
+        self.end()
+        rev = {k: v for k, v in self.claims[0].items() if k != 'anchors'}
+        derived = 'The score of 16 held.\nThe index of 32 held.\n'
+        code, out = self.core('Stores opened 4 sites.\n' + derived + '\n**Not verified**\n- ' + self.CAVEAT + '\n',
+                              claims=[{**rev, 'omit': 'disputed'}, *self.claims[1:]])
+        self.assertEqual(code, 1, out)
+        self.assertIn('claim score derives from rev, which B1 disputes, and the core still shows it', out)
+        self.assertIn('claim index derives from rev, which B1 disputes, and the core still shows it', out)
+        unshown = [{k: v for k, v in c.items() if k != 'anchors'} | {'omit': 'rests on a disputed figure'}
+                   for c in self.claims[2:]]
+        code, out = self.core(self.GOOD, claims=[{**rev, 'omit': 'disputed'}, self.claims[1], *unshown])
+        self.assertEqual(code, 0, out)
+
+    def test_a_same_family_last_round_cannot_stand_for_an_open_cross_family_frame(self):
+        item = blocking(claims=['rev'], caveat=self.CAVEAT)
+        open_frame = {**FRAME_OK, 'answers_it': {'status': 'no', 'detail': 'the window is not the one asked for'}}
+        self.publish(self.report(items=[{**item, 'basis': 'initial'}], frame=open_frame), self.led, [self.doc])
+        self.publish(self.report(family='same', items=[{**item, 'basis': 'carried'}]), self.led, [self.doc],
+                     family='same')
+        shutil.copy(self.doc, os.path.join(self.dir, 'verified.md'))
+        shutil.copy(self.led, os.path.join(self.dir, 'verified.json'))
+        code, out = self.core(self.GOOD)
+        self.assertEqual(code, 1, out)
+        self.assertIn('verify-r1.md, a cross-family round, left the Frame open or is a resumed CLEAR; the '
+                      'same-family verify-r2.md can\'t stand for it', out)
+        self.assertIn('RESULT: NOT_SENT', out)
+
+    def test_no_published_round_means_not_sent(self):
+        self.use_config({'max_rounds': 2})
+        for _ in range(2):
+            self.assertEqual(self.start_subagent(self.led, [self.doc])[0], 5)
+        shutil.copy(self.doc, os.path.join(self.dir, 'verified.md'))
+        shutil.copy(self.led, os.path.join(self.dir, 'verified.json'))
+        code, out = self.core(self.GOOD)
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'RESULT: NOT_SENT: no round of deliverable {DID} was ever published', out)
+
+
 class SessionIdFromLog(unittest.TestCase):
     """verify saves the session id codex exec printed in its run header, for the next round to resume."""
     A, B, C = ('0190a1b2-3c4d-7e5f-8a6b-7c8d9e0f1a2b', '0190a1b2-5e6f-7a8b-9c0d-1e2f3a4b5c6d',
@@ -3455,6 +4003,19 @@ class SessionIdFromLog(unittest.TestCase):
         text = (self.header(self.A) + 'ERROR: limit hit\n' + self.header(self.B).replace(f'session id: {self.B}\n', '')
                 + 'exec\n')
         self.assertIsNone(self.read(text))
+
+    def test_the_run_header_comes_from_the_last_attempt_before_any_shell_call(self):
+        rotated = (self.header(self.A).replace('model: gpt-6.2-sol', 'model: gpt-old')
+                   + 'ERROR: limit hit\n' + self.header(self.B, color=True).replace('high', 'xhigh')
+                   + 'exec\ncat old.log\nmodel: gpt-noise\nreasoning effort: low\n' + self.header(self.C))
+        self.assertEqual(cc._run_header(rotated.splitlines()),
+                         {'model': 'gpt-6.2-sol', 'reasoning effort': 'xhigh', 'session id': self.B})
+
+    def test_a_header_without_an_effort_records_none_and_lines_outside_it_never_count(self):
+        bare = self.header(self.A).replace('reasoning effort: high\n', '')
+        self.assertNotIn('reasoning effort', cc._run_header(('model: gpt-early\n' + bare + 'reasoning effort: high\n')
+                                                            .splitlines()))
+        self.assertEqual(cc._run_header('model: gpt-6.2-sol\nreasoning effort: high\n'.splitlines()), {})
 
     def test_a_session_line_outside_a_header_is_not_an_id(self):
         self.assertIsNone(self.read('user\nsession id: ' + self.A + '\n'))

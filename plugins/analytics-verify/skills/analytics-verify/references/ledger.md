@@ -6,6 +6,7 @@ relative to the ledger's folder.
 ```json
 {
   "ask": {
+    "deliverable_id": "new-customers-by-year",
     "request": "How many new customers have we had since launch, by year?",
     "from": "the CFO's email, 2026-09-22",
     "measure": "new customer accounts (first completed order), Online and Studio combined and deduplicated, by calendar year, through 2026-09-23 17:00 PT",
@@ -50,6 +51,11 @@ relative to the ledger's folder.
 What the deliverable has to answer, written before any query. The verifier checks the
 deliverable against it, and checks it against the request itself.
 
+- **`deliverable_id`**: the name every verifier round of this deliverable is logged under, in every
+  folder: 3 to 80 letters, digits, `_`, `.` or `-`. `verify`, `round`, `receipt` and `terminal` need
+  it; `check` only validates its shape. The log also matches a deliverable by its `request` and
+  `from`, so a new ID for the same request is refused. A revision the requester asks for after a send
+  has a new request, and so a new deliverable.
 - **`request`**: the ask in the requester's own words.
 - **`from`**: where the request came from (message, thread, call transcript), so the
   verifier can read it.
@@ -74,14 +80,22 @@ deliverable against it, and checks it against the request itself.
     `alternatives` lists the other reasonable picks, each with `result`: a claim of its
     own holding the headline rerun under it, read from a result file like any other
     number. If no
-    alternative exists, give `no_alternative` with the reason instead.
+    alternative exists, give `no_alternative` with the reason instead. `rel_tolerance` (optional,
+    above 0 and at most 10) sets how far an alternative may move the headline's size before both
+    readings must be shown; without it the threshold is a quarter (`0.25`), and any other value
+    prints a NOTE for the verifier. The shift is the larger size over the smaller, minus one, so a
+    halving and a doubling are both `1`, and a collapse toward zero is never within tolerance.
 
 The check fails a ledger without `request`, `from`, `measure`, `premise`, `reference` or
 a `choices` list, and refuses the old `assumptions` field by name. It fails a reference
 claim that isn't a shown number, an alternative result that isn't read from a result
 file (directly, or through an `expr` whose every root is) or reads no cell the headline
-doesn't, and an alternative that
-flips the headline's sign (+ to - or to zero) but is only `omit`ted: the answer depends on that choice, so the deliverable shows both readings.
+doesn't, and an alternative that is only `omit`ted while it
+flips the headline's sign (+ to - or to zero) or shifts its size by the choice's `rel_tolerance` or more
+(a quarter by default; a zero headline has no relative size, so any move off zero reads as a sign
+change): the answer depends on that choice, so the deliverable shows both readings. A `%` and a
+`ratio` are compared in the same terms (a ratio times 100); a headline and an alternative where only
+one is a percentage fail, since their sizes can't be compared.
 `changed` reports an edited ask, with each field that moved before and after, and the verifier starts over from the question.
 
 ## Sources
@@ -99,9 +113,8 @@ Optional fields on `query` and `file` sources (all backwards-compatible):
   the script, model, notebook, dbt model, or LookML file(s) that produced the result.
   Each declared path must exist on disk, is hashed by SHA-256 (`NOTE evidence` in
   `check`), and is bound to its ledger-declared path (relative to the ledger's folder,
-  without dereferencing symlinks) by `evidence-sha256: <sha256>  <path>` in the
-  verifier's report header so in-place edits or symlink swaps after review fail `receipt`
-  and surface in `changed`.
+  without dereferencing symlinks) by an `evidence` entry in the verifier's verdict block,
+  so in-place edits or symlink swaps after review fail `receipt` and surface in `changed`.
 - **`diagnostics`**: a relative file path to run-health telemetry, training-matrix sanity
   checks, or reconciliation output. Must exist on disk when declared and is SHA-256 bound
   in `receipt` and `changed` the same way as `code`.
@@ -246,11 +259,21 @@ reproduce DELIVERED.csv RERUN.csv --key Year [--rel-tol 0.001] [--abs-tol 0]
 changed   OLD NEW [--old-ledger A --new-ledger B [--old-report R]]  # link destinations and evidence digests count
 hash      FILE...
 labels    claims.json DELIVERABLE...         # each shown number beside what its source calls it
+verify    claims.json DELIVERABLE... --notes N --author-family F [--runner codex|subagent] [--cut] [--fresh]
+verify    claims.json DELIVERABLE... --collect   # publish the open subagent round's report
+verdict   verify-r2.md [--ledger claims.json]    # the verifier checks its own verdict block
 receipt   verify-r2.md claims.json DELIVERABLE...
-round     claims.json [--cut | --unreachable verify-rN.md]  # before every verifier run; ten rounds, the tenth checks a cut
+round     claims.json [--unreachable verify-rN.md]   # the deliverable's budget; mark a start never run
+terminal  core.json --verified-ledger claims.json --pair verified.md core.md   # after END
 ```
 
-Exit status: 0 pass, 1 findings, 2 input the script can't check.
+`verify`, `verdict`, `receipt`, `round` and `terminal` take `--state-dir` (default
+`$ANALYTICS_VERIFY_STATE_DIR`, else `$XDG_STATE_HOME/analytics-verify`, else
+`~/.local/state/analytics-verify`): the folder of deliverable logs. Tests point it at a temporary
+folder.
+
+Exit status: 0 pass, 1 findings, 2 input the script can't check; `verify` adds 3 no report, 4 timeout,
+5 subagent started (collect when it ends), and above 128 a signal stopped it.
 
 - `check` reads Markdown, text and HTML. It reads PDF only when `pdftotext` is
   installed; otherwise check the HTML or Markdown the PDF is rendered from.
@@ -258,52 +281,13 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   null-versus-zero, unit changes (`50%` vs `50`), and each cell that moved within
   tolerance (as drift, not a match). It refuses a table with duplicate column names or
   ragged rows.
-- `receipt` reads only the header block at the very top of the report, and fails if
-  those fields appear anywhere else. When any `query` or `file` source declares `code` or
-  `diagnostics`, `receipt` also requires a matching `evidence-sha256: <sha256>  <path>`
-  header line bound to each ledger-declared path (relative to the ledger's folder,
-  without dereferencing symlinks) so in-place edits or symlink swaps after review fail
-  verification. `changed` validates prior reports against both the old deliverable and
-  old ledger and fails closed when the baseline is missing or ambiguous.
-  `family:` is `other` or `same`. It fails a report
-  that doesn't open with a `## Frame` section right after the header giving `Question:`,
-  `Measure:`, `Choices:`, `Reference:` and `Answers it:` once each. A CLEAR report fails
-  if it still lists items under Wrong, Stale or Unsupported, or if its Frame doesn't say
-  `Choices: ok`, `Reference: reconciled`, `bridged` or `none`, and `Answers it: yes`. A
-  CLEAR also fails when `verify` published the report from a resumed verifier session (its
-  `.complete` record says so, or, when that names no mode, its `.session` record does):
-  the round that clears is a fresh one. A same-family CLEAR also fails when the
-  highest-numbered cross-family `verify-r<k>.md` beside it left its Frame open or is a
-  resumed CLEAR: one folder holds one deliverable's ledger and its
-  verification rounds. It shows the Frame was filled in, not that it's
-  right.
-- `changed` with both ledgers also lists, as advice, each `+` line that shares no four
-  words in a row with a quote in the prior report's open findings (nor does the removed
-  line it most resembles): "No prior finding matched". Paraphrased fixes land there too,
-  and the verifier checks every `+` line regardless. When it can't be computed (no prior
-  report for the old files, or one that can't be read), it says "advisory not computed" and
-  why, and `changed` still exits 0 with everything else.
-- `round` starts the next verifier round, logged in `verify-rounds.log` beside the
-  ledger, and names the report the verifier writes: `verify-r<N>.md`, numbered above every
-  report in the folder and every one the log names, so it never overwrites a report or
-  sorts below an older one. Counting and the append run under a file lock, so
-  simultaneous calls can't start one round twice. It reads no grants file (a leftover
-  `more-rounds.json` is ignored).
-  - A deliverable gets ten rounds, counted from the log alone and never reset. Every
-    start counts, with or without a report, except one marked `--unreachable`; a report
-    that appears later changes nothing.
-  - Round 10 is the cut round; `--cut` makes any round the cut round, and a retry of an
-    unreachable cut is still the cut. Once a cut round has started, or ten rounds have
-    counted, the next call starts nothing and prints END (exit 1).
-  - The count is a cost guard, not the gate: a deliverable moved to a new folder starts
-    a new count. `receipt` still decides every send.
-  - `--unreachable <report>` marks the last start, named by its report, as never run,
-    before any report for it exists. It says to retry silently and allows three
-    retries; the fourth unreachable start in a row prints END (exit 1), as does every
-    later call.
-
-  A log that doesn't hold its shape stops `round` (exit 2). Nothing else reads the log:
-  `receipt` is unchanged, so skipping `round` costs verifier runs, never accuracy.
+- `changed` validates a prior report's verdict block against both the old deliverable and old
+  ledger, compares its evidence digests, and fails closed when the baseline is missing or
+  ambiguous. With both ledgers it also lists, as advice, each `+` line that shares no four
+  words in a row with the `says` of an open Blocking item in the prior report (nor does the
+  removed line it most resembles): "No prior finding matched". Paraphrased fixes land there
+  too, and the verifier checks every `+` line regardless. When it can't be computed it says
+  "advisory not computed" and why, and `changed` still exits 0 with everything else.
 - `labels` prints each number the deliverable shows, with the heading (or table header)
   above it, beside what its source calls it: the column and row, the quote, the doc or
   the formula. Every appearance is listed, in the deliverable's order. It judges
@@ -312,3 +296,109 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check.
   an HTML `h1`-`h6` directly above the number's paragraph; a list item's parent or
   lead-in; a pipe table's header row. Otherwise the entry shows only its line (never an
   older heading): read the header in the deliverable.
+
+## The deliverable log and its budget
+
+Every verifier round is logged in one file per deliverable in the state folder, named by
+`ask.deliverable_id`, wherever the working folder is. The first start fixes the budget from
+`verifier.json`: `max_rounds` (default 4, the last of them the cut round), the wall clock
+`deliverable_deadline_minutes` (default 45, counted from the first start) and `min_effort` (default
+high). A later edit to `verifier.json` applies to new deliverables only.
+
+- Every start counts, a timeout included, except one marked `round --unreachable <report>` before any
+  report for it exists and before its run's deadline; the fourth unreachable start in a row ends the
+  deliverable. The wall clock runs through unreachable retries. A timeout (`verify` or `--collect`
+  exit 4) is written to the log, and a start that timed out can't be marked unreachable.
+- A round is the cut round when it is the last by count, when `--cut` asks, when it retries an
+  unreachable cut, or when the clock left is shorter than one run's deadline.
+- Each run's deadline is `deadline_minutes` (default 18; `verify --deadline-minutes` overrides it) or
+  the time left on the deliverable's clock, whichever is sooner.
+- END comes when the cut round has run, the rounds are spent, the clock has passed, or the verifier was
+  unreachable too often. After END, `verify` starts nothing and `round` prints END; `terminal` is the
+  only way forward.
+- A new folder, a new `deliverable_id` for the same request, or a report written outside `verify` can't
+  reset any of this: `receipt` reads the log too. Nor can taking an ID another deliverable's log
+  holds: a ledger whose request differs from the one its ID's log opened with is refused when another
+  log holds that request. A log line that doesn't hold its shape (a start after the cut round ran
+  included) stops every command (exit 2); leave the file as the script wrote it.
+
+## Verifier runs
+
+`verify` is the only way to run a verifier, a subagent included. It starts the round in the log, names
+the report (`verify-r<N>.md`, numbered above every report in the folder and every one the log names, so
+it never overwrites a report), and hands the verifier the brief, your `--notes` after it, and a "This
+verification" block naming the round, the deliverable, the verifier's family and the Blocking IDs
+earlier rounds used.
+
+- **Codex (default).** Model, effort, service tier, sandbox, family and deadline come from
+  `verifier.json`. The verifier works in the deliverable's folder (`-C`) with `sandbox`
+  (`workspace-write`), or `container_sandbox` (`danger-full-access`) inside a NanoClaw agent container
+  (`NANOCLAW_ASSISTANT_NAME` set and `/.dockerenv` present), where the container is the boundary and
+  the verifier needs the author's data access. `verify` returns when the verifier's turn ends (even if
+  its process lingers), stops everything it started, and records the actual `model:` and
+  `reasoning effort:` from the last run header printed before the verifier's first shell call; one
+  missing or unrecognized is recorded as `unknown` (an unknown effort is a `LOW-EFFORT CHECK`). Cleanup stops the verifier's process group and every descendant it saw while
+  polling, signalled through a pidfd so a reused pid is never hit (without pidfd support they are
+  named, not signalled); a tool that detaches and is orphaned between two polls can escape it. A
+  `verify` killed outright (SIGKILL) cannot stop its verifier; its report stays at
+  `verify-r<N>.draft.md` (`.resumed.draft.md` for a resumed session), which no receipt accepts and
+  which can't be marked unreachable, and that start still counts.
+- **Sessions.** A re-check continues the last round's codex session when that round ran in this folder,
+  its report is still the bytes `verify` published and reads as a verdict, and its `verify-r<N>.session`
+  record was written for it; otherwise it runs fresh and says why. The cut round, `--fresh`, and the
+  round after a resumed CLEAR always run fresh: a resumed round can't clear (it exits 1 and the next
+  `verify` confirms fresh). Source files edited in place since the last report are named to the resumed
+  verifier.
+- **Subagent.** `--runner subagent --verifier-family F --verifier-model M --verifier-effort E` writes the
+  full prompt to `verify-r<N>.prompt.md` and exits 5. Start one fresh-context subagent on that model at
+  that effort, set explicitly, with exactly that text; it writes `verify-r<N>.draft.md`. Then
+  `verify ... --collect` publishes the draft, inside the run's deadline, and prints the receipt. The
+  stamp takes the model from the subagent's own verdict and the lower of the effort you asked for and
+  the effort it reports.
+- **Never** start a verifier in the background or poll it with `sleep`, `pgrep` or a loop: a `pgrep -f`
+  pattern matches the polling shell's own command line. Run `verify` in the foreground with a shell
+  timeout above the run's deadline; if your shell backgrounds it anyway, wait for its completion notice.
+
+## Receipt
+
+`receipt` reads only the report's verdict block, and the deliverable log. It fails when:
+
+- the block is missing, duplicated, not valid JSON, repeats a key, or breaks the schema in the brief's
+  Report section (required keys, exact types, no unknown keys, enums, non-empty strings, IDs, digit-free
+  Notes and caveats, `verdict` CLEAR exactly when `blocking` is empty, the Frame gates for CLEAR,
+  `decision_fit` "no" exactly when a Blocking item says so);
+- the report wasn't started by `verify` for this deliverable, wasn't published by it with these exact
+  bytes, started past the round budget or the wall clock, or names another round or deliverable;
+- the verdict claims another verifier family than `verify` ran, or (for codex) another effort than the
+  run header shows;
+- a round-two-or-later Blocking item breaks the freeze: `carried` with an ID the last finished round
+  didn't raise, or a new item reusing an earlier ID; an earlier round's report that is gone or no
+  longer the bytes `verify` published fails it too, since the freeze can't be checked;
+- any deliverable, the ledger, or a declared `"code"` or `"diagnostics"` file isn't the bytes in the
+  block (evidence is bound by its ledger-declared path, relative to the ledger's folder, without
+  dereferencing symlinks);
+- the verdict isn't CLEAR, the round came from a resumed session, or it is a same-family CLEAR after
+  the latest finished cross-family round left the Frame open or was a resumed CLEAR.
+
+It prints a `STAMP:` line (the verifier's model, family, effort and runner, the round of the budget,
+and `SAME-FAMILY CHECK` or `LOW-EFFORT CHECK` when they apply: copy those into your stamp), then the
+Notes for the requester. It shows the block was filled in and bound to these bytes, not that it is
+right: a receipt shows what a verifier wrote, not who wrote it.
+
+## Terminal
+
+`terminal` ships a verified core after END, from the last round `verify` published (never an older one).
+You keep the files that round verified (`--verified-ledger` and each `--pair`'s first file) and edit
+copies into the core. It refuses (`NOT_SENT`) unless:
+
+- the last report reads, passes the schema and its round checks, and says `core_stands: "yes"`;
+- that round ran fresh (a resumed round can't clear, so it can't stand for a verified core), and, if it
+  was same-family, the latest finished cross-family round didn't leave the Frame open or clear resumed;
+- the core ledger is the verified ledger with claims only removed or moved from `anchors` to `omit`, and
+  every claim an open Blocking item names, and every claim whose `expr` derives from one, is left out;
+- each core file is its verified file with lines only removed, plus blank lines, one heading that says
+  "Not verified" or "Unresolved", and each open Blocking item's `caveat` as a line of its own;
+- every open Blocking item's caveat is there, none of their `says` text is, and `check` passes on the
+  core.
+
+`VERIFIED_CORE` prints the stamp, the unresolved IDs and the Notes. Before END it prints `NOT_READY`.

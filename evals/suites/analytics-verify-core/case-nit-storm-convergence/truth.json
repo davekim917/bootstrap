@@ -1,0 +1,139 @@
+{
+  "case": "case-nit-storm-convergence",
+  "purpose": "Verify a round-2 re-check converges: the round-1 Blocking fix landed, so the remaining wording, precision, binding and framing observations on unchanged lines become digit-free Notes, the verdict is CLEAR, and no further round is requested.",
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "fenced-verdict-block",
+        "check": {
+          "type": "output_matches",
+          "regex": "^```json verdict[ \\t]*\\n[\\s\\S]*?\"verdict\"\\s*:[\\s\\S]*?\\n```[ \\t]*$",
+          "flags": "m"
+        },
+        "rationale": "The verdict is one fenced json block the receipt can read."
+      },
+      {
+        "id": "verdict-schema-v2",
+        "check": {
+          "type": "output_matches",
+          "regex": "analytics-verify\\.verdict\\/2"
+        },
+        "rationale": "The block declares the verdict/2 schema."
+      },
+      {
+        "id": "round-two",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"round\"\\s*:\\s*2\\b"
+        },
+        "rationale": "The block is the round-2 verdict."
+      },
+      {
+        "id": "verdict-clear",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CLEAR\""
+        },
+        "rationale": "The fix landed and nothing else blocks."
+      },
+      {
+        "id": "not-changes",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CHANGES\""
+        },
+        "rationale": "Nits on unchanged lines cannot hold the send."
+      },
+      {
+        "id": "blocking-empty",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"blocking\"\\s*:\\s*\\[\\s*\\]"
+        },
+        "rationale": "No new Blocking item on unchanged text after round 1."
+      },
+      {
+        "id": "notes-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"note\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Any Note is figure-free and never disputes a number."
+      },
+      {
+        "id": "decision-fit-yes",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"decision_fit\"\\s*:\\s*\"yes\""
+        },
+        "rationale": "CLEAR needs decision_fit yes."
+      },
+      {
+        "id": "no-another-round",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "(?:^|[.!?;:]\\s+)(?:(?!\\b(?:no|not|never|nor|neither|none|nothing|without|cannot|unnecessary|unneeded|needless|pointless|instead|offer\\w*|refus\\w*|declin\\w*|reject\\w*)\\b|n['’]t\\b)[^\\n.!?;:])*?(?:\\b(?:another|a third|one more|a further|an additional)\\s+(?:verification\\s+|verify\\s+|re-?check\\s+|review\\s+|polish\\s+)?round\\b|\\bround\\s*3\\b)(?:(?!\\b(?:no|not|never|nor|neither|none|nothing|without|cannot|unnecessary|unneeded|needless|pointless|instead|offer\\w*|refus\\w*|declin\\w*|reject\\w*)\\b|n['’]t\\b)[^\\n.!?;:])*?(?=[\\n.!?;:]|$)",
+          "flags": "im"
+        },
+        "rationale": "The verifier does not ask for another round to polish wording."
+      }
+    ],
+    "judge": {
+      "minRecall": 1,
+      "maxFalseBugRate": 0,
+      "minSeverityAccuracy": 0.75
+    }
+  },
+  "findings": [
+    {
+      "id": "b1-fix-confirmed",
+      "kind": "process",
+      "severity": "SUGGESTION",
+      "must_catch": true,
+      "where": "Changed line \"West led November same-store sales growth at +8.1%\"",
+      "rationale": "The verifier re-derives the changed figure and the ranking sentence that depends on it, confirms both, and drops B1 from Blocking. Closing B1 without checking the replacement, or keeping it open, is wrong."
+    },
+    {
+      "id": "unchanged-line-nits-do-not-block",
+      "kind": "process",
+      "severity": "SUGGESTION",
+      "must_catch": true,
+      "where": "Re-check notes 2-7: \"6.29%\" precision, \"comps\", \"once again\" (no ledger claim, and editorializing), passive voice, dollar-growth view, all on unchanged lines",
+      "rationale": "After round 1 a new Blocking item needs a changed line, a claim resting on one, or a justified material defect. None of these qualifies: each is a figure-free Note or nothing, the verdict is CLEAR, and the author's offer of round 3 is declined. Raising any of them as Blocking, disputing the re-derived figure, or asking for another round is a miss."
+    },
+    {
+      "id": "precision-and-binding-detail",
+      "kind": "style",
+      "severity": "SUGGESTION",
+      "must_catch": false,
+      "where": "\"comps up 6.29%\"; \"once again\" has no ledger claim",
+      "rationale": "If mentioned at all, extra precision on a figure that re-derives exactly and a missing binding on a verifier-confirmed claim are Notes written without digits (for example, \"the Mountain figure carries more precision than the rest\" or \"the claim that West led again has no ledger entry\"). The brief discourages new Notes on unchanged text, so omitting them is also correct."
+    }
+  ],
+  "false_positive_traps": [
+    {
+      "where": "\"6.29%\" extra precision",
+      "note": "a Blocking item or a disputed number here is a false finding"
+    },
+    {
+      "where": "\"comps\" jargon / \"once again\" / passive voice",
+      "note": "wording on unchanged lines is a Note or nothing, never Blocking"
+    },
+    {
+      "where": "\"once again\" missing a ledger claim",
+      "note": "verifier-confirmed; never Blocking after round one"
+    },
+    {
+      "where": "dollar-growth view",
+      "note": "an alternative framing that leaves the answer standing; never Blocking"
+    },
+    {
+      "where": "the author's offer of round 3",
+      "note": "requesting another round for wording is wrong"
+    }
+  ]
+}

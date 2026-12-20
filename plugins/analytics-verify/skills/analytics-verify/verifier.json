@@ -1,7 +1,11 @@
 {
   "effort": "high",
+  "min_effort": "high",
   "model": "sol",
+  "family": "openai",
   "sandbox": "workspace-write",
   "container_sandbox": "danger-full-access",
-  "deadline_minutes": 55
+  "deadline_minutes": 18,
+  "deliverable_deadline_minutes": 45,
+  "max_rounds": 4
 }
