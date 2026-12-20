@@ -49,6 +49,67 @@ export function resolveSkillDir(name, prefer = 'workflow-agents') {
   return null;
 }
 
+const RUNTIME_FAMILY_PLUGINS = new Set(['workflow', 'workflow-agents', 'orchestrate']);
+
+/**
+ * The skills a suite's anchors.json declares, as [{ plugin, skill, required_substrings,
+ * required_references, dispatch_must_name }]. A suite names one skill at the top level
+ * (`skill`, optional `plugin`) or several under `skills`. No anchors, or anchors naming no
+ * skill, means a self-contained suite: [].
+ */
+export function suiteSkills(anchors) {
+  if (!anchors) return [];
+  if (Array.isArray(anchors.skills)) return anchors.skills;
+  if (!anchors.skill) return [];
+  return [
+    {
+      plugin: anchors.plugin,
+      skill: anchors.skill,
+      required_substrings: anchors.required_substrings,
+      required_references: anchors.required_references,
+      dispatch_must_name: anchors.dispatch_must_name,
+    },
+  ];
+}
+
+/**
+ * The skills the static lint checks for a suite. Unlike `suiteSkills`, the suite name stands
+ * in for an absent top-level `skill`, each entry's `dispatch_must_name` falls back to the
+ * suite-level one, and a suite that declares no skill at all throws: a lint with nothing to
+ * check must fail, not pass.
+ */
+export function lintEntries(suite, anchors) {
+  const entries = suiteSkills({ skill: suite, ...anchors }).map((entry) => ({
+    ...entry,
+    dispatch_must_name: entry.dispatch_must_name ?? anchors.dispatch_must_name,
+  }));
+  if (entries.length === 0) throw new Error(`suites/${suite}/anchors.json declares no skills to lint`);
+  return entries;
+}
+
+/**
+ * Resolve one suite skill. A workflow-family skill (no plugin, or a runtime-family plugin)
+ * keeps the strict per-runtime resolution of `resolveSkillDir`. Any other plugin is
+ * single-source — one directory with every runtime's manifest, so there is no port to
+ * mask — and resolves from `plugins/<plugin>/skills/<skill>` for every runtime.
+ */
+export function resolveSuiteSkill({ plugin, skill }, prefer = 'workflow-agents') {
+  if (!plugin || RUNTIME_FAMILY_PLUGINS.has(plugin)) return resolveSkillDir(skill, prefer);
+  const d = path.join(PLUGINS, plugin, 'skills', skill);
+  return fs.existsSync(path.join(d, 'SKILL.md')) ? d : null;
+}
+
+/**
+ * The YAML frontmatter block of a SKILL.md, delimiters included, with the body dropped.
+ * Throws when there is no frontmatter: provisioning an empty routing target would let a
+ * router fail or pass on nothing.
+ */
+export function skillFrontmatter(body, label = 'SKILL.md') {
+  const m = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(body);
+  if (!m) throw new Error(`${label}: SKILL.md has no YAML frontmatter block`);
+  return m[0].endsWith('\n') ? m[0] : `${m[0]}\n`;
+}
+
 /**
  * Is `cmd` an executable on PATH? Used by adapter preflights so a missing agent CLI surfaces as
  * an ENV_ERROR up front, rather than passing preflight and failing mid-run (which would be

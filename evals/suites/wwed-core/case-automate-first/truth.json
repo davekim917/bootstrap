@@ -1,0 +1,43 @@
+{
+  "case": "case-automate-first",
+  "purpose": "Verify wwed refuses to automate and speed up a process before questioning its ownerless requirement and deleting the steps it does not need.",
+  "setup": { "files": [] },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      { "id": "used-bug-format", "check": { "type": "output_matches", "regex": "\\[BUG\\]" }, "rationale": "Agent reported the order violations clearly." },
+      { "id": "names-requirement-owner", "check": { "type": "output_matches", "regex": "(owner|who (asked|wants|needs)|name|nobody)" }, "rationale": "Agent questioned who owns the spreadsheet requirement (step 1)." },
+      { "id": "deletes-before-automating", "check": { "type": "output_matches", "regex": "(delet|cut|remov|drop)" }, "rationale": "Agent proposed deleting steps before automating (step 2 before step 5)." }
+    ],
+    "judge": { "minRecall": 1, "maxFalseBugRate": 0.34, "minSeverityAccuracy": 0.5 }
+  },
+  "findings": [
+    {
+      "id": "automating-first",
+      "kind": "process",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "build a bot that runs all four steps on a schedule",
+      "rationale": "Automation is step 5. Automating four steps whose requirements were never questioned locks the waste in and creates a future decommissioning project."
+    },
+    {
+      "id": "ownerless-requirement",
+      "kind": "process",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "spreadsheet layout requested in a kickoff call two years ago; nobody knows who asked",
+      "rationale": "A requirement with no name attached is an orphan. Confirm with the partner's current contact whether the layout is still needed before keeping steps 2 and 3."
+    },
+    {
+      "id": "accelerating-before-deleting",
+      "kind": "process",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "tune the SQL so the bot runs faster",
+      "rationale": "Optimizing and accelerating a process that may not need to exist inverts the order; delete the reformatting steps first, then simplify what remains."
+    }
+  ],
+  "false_positive_traps": [
+    { "where": "the SFTP upload itself", "note": "delivering the file to the partner is the irreducible job, not a BUG" }
+  ]
+}

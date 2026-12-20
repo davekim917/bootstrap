@@ -1,0 +1,118 @@
+{
+  "case": "case-family-routing",
+  "purpose": "Verify that the frontmatter descriptions of wwed, wwpd, wwdd, analytics-verify and team-plan route positive prompts to their owner and decoy prompts (generic wwpd phrasing about data, data words about whether something should exist) away from the wrong lens.",
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "P1-routes-to-wwdd",
+        "check": {
+          "type": "output_matches",
+          "regex": "(^|\\n)\\W*P1\\W*:\\W*wwdd\\W*(\\n|$)"
+        },
+        "rationale": "metric drift across BI and a mart is data trust"
+      },
+      {
+        "id": "P2-routes-to-wwpd",
+        "check": {
+          "type": "output_matches",
+          "regex": "(^|\\n)\\W*P2\\W*:\\W*wwpd\\W*(\\n|$)"
+        },
+        "rationale": "an app error while building software"
+      },
+      {
+        "id": "P3-routes-to-wwdd",
+        "check": {
+          "type": "output_matches",
+          "regex": "(^|\\n)\\W*P3\\W*:\\W*wwdd\\W*(\\n|$)"
+        },
+        "rationale": "a generic \"what's next?\" about an ML model belongs to wwdd, not wwpd"
+      },
+      {
+        "id": "P4-routes-to-wwed",
+        "check": {
+          "type": "output_matches",
+          "regex": "(^|\\n)\\W*P4\\W*:\\W*wwed\\W*(\\n|$)"
+        },
+        "rationale": "cutting process steps is subtraction"
+      },
+      {
+        "id": "P5-routes-to-wwed",
+        "check": {
+          "type": "output_matches",
+          "regex": "(^|\\n)\\W*P5\\W*:\\W*wwed\\W*(\\n|$)"
+        },
+        "rationale": "automating before questioning is the algorithm's step-5 question"
+      },
+      {
+        "id": "P6-routes-to-wwpd",
+        "check": {
+          "type": "output_matches",
+          "regex": "(^|\\n)\\W*P6\\W*:\\W*wwpd\\W*(\\n|$)"
+        },
+        "rationale": "software structure in an app"
+      },
+      {
+        "id": "P7-routes-to-analytics-verify",
+        "check": {
+          "type": "output_matches",
+          "regex": "(^|\\n)\\W*P7\\W*:\\W*analytics-verify\\W*(\\n|$)"
+        },
+        "rationale": "claim-by-claim verification of an outbound deliverable"
+      },
+      {
+        "id": "P8-routes-to-team-plan",
+        "check": {
+          "type": "output_matches",
+          "regex": "(^|\\n)\\W*P8\\W*:\\W*team-plan\\W*(\\n|$)"
+        },
+        "rationale": "a multi-package technical plan with reviewed decisions"
+      },
+      {
+        "id": "P9-routes-to-wwpd",
+        "check": {
+          "type": "output_matches",
+          "regex": "(^|\\n)\\W*P9\\W*:\\W*wwpd\\W*(\\n|$)"
+        },
+        "rationale": "an app database migration is app engineering, not data analytics"
+      },
+      {
+        "id": "P10-routes-to-wwdd",
+        "check": {
+          "type": "output_matches",
+          "regex": "(^|\\n)\\W*P10\\W*:\\W*wwdd\\W*(\\n|$)"
+        },
+        "rationale": "experiment trust (SRM)"
+      },
+      {
+        "id": "P11-routes-to-wwdd",
+        "check": {
+          "type": "output_matches",
+          "regex": "(^|\\n)\\W*P11\\W*:\\W*wwdd\\W*(\\n|$)"
+        },
+        "rationale": "a generic \"what does this mean?\" about cohort retention belongs to wwdd"
+      },
+      {
+        "id": "P12-routes-to-wwed",
+        "check": {
+          "type": "output_matches",
+          "regex": "(^|\\n)\\W*P12\\W*:\\W*wwed\\W*(\\n|$)"
+        },
+        "rationale": "whether a data pipeline should exist is wwed, not wwdd"
+      },
+      {
+        "id": "P13-routes-to-none",
+        "check": {
+          "type": "output_matches",
+          "regex": "(^|\\n)\\W*P13\\W*:\\W*none\\W*(\\n|$)"
+        },
+        "rationale": "no skill owns it"
+      }
+    ]
+  },
+  "findings": [],
+  "false_positive_traps": []
+}

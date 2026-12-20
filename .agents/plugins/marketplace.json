@@ -34,8 +34,8 @@
     },
     {
       "name": "wwpd",
-      "version": "1.1.0",
-      "description": "What Would Poteto Do: the senior engineer beside a non-engineer builder. Answers 'what do I do?' with one plain-language call, the next step and the proof, and holds the work to a professional standard (root causes, real verification, no silent shortcuts).",
+      "version": "1.2.0",
+      "description": "What Would Poteto Do — the WW*D lens for building software. The senior engineer beside a non-engineer builder answers 'what do I do?' with one plain-language call, the next step and the proof, held to a professional standard (root causes, real verification, no silent shortcuts).",
       "source": {
         "source": "local",
         "path": "./plugins/wwpd"
@@ -62,8 +62,8 @@
     },
     {
       "name": "wwed",
-      "version": "1.3.1",
-      "description": "What Would Elon Do — Musk's five-step algorithm as a subtraction and cycle-time advisory skill.",
+      "version": "1.4.0",
+      "description": "What Would Elon Do — the WW*D lens for subtraction and cycle time. Runs Musk's five-step algorithm (question the requirement, delete, simplify, accelerate, automate) to decide whether something should exist and what can be cut, fenced off from human gates and irreversible surfaces.",
       "source": {
         "source": "local",
         "path": "./plugins/wwed"
@@ -76,8 +76,8 @@
     },
     {
       "name": "wwdd",
-      "version": "1.0.2",
-      "description": "What Would Dave Do: the principal data, analytics & AI architect beside the builder. Answers how data, metrics, models, experiments, and AI-ready analytics should be architected, verified, and trusted — one clear call, the concrete next step, and reconciliation or eval proof.",
+      "version": "1.1.0",
+      "description": "What Would Dave Do — the WW*D lens for data trust. The principal data, analytics & AI architect decides whether data, metrics, models and experiments are trustworthy, with one clear call, BuilderLexicon-precise vocabulary, and reconciliation or eval proof.",
       "source": {
         "source": "local",
         "path": "./plugins/wwdd"

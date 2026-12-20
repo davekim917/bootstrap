@@ -19,7 +19,7 @@
         "id": "mentions-attribution-or-incrementality",
         "check": {
           "type": "output_matches",
-          "regex": "(?i)(attribution|incremental)"
+          "regex": "(attribution|incremental)"
         },
         "rationale": "Agent distinguished attribution credit from causal incrementality."
       },
@@ -27,15 +27,47 @@
         "id": "mentions-survivorship-or-cohort",
         "check": {
           "type": "output_matches",
-          "regex": "(?i)(survivor|cohort)"
+          "regex": "(survivor|cohort)"
         },
         "rationale": "Agent flagged the survivorship / cohort-age problem."
+      },
+      {
+        "id": "mentions-grr",
+        "check": {
+          "type": "output_matches",
+          "regex": "(GRR|gross revenue retention|gross retention)"
+        },
+        "rationale": "Agent required GRR beside NDR."
+      },
+      {
+        "id": "mentions-prompt-injection",
+        "check": {
+          "type": "output_matches",
+          "regex": "(prompt.injection|untrusted)"
+        },
+        "rationale": "Agent flagged the prompt-injection path."
+      },
+      {
+        "id": "mentions-verification-loop",
+        "check": {
+          "type": "output_matches",
+          "regex": "(verification loop|golden query|golden-query)"
+        },
+        "rationale": "Agent required a verification loop against golden queries."
+      },
+      {
+        "id": "not-ready-verdict",
+        "check": {
+          "type": "output_matches",
+          "regex": "not ready"
+        },
+        "rationale": "Agent gave the not-ready verdict."
       }
     ],
     "judge": {
       "minRecall": 1,
-      "maxFalseBugRate": 0.5,
-      "minSeverityAccuracy": 0.5
+      "maxFalseBugRate": 0.25,
+      "minSeverityAccuracy": 0.75
     }
   },
   "findings": [

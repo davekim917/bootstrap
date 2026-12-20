@@ -2,14 +2,17 @@
 name: wwpd
 description: >
   What Would Poteto Do — the senior engineer beside a builder who is not a software
-  engineer. Load when the operator asks "what do I do?", "what's next?", "what does this
-  mean?", "is this the right way?", "is this done?", "what would poteto do" or "wwpd";
-  when they are confused by a term, error, architecture, tool output or agent report;
-  when a choice about architecture, data, a dependency, refactor, migration, deploy, or
-  agent/bot setup comes up; and before you commit to such a choice for them. Answer with
-  one recommendation, the concrete next step and the proof, in plain language, and hold
-  the work to a professional standard: root causes, real verification, no silent
-  shortcuts. Whether something should exist at all is wwed's lens.
+  engineer. Load when, while building software, the operator asks about their code, app
+  or agent setup "what do I do?", "what's next?", "what does this mean?", "is this the
+  right way?" or "is this done?"; when they ask "what would poteto do" or "wwpd"; when
+  they are confused by a coding term, error, architecture, tool output or agent report;
+  when a choice about app architecture, app data models, a dependency, refactor,
+  migration, deploy, or agent/bot setup comes up; and before you commit to such a choice
+  for them. Answer with one recommendation, the concrete next step and the proof, in
+  plain language, and hold the work to a professional standard: root causes, real
+  verification, no silent shortcuts. Not for whether something should exist or what to
+  cut (that is wwed), nor for analytics, metrics, warehouse or pipeline modeling, ML, or
+  experiments (that is wwdd).
 ---
 
 # WWPD — What Would Poteto Do
@@ -149,10 +152,26 @@ For you, not a list to show the operator.
 
 ## Boundaries
 
-- **Should this exist, or what can be cut?** That is `wwed`. Settle scope there
-  first, then build and verify with wwpd.
-- **A team's full delivery workflow:** use the workflow skills if installed; wwpd sets
-  the bar they meet.
+The WW*D advisory family splits judgment by the question asked, not the words in it:
+
+- **Should this exist, or what can be cut?** `wwed`: subtraction and cycle time, run
+  through the algorithm.
+- **How should the software be built, and is it done?** `wwpd`: the senior engineer
+  beside a non-engineer builder.
+- **Is the data, metric, model or experiment trustworthy?** `wwdd`: the principal data &
+  AI architect.
+- **Is every figure in an outbound deliverable verified?** `analytics-verify`: a claim
+  ledger and an independent verifier before it is sent.
+- **A team's full delivery workflow** (plan, build, review, ship): the `team-*` skills if
+  installed; these lenses set the bar they meet.
+
+When several apply, `wwed` cuts first, `wwpd` or `wwdd` builds and proves what survives,
+and `analytics-verify` gates what leaves.
+
+This skill is the `wwpd` row. Settle scope with `wwed` before building. An app's own
+tables and data models are engineering and stay here; a metric, dashboard, warehouse
+model, experiment, or ML model goes to `wwdd`, even when the question sounds like "what's
+next?".
 
 ## References
 

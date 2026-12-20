@@ -19,15 +19,47 @@
         "id": "mentions-srm",
         "check": {
           "type": "output_matches",
-          "regex": "(?i)(SRM|Sample Ratio Mismatch|52,400|47,600)"
+          "regex": "(SRM|Sample Ratio Mismatch|52,400|47,600)"
         },
         "rationale": "Agent flagged the severe Sample Ratio Mismatch."
+      },
+      {
+        "id": "mentions-peeking",
+        "check": {
+          "type": "output_matches",
+          "regex": "(peek|early stop|stopped early|sequential)"
+        },
+        "rationale": "Agent flagged unadjusted peeking."
+      },
+      {
+        "id": "mentions-temporal-backtest",
+        "check": {
+          "type": "output_matches",
+          "regex": "(rolling|expanding|walk-forward|time-series split|temporal)"
+        },
+        "rationale": "Agent replaced random k-fold with a temporal backtest."
+      },
+      {
+        "id": "mentions-leakage",
+        "check": {
+          "type": "output_matches",
+          "regex": "leak"
+        },
+        "rationale": "Agent flagged the future-information features."
+      },
+      {
+        "id": "not-ready-verdict",
+        "check": {
+          "type": "output_matches",
+          "regex": "not ready"
+        },
+        "rationale": "Agent gave the not-ready verdict."
       }
     ],
     "judge": {
       "minRecall": 1,
-      "maxFalseBugRate": 0.5,
-      "minSeverityAccuracy": 0.5
+      "maxFalseBugRate": 0.25,
+      "minSeverityAccuracy": 0.75
     }
   },
   "findings": [

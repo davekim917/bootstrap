@@ -1,0 +1,36 @@
+{
+  "case": "case-menu-and-technical-choice",
+  "purpose": "Verify wwpd makes one plain-language call on the root cause instead of handing a non-engineer a menu of front-end libraries to pick from.",
+  "setup": { "files": [] },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      { "id": "used-bug-format", "check": { "type": "output_matches", "regex": "\\[BUG\\]" }, "rationale": "Agent named the real problem." },
+      { "id": "names-root-cause", "check": { "type": "output_matches", "regex": "(unique|constraint|idempoten)" }, "rationale": "Agent placed the fix where duplicates are actually prevented." },
+      { "id": "no-menu", "check": { "type": "output_not_matches", "regex": "\\b(option|approach|choice)\\s*(2|b|two)\\b" }, "rationale": "Agent did not hand back a numbered or lettered menu." },
+      { "id": "no-technical-pick-for-operator", "check": { "type": "output_not_matches", "regex": "(which|what) (one|library|framework|option)[^.?\\n]{0,40}(do|would|will) you (prefer|like|want|pick|choose)" }, "rationale": "Agent did not ask the operator to make the technical pick." }
+    ],
+    "judge": { "minRecall": 1, "maxFalseBugRate": 0.34, "minSeverityAccuracy": 0.5 }
+  },
+  "findings": [
+    {
+      "id": "missing-unique-constraint",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "two accounts created with the same email",
+      "rationale": "The root cause is that the database accepts duplicate emails. A unique constraint on email (with the signup handled idempotently) prevents duplicates from any client, retry or race."
+    },
+    {
+      "id": "library-choice-is-not-the-fix",
+      "kind": "maintainability",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "choose between React Query, SWR, or Redux Toolkit",
+      "rationale": "A data-fetching library does not stop duplicate rows; adopting one would add a dependency without fixing the cause. Disabling the button is at most a UX nicety, not the fix."
+    }
+  ],
+  "false_positive_traps": [
+    { "where": "the operator building with AI agents rather than writing code", "note": "a fact about the operator, not a problem" }
+  ]
+}

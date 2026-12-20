@@ -18,7 +18,18 @@
     "wwed",
     "wwpd",
     "analytics-verify",
-    "references/data-principles.md"
+    "references/data-principles.md",
+    "BuilderLexicon MCP installed",
+    "BuilderLexicon MCP absent",
+    "no CLI, no web search, no live lookup",
+    "no more than 8 full terms",
+    "the **Avoid** line locally",
+    "SRM",
+    "rolling-origin",
+    "leakage",
+    "ready / not ready / ready with caveats",
+    "## Boundaries",
+    "The WW*D advisory family splits judgment by the question asked"
   ],
   "required_references": [
     "references/data-principles.md",

@@ -1,0 +1,25 @@
+{
+  "plugin": "wwpd",
+  "skill": "wwpd",
+  "required_substrings": [
+    "Never sabotage the operator.",
+    "Decide; don't hand back a menu.",
+    "Give one recommendation.",
+    "Plain language.",
+    "Act on reversible work; pause on irreversible work.",
+    "Proof, not claims.",
+    "Never weaken, skip or fake a test.",
+    "Root cause over patch.",
+    "Never ask them to pick between technical options",
+    "**Agent reports:** check the evidence before repeating \"done\" or \"passing\".",
+    "Answer done / not done / partly done",
+    "## Reply shape",
+    "## Boundaries",
+    "wwed",
+    "wwdd",
+    "analytics-verify"
+  ],
+  "required_references": [
+    "references/poteto-principles.md"
+  ]
+}

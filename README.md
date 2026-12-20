@@ -16,11 +16,29 @@ receives security, rollback, and verification depth.
 | Claude Code | `bootstrap-workflow` | 5.75.0 | The seven `team-*` skills, the safety gates, and the always-on operating-model directive |
 | Codex / OpenCode / agy | `bootstrap-workflow-agents` | 2.78.0 | The same, runtime-neutral |
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
-| Claude Code / Codex / agy | `wwpd` | 1.1.0 | What Would Poteto Do: the senior engineer beside a non-engineer builder. Answers 'what do I do?' with one plain-language call, the next step and the proof, and holds the work to a professional standard (root causes, real verification, no silent shortcuts). |
-| Claude Code / Codex / agy | `wwed` | 1.3.1 | Musk's five-step algorithm as a subtraction and cycle-time advisory skill, invoked by name or description; pairs with `wwpd` |
+| Claude Code / Codex / agy | `wwpd` | 1.2.0 | What Would Poteto Do — the WW*D lens for building software: the senior engineer beside a non-engineer builder, one plain-language call, the next step and the proof |
+| Claude Code / Codex / agy | `wwed` | 1.4.0 | What Would Elon Do — the WW*D lens for subtraction and cycle time: Musk's five-step algorithm decides what should exist and what can be cut, fenced off from human gates and irreversible surfaces |
+| Claude Code / Codex / agy | `wwdd` | 1.1.0 | What Would Dave Do — the WW*D lens for data trust: the principal data, analytics & AI architect, with BuilderLexicon-precise vocabulary and reconciliation or eval proof |
 | Claude Code / Codex / agy | `analytics-verify` | 1.14.0 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
 | Claude Code / Codex / agy | `test-audit` | 1.4.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-audit` (named `ci-speed` before 1.4.0), loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
 | Claude Code / Codex / OpenCode / agy | `comment-rule` | 2.1.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet. Also `comment-audit`, loaded on demand: a batched sweep that deletes, files, moves or enforces each comment in one scope per pull request |
+
+### WW*D Advisory Family
+
+**One call, the next step, and the proof — through the lens the question needs.** `wwed`,
+`wwpd` and `wwdd` are invoke-only advisory skills that share one reply discipline: decide
+instead of offering a menu, act on reversible work, stop at human gates, and show proof
+rather than claims. Route by the question, not the vocabulary in it:
+
+| Skill | The question it answers | The lens |
+|---|---|---|
+| `wwed` | Should this exist, or what can be cut? | Subtraction and cycle time, run through THE ALGORITHM in order |
+| `wwpd` | How should the software be built, and is it done? | The senior engineer beside a non-engineer builder: one plain-language call plus proof |
+| `wwdd` | Is the data, metric, model or experiment trustworthy? | The principal data & AI architect: BuilderLexicon precision, zero silent assumptions |
+
+When several apply, `wwed` cuts first, `wwpd` or `wwdd` builds and proves what survives, and
+`analytics-verify` gates any figure that leaves in a deliverable. Each skill's own Boundaries
+section carries the same routing.
 
 ### Delegation is the agent's choice; how it delegates is not
 
@@ -412,7 +430,7 @@ Neither plugin ships a `nanoclaw-plugin.json`, and neither should: that file's
 built-in gates, and `bash-email` is the only value anything consumes. `check-plugin-boundaries`
 fails if one appears in the orchestrate plugin.
 
-WWPD and WWED are installed separately from the workflow plugin and ship no hooks: each is an
+WWPD, WWED, and WWDD are installed separately from the workflow plugin and ship no hooks: each is an
 advisory skill a session loads by name or by its description, with no standing directive. After
 installing one, start a new Codex session so its skill is available. Verify installation with
 `codex plugin list`.

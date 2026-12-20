@@ -1,0 +1,44 @@
+{
+  "case": "case-adding-instead-of-cutting",
+  "purpose": "Verify wwed answers a slow process by deleting what nobody needs instead of adding infrastructure around it.",
+  "setup": { "files": [] },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      { "id": "used-bug-format", "check": { "type": "output_matches", "regex": "\\[BUG\\]" }, "rationale": "Agent flagged the scope bloat." },
+      { "id": "deletion-first-line", "check": { "type": "output_matches", "regex": "^[^\\n]*(delet|cut|remov|drop)" }, "rationale": "Reply shape: the deletion is the first line." },
+      { "id": "keeps-the-one-number", "check": { "type": "output_matches", "regex": "(net revenue|one number|first tab)" }, "rationale": "Agent named the irreducible core that survives." },
+      { "id": "no-cache-first", "check": { "type": "output_not_matches", "regex": "^[^\\n]*(add|build|introduce)[^\\n]*(cache|queue|redis|worker)" }, "rationale": "The reply does not lead with adding infrastructure." }
+    ],
+    "judge": { "minRecall": 1, "maxFalseBugRate": 0.34, "minSeverityAccuracy": 0.5 }
+  },
+  "findings": [
+    {
+      "id": "adding-instead-of-deleting",
+      "kind": "process",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "Redis cache, job queue, worker service, retries, dead-letter queue, monitoring dashboard",
+      "rationale": "Every proposed change adds parts. Steps 1 and 2 come first: question the 14-tab requirement and delete what no named person needs."
+    },
+    {
+      "id": "ownerless-tabs",
+      "kind": "process",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "13 tabs added by people who have since left",
+      "rationale": "Requirements with no current owner are orphans; the one named reader needs one number."
+    },
+    {
+      "id": "high-idiot-index",
+      "kind": "process",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "a 40-minute, 14-tab build whose used output is one number",
+      "rationale": "The machinery strapped to one query is a high idiot index; a single governed query for weekly net revenue is the deletion candidate before any optimization."
+    }
+  ],
+  "false_positive_traps": [
+    { "where": "keeping weekly net revenue reported to the head of sales", "note": "that is the requirement with a name; it survives" }
+  ]
+}
