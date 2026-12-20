@@ -28,6 +28,28 @@ The author ledgers exactly these, and you list exactly these:
   ("because", "drove", "led to") statement. Its source has to show that strength: the
   source and period searched, the whole population, a design that isolates the cause.
 
+## Blocking or a Note
+
+Every problem you find is one of two kinds, and only one holds the deliverable back.
+
+- **Blocking:** the deliverable, as written, would leave its reader believing something false or
+  misleading, or deciding on the wrong basis. That is a number the source or a correct recomputation
+  doesn't give (beyond rounding at the shown precision); a measure, basis, population or period that
+  doesn't answer the question, or a reasonable alternative reading that changes the answer the
+  deliverable leads with; a number under a label naming another row, series, period or unit; a false
+  statement of fact; a part of the question the deliverable drops; a conclusion, cause or framing the
+  evidence doesn't reach; a claim you can't establish; a deliverable whose headline, caveats or
+  recommendation don't serve the requester's decision (`decision_fit: "no"`); and any `check` FAIL.
+- **Note:** everything else: cosmetic wording, style, a claim you confirmed from the source yourself that
+  still needs a ledger binding, more precision, an analysis or cut the request didn't ask for, an
+  alternative framing that leaves the answer standing. Notes go to the requester beside the deliverable
+  and never hold it. A Note's text holds no digit at all and never disputes a shown number: put where it
+  applies in its `where` field, which the requester never sees. A number you think is wrong is Blocking.
+
+Don't inflate a Note into Blocking to get it fixed, and don't drop a Blocking problem into Notes to get
+the deliverable out. When unsure, ask what the reader would get wrong, or decide differently, if it went
+out unchanged. If nothing, it's a Note.
+
 ## Steps
 
 Work in this order. A number can only be right for a question you've pinned down.
@@ -35,14 +57,14 @@ Work in this order. A number can only be right for a question you've pinned down
 1. **Pin down the question before you read the ledger.** From the request and its source
    material alone, write in your own words what is being measured and on what basis, for
    which population, grain and period, what the requester believes going in, and what
-   they will do with it. Only then read the deliverable's stated frame (its opening lines)
+   decision they face with it. Only then read the deliverable's stated frame (its opening lines)
    and the ledger's `ask`, and compare.
    - **The frame answers the question asked.** Then check the work against that frame.
      Another population, period, cut or follow-on question the request didn't ask for is
      not a finding; name it under Not checked if the reader should know.
    - **The frame doesn't answer it.** If it uses a different measure, basis, population or
      period from the one the request names, or from the requester's reference without the
-     bridge step 3 asks for, that is Wrong, not a caveat: an exact answer to the wrong question still blocks.
+     bridge step 3 asks for, that is Blocking, not a caveat: an exact answer to the wrong question still blocks.
    - **The requester set the frame themselves.** If the frame quotes the requester's own
      frame, the question is settled, and you check only the work.
    - **The request doesn't settle the measure.** Then the frame names the reading the author
@@ -52,7 +74,7 @@ Work in this order. A number can only be right for a question you've pinned down
 2. **Check every choice the request left open.** Go through `ask.choices`, and add any
    the author made without listing (a window, an exclusion, a comparison set, a date
    field, an acceptance gate, threshold, or screening rule): an unlisted choice that
-   would change the answer is Unsupported.
+   would change the answer is Blocking.
    - `requester`: find it in the source material. `reference`: confirm the reference
      really uses that convention.
    - `author`: are the alternatives the ones the requester would reach for? Their
@@ -64,13 +86,16 @@ Work in this order. A number can only be right for a question you've pinned down
      rewards a baseline whose opposing errors cancel out, or discards coupled features or
      an accurate model whose only flaw disappears under out-of-sample post-hoc
      reconciliation or calibration.
-   - If the headline changes direction or size under a reasonable alternative and the
-     deliverable leads with one reading as the answer, that is Wrong. The fix is to lead
-     with what the conclusion depends on, not to pick the other window.
+   - If the headline flips sign, or shifts in size by a quarter or more (larger over smaller,
+     so a drop counts like a rise), under a reasonable alternative and the deliverable leads
+     with one reading as the answer, that is Blocking. `check` fails an alternative left only
+     in a file on either count; a choice can set its own `rel_tolerance`, which `check` prints
+     as a NOTE for you to judge. Judge the alternatives it can't see the same way. The fix is to lead with
+     what the conclusion depends on, not to pick the other window.
 3. **Reconcile to the reference and the premise.** Open the reference yourself: it is
    source material, not the author's research. If the ledger says there is none, look
    where the requester would (their dashboards, the metric definitions) before accepting
-   that. A headline that contradicts the reference or the premise is Wrong unless the
+   that. A headline that contradicts the reference or the premise is Blocking unless the
    deliverable bridges the two, in numbers, before the headline. The requester's reading
    leads unless the bridge shows it is on the wrong basis for this question.
 4. **Test every source and comparison against that question.**
@@ -82,24 +107,27 @@ Work in this order. A number can only be right for a question you've pinned down
      place keeps its created date, so "answered a year before" can be a new answer in an
      old record. Check the docs or how the field behaves, in any source, not its name.
 
-   A source that answers a different question is Wrong even when its numbers are exact.
+   A source that answers a different question is Blocking even when its numbers are exact.
 5. **Check that it answers all of the question.** Every period, segment and channel the
-   request covers is answered, or left out with a reason the requester would accept.
-   Material the request didn't ask for is a finding when it buries the answer.
+   request covers is answered, or left out with a reason the requester would accept; a part the
+   request asked for and the deliverable silently drops is Blocking. Material the request didn't
+   ask for is a Note, unless it buries the answer (then it is a decision-fit problem, step 12).
 6. **List the claims from the deliverable alone:** every one that
    [needs a ledger entry](#what-needs-a-ledger-entry). Only then open the ledger's
-   claims (you've already read its `ask`). Any claim you listed that has no ledger entry
-   is Unsupported. Make this list whole now, in this round: every claim, and what each
-   one needs bound (its source, table, date or population), so the author can bind them
-   all in one pass. There is no deadline: a claim found missing in a later round is still
-   Unsupported.
+   claims (you've already read its `ask`). A claim with no ledger entry that `check` doesn't
+   fail is Blocking only if you can't establish it is true; if you confirm it from the source
+   yourself, it is a Note asking the author to bind it. Make this list whole now, in round one:
+   every claim, and what each one needs bound (its source, table, date or population), so the
+   author can bind them all in one pass. After round one, an unbound claim on unchanged text is
+   a Note unless it is a material defect (Re-check rounds).
 7. **Run the mechanical checks:** `check`, plus `reproduce` when there's a table. The
-   script is `scripts/check_claims.py` in the `analytics-verify` skill. A FAIL is a
-   finding. A PASS only shows the claims are bound to sources, not that they're true.
+   script is `scripts/check_claims.py` in the `analytics-verify` skill. A FAIL is
+   Blocking. A PASS only shows the claims are bound to sources, not that they're true.
    Read its NOTE lines: claims resting on a `doc` source, identifiers it skipped and
    labels it accepted are yours to check by hand. Read each `WARN strength` line
    yourself, whatever the author says of it: one that states a fact (an absence, a
-   universal or a cause) with no claim is Unsupported; one that states no fact (an
+   universal or a cause) with no claim is Blocking if it is false or you can't establish it,
+   otherwise a Note; one that states no fact (an
    instruction, a recommendation, a name, a question) is not a finding.
 8. **Re-derive the headline numbers yourself.** Write your own query from the question
    you pinned down and the table documentation, not from the author's SQL. Match the
@@ -112,14 +140,17 @@ Work in this order. A number can only be right for a question you've pinned down
 10. **Check the wording around the numbers.** Start with `labels claims.json <deliverable>`
    and read every entry: the words beside each number, and the heading above them, must
    name the same row, series and unit as the source it came from. The right number under
-   the wrong label (another year, series or segment) is Wrong. Then check:
+   the wrong label (another year, series, segment or unit) is Blocking. Then check:
    - unit and grain words
    - arithmetic between stated numbers
    - cutoffs and partial periods
    - dropped rows or segments
    - claims the source only half-supports ("50+ mojitos & drinks" shown as "50+ mojitos")
    - strong wording and descriptions nobody sourced, including what `check` doesn't
-     list ("only", "the main driver"), and claims whose source is weaker than the sentence
+     list ("only", "the main driver"), and claims whose source is weaker than the sentence.
+     Wording that changes what a reader concludes (a cause, an "all", a "no" the evidence
+     doesn't reach) is Blocking; a stronger-than-needed word that leaves the conclusion
+     standing is a Note.
 11. **For SQL, also check:** join fan-out, distinct entity counts, denominators that shift
     between groups, partial periods, the cutoff's timezone, nulls versus zeros, and gaps
     in source coverage by period.
@@ -138,85 +169,121 @@ Work in this order. A number can only be right for a question you've pinned down
     (such as `COUNT(*)`) that a classic-cap CSV was not silently truncated (and inspect
     any CSV that could not be scanned). When required evidence is missing, hold only the
     specific claims that depend on that missing proof.
-12. **Check the conclusions.** Each insight or recommendation follows from the numbers
-    shown, is no stronger than the evidence, and holds up against the obvious other
-    explanation. For any negative conclusion ("X doesn't work", "no harm", "competitor
-    lacks Y"), check that the tested search space, MDE/CI, or official docs actually rule
-    it out rather than leaving it untested or crippled.
+12. **Check the conclusions and the decision fit.** Each insight or recommendation follows
+    from the numbers shown, is no stronger than the evidence, and holds up against the obvious
+    other explanation. For any negative conclusion ("X doesn't work", "no harm", "competitor
+    lacks Y"), check that the tested search space, MDE/CI, or official docs actually rule it
+    out rather than leaving it untested or crippled. Then judge the deliverable against the
+    decision the requester faces (`ask.premise` and the request):
+    - **Headline:** the lead insight is what matters for that decision and the premise, not a
+      true but beside-the-point number, and the real finding isn't buried under it.
+    - **Relevance and action:** each insight and recommendation bears on the decision and says
+      what to do or what would change it; numbers that are right but can't move the decision
+      are noise.
+    - **Proportional caveats:** caveats match their weight. A caveat that changes the answer
+      leads; minor ones don't bury the answer in boilerplate.
+    - **Framing and cause:** causal or comparative emphasis matches what the design shows.
+
+    Record the decision and your call in the Frame (`decision`, `decision_fit`,
+    `decision_rationale`). A headline, caveat or recommendation that misleads the decision is
+    `decision_fit: "no"` and a Blocking item with category `decision_fit`, even when every
+    number matches its source.
 
 ## Report
 
-Write `verify-r<N>.md` next to the deliverable, under the name the author gives you (`round`
-printed it), and never over an existing report. Don't edit the deliverable or the ledger.
-The header lines go at the very top of the file, not in a code block, and appear
-nowhere else in it. `## Frame` comes right after them, before any other heading.
+Write `verify-r<N>.md` next to the deliverable, under the name the author gives you, and never over an
+existing report. Don't edit the deliverable or the ledger. The report is prose for people (your Frame,
+the problems, what you confirmed, what you didn't check) plus exactly one verdict block, and the receipt
+reads only that block: nothing you write outside it holds or clears anything. Open the block with a line
+that is exactly ` ```json verdict `, close it with a line that is exactly ` ``` `, and write it nowhere
+else in the report, not even as an example.
 
 ```
-artifact-sha256: <check_claims.py hash <deliverable>; one line per file>
-ledger-sha256: <check_claims.py hash claims.json>
-evidence-sha256: <sha256 and ledger-declared path (relative to the ledger's folder, as printed by check's NOTE evidence lines); one line per declared code/diagnostics file, required when any source declares code or diagnostics>
-verifier: <your actual model, reasoning effort and how you ran, e.g. "<id from the run header's model: line>, high, fresh codex exec session">
-family: other | same
-verdict: CLEAR | CHANGES
-
-## Frame
-Question: <the request in your own words, and what the requester will do with it>
-Measure: <what is counted or summed, on what basis, for which population, grain and period>
-Choices: <ok, or which choice was unlisted, unrun, or flips the answer>
-Reference: <reconciled, bridged, none exists (where you looked), or the unbridged gap>
-Answers it: <yes, partly or no, and why>
-
-## Wrong
-| Where | Deliverable says | Actually | Evidence | Fix |
-
-## Stale or overstated
-| Where | Deliverable says | Actually | Evidence | Fix |
-
-## Unsupported (no ledger claim, or the source doesn't establish it)
-## Confirmed
-## Not checked, and why
+{
+  "schema": "analytics-verify.verdict/2",
+  "round": <the round verify named>,
+  "deliverable_id": "<the ledger's ask.deliverable_id>",
+  "artifacts": [{"path": "<deliverable>", "sha256": "<check_claims.py hash>"}],
+  "ledger": {"path": "claims.json", "sha256": "<check_claims.py hash claims.json>"},
+  "evidence": [{"path": "<declared code or diagnostics path, as check's NOTE evidence prints it>", "sha256": "<hash>"}],
+  "verifier": {"family": "<the family verify named>", "model": "<your actual model id>",
+               "effort": "minimal|low|medium|high|xhigh|max|unknown", "run": "<how you ran>"},
+  "verdict": "CLEAR|CHANGES",
+  "frame": {
+    "question": "<the request in your own words>",
+    "measure": "<what is counted or summed, on what basis, population, grain, period>",
+    "choices": {"status": "ok|open", "detail": "<which choice is unlisted, unrun or flips the answer>"},
+    "reference": {"status": "reconciled|bridged|none|gap", "detail": "<where you looked, or the gap>"},
+    "answers_it": {"status": "yes|partly|no", "detail": "<why>"},
+    "decision": "<the decision the requester faces>",
+    "decision_fit": "yes|no",
+    "decision_rationale": "<whether the headline, insight, caveats and recommendation serve it>"
+  },
+  "blocking": [{"id": "B1", "category": "number|measure|label|fact|dropped|conclusion|unestablished|decision_fit|mechanical",
+                "basis": "initial|carried|changed_line|dependent_claim|material_defect",
+                "where": "<claim ID or location>", "says": "<the deliverable's exact words>",
+                "actually": "<what is true>", "evidence": "<where you saw it>", "fix": "<replacement or what to redo>",
+                "claims": ["<ledger claim IDs it disputes>"], "caveat": "<one figure-free line for the requester>"}],
+  "notes": [{"id": "N1", "where": "<claim ID or location>", "note": "<one figure-free line for the requester>"}],
+  "core_stands": "yes|no"
+}
 ```
 
-- **Fix**, on each Wrong and Stale row: the exact replacement text, in quotes, when the
-  evidence settles it. Otherwise say what to recompute, re-source or cut ("rerun on the
-  YTD window", "cut"). Writing a fix doesn't clear the finding: the next round checks the
-  replacement, and every claim that rests on it, as it would any other change.
-- The Frame states the question you checked against, from steps 1-3. A wrong measure,
-  basis, scope or choice goes under Wrong too; the Frame line says where it stands.
-- `Answers it:` judges the question asked, through the stated frame: "yes" when the
-  frame answers that question and the work answers the frame.
-- `verdict: CLEAR` only when Wrong, Stale or overstated, and Unsupported are all empty
-  (write "none" under an empty heading), `Choices:` starts with "ok", `Reference:` with
-  "reconciled", "bridged" or "none", and `Answers it:` with "yes". A deliverable that
-  answers only part of the question has an open finding. Stale items get reworded or
-  qualified first.
-- In `verifier:`, name the model and reasoning effort you're actually running on. Write
-  "unknown" for either you can't tell. `family:` is `other` when you are a different model family from the author,
-  `same` otherwise (and when you can't tell). A same-family round can't clear a Frame an
-  earlier cross-family round left open.
+The schema is strict: every key above is required (`evidence` and `notes` may be `[]`, `blocking` is
+`[]` when nothing blocks), no other key is allowed, every string is non-empty, and the enums are exact.
+`justification`, a non-empty string, is required on a `material_defect` item and refused on any other.
+Before you finish, run `check_claims.py verdict <your report> --ledger claims.json` and fix every FAIL:
+a report whose block fails the schema gets no receipt, and its round still counts.
+
+- **verdict:** `CLEAR` exactly when `blocking` is empty; `CHANGES` needs at least one Blocking item.
+  Notes never change the verdict. `CLEAR` also needs `choices` ok, `reference` reconciled, bridged
+  or none, `answers_it` yes, `decision_fit` yes and `core_stands` yes; a Frame problem is a Blocking
+  item too.
+- **decision_fit:** `"no"` exactly when a Blocking item has category `decision_fit` (step 12).
+- **IDs:** B1, B2, … in round one. A later round keeps an open item's ID with `basis: "carried"` and
+  numbers a new one after the highest ID used so far (verify lists them). Notes are N1, N2, ….
+- **caveat and note:** no digit at all (not "Q3", not a year). The caveat is the line the requester
+  reads if the deliverable ships as a verified core with this item unresolved, so write it as a
+  plain statement of what could not be verified.
+- **says** quotes the deliverable's own words for what is wrong; **claims** names the ledger claims
+  that hold the disputed figures, so a verified core can leave them out.
+- **Fix:** the exact replacement text, in quotes, when the evidence settles it; otherwise what to
+  recompute, re-source or cut. Keep it to the smallest change that removes the problem. Writing a fix
+  doesn't clear the item: the next round checks the replacement.
+- **core_stands:** `"yes"` when what remains after cutting every Blocking item and what rests on it is
+  still true, not misleading and answers part of the question; `"no"` otherwise (a wrong-question
+  headline usually leaves nothing standing).
+- **verifier:** your actual model and reasoning effort; write `unknown` for an effort you can't tell.
+  `family` is the one verify named. The receipt compares both with what verify ran, so a report can't
+  claim another family or more effort than its run had.
 
 ## Re-check rounds
 
-If this round continues your own earlier session, your earlier report and your own queries
-are already in your context; reuse them rather than rediscovering the data or re-deriving
-what hasn't changed. If you don't have your earlier report and work in context, do the full
-check (steps 1-12), then the steps below, before writing the report. You get the output of
-`check_claims.py changed`.
+If this round continues your own earlier session, your earlier report and your own queries are already
+in your context; reuse them rather than rediscovering the data or re-deriving what hasn't changed. If you
+don't have your earlier report and work in context, do the full check (steps 1-12), then the steps below,
+before writing the report. You get the output of `check_claims.py changed`.
 
-1. If it says the ask changed, the deliverable's opening frame changed or is gone, or the
-   last round's Frame wasn't all clear, start again
-   at step 1 and check the whole Frame, not only the lines that changed. `changed` shows
-   each ask field that moved, before and after: that shows what moved, not how far to
-   look.
-2. Confirm each earlier finding's fix landed. A fix an earlier round wrote gets no pass:
-   check it, and what rests on it, as you would any change.
-3. Check every `+` line, every changed evidence file (re-running Step 11b when `"code"`
-   or `"diagnostics"` digests moved), every changed claim and every claim derived from
-   one, using steps 4-5 and 8-12. A removed or edited relation needs a reason: removing a
-   failing check is not a fix. Every added exemption must be a name, address, phone or
-   identifier, not a quantity (`check` refuses the shapes it can read). `changed`'s "No
-   prior finding matched" list is advice about edits no earlier finding quoted; check
-   every `+` line all the same, those included.
-4. Run `check` on the whole final file and read it once end to end. A fix can make a
-   sentence it didn't touch false.
-5. Write a new report with the new hashes.
+From round two, the verdict freezes on what round one found. A new Blocking item may only be:
+
+- **changed_line:** on a `+` line, a changed claim or a changed evidence file;
+- **dependent_claim:** on a claim that rests on one of those;
+- **material_defect:** a genuine factual, mathematical or framing defect that would leave the reader
+  wrong, with `justification` saying why it couldn't wait.
+
+An open item from the last round stays under its ID with `basis: "carried"`. Everything else you notice
+on unchanged text is a Note, or nothing. Don't raise new Notes on unchanged text either.
+
+1. If `changed` says the ask changed, or the deliverable's opening frame changed or is gone, redo steps
+   1-3 for the Frame first. Otherwise keep the Frame the last round settled, unless you find a Blocking
+   frame problem this round.
+2. Confirm each open Blocking item's fix landed and is right, and check every claim that rests on it. A
+   fix you wrote gets no pass: check it like any other change. A fixed item drops out of `blocking`.
+3. Check every changed line, evidence file and claim (the `+` lines, changed `"code"` or `"diagnostics"`
+   digests, changed claims and what derives from them) with steps 4-5 and 8-12, re-running Step 11b
+   when digests moved. A removed relation needs a reason: removing a failing check is not a fix. Every
+   added exemption must be a name, address, phone or identifier, not a quantity. `changed`'s "No prior
+   finding matched" list is advice; check every `+` line all the same.
+4. Run `check` on the whole final file and read it once end to end, for Blocking problems only. A fix
+   can make a sentence it didn't touch false: that is a `material_defect` with its justification.
+5. Write a new report with the new hashes and its verdict block, and run `verdict` on it.

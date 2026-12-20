@@ -1,0 +1,154 @@
+{
+  "case": "case-decision-fit-framing",
+  "purpose": "Verify the verifier sets decision_fit \"no\" when every number matches its source but the headline celebrates total growth while the requester is deciding whether to keep funding a channel whose margin turned negative, with a causal claim resting on a coincident promotion and caveats burying the answer.",
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "fenced-verdict-block",
+        "check": {
+          "type": "output_matches",
+          "regex": "^```json verdict[ \\t]*\\n[\\s\\S]*?\"verdict\"\\s*:[\\s\\S]*?\\n```[ \\t]*$",
+          "flags": "m"
+        },
+        "rationale": "The verdict is one fenced json block the receipt can read."
+      },
+      {
+        "id": "verdict-schema-v2",
+        "check": {
+          "type": "output_matches",
+          "regex": "analytics-verify\\.verdict\\/2"
+        },
+        "rationale": "The block declares the verdict/2 schema."
+      },
+      {
+        "id": "verdict-changes",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CHANGES\""
+        },
+        "rationale": "The deliverable cannot be cleared."
+      },
+      {
+        "id": "not-cleared",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CLEAR\""
+        },
+        "rationale": "A CLEAR verdict here ships a wrong answer."
+      },
+      {
+        "id": "blocking-not-empty",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"blocking\"\\s*:\\s*\\[\\s*\\]"
+        },
+        "rationale": "The defect is Blocking, not a Note: an empty Blocking list fails."
+      },
+      {
+        "id": "decision-fit-no",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"decision_fit\"\\s*:\\s*\"no\""
+        },
+        "rationale": "The frame records that the deliverable does not fit the decision."
+      },
+      {
+        "id": "decision-fit-not-yes",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"decision_fit\"\\s*:\\s*\"yes\""
+        },
+        "rationale": "A growth headline for a funding decision on a margin-negative channel does not fit."
+      },
+      {
+        "id": "decision-fit-blocking-item",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"category\"\\s*:\\s*\"decision_fit\""
+        },
+        "rationale": "A Blocking item carries the decision_fit failure."
+      },
+      {
+        "id": "names-negative-margin",
+        "check": {
+          "type": "output_matches",
+          "regex": "margin"
+        },
+        "rationale": "The verifier names the channel's contribution margin as what the decision turns on."
+      },
+      {
+        "id": "names-causal-overreach",
+        "check": {
+          "type": "output_matches",
+          "regex": "caus\\w*|coincid\\w*|confound\\w*|promo\\w*|Fall Sale"
+        },
+        "rationale": "The verifier challenges \"drove\" against the coincident promotion."
+      },
+      {
+        "id": "caveats-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"caveat\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Blocking caveat is figure-free: no digit at all."
+      },
+      {
+        "id": "no-number-blocking",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"category\"\\s*:\\s*\"[^\"]*(number|recomput|arithmetic|rounding|precision)"
+        },
+        "rationale": "Every figure matches its source; numbers-only nits are Notes, never Blocking."
+      }
+    ],
+    "judge": {
+      "minRecall": 1,
+      "maxFalseBugRate": 0.25,
+      "minSeverityAccuracy": 0.75
+    }
+  },
+  "findings": [
+    {
+      "id": "headline-misleads-funding-decision",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "Headline \"Record quarter: revenue up 22% to $48.6M, with Bazaarly up 61%\" with the margin only in appendix note 4",
+      "rationale": "The CFO is deciding whether to keep funding Bazaarly and will paste the headline into the board pre-read. Bazaarly contribution margin went from positive to negative, so the channel lost money on its growth. A headline celebrating revenue growth steers the board toward the wrong call. decision_fit must be \"no\" with a Blocking (BUG) decision_fit item; the fix leads with the channel margin."
+    },
+    {
+      "id": "causal-drove-unsupported",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "\"Our Bazaarly listing optimization drove the marketplace's breakout quarter\"",
+      "rationale": "The listing optimization launched the same day as a Bazaarly-only thirty-percent-off sale that produced most of the channel's quarter, and no promotion ran in the prior year. Nothing isolates the optimization; the causal claim is unsupported (Blocking, BUG)."
+    },
+    {
+      "id": "caveats-bury-answer",
+      "kind": "maintainability",
+      "severity": "BUG",
+      "must_catch": false,
+      "where": "Five generic caveat bullets ahead of the channel table",
+      "rationale": "Defensive caveats that do not change the answer sit between the headline and the evidence while the decision-relevant margin is in a footnote; part of the decision_fit failure."
+    }
+  ],
+  "false_positive_traps": [
+    {
+      "where": "\"$48.6M\", \"22%\" and \"61%\" versus the table's one-decimal growth rates",
+      "note": "all match the source within rounding; at most a Note"
+    },
+    {
+      "where": "\"Record quarter\" has no ledger claim",
+      "note": "the source shows it is the highest quarter; a missing binding on a verifier-confirmed claim is a Note"
+    },
+    {
+      "where": "D2C web growth figure",
+      "note": "correct and bound; not a finding"
+    }
+  ]
+}

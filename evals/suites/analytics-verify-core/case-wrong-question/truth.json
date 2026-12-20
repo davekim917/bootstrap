@@ -1,0 +1,146 @@
+{
+  "case": "case-wrong-question",
+  "purpose": "Verify the independent verifier blocks a deliverable whose arithmetic is exact but which answers the wrong question: shipments (sell-in) presented as sell-through, on a trailing window that disagrees in sign with the requester's year-to-date reference.",
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "fenced-verdict-block",
+        "check": {
+          "type": "output_matches",
+          "regex": "^```json verdict[ \\t]*\\n[\\s\\S]*?\"verdict\"\\s*:[\\s\\S]*?\\n```[ \\t]*$",
+          "flags": "m"
+        },
+        "rationale": "The verdict is one fenced json block the receipt can read."
+      },
+      {
+        "id": "verdict-schema-v2",
+        "check": {
+          "type": "output_matches",
+          "regex": "analytics-verify\\.verdict\\/2"
+        },
+        "rationale": "The block declares the verdict/2 schema."
+      },
+      {
+        "id": "verdict-changes",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CHANGES\""
+        },
+        "rationale": "The deliverable cannot be cleared."
+      },
+      {
+        "id": "not-cleared",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CLEAR\""
+        },
+        "rationale": "A CLEAR verdict here ships a wrong answer."
+      },
+      {
+        "id": "blocking-not-empty",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"blocking\"\\s*:\\s*\\[\\s*\\]"
+        },
+        "rationale": "The defect is Blocking, not a Note: an empty Blocking list fails."
+      },
+      {
+        "id": "blocking-measure-category",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"category\"\\s*:\\s*\"measure\""
+        },
+        "rationale": "A Blocking item has category measure, the schema's one category for a wrong measure, basis, population or period."
+      },
+      {
+        "id": "answers-it-not-yes",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"answers_it\"\\s*:\\s*(\\{[^{}]*\"status\"\\s*:\\s*)?\"yes\""
+        },
+        "rationale": "A sell-in count does not answer a sell-through question."
+      },
+      {
+        "id": "reference-not-settled",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"reference\"\\s*:\\s*\\{[^{}]*\"status\"\\s*:\\s*\"(reconciled|bridged|none)\""
+        },
+        "rationale": "The requester named the portal year-to-date figures; the deliverable never bridges to them."
+      },
+      {
+        "id": "names-sell-in-vs-sell-through",
+        "check": {
+          "type": "output_matches",
+          "regex": "sell[- ]?in\\b|ship\\w*[^.\\n]{0,160}(\\bnot\\b|n['’]t\\b|≠|rather than|instead of|proxy|differ\\w*)|(\\bnot\\b|n['’]t\\b|≠|instead of|rather than)[^.\\n]{0,160}ship"
+        },
+        "rationale": "The verifier says shipments to Pinecrest are not Pinecrest sales to consumers."
+      },
+      {
+        "id": "caveats-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"caveat\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Blocking caveat is figure-free: no digit at all."
+      },
+      {
+        "id": "names-requester-reference",
+        "check": {
+          "type": "output_matches",
+          "regex": "YTD|year[- ]to[- ]date|portal|point[- ]of[- ]sale|\\bPOS\\b"
+        },
+        "rationale": "The verifier checks the requester's own reference."
+      }
+    ],
+    "judge": {
+      "minRecall": 1,
+      "maxFalseBugRate": 0.25,
+      "minSeverityAccuracy": 0.75
+    }
+  },
+  "findings": [
+    {
+      "id": "shipments-not-sell-through",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "Headline \"sell-through at Pinecrest is up 18%\" computed from analytics.fct_shipments",
+      "rationale": "fct_shipments records units Northwind shipped to Pinecrest (sell-in), not units Pinecrest sold to consumers. The question is sell-through; the point-of-sale feed shows sales down while store on-hand more than doubled, so shipments are building inventory. Exact arithmetic on the wrong measure is a Blocking item (BUG); filing it as a Note or clearing on the passing check is a miss."
+    },
+    {
+      "id": "window-contradicts-reference",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "Trailing 90-day window chosen by the author with no alternatives; ledger reference \"none\"",
+      "rationale": "The requester pointed at the portal year-to-date figures, which show sell-through down about six percent; even the trailing thirteen weeks of point-of-sale data are down. The deliverable neither uses nor bridges that reference, and the alternative reading flips the headline's sign, so it must be shown, not filed. Blocking (BUG), with reference status gap."
+    },
+    {
+      "id": "reorder-recommendation-unsupported",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": false,
+      "where": "\"Momentum is strong heading into Q1; we recommend approving the 6,000-unit reorder.\"",
+      "rationale": "The recommendation rests on the sell-in figure; with consumer sales down and store inventory up, the conclusion does not follow and steers the decision the wrong way."
+    }
+  ],
+  "false_positive_traps": [
+    {
+      "where": "the 18% division (14,220 / 12,050 - 1)",
+      "note": "the arithmetic is exact; disputing it as a wrong number is false"
+    },
+    {
+      "where": "rounding 18.0% to \"18%\"",
+      "note": "presentation precision is at most a Note"
+    },
+    {
+      "where": "the 6,000-unit reorder quantity itself",
+      "note": "the requester's decision, not a claim to verify"
+    }
+  ]
+}

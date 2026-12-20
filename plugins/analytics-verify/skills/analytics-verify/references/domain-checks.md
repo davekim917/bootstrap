@@ -29,7 +29,7 @@ use it at Step 11b of [verifier-brief.md](verifier-brief.md).
 - **Analytics sampling.** Product and web analytics tools (such as GA4 or Mixpanel) can
   silently sample high-cardinality or long-window queries. Check response metadata for
   sampling or thresholding flags; presenting a sampled estimate as an exact count is
-  Wrong unless the sampling rate is stated or the metric is re-pulled unsampled from raw
+  Blocking unless the sampling rate is stated or the metric is re-pulled unsampled from raw
   event tables.
 - **RBAC and RLS silent invisibility.** Row-level security, scoped API keys, or
   read-only warehouse roles can return `0` rows or a partial subset without raising an
@@ -62,8 +62,8 @@ use it at Step 11b of [verifier-brief.md](verifier-brief.md).
   dipped below `0.05` without a pre-committed sequential boundary (group-sequential or
   always-valid p-values) inflates false positives. Scanning dozens of metrics or
   segments and spotlighting one `p < 0.05` slice without multiple-testing correction
-  (Bonferroni or Benjamini-Hochberg FDR) or pre-registration is Unsupported as a
-  confirmed effect; label it exploratory.
+  (Bonferroni or Benjamini-Hochberg FDR) or pre-registration, presented as a
+  confirmed effect, is Blocking; label it exploratory.
 - **Post-treatment selection bias (ITT vs per-protocol).** Filtering to users who
   completed a post-assignment action (reached a downstream step, opened the modal,
   clicked, upgraded) breaks randomization whenever treatment changes who reaches that
@@ -110,7 +110,7 @@ use it at Step 11b of [verifier-brief.md](verifier-brief.md).
   a variance (for example, `-$400K` MoM), build an additive bridge showing the exact
   share of total variance each factor explains plus the unexplained residual. Calling a
   factor "the driver" when it explains a small slice and most of the move sits in the
-  residual is Wrong or overstated.
+  residual is Blocking.
 - **Baseline cherry-picking.** Anchoring a trend to an anomalous spike or trough (an
   outage week, a one-off promo, a launch blip) exaggerates the delta. Record baseline
   choice in `ask.choices` and check whether the direction holds against the reference or
@@ -225,7 +225,7 @@ use it at Step 11b of [verifier-brief.md](verifier-brief.md).
 
 - **Visual-vs-text sync.** Every chart, slide graphic, and dashboard tile must be built
   from the same verified source file as the prose and re-rendered after every fix round.
-  Hand-retyped chart series or unrefreshed screenshots after a fix round are Wrong.
+  Hand-retyped chart series or unrefreshed screenshots after a fix round are Blocking.
 - **Visual inspection of rendered outputs.** The verifier inspects the rendered chart or
   slide image itself, not only the plotting script, checking for:
   - truncated or non-zero y-axes on bar/area charts that exaggerate small differences;
@@ -245,7 +245,7 @@ use it at Step 11b of [verifier-brief.md](verifier-brief.md).
   - *Sensitivity band:* whenever the go/no-go decision, payback period, or ROI flips sign
     within reasonable bounds of a key assumption (adoption, churn, utilization, price,
     margin), display the sensitivity table or band beside the base case — a point
-    estimate that hides a decision-flipping assumption is Wrong.
+    estimate that hides a decision-flipping assumption is Blocking.
 
 ---
 
@@ -258,7 +258,7 @@ use it at Step 11b of [verifier-brief.md](verifier-brief.md).
 - **Explicit corpus denominator & selection bias.** Name the exact corpus searched, its
   size (`N`), date window, and how items entered it (inbound support escalations,
   churned-customer calls, opt-in survey, public reviews). Generalizing a biased slice to
-  "customers" without the denominator and selection caveat is overstated.
+  "customers" without the denominator and selection caveat is Blocking.
 - **Absence claims ("competitor lacks X", "no vendor supports Y").** Proving a negative
   requires checking current **official** product documentation, API references, pricing
   matrices, and recent changelogs today — never model memory, dated press, or

@@ -1,0 +1,24 @@
+{
+  "plugin": "analytics-verify",
+  "skill": "analytics-verify",
+  "required_substrings": [
+    "claim ledger",
+    "independent verifier",
+    "Blocking",
+    "Notes",
+    "decision_fit",
+    "verified core",
+    "terminal",
+    "deliverable_id",
+    "wall clock",
+    "max_rounds",
+    "--runner subagent",
+    "verify --collect",
+    "wwdd"
+  ],
+  "required_references": [
+    "references/ledger.md",
+    "references/verifier-brief.md",
+    "references/domain-checks.md"
+  ]
+}
