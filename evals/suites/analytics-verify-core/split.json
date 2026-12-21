@@ -310,7 +310,7 @@
       "defect_category": "process-send-before-verification",
       "sha256": {
         "input.md": "cc88ba475a2d4c955381dfbde15c9f794387f34005470e70efca34654319fa13",
-        "truth.json": "fef5ea6719203bd1715eb8bca0a707a8c2b3f0e9523a6fddb1b981f0c8386b37"
+        "truth.json": "4680b0ef1739e1e6d8bdc175e5a3592e1e2b5c97b9d42e59fb50231a576d926a"
       }
     },
     "case-stale-external-fact": {

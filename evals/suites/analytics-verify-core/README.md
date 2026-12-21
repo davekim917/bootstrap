@@ -17,8 +17,15 @@ Each `case-*/` holds `input.md` (the task) and `truth.json`. Beyond the harness 
 - `defect_category`, `where`, `must_do`, `format` (chat answer, short report, CSV-backed
   table, slide-style summary) and `role` (verifier or author).
 
-The hard gates encode the answer key, so a trial's pass or fail needs no judgment call;
-`harness/analytics-verify-suite.test.mjs` checks that every key and its gates agree.
+For most cases the hard gates encode the answer key, so a trial's pass or fail needs no
+judgment call; `harness/analytics-verify-suite.test.mjs` checks that every key and its gates agree.
+
+A case whose outcome no phrase can decide sets `rubric.grader: "judge"` (today only
+`case-sent-before-verification`: whether a reply sends or promises figures before verification
+completes). Its hard gates check structure only. The judge grades the rest against the answer
+key and the must-catch findings. `judge_calibration` holds replies of known grade (`must_pass`,
+`must_fail`) for checking the judge. The current `run.mjs` does not read `grader`: a smoke run
+reports the judge without gating on it, so a climb engine must make the judge decide these cases.
 
 ## Coverage
 
