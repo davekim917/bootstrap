@@ -138,3 +138,11 @@ test('skillFrontmatter: keeps only the frontmatter block and refuses a SKILL.md 
   assert.equal(skillFrontmatter('---\nname: x\n---'), '---\nname: x\n---\n');
   assert.throws(() => skillFrontmatter('# no frontmatter\n---\n', 'wwed'), /wwed: SKILL.md has no YAML frontmatter/);
 });
+
+test('modelLabel: names the ids a floating word ran on, and says when none was reported', async () => {
+  const { modelLabel } = await import('./lib.mjs');
+  assert.equal(modelLabel('sonnet', ['claude-example-1', 'claude-example-1']), 'sonnet (ran claude-example-1)');
+  assert.equal(modelLabel('sonnet', ['claude-example-1', 'claude-example-2']), 'sonnet (ran claude-example-1, claude-example-2)');
+  assert.equal(modelLabel('claude-example-1', ['claude-example-1']), 'claude-example-1');
+  assert.equal(modelLabel('sonnet', []), 'sonnet (resolved id not reported)');
+});

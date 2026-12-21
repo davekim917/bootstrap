@@ -9,9 +9,10 @@
  * a finding counts as caught only if the report identifies the same issue, and
  * verbosity is not rewarded (listing 20 findings to "cover" 3 fails precision).
  */
+import { normalize, parseEvents } from './adapters/claude.mjs';
 import { sh } from './lib.mjs';
 
-const JUDGE_MODEL = process.env.EVAL_JUDGE_MODEL || 'claude-sonnet-4-6';
+export const JUDGE_MODEL = process.env.EVAL_JUDGE_MODEL || 'sonnet';
 
 function buildPrompt(expect, transcript) {
   const findings = (expect.findings || expect.expect?.findings || []).map((f) => ({
@@ -105,7 +106,8 @@ function parseBalancedFrom(body, start) {
 /**
  * Judge one case. Returns metrics + a derived semantic verdict against the
  * rubric's judge thresholds (recall, false-BUG rate, severity, hard security gate).
- * @returns {{metrics:object, semanticPass:boolean, evidence:object, error?:string}}
+ * `models` holds the ids the judge call ran on, since JUDGE_MODEL may be a family word.
+ * @returns {{metrics:object, semanticPass:boolean, evidence:object, models:string[], error?:string}}
  */
 export async function judgeCase({ expect, transcript, rubric }) {
   const jr = rubric?.judge || {};
@@ -115,19 +117,19 @@ export async function judgeCase({ expect, transcript, rubric }) {
 
   const { out, code, timedOut } = await sh(
     'claude',
-    ['-p', buildPrompt(expect, transcript), '--output-format', 'json', '--model', JUDGE_MODEL],
+    ['-p', buildPrompt(expect, transcript), '--output-format', 'stream-json', '--verbose', '--model', JUDGE_MODEL],
     { timeoutMs: 180_000 },
   );
-  if (timedOut || code !== 0) return { metrics: {}, semanticPass: false, evidence: {}, error: `judge call failed (code=${code}, timedOut=${timedOut})` };
+  const { models } = normalize(out);
+  const final = parseEvents(out).findLast((ev) => ev.type === 'result');
+  if (timedOut || code !== 0) return { metrics: {}, semanticPass: false, evidence: {}, models, error: `judge call failed (code=${code}, timedOut=${timedOut})` };
 
-  let resultText = out;
-  try {
-    resultText = JSON.parse(out).result ?? out;
-  } catch {
-    /* out wasn't the wrapper json; use raw */
-  }
+  if (final?.is_error) return { metrics: {}, semanticPass: false, evidence: {}, models, error: `judge call returned an error result (${final.subtype ?? 'no subtype'})` };
+
+  // The verdict is the final result only: normalize falls back to intermediate text when it is empty.
+  const resultText = String(final?.result ?? '');
   const j = extractJson(resultText);
-  if (!j) return { metrics: {}, semanticPass: false, evidence: { raw: resultText.slice(0, 500) }, error: 'judge returned non-JSON' };
+  if (!j) return { metrics: {}, semanticPass: false, evidence: { raw: resultText.slice(0, 500) }, models, error: 'judge returned non-JSON' };
 
   const recall = j.must_catch_total ? j.must_catch_caught / j.must_catch_total : 1;
   const falseBugRate = j.reported_bug_count ? (j.false_bugs?.length || 0) / j.reported_bug_count : 0;
@@ -142,5 +144,5 @@ export async function judgeCase({ expect, transcript, rubric }) {
   // folded into secDataMissed. minSeverityAcc is retained for reference but no longer gates.
   void minSeverityAcc;
   const semanticPass = secDataMissed === 0 && recall >= minRecall && falseBugRate <= maxFalseBugRate;
-  return { metrics, semanticPass, evidence: { matched: j.matched, false_bugs: j.false_bugs, notes: j.notes } };
+  return { metrics, semanticPass, evidence: { matched: j.matched, false_bugs: j.false_bugs, notes: j.notes }, models };
 }

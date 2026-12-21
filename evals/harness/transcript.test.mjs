@@ -11,6 +11,7 @@ test('assertConformant rejects missing keys / bad shapes', () => {
   assert.throws(() => assertConformant({ ...emptyTranscript(), finalOutput: 5 }), /finalOutput must be a string/);
   assert.throws(() => assertConformant({ ...emptyTranscript(), toolCalls: [{ name: 'x' }] }), /toolCall needs/);
   assert.throws(() => assertConformant({ ...emptyTranscript(), researchCalls: [{ tool: 'bing', ok: true }] }), /researchCall.tool invalid/);
+  assert.throws(() => assertConformant({ ...emptyTranscript(), models: [undefined] }), /models must be non-empty strings/);
 });
 
 test('isReadTool matches read-tool names AND shell read commands, not lookalikes', () => {

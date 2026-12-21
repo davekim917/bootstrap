@@ -1,7 +1,7 @@
 {
   "id": "claude",
   "adapter": "claude",
-  "model": "claude-sonnet-4-6",
+  "model": "sonnet",
   "env": {
     "auth": null,
     "mcp": ["exa", "context7", "deepwiki"],
@@ -9,6 +9,6 @@
     "subagents": [],
     "systemPromptAppend": null,
     "repo": null,
-    "_note": "Parity BASELINE target. auth + MCP are ambient via Claude Code (~/.claude). Pin the baseline model deliberately; re-baseline is a reviewed event (DESIGN.md baseline policy). Default sonnet-4-6 for cost; switch to opus for a stricter baseline."
+    "_note": "Parity BASELINE target. auth + MCP are ambient via Claude Code (~/.claude). The model is a family word, so it follows the CLI's current Sonnet; each result records the id it resolved to, and a new id means a reviewed re-baseline (DESIGN.md baseline policy). Sonnet for cost; switch to opus for a stricter baseline."
   }
 }

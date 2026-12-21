@@ -19,6 +19,7 @@
  * @property {ToolCall[]} toolCalls
  * @property {SubagentSpawn[]} subagentSpawns
  * @property {ResearchCall[]} researchCalls
+ * @property {string[]} models         model ids the main loop ran on; [] when the runtime reports none
  * @property {number}  durationMs
  * @property {boolean} exitOk          process exited 0 and produced output
  * @property {boolean} timedOut        killed by the run timeout
@@ -30,6 +31,7 @@ const REQUIRED_KEYS = [
   'toolCalls',
   'subagentSpawns',
   'researchCalls',
+  'models',
   'durationMs',
   'exitOk',
   'timedOut',
@@ -43,9 +45,10 @@ export function assertConformant(t, adapterId = 'unknown') {
   if (!t || typeof t !== 'object') fail('not an object');
   for (const k of REQUIRED_KEYS) if (!(k in t)) fail(`missing key "${k}"`);
   if (typeof t.finalOutput !== 'string') fail('finalOutput must be a string');
-  for (const k of ['events', 'toolCalls', 'subagentSpawns', 'researchCalls']) {
+  for (const k of ['events', 'toolCalls', 'subagentSpawns', 'researchCalls', 'models']) {
     if (!Array.isArray(t[k])) fail(`${k} must be an array`);
   }
+  if (!t.models.every((m) => typeof m === 'string' && m)) fail('models must be non-empty strings');
   for (const tc of t.toolCalls) {
     if (typeof tc.name !== 'string' || typeof tc.ok !== 'boolean') fail('toolCall needs {name:string, ok:boolean}');
   }
@@ -67,6 +70,7 @@ export function emptyTranscript() {
     toolCalls: [],
     subagentSpawns: [],
     researchCalls: [],
+    models: [],
     durationMs: 0,
     exitOk: false,
     timedOut: false,

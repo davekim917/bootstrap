@@ -153,6 +153,28 @@ test('claude normalize: two Task tool_use in ONE assistant msg ⇒ parallel suba
   assert.ok(t.subagentSpawns.every((s) => s.parallel), 'co-emitted Task calls are parallel');
 });
 
+test('claude normalize: records the ids the main loop ran on, not a subagent\'s or the CLI\'s own text', () => {
+  const said = (model, extra = {}) =>
+    JSON.stringify({ type: 'assistant', message: { model, content: [{ type: 'text', text: 'x' }] }, ...extra });
+  const t = normalizeClaude(
+    [
+      said('claude-example-1'),
+      said('claude-example-1'),
+      said('claude-child-1', { parent_tool_use_id: 'toolu_1' }),
+      said('<synthetic>'),
+      said('claude-example-2'),
+    ].join('\n'),
+  );
+  assert.deepEqual(t.models, ['claude-example-1', 'claude-example-2']);
+});
+
+test('claude normalize: skips JSON lines that are not objects, and model values that are not strings', () => {
+  const said = (model) => JSON.stringify({ type: 'assistant', message: { model, content: [{ type: 'text', text: 'x' }] } });
+  const t = normalizeClaude([said('claude-example-1'), 'null', '7', '[]', '"text"', said(42)].join('\n'));
+  assert.deepEqual(t.models, ['claude-example-1']);
+  assert.equal(t.events.length, 2);
+});
+
 // ── opencode: structured truth read from opencode.db (fixture db) ──
 test('opencode normalizeFromDb: tool part → toolCall, text part → finalOutput', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-db-'));

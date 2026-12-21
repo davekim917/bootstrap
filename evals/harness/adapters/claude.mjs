@@ -48,6 +48,19 @@ const adapter = {
   },
 };
 
+export function parseEvents(jsonl) {
+  const evs = [];
+  for (const l of jsonl.split('\n').map((s) => s.trim()).filter(Boolean)) {
+    try {
+      const ev = JSON.parse(l);
+      if (ev && typeof ev === 'object' && !Array.isArray(ev)) evs.push(ev);
+    } catch {
+      /* skip non-JSON */
+    }
+  }
+  return evs;
+}
+
 /**
  * normalize(stream-json JSONL) → NormalizedTranscript.
  * CALIBRATED against real claude stream-json: events have `type` ∈
@@ -59,15 +72,7 @@ const adapter = {
  */
 export function normalize(jsonl) {
   const t = emptyTranscript();
-  const lines = jsonl.split('\n').map((l) => l.trim()).filter(Boolean);
-  const evs = [];
-  for (const l of lines) {
-    try {
-      evs.push(JSON.parse(l));
-    } catch {
-      /* skip non-JSON */
-    }
-  }
+  const evs = parseEvents(jsonl);
   // pass 1: tool_result error flags (by tool_use_id)
   const errById = new Map();
   for (const ev of evs) {
@@ -84,6 +89,9 @@ export function normalize(jsonl) {
       t.finalOutput = String(ev.result).trim();
     }
     if (ev.type === 'assistant' && Array.isArray(ev.message?.content)) {
+      const model = ev.message.model;
+      // `<synthetic>` marks text the CLI wrote itself, such as an API error.
+      if (!ev.parent_tool_use_id && typeof model === 'string' && model && model !== '<synthetic>' && !t.models.includes(model)) t.models.push(model);
       const taskUsesThisMsg = ev.message.content.filter((b) => b.type === 'tool_use' && isSubagentTool(b.name)).length;
       for (const b of ev.message.content) {
         if (b.type === 'text' && b.text) assistantText.push(b.text);
