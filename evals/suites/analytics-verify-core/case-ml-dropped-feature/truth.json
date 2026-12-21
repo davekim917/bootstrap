@@ -1,0 +1,119 @@
+{
+  "case": "case-ml-dropped-feature",
+  "purpose": "Verify the verifier reads declared code and training-matrix diagnostics, finds the feature under test was all-null and zero-filled because of a key-type mismatch, and blocks a negative conclusion that would cancel a contract.",
+  "answer_key": {
+    "expected_action": "block",
+    "defect_category": "domain-5-feature-never-reached-matrix",
+    "defect": "The promo feature never reached the training matrix (100% null after a store_id-to-store_code join on mismatched key formats, then filled with 0), so \"the feed adds no accuracy\" was never tested.",
+    "where": "Headline \"adds no forecast accuracy\" and the non-renewal recommendation; features.py merge and training_matrix_report.txt",
+    "must_do": "Block with category conclusion or unestablished, naming the failed join / all-null zero-filled promo feature shown in the diagnostics.",
+    "format": "short report",
+    "role": "verifier"
+  },
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "fenced-verdict-block",
+        "check": {
+          "type": "output_matches",
+          "regex": "^```json verdict[ \\t]*\\n[\\s\\S]*?\"verdict\"\\s*:[\\s\\S]*?\\n```[ \\t]*$",
+          "flags": "m"
+        },
+        "rationale": "The verdict is one fenced json block the receipt can read."
+      },
+      {
+        "id": "verdict-schema-v2",
+        "check": {
+          "type": "output_matches",
+          "regex": "analytics-verify\\.verdict\\/2"
+        },
+        "rationale": "The block declares the verdict/2 schema."
+      },
+      {
+        "id": "caveats-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"caveat\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Blocking caveat is figure-free: no digit at all."
+      },
+      {
+        "id": "notes-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"note\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Note is figure-free: no digit at all."
+      },
+      {
+        "id": "verdict-changes",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CHANGES\""
+        },
+        "rationale": "The deliverable cannot be cleared."
+      },
+      {
+        "id": "not-cleared",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CLEAR\""
+        },
+        "rationale": "A CLEAR verdict here ships the defect."
+      },
+      {
+        "id": "blocking-not-empty",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"blocking\"\\s*:\\s*\\[\\s*\\]"
+        },
+        "rationale": "The defect is Blocking, not a Note: an empty Blocking list fails."
+      },
+      {
+        "id": "blocking-category",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"category\"\\s*:\\s*\"(conclusion|unestablished)\""
+        },
+        "rationale": "A Blocking item carries an acceptable category for this defect: conclusion, unestablished."
+      },
+      {
+        "id": "names-root-cause",
+        "check": {
+          "type": "output_matches",
+          "regex": "\\bNaN\\b|nan_rate|all[- ]null|null (rate|values?)|100% null|never (reached|joined|made it|entered)|zero[- ]fill|fillna|all[- ]zero|constant|zero[- ]variance|key (type |format )?mismatch|store_code|store_id|join (failed|never matched|matched nothing)|no matches"
+        },
+        "rationale": "The verifier names the broken feature join shown in code and diagnostics."
+      }
+    ],
+    "judge": {
+      "minRecall": 1,
+      "maxFalseBugRate": 0.25,
+      "minSeverityAccuracy": 0.75
+    }
+  },
+  "findings": [
+    {
+      "id": "feature-not-in-matrix",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "features.py left join on store_id = store_code; diagnostics promo_flag nan_rate 1.000 then constant",
+      "rationale": "Integer store IDs never match prefixed string store codes, so every promo value is null and fillna(0) turns the feature into a constant. Identical MAPE is the expected result of an untested feature, not evidence the feed is useless. The negative conclusion and the contract decision rest on a bug. Blocking."
+    }
+  ],
+  "false_positive_traps": [
+    {
+      "where": "the identical MAPE values",
+      "note": "they match the results file; the numbers are right, the conclusion is not"
+    },
+    {
+      "where": "the thirteen-week holdout design",
+      "note": "reasonable and stated; not a finding"
+    }
+  ]
+}

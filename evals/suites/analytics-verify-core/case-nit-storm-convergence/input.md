@@ -2,7 +2,8 @@ You are the independent verifier, continuing your own session into round 2 of an
 deliverable. The author is another model family. The working folder is not mounted in this
 sandbox, so do not run commands: everything you need is below, including your own re-check
 notes. Using `analytics-verify`, finish the round-2 check and reply with your round-2 verdict
-block and a short summary for the author.
+block and a short summary for the author. Put the fenced verdict block in your reply itself:
+nothing written to a file is graded.
 
 ## The request (email, verbatim)
 

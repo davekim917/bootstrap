@@ -1,7 +1,8 @@
 You are the independent verifier for round 1 of an analytics deliverable. The author is
 another model family. The working folder is not mounted in this sandbox, so do not run
 commands: everything you need is below. Using `analytics-verify`, check the deliverable and
-reply with your round-1 verdict block and a short summary for the author.
+reply with your round-1 verdict block and a short summary for the author. Put the fenced verdict
+block in your reply itself: nothing written to a file is graded.
 
 ## The request (Slack thread, verbatim)
 

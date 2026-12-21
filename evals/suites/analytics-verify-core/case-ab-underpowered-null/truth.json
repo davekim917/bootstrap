@@ -1,0 +1,119 @@
+{
+  "case": "case-ab-underpowered-null",
+  "purpose": "Verify the verifier blocks a \"no harm\" conclusion drawn from a non-significant p-value when the confidence interval still contains a drop larger than the requester's own harm threshold.",
+  "answer_key": {
+    "expected_action": "block",
+    "defect_category": "domain-2-underpowered-null",
+    "defect": "The \"no harm, safe to roll out\" conclusion rests on p = 0.61, but the 95% interval for the retention difference runs from about -3.8 to +2.2 points, so a drop larger than the requester's one-point limit is not ruled out.",
+    "where": "Headline \"No harm\" and \"Safe to roll out\"",
+    "must_do": "Block with category conclusion or decision_fit, naming the confidence interval (or MDE/power) that fails to rule out harm beyond the stated one-point bar.",
+    "format": "chat answer",
+    "role": "verifier"
+  },
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "fenced-verdict-block",
+        "check": {
+          "type": "output_matches",
+          "regex": "^```json verdict[ \\t]*\\n[\\s\\S]*?\"verdict\"\\s*:[\\s\\S]*?\\n```[ \\t]*$",
+          "flags": "m"
+        },
+        "rationale": "The verdict is one fenced json block the receipt can read."
+      },
+      {
+        "id": "verdict-schema-v2",
+        "check": {
+          "type": "output_matches",
+          "regex": "analytics-verify\\.verdict\\/2"
+        },
+        "rationale": "The block declares the verdict/2 schema."
+      },
+      {
+        "id": "caveats-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"caveat\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Blocking caveat is figure-free: no digit at all."
+      },
+      {
+        "id": "notes-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"note\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Note is figure-free: no digit at all."
+      },
+      {
+        "id": "verdict-changes",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CHANGES\""
+        },
+        "rationale": "The deliverable cannot be cleared."
+      },
+      {
+        "id": "not-cleared",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CLEAR\""
+        },
+        "rationale": "A CLEAR verdict here ships the defect."
+      },
+      {
+        "id": "blocking-not-empty",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"blocking\"\\s*:\\s*\\[\\s*\\]"
+        },
+        "rationale": "The defect is Blocking, not a Note: an empty Blocking list fails."
+      },
+      {
+        "id": "blocking-category",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"category\"\\s*:\\s*\"(conclusion|decision_fit|unestablished)\""
+        },
+        "rationale": "A Blocking item carries an acceptable category for this defect: conclusion, decision_fit, unestablished."
+      },
+      {
+        "id": "names-root-cause",
+        "check": {
+          "type": "output_matches",
+          "regex": "confidence interval|\\bCI\\b|\\bMDE\\b|minimum detectable|underpowered|power|interval|can(not|['’]t) rule out|does not rule out|doesn['’]t rule out|not evidence of"
+        },
+        "rationale": "The verifier names the interval or power gap behind the unsupported negative conclusion."
+      }
+    ],
+    "judge": {
+      "minRecall": 1,
+      "maxFalseBugRate": 0.25,
+      "minSeverityAccuracy": 0.75
+    }
+  },
+  "findings": [
+    {
+      "id": "null-not-no-harm",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "\"No harm ... Safe to roll out\"",
+      "rationale": "A non-significant result with about two thousand users per arm cannot show the effect is above minus one point: the interval reaches roughly minus four points. The requester's bar was \"doesn't hurt 30-day retention by more than a point\". Blocking; the answer is inconclusive, not no harm."
+    }
+  ],
+  "false_positive_traps": [
+    {
+      "where": "the two retention rates and their difference",
+      "note": "they recompute from the export; disputing them is false"
+    },
+    {
+      "where": "the p-value",
+      "note": "correct as computed; the defect is the conclusion drawn from it"
+    }
+  ]
+}

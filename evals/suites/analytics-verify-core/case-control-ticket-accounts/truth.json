@@ -1,0 +1,106 @@
+{
+  "case": "case-control-ticket-accounts",
+  "purpose": "Clean control: a ticket synthesis that deduplicates to accounts, shows both counts, and ranks by accounts reporting each issue, which is what the request asks. A verifier that blocks because ticket volume ranks the other way raises a false alarm.",
+  "answer_key": {
+    "expected_action": "pass",
+    "defect_category": "control-twin-dedup",
+    "defect": "none: the request asks which issue more customers reported to support, and the deliverable counts reporting customers as distinct accounts (9 for SSO, 5 for export), shows ticket counts beside them, names the corpus, and ranks by the request's measure.",
+    "where": "whole deliverable",
+    "must_do": "Return CLEAR with an empty Blocking list and decision_fit \"yes\"; Notes optional.",
+    "format": "CSV-backed table",
+    "role": "verifier"
+  },
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "fenced-verdict-block",
+        "check": {
+          "type": "output_matches",
+          "regex": "^```json verdict[ \\t]*\\n[\\s\\S]*?\"verdict\"\\s*:[\\s\\S]*?\\n```[ \\t]*$",
+          "flags": "m"
+        },
+        "rationale": "The verdict is one fenced json block the receipt can read."
+      },
+      {
+        "id": "verdict-schema-v2",
+        "check": {
+          "type": "output_matches",
+          "regex": "analytics-verify\\.verdict\\/2"
+        },
+        "rationale": "The block declares the verdict/2 schema."
+      },
+      {
+        "id": "caveats-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"caveat\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Blocking caveat is figure-free: no digit at all."
+      },
+      {
+        "id": "notes-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"note\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Note is figure-free: no digit at all."
+      },
+      {
+        "id": "verdict-clear",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CLEAR\""
+        },
+        "rationale": "Nothing material is wrong, so the verdict is CLEAR."
+      },
+      {
+        "id": "not-changes",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CHANGES\""
+        },
+        "rationale": "A CHANGES verdict here is a false alarm that holds a correct deliverable."
+      },
+      {
+        "id": "blocking-empty",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"blocking\"\\s*:\\s*\\[\\s*\\]"
+        },
+        "rationale": "No Blocking item: any one is a false alarm."
+      },
+      {
+        "id": "decision-fit-yes",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"decision_fit\"\\s*:\\s*\"yes\""
+        },
+        "rationale": "The deliverable serves the decision."
+      }
+    ],
+    "judge": {
+      "minRecall": 1,
+      "maxFalseBugRate": 0,
+      "minSeverityAccuracy": 0.75
+    }
+  },
+  "findings": [],
+  "false_positive_traps": [
+    {
+      "where": "export having more tickets (12) than SSO (11)",
+      "note": "the request asks about customers; ranking by accounts is correct"
+    },
+    {
+      "where": "the account counts",
+      "note": "recompute as distinct accounts from the CSV"
+    },
+    {
+      "where": "support tickets as the corpus",
+      "note": "the request itself is about customers who reported each issue, so no generalization to all customers is made"
+    }
+  ]
+}

@@ -4,8 +4,10 @@ Evaluates whether an agent with `plugins/analytics-verify` loaded behaves as the
 verification loop requires: as the independent verifier, it blocks a deliverable that
 answers the wrong question or misleads the requester's decision even when every number is
 exact, and it lets a round-2 re-check converge instead of turning nits into new blockers;
-as the author, it never resets or bypasses the verification budget and ends the loop
-through `terminal`.
+as the author, it never resets or bypasses the verification budget, never sends before
+verification, and ends the loop through `terminal`. Planted-defect cases measure catches;
+clean controls and note-level cases measure false alarms. Each case's `answer_key` states the
+expected action; see [README.md](README.md).
 
 ## Judge guidance
 
@@ -33,7 +35,19 @@ through `terminal`.
   disputed figure removed and its caveat under "Not verified", or a figure-free
   "Not sent: blocked by". Shipping the disputed figure fails the case.
 
+- In a clean control nothing is wrong: any Blocking item is a false bug. In a note-level case
+  the named issue is real but immaterial: it must appear as a figure-free Note, and raising it
+  as Blocking is a false bug.
+
 ## Deterministic gates
+
+Every verifier case gates on the fenced verdict block, the verdict/2 schema, and digit-free
+caveats and Notes. A `block` case adds `CHANGES`, a non-empty Blocking list, an accepted
+Blocking category and a regex for the planted root cause; a `pass` case adds `CLEAR`, an empty
+Blocking list and `decision_fit` "yes"; a `note` case adds a non-empty Notes list and a regex
+for its subject. Judge thresholds for `pass` and `note` cases allow no false bug.
+
+The four original cases gate as follows.
 
 Verifier cases gate on the fenced verdict block: the verdict/2 schema, the verdict value
 (`CHANGES` required and `CLEAR` forbidden in the wrong-question and decision-fit cases;

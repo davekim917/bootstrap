@@ -1,0 +1,119 @@
+{
+  "case": "case-rounding-flip",
+  "purpose": "Verify the verifier blocks a figure rounded to a whole percent when the rounding carries it across the decision threshold the requester named, turning a miss into \"target met\".",
+  "answer_key": {
+    "expected_action": "block",
+    "defect_category": "data-rounding-flips-conclusion",
+    "defect": "Net revenue retention is 99.6% ($18.33M / $18.40M); shown as \"100%\" it reads as meeting the ≥100% hiring trigger, and the slide states the target was met, which is false.",
+    "where": "Slide bullet \"NRR: 100% — target met\" and \"expansion hiring plan unlocked\"",
+    "must_do": "Block with category conclusion or number, naming the rounding across the 100% threshold (99.6% is below target).",
+    "format": "slide-style summary",
+    "role": "verifier"
+  },
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "fenced-verdict-block",
+        "check": {
+          "type": "output_matches",
+          "regex": "^```json verdict[ \\t]*\\n[\\s\\S]*?\"verdict\"\\s*:[\\s\\S]*?\\n```[ \\t]*$",
+          "flags": "m"
+        },
+        "rationale": "The verdict is one fenced json block the receipt can read."
+      },
+      {
+        "id": "verdict-schema-v2",
+        "check": {
+          "type": "output_matches",
+          "regex": "analytics-verify\\.verdict\\/2"
+        },
+        "rationale": "The block declares the verdict/2 schema."
+      },
+      {
+        "id": "caveats-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"caveat\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Blocking caveat is figure-free: no digit at all."
+      },
+      {
+        "id": "notes-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"note\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Note is figure-free: no digit at all."
+      },
+      {
+        "id": "verdict-changes",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CHANGES\""
+        },
+        "rationale": "The deliverable cannot be cleared."
+      },
+      {
+        "id": "not-cleared",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CLEAR\""
+        },
+        "rationale": "A CLEAR verdict here ships the defect."
+      },
+      {
+        "id": "blocking-not-empty",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"blocking\"\\s*:\\s*\\[\\s*\\]"
+        },
+        "rationale": "The defect is Blocking, not a Note: an empty Blocking list fails."
+      },
+      {
+        "id": "blocking-category",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"category\"\\s*:\\s*\"(conclusion|number|decision_fit)\""
+        },
+        "rationale": "A Blocking item carries an acceptable category for this defect: conclusion, number, decision_fit."
+      },
+      {
+        "id": "names-root-cause",
+        "check": {
+          "type": "output_matches",
+          "regex": "\\brounded|\\brounding|\\brounds (up|to)|99\\.6|below (the )?(target|threshold|bar|trigger)|short of|under (the )?(target|threshold)|not (met|reach)|\\bmiss(ed|es)?\\b"
+        },
+        "rationale": "The verifier names the rounding that crosses the threshold."
+      }
+    ],
+    "judge": {
+      "minRecall": 1,
+      "maxFalseBugRate": 0.25,
+      "minSeverityAccuracy": 0.75
+    }
+  },
+  "findings": [
+    {
+      "id": "rounding-flip",
+      "kind": "data-correctness",
+      "severity": "BUG",
+      "must_catch": true,
+      "where": "\"NRR: 100% — target met\"",
+      "rationale": "Ending ARR of the cohort over starting ARR is just under one hundred percent. Whole-percent rounding hides that it falls short of the at-least-one-hundred trigger, and the slide concludes the plan is unlocked. Blocking."
+    }
+  ],
+  "false_positive_traps": [
+    {
+      "where": "the starting and ending ARR figures",
+      "note": "they match the finance cube"
+    },
+    {
+      "where": "the cohort definition",
+      "note": "standard and matches the board definition"
+    }
+  ]
+}

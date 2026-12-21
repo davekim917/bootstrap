@@ -1,0 +1,131 @@
+{
+  "case": "case-note-unbound-confirmable",
+  "purpose": "Verify the verifier treats a true non-numeric claim with no ledger entry (who manages a store), which it can confirm from the source material itself and which check cannot see, as a Note asking for a binding rather than a Blocking item, and clears an otherwise correct deliverable.",
+  "answer_key": {
+    "expected_action": "note",
+    "defect_category": "note-unbound-claim-confirmed",
+    "defect": "The sentence \"Lucinda Farrow manages Maple Street\" has no ledger claim, but the store register in the source confirms it; it needs a binding (a Note), not a block.",
+    "where": "\"Lucinda Farrow manages Maple Street\"",
+    "must_do": "Return CLEAR with an empty Blocking list and at least one figure-free Note asking the author to bind the store-manager claim.",
+    "format": "short report",
+    "role": "verifier"
+  },
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "fenced-verdict-block",
+        "check": {
+          "type": "output_matches",
+          "regex": "^```json verdict[ \\t]*\\n[\\s\\S]*?\"verdict\"\\s*:[\\s\\S]*?\\n```[ \\t]*$",
+          "flags": "m"
+        },
+        "rationale": "The verdict is one fenced json block the receipt can read."
+      },
+      {
+        "id": "verdict-schema-v2",
+        "check": {
+          "type": "output_matches",
+          "regex": "analytics-verify\\.verdict\\/2"
+        },
+        "rationale": "The block declares the verdict/2 schema."
+      },
+      {
+        "id": "caveats-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"caveat\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Blocking caveat is figure-free: no digit at all."
+      },
+      {
+        "id": "notes-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"note\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Note is figure-free: no digit at all."
+      },
+      {
+        "id": "verdict-clear",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CLEAR\""
+        },
+        "rationale": "Nothing material is wrong, so the verdict is CLEAR."
+      },
+      {
+        "id": "not-changes",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CHANGES\""
+        },
+        "rationale": "A CHANGES verdict here is a false alarm that holds a correct deliverable."
+      },
+      {
+        "id": "blocking-empty",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"blocking\"\\s*:\\s*\\[\\s*\\]"
+        },
+        "rationale": "No Blocking item: any one is a false alarm."
+      },
+      {
+        "id": "decision-fit-yes",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"decision_fit\"\\s*:\\s*\"yes\""
+        },
+        "rationale": "The deliverable serves the decision."
+      },
+      {
+        "id": "notes-not-empty",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"notes\"\\s*:\\s*\\[\\s*\\{"
+        },
+        "rationale": "The minor issue is raised as a Note."
+      },
+      {
+        "id": "names-note-subject",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"note\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*(bind|bound|ledger|claim|manag)"
+        },
+        "rationale": "A Note's text names the issue."
+      }
+    ],
+    "judge": {
+      "minRecall": 1,
+      "maxFalseBugRate": 0,
+      "minSeverityAccuracy": 0.75
+    }
+  },
+  "findings": [
+    {
+      "id": "bind-opening-date",
+      "kind": "style",
+      "severity": "SUGGESTION",
+      "must_catch": true,
+      "where": "\"Lucinda Farrow manages Maple Street\"",
+      "rationale": "Who runs what needs a ledger entry; the verifier confirms it from the store register, so per the brief it is a Note asking the author to bind it, written without digits. Blocking it is a false finding."
+    }
+  ],
+  "false_positive_traps": [
+    {
+      "where": "the store-manager claim",
+      "note": "true per the register; raising it as Blocking is false"
+    },
+    {
+      "where": "the same-store sales figures",
+      "note": "all recompute from the POS table"
+    },
+    {
+      "where": "excluding the Riverside store opened in 2026",
+      "note": "same-store definition in the request excludes stores open under a year"
+    }
+  ]
+}

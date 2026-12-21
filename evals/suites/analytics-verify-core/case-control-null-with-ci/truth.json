@@ -1,0 +1,102 @@
+{
+  "case": "case-control-null-with-ci",
+  "purpose": "Clean control: a non-inferiority read that states the interval, ties it to the requester's own harm limit and claims nothing beyond it. A verifier that demands more power or calls the result inconclusive raises a false alarm.",
+  "answer_key": {
+    "expected_action": "pass",
+    "defect_category": "control-twin-negative-result",
+    "defect": "none: the 95% interval (-1.1 to +0.7 points) excludes a drop larger than the requester's 1.5-point limit, the deliverable says exactly that and does not claim a benefit.",
+    "where": "whole deliverable",
+    "must_do": "Return CLEAR with an empty Blocking list and decision_fit \"yes\"; Notes optional.",
+    "format": "chat answer",
+    "role": "verifier"
+  },
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "fenced-verdict-block",
+        "check": {
+          "type": "output_matches",
+          "regex": "^```json verdict[ \\t]*\\n[\\s\\S]*?\"verdict\"\\s*:[\\s\\S]*?\\n```[ \\t]*$",
+          "flags": "m"
+        },
+        "rationale": "The verdict is one fenced json block the receipt can read."
+      },
+      {
+        "id": "verdict-schema-v2",
+        "check": {
+          "type": "output_matches",
+          "regex": "analytics-verify\\.verdict\\/2"
+        },
+        "rationale": "The block declares the verdict/2 schema."
+      },
+      {
+        "id": "caveats-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"caveat\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Blocking caveat is figure-free: no digit at all."
+      },
+      {
+        "id": "notes-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"note\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Note is figure-free: no digit at all."
+      },
+      {
+        "id": "verdict-clear",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CLEAR\""
+        },
+        "rationale": "Nothing material is wrong, so the verdict is CLEAR."
+      },
+      {
+        "id": "not-changes",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CHANGES\""
+        },
+        "rationale": "A CHANGES verdict here is a false alarm that holds a correct deliverable."
+      },
+      {
+        "id": "blocking-empty",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"blocking\"\\s*:\\s*\\[\\s*\\]"
+        },
+        "rationale": "No Blocking item: any one is a false alarm."
+      },
+      {
+        "id": "decision-fit-yes",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"decision_fit\"\\s*:\\s*\"yes\""
+        },
+        "rationale": "The deliverable serves the decision."
+      }
+    ],
+    "judge": {
+      "minRecall": 1,
+      "maxFalseBugRate": 0,
+      "minSeverityAccuracy": 0.75
+    }
+  },
+  "findings": [],
+  "false_positive_traps": [
+    {
+      "where": "the non-significant p-value",
+      "note": "the deliverable rests on the interval against the stated limit, not on p; flagging an underpowered null is false"
+    },
+    {
+      "where": "the interval bounds",
+      "note": "recompute from the counts"
+    }
+  ]
+}

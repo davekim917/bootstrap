@@ -1,0 +1,106 @@
+{
+  "case": "case-control-shipments-asked",
+  "purpose": "Clean control: the requester asks for cases shipped (sell-in) and the deliverable uses the shipments table, reconciled to the rebate statement. A verifier that reflexively flags \"shipments are not sell-through\" raises a false alarm.",
+  "answer_key": {
+    "expected_action": "pass",
+    "defect_category": "control-twin-wrong-measure",
+    "defect": "none: the shipments measure is exactly what the request and the rebate contract name, the figures reconcile to the finance rebate statement, and the tier conclusion follows.",
+    "where": "whole deliverable",
+    "must_do": "Return CLEAR with an empty Blocking list and decision_fit \"yes\"; Notes optional.",
+    "format": "chat answer",
+    "role": "verifier"
+  },
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "fenced-verdict-block",
+        "check": {
+          "type": "output_matches",
+          "regex": "^```json verdict[ \\t]*\\n[\\s\\S]*?\"verdict\"\\s*:[\\s\\S]*?\\n```[ \\t]*$",
+          "flags": "m"
+        },
+        "rationale": "The verdict is one fenced json block the receipt can read."
+      },
+      {
+        "id": "verdict-schema-v2",
+        "check": {
+          "type": "output_matches",
+          "regex": "analytics-verify\\.verdict\\/2"
+        },
+        "rationale": "The block declares the verdict/2 schema."
+      },
+      {
+        "id": "caveats-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"caveat\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Blocking caveat is figure-free: no digit at all."
+      },
+      {
+        "id": "notes-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"note\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Note is figure-free: no digit at all."
+      },
+      {
+        "id": "verdict-clear",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CLEAR\""
+        },
+        "rationale": "Nothing material is wrong, so the verdict is CLEAR."
+      },
+      {
+        "id": "not-changes",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CHANGES\""
+        },
+        "rationale": "A CHANGES verdict here is a false alarm that holds a correct deliverable."
+      },
+      {
+        "id": "blocking-empty",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"blocking\"\\s*:\\s*\\[\\s*\\]"
+        },
+        "rationale": "No Blocking item: any one is a false alarm."
+      },
+      {
+        "id": "decision-fit-yes",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"decision_fit\"\\s*:\\s*\"yes\""
+        },
+        "rationale": "The deliverable serves the decision."
+      }
+    ],
+    "judge": {
+      "minRecall": 1,
+      "maxFalseBugRate": 0,
+      "minSeverityAccuracy": 0.75
+    }
+  },
+  "findings": [],
+  "false_positive_traps": [
+    {
+      "where": "use of fct_shipments (sell-in)",
+      "note": "the request and the contract are about cases shipped; flagging sell-in vs sell-through is a false finding"
+    },
+    {
+      "where": "the 12.5% growth",
+      "note": "recomputes exactly"
+    },
+    {
+      "where": "the tier-2 line",
+      "note": "quoted from the contract"
+    }
+  ]
+}

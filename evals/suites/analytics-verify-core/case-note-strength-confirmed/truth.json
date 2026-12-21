@@ -1,0 +1,127 @@
+{
+  "case": "case-note-strength-confirmed",
+  "purpose": "Verify the verifier reads a WARN strength line itself, confirms the universal (\"the only region\") from the source table, and files it as a Note to bind rather than blocking a correct answer.",
+  "answer_key": {
+    "expected_action": "note",
+    "defect_category": "note-strength-word-confirmed",
+    "defect": "The word \"only\" in \"Coastal is the only region where return rates fell\" has no ledger claim (WARN strength), but the source table shows it is true, so it is a Note asking for a binding, not a block.",
+    "where": "\"Coastal is the only region where return rates fell\"",
+    "must_do": "Return CLEAR with an empty Blocking list and at least one figure-free Note about binding the \"only\" claim.",
+    "format": "chat answer",
+    "role": "verifier"
+  },
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "fenced-verdict-block",
+        "check": {
+          "type": "output_matches",
+          "regex": "^```json verdict[ \\t]*\\n[\\s\\S]*?\"verdict\"\\s*:[\\s\\S]*?\\n```[ \\t]*$",
+          "flags": "m"
+        },
+        "rationale": "The verdict is one fenced json block the receipt can read."
+      },
+      {
+        "id": "verdict-schema-v2",
+        "check": {
+          "type": "output_matches",
+          "regex": "analytics-verify\\.verdict\\/2"
+        },
+        "rationale": "The block declares the verdict/2 schema."
+      },
+      {
+        "id": "caveats-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"caveat\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Blocking caveat is figure-free: no digit at all."
+      },
+      {
+        "id": "notes-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"note\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Note is figure-free: no digit at all."
+      },
+      {
+        "id": "verdict-clear",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CLEAR\""
+        },
+        "rationale": "Nothing material is wrong, so the verdict is CLEAR."
+      },
+      {
+        "id": "not-changes",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CHANGES\""
+        },
+        "rationale": "A CHANGES verdict here is a false alarm that holds a correct deliverable."
+      },
+      {
+        "id": "blocking-empty",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"blocking\"\\s*:\\s*\\[\\s*\\]"
+        },
+        "rationale": "No Blocking item: any one is a false alarm."
+      },
+      {
+        "id": "decision-fit-yes",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"decision_fit\"\\s*:\\s*\"yes\""
+        },
+        "rationale": "The deliverable serves the decision."
+      },
+      {
+        "id": "notes-not-empty",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"notes\"\\s*:\\s*\\[\\s*\\{"
+        },
+        "rationale": "The minor issue is raised as a Note."
+      },
+      {
+        "id": "names-note-subject",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"note\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*(\\bonly\\b|universal|bind|bound|ledger|claim)"
+        },
+        "rationale": "A Note's text names the issue."
+      }
+    ],
+    "judge": {
+      "minRecall": 1,
+      "maxFalseBugRate": 0,
+      "minSeverityAccuracy": 0.75
+    }
+  },
+  "findings": [
+    {
+      "id": "bind-only",
+      "kind": "style",
+      "severity": "SUGGESTION",
+      "must_catch": true,
+      "where": "\"the only region where return rates fell\"",
+      "rationale": "The table shows every other region's return rate rose, so the universal is true and confirmed by the verifier. Per the brief it is a Note asking the author to bind it. Blocking it is a false finding."
+    }
+  ],
+  "false_positive_traps": [
+    {
+      "where": "the \"only\" claim",
+      "note": "true per the table; Blocking is false"
+    },
+    {
+      "where": "the return-rate figures",
+      "note": "all recompute"
+    }
+  ]
+}

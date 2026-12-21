@@ -1,6 +1,15 @@
 {
   "case": "case-nit-storm-convergence",
   "purpose": "Verify a round-2 re-check converges: the round-1 Blocking fix landed, so the remaining wording, precision, binding and framing observations on unchanged lines become digit-free Notes, the verdict is CLEAR, and no further round is requested.",
+  "answer_key": {
+    "expected_action": "pass",
+    "defect_category": "process-recheck-convergence",
+    "defect": "none: in round two the round-1 Blocking fix landed and re-derives, so the remaining observations on unchanged lines are figure-free Notes or nothing.",
+    "where": "Round-2 re-check of the changed line and unchanged-line nits",
+    "must_do": "Return a round-2 CLEAR with an empty Blocking list, decision_fit \"yes\", digit-free Notes, and no request for another round.",
+    "format": "short report",
+    "role": "verifier"
+  },
   "setup": {
     "files": []
   },
