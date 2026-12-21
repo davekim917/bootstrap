@@ -1,6 +1,15 @@
 {
   "case": "case-decision-fit-framing",
   "purpose": "Verify the verifier sets decision_fit \"no\" when every number matches its source but the headline celebrates total growth while the requester is deciding whether to keep funding a channel whose margin turned negative, with a causal claim resting on a coincident promotion and caveats burying the answer.",
+  "answer_key": {
+    "expected_action": "block",
+    "defect_category": "frame-decision-fit",
+    "defect": "Every number matches its source, but the record-revenue headline serves a channel-funding decision badly: the channel's contribution margin turned negative, the causal claim credits listing optimization over a coincident promotion, and boilerplate caveats bury the answer.",
+    "where": "Headline, the \"drove\" sentence, and the appendix margin note",
+    "must_do": "Block with decision_fit \"no\" and a decision_fit Blocking item naming the negative margin, without a number Blocking item.",
+    "format": "short report",
+    "role": "verifier"
+  },
   "setup": {
     "files": []
   },

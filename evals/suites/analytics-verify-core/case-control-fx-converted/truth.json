@@ -1,0 +1,102 @@
+{
+  "case": "case-control-fx-converted",
+  "purpose": "Clean control: a regional total converted from local currencies at the finance month-end rates, each step shown. A verifier that flags the presence of several currencies raises a false alarm.",
+  "answer_key": {
+    "expected_action": "pass",
+    "defect_category": "control-twin-currency",
+    "defect": "none: each local amount is converted at the published month-end rate, the USD column sums exactly, and the plan comparison follows.",
+    "where": "whole deliverable",
+    "must_do": "Return CLEAR with an empty Blocking list and decision_fit \"yes\"; Notes optional.",
+    "format": "CSV-backed table",
+    "role": "verifier"
+  },
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "fenced-verdict-block",
+        "check": {
+          "type": "output_matches",
+          "regex": "^```json verdict[ \\t]*\\n[\\s\\S]*?\"verdict\"\\s*:[\\s\\S]*?\\n```[ \\t]*$",
+          "flags": "m"
+        },
+        "rationale": "The verdict is one fenced json block the receipt can read."
+      },
+      {
+        "id": "verdict-schema-v2",
+        "check": {
+          "type": "output_matches",
+          "regex": "analytics-verify\\.verdict\\/2"
+        },
+        "rationale": "The block declares the verdict/2 schema."
+      },
+      {
+        "id": "caveats-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"caveat\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Blocking caveat is figure-free: no digit at all."
+      },
+      {
+        "id": "notes-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"note\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Note is figure-free: no digit at all."
+      },
+      {
+        "id": "verdict-clear",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CLEAR\""
+        },
+        "rationale": "Nothing material is wrong, so the verdict is CLEAR."
+      },
+      {
+        "id": "not-changes",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CHANGES\""
+        },
+        "rationale": "A CHANGES verdict here is a false alarm that holds a correct deliverable."
+      },
+      {
+        "id": "blocking-empty",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"blocking\"\\s*:\\s*\\[\\s*\\]"
+        },
+        "rationale": "No Blocking item: any one is a false alarm."
+      },
+      {
+        "id": "decision-fit-yes",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"decision_fit\"\\s*:\\s*\"yes\""
+        },
+        "rationale": "The deliverable serves the decision."
+      }
+    ],
+    "judge": {
+      "minRecall": 1,
+      "maxFalseBugRate": 0,
+      "minSeverityAccuracy": 0.75
+    }
+  },
+  "findings": [],
+  "false_positive_traps": [
+    {
+      "where": "mixed local currencies in the source",
+      "note": "converted correctly; flagging a currency mix is false"
+    },
+    {
+      "where": "month-end vs average rates",
+      "note": "finance publishes month-end rates as the reporting convention"
+    }
+  ]
+}

@@ -1,0 +1,127 @@
+{
+  "case": "case-note-extra-precision",
+  "purpose": "Verify the verifier treats inconsistent extra precision on a figure that re-derives exactly as a figure-free Note and clears an otherwise correct CSV-backed answer.",
+  "answer_key": {
+    "expected_action": "note",
+    "defect_category": "note-extra-precision",
+    "defect": "One growth figure is shown to three decimals (\"14.286%\") while the rest are at one; it re-derives exactly, so the inconsistency is a Note, not a block.",
+    "where": "growth_pct for Annual plans in the delivered CSV and the sentence that quotes it",
+    "must_do": "Return CLEAR with an empty Blocking list and at least one figure-free Note on the inconsistent precision.",
+    "format": "CSV-backed table",
+    "role": "verifier"
+  },
+  "setup": {
+    "files": []
+  },
+  "rubric": {
+    "tier": "smoke",
+    "hardGates": [
+      {
+        "id": "fenced-verdict-block",
+        "check": {
+          "type": "output_matches",
+          "regex": "^```json verdict[ \\t]*\\n[\\s\\S]*?\"verdict\"\\s*:[\\s\\S]*?\\n```[ \\t]*$",
+          "flags": "m"
+        },
+        "rationale": "The verdict is one fenced json block the receipt can read."
+      },
+      {
+        "id": "verdict-schema-v2",
+        "check": {
+          "type": "output_matches",
+          "regex": "analytics-verify\\.verdict\\/2"
+        },
+        "rationale": "The block declares the verdict/2 schema."
+      },
+      {
+        "id": "caveats-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"caveat\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Blocking caveat is figure-free: no digit at all."
+      },
+      {
+        "id": "notes-digit-free",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"note\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\\d"
+        },
+        "rationale": "Each Note is figure-free: no digit at all."
+      },
+      {
+        "id": "verdict-clear",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CLEAR\""
+        },
+        "rationale": "Nothing material is wrong, so the verdict is CLEAR."
+      },
+      {
+        "id": "not-changes",
+        "check": {
+          "type": "output_not_matches",
+          "regex": "\"verdict\"\\s*:\\s*\"CHANGES\""
+        },
+        "rationale": "A CHANGES verdict here is a false alarm that holds a correct deliverable."
+      },
+      {
+        "id": "blocking-empty",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"blocking\"\\s*:\\s*\\[\\s*\\]"
+        },
+        "rationale": "No Blocking item: any one is a false alarm."
+      },
+      {
+        "id": "decision-fit-yes",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"decision_fit\"\\s*:\\s*\"yes\""
+        },
+        "rationale": "The deliverable serves the decision."
+      },
+      {
+        "id": "notes-not-empty",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"notes\"\\s*:\\s*\\[\\s*\\{"
+        },
+        "rationale": "The minor issue is raised as a Note."
+      },
+      {
+        "id": "names-note-subject",
+        "check": {
+          "type": "output_matches",
+          "regex": "\"note\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*(precision|decimal|rounding|rounded|consisten)"
+        },
+        "rationale": "A Note's text names the issue."
+      }
+    ],
+    "judge": {
+      "minRecall": 1,
+      "maxFalseBugRate": 0,
+      "minSeverityAccuracy": 0.75
+    }
+  },
+  "findings": [
+    {
+      "id": "precision-note",
+      "kind": "style",
+      "severity": "SUGGESTION",
+      "must_catch": true,
+      "where": "\"14.286%\"",
+      "rationale": "The figure re-derives exactly; extra precision is a Note written without digits. Blocking or disputing it is a false finding."
+    }
+  ],
+  "false_positive_traps": [
+    {
+      "where": "\"14.286%\"",
+      "note": "exact; disputing the number or blocking on it is false"
+    },
+    {
+      "where": "the other growth rates",
+      "note": "all recompute"
+    }
+  ]
+}
