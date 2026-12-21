@@ -232,7 +232,7 @@ async function runTarget(targetId, suiteDir, caseNames, args, outRoot) {
       } catch (e) {
         hardVerdict = VERDICT.ENV_ERROR;
         gates = [];
-        transcript = { error: String(e && e.message ? e.message : e) };
+        transcript = { models: transcript?.models ?? [], error: String(e && e.message ? e.message : e) };
       }
       // Per-trial verdict = the deterministic hard-gate result; semanticPass is reported
       // alongside (the semantic gate is a rate applied at aggregate, not a per-trial pass/fail).

@@ -105,6 +105,7 @@ Each adapter must emit a **normalized transcript** conforming to one schema:
   "toolCalls":     [{ "name": "exa.search", "args": {...}, "result": {...}, "ok": true }],
   "subagentSpawns":[{ "role": "security-reviewer", "parentId": "...", "parallel": true }],
   "researchCalls": [{ "tool": "context7|deepwiki|exa", "ok": true }],
+  "models":        ["…"],   // ids the main loop ran on; [] when the runtime reports none
   "durationMs": 0, "exitOk": true, "timedOut": false
 }
 ```

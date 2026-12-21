@@ -9,6 +9,7 @@
  * a finding counts as caught only if the report identifies the same issue, and
  * verbosity is not rewarded (listing 20 findings to "cover" 3 fails precision).
  */
+import { normalize } from './adapters/claude.mjs';
 import { sh } from './lib.mjs';
 
 export const JUDGE_MODEL = process.env.EVAL_JUDGE_MODEL || 'sonnet';
@@ -57,16 +58,6 @@ function buildPrompt(expect, transcript) {
     '  "notes": "one line"',
     '}',
   ].join('\n');
-}
-
-/** The judge's text and the model ids it ran on, from `claude -p --output-format json`; raw output has no ids. */
-export function parseJudgeReply(out) {
-  try {
-    const reply = JSON.parse(out);
-    return { text: reply.result ?? out, models: Object.keys(reply.modelUsage ?? {}) };
-  } catch {
-    return { text: out, models: [] };
-  }
 }
 
 export function extractJson(text) {
@@ -126,12 +117,12 @@ export async function judgeCase({ expect, transcript, rubric }) {
 
   const { out, code, timedOut } = await sh(
     'claude',
-    ['-p', buildPrompt(expect, transcript), '--output-format', 'json', '--model', JUDGE_MODEL],
+    ['-p', buildPrompt(expect, transcript), '--output-format', 'stream-json', '--verbose', '--model', JUDGE_MODEL],
     { timeoutMs: 180_000 },
   );
-  if (timedOut || code !== 0) return { metrics: {}, semanticPass: false, evidence: {}, models: [], error: `judge call failed (code=${code}, timedOut=${timedOut})` };
+  const { finalOutput: resultText, models } = normalize(out);
+  if (timedOut || code !== 0) return { metrics: {}, semanticPass: false, evidence: {}, models, error: `judge call failed (code=${code}, timedOut=${timedOut})` };
 
-  const { text: resultText, models } = parseJudgeReply(out);
   const j = extractJson(resultText);
   if (!j) return { metrics: {}, semanticPass: false, evidence: { raw: resultText.slice(0, 500) }, models, error: 'judge returned non-JSON' };
 

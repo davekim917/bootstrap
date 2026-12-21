@@ -1,11 +1,43 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractJson, parseJudgeReply } from './judge.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { extractJson, judgeCase } from './judge.mjs';
 
-test('parseJudgeReply: the reply text and the ids the judge ran on', () => {
-  const reply = { result: '{"n":1}', modelUsage: { 'claude-example-1': { inputTokens: 1 } } };
-  assert.deepEqual(parseJudgeReply(JSON.stringify(reply)), { text: '{"n":1}', models: ['claude-example-1'] });
-  assert.deepEqual(parseJudgeReply('not json'), { text: 'not json', models: [] });
+/** Judge one case with a `claude` on PATH that prints `events` and exits `code`. */
+async function judgeWithFakeClaude(events, code) {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-claude-'));
+  fs.writeFileSync(path.join(bin, 'out'), events.map((e) => JSON.stringify(e)).join('\n'));
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\ncat '${bin}/out'\nexit ${code}\n`, { mode: 0o755 });
+  const before = process.env.PATH;
+  process.env.PATH = `${bin}:${before}`;
+  try {
+    return await judgeCase({ expect: { findings: [] }, transcript: { finalOutput: 'report' }, rubric: { judge: {} } });
+  } finally {
+    process.env.PATH = before;
+    fs.rmSync(bin, { recursive: true, force: true });
+  }
+}
+
+const said = (model, extra = {}) => ({ type: 'assistant', message: { model, content: [{ type: 'text', text: 'x' }] }, ...extra });
+
+test('judgeCase: records the id the judge ran on, not a side call\'s', async () => {
+  const result = {
+    type: 'result',
+    result: '{"must_catch_caught":0,"must_catch_total":0,"reported_bug_count":0}',
+    modelUsage: { 'claude-example-1': {}, 'claude-side-1': {} },
+  };
+  const j = await judgeWithFakeClaude([said('claude-example-1'), said('claude-side-1', { parent_tool_use_id: 't' }), result], 0);
+  assert.equal(j.error, undefined);
+  assert.equal(j.semanticPass, true);
+  assert.deepEqual(j.models, ['claude-example-1']);
+});
+
+test('judgeCase: a failed call still records the id it ran on', async () => {
+  const j = await judgeWithFakeClaude([said('claude-example-1')], 1);
+  assert.match(j.error, /judge call failed/);
+  assert.deepEqual(j.models, ['claude-example-1']);
 });
 
 test('extractJson: bare object', () => {
