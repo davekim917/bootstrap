@@ -121,10 +121,13 @@ export async function judgeCase({ expect, transcript, rubric }) {
     { timeoutMs: 180_000 },
   );
   const { models } = normalize(out);
-  // The verdict is the final result only: normalize falls back to intermediate text when it is empty.
-  const resultText = String(parseEvents(out).findLast((ev) => ev.type === 'result')?.result ?? '');
+  const final = parseEvents(out).findLast((ev) => ev.type === 'result');
   if (timedOut || code !== 0) return { metrics: {}, semanticPass: false, evidence: {}, models, error: `judge call failed (code=${code}, timedOut=${timedOut})` };
 
+  if (final?.is_error) return { metrics: {}, semanticPass: false, evidence: {}, models, error: `judge call returned an error result (${final.subtype ?? 'no subtype'})` };
+
+  // The verdict is the final result only: normalize falls back to intermediate text when it is empty.
+  const resultText = String(final?.result ?? '');
   const j = extractJson(resultText);
   if (!j) return { metrics: {}, semanticPass: false, evidence: { raw: resultText.slice(0, 500) }, models, error: 'judge returned non-JSON' };
 

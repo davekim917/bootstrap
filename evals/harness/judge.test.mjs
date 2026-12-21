@@ -42,6 +42,14 @@ test('judgeCase: an empty final result is an error, whatever the text before it 
   assert.match(j.error, /non-JSON/);
 });
 
+test('judgeCase: an error result is never a pass, even when it holds a verdict', async () => {
+  const verdict = '{"must_catch_caught":0,"must_catch_total":0,"reported_bug_count":0}';
+  const j = await judgeWithFakeClaude([said('claude-example-1'), { type: 'result', is_error: true, result: verdict }], 0);
+  assert.equal(j.semanticPass, false);
+  assert.match(j.error, /error result/);
+  assert.deepEqual(j.models, ['claude-example-1']);
+});
+
 test('judgeCase: a failed call still records the id it ran on', async () => {
   const j = await judgeWithFakeClaude([said('claude-example-1')], 1);
   assert.match(j.error, /judge call failed/);

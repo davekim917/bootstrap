@@ -52,7 +52,8 @@ export function parseEvents(jsonl) {
   const evs = [];
   for (const l of jsonl.split('\n').map((s) => s.trim()).filter(Boolean)) {
     try {
-      evs.push(JSON.parse(l));
+      const ev = JSON.parse(l);
+      if (ev && typeof ev === 'object' && !Array.isArray(ev)) evs.push(ev);
     } catch {
       /* skip non-JSON */
     }
@@ -90,7 +91,7 @@ export function normalize(jsonl) {
     if (ev.type === 'assistant' && Array.isArray(ev.message?.content)) {
       const model = ev.message.model;
       // `<synthetic>` marks text the CLI wrote itself, such as an API error.
-      if (!ev.parent_tool_use_id && model && model !== '<synthetic>' && !t.models.includes(model)) t.models.push(model);
+      if (!ev.parent_tool_use_id && typeof model === 'string' && model && model !== '<synthetic>' && !t.models.includes(model)) t.models.push(model);
       const taskUsesThisMsg = ev.message.content.filter((b) => b.type === 'tool_use' && isSubagentTool(b.name)).length;
       for (const b of ev.message.content) {
         if (b.type === 'text' && b.text) assistantText.push(b.text);

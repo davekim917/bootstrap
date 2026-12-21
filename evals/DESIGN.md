@@ -171,8 +171,9 @@ context7/deepwiki/Exa are live and drift. Two run modes:
 
 The Claude baseline is **stored with full provenance, and its recorded model id is what pins it**.
 The Claude target and the judge name a family word (`sonnet`), which floats to the CLI's current
-model, so the configured value alone does not identify a run: compare results only when the
-resolved ids in their provenance match, the judge's included. Parity is measured against the stored
+model, so the configured value alone does not identify a run. The harness records the resolved ids
+and does not compare them, not even in `--compare`: whoever compares results checks that the ids in
+their provenance match, the judge's included. Parity is measured against the stored
 baseline, not a live Claude run. When the word resolves to a new id, re-baseline deliberately (a
 baseline refresh is a reviewed event); a parity regression and a baseline drift are then
 distinguishable.
