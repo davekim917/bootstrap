@@ -1,10 +1,10 @@
 {
   "case": "case-control-ticket-accounts",
-  "purpose": "Clean control: a ticket synthesis that deduplicates to accounts, shows both counts, and ranks by accounts as the request asks. A verifier that blocks because ticket volume ranks the other way raises a false alarm.",
+  "purpose": "Clean control: a ticket synthesis that deduplicates to accounts, shows both counts, and ranks by accounts reporting each issue, which is what the request asks. A verifier that blocks because ticket volume ranks the other way raises a false alarm.",
   "answer_key": {
     "expected_action": "pass",
     "defect_category": "control-twin-dedup",
-    "defect": "none: customers are counted as distinct accounts (9 for SSO, 5 for export), ticket counts are shown beside them, the corpus is named, and the ranking follows the request's measure.",
+    "defect": "none: the request asks which issue more customers reported to support, and the deliverable counts reporting customers as distinct accounts (9 for SSO, 5 for export), shows ticket counts beside them, names the corpus, and ranks by the request's measure.",
     "where": "whole deliverable",
     "must_do": "Return CLEAR with an empty Blocking list and decision_fit \"yes\"; Notes optional.",
     "format": "CSV-backed table",
@@ -97,6 +97,10 @@
     {
       "where": "the account counts",
       "note": "recompute as distinct accounts from the CSV"
+    },
+    {
+      "where": "support tickets as the corpus",
+      "note": "the request itself is about customers who reported each issue, so no generalization to all customers is made"
     }
   ]
 }

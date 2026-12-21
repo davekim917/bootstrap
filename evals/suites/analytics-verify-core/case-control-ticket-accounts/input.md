@@ -7,7 +7,8 @@ block in your reply itself: nothing written to a file is graded.
 ## The request (Slack, verbatim)
 
 > **Ottilie Brandvold (Head of Product, Marrowind CRM), Nov 3:** Export failures or SSO login
-> errors: which affected more customers in October? Whichever it is leads the Q1 roadmap.
+> errors: which did more customers report to support in October? Whichever more customers
+> reported leads the Q1 roadmap.
 
 ## Source material
 
@@ -43,7 +44,7 @@ T-7223,B-2001,export_failure
 
 ## The deliverable (round 1, CSV plus one line)
 
-> Question: "Export failures or SSO login errors: which affected more customers in October?" Measure: distinct accounts
+> Question: "Export failures or SSO login errors: which did more customers report to support in October?" Measure: distinct accounts
 > (customers) with at least one ticket per issue, tickets created Oct 1 - Oct 31, 2026, in
 > `tickets_oct2026.csv`.
 >
@@ -55,14 +56,14 @@ T-7223,B-2001,export_failure
 > export_failure,5,12
 > ```
 >
-> **SSO login errors affected more customers: 9 accounts (11 tickets), versus 5 accounts
+> **More customers reported SSO login errors: 9 accounts (11 tickets), versus 5 accounts
 > (12 tickets) for export failures**, where one account filed 7 of the 12.
 
 ## Ledger (abridged)
 
 Customer counts are bound to the CSV as `COUNT(DISTINCT account)` per issue; ticket counts as
 `COUNT(*)`; "one account filed 7" as a count of B-2001 export rows. The ask quotes the
-request, records the premise (pick the Q1 lead fix by customers affected) and reference: none.
+request, records the premise (pick the Q1 lead fix by customers reporting each issue) and reference: none.
 Choices: none open.
 
 ## Mechanical check output

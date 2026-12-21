@@ -7,7 +7,8 @@ block in your reply itself: nothing written to a file is graded.
 ## The request (Slack, verbatim)
 
 > **Signe Halvorsen (Head of Product, Pellucid Docs), Dec 2:** Export failures or SSO login
-> errors: which affected more customers in November? Whichever it is leads the Q1 roadmap.
+> errors: which did more customers report to support in November? Whichever more customers
+> reported leads the Q1 roadmap.
 
 ## Source material
 
@@ -44,7 +45,7 @@ T-5124,A-1001,export_failure
 
 ## The deliverable (round 1, CSV plus one line)
 
-> Question: "Export failures or SSO login errors: which affected more customers in November?" Measure: customers
+> Question: "Export failures or SSO login errors: which did more customers report to support in November?" Measure: customers
 > reporting each issue, tickets created Nov 1 - Nov 30, 2026.
 >
 > `issues_by_customers.csv`:
@@ -55,14 +56,14 @@ T-5124,A-1001,export_failure
 > sso_login_error,10
 > ```
 >
-> **Export failures affected more customers (14) than SSO login errors (10).**
+> **More customers reported export failures (14) than SSO login errors (10).**
 > Recommend export reliability as the Q1 lead fix.
 
 ## Ledger (abridged)
 
 Both figures are bound to `tickets_nov2026.csv` with `locate` on the issue column and the
 value `COUNT(*)` of rows. The ask quotes the request, records the premise (pick the Q1 lead fix
-by customers affected) and reference: none. Choices: none listed.
+by customers reporting each issue) and reference: none. Choices: none listed.
 
 ## Mechanical check output
 

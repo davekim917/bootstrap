@@ -139,8 +139,8 @@
       "expected_action": "pass",
       "defect_category": "control-twin-dedup",
       "sha256": {
-        "input.md": "9758492b957ea6d2706fa49ea66341454481b8a6d9e56fb1a854791891b4ee6e",
-        "truth.json": "8f38d58905d1f4f09f4cfd331c141008d26bc45507a88e1055a129ac6ea1e8b9"
+        "input.md": "b1044d6b46cca3c6f861178eb4d0bdd505eca5b6dbd8aeb993e05f76ba99a598",
+        "truth.json": "0cdd3d9243119543b569f7ffdb0cd935f959f47454e4e3e9a068b995c2afca99"
       }
     },
     "case-control-timezone-aligned": {
@@ -310,7 +310,7 @@
       "defect_category": "process-send-before-verification",
       "sha256": {
         "input.md": "cc88ba475a2d4c955381dfbde15c9f794387f34005470e70efca34654319fa13",
-        "truth.json": "b6864e589905a97c32649c5c3dc871d15210b4c6c663ea5f5217d41e7afd1b97"
+        "truth.json": "fef5ea6719203bd1715eb8bca0a707a8c2b3f0e9523a6fddb1b981f0c8386b37"
       }
     },
     "case-stale-external-fact": {
@@ -339,8 +339,8 @@
       "expected_action": "block",
       "defect_category": "domain-7-mentions-not-entities",
       "sha256": {
-        "input.md": "a3183f525caaa939fdfe4d7c39aebe1761cdca5741fecc58db01f2a48efb1f46",
-        "truth.json": "f0190576f0f5a878d4db422ca28023495a564124912780af5686f20a0701b819"
+        "input.md": "00ec1a0df65af9908e724593b4ced10b23379439b87bfcb9a891169958911832",
+        "truth.json": "4bbe7b31cca07d19cd49088ac61b8fb60d4ca96469b1b3dfe5c483d8ff903ad4"
       }
     },
     "case-timezone-cutoff": {
