@@ -34,6 +34,14 @@ test('judgeCase: records the id the judge ran on, not a side call\'s', async () 
   assert.deepEqual(j.models, ['claude-example-1']);
 });
 
+test('judgeCase: an empty final result is an error, whatever the text before it says', async () => {
+  const verdict = '{"must_catch_caught":0,"must_catch_total":0,"reported_bug_count":0}';
+  const early = { type: 'assistant', message: { model: 'claude-example-1', content: [{ type: 'text', text: verdict }] } };
+  const j = await judgeWithFakeClaude([early, { type: 'result', result: '' }], 0);
+  assert.equal(j.semanticPass, false);
+  assert.match(j.error, /non-JSON/);
+});
+
 test('judgeCase: a failed call still records the id it ran on', async () => {
   const j = await judgeWithFakeClaude([said('claude-example-1')], 1);
   assert.match(j.error, /judge call failed/);

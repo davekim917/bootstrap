@@ -9,7 +9,7 @@
  * a finding counts as caught only if the report identifies the same issue, and
  * verbosity is not rewarded (listing 20 findings to "cover" 3 fails precision).
  */
-import { normalize } from './adapters/claude.mjs';
+import { normalize, parseEvents } from './adapters/claude.mjs';
 import { sh } from './lib.mjs';
 
 export const JUDGE_MODEL = process.env.EVAL_JUDGE_MODEL || 'sonnet';
@@ -120,7 +120,9 @@ export async function judgeCase({ expect, transcript, rubric }) {
     ['-p', buildPrompt(expect, transcript), '--output-format', 'stream-json', '--verbose', '--model', JUDGE_MODEL],
     { timeoutMs: 180_000 },
   );
-  const { finalOutput: resultText, models } = normalize(out);
+  const { models } = normalize(out);
+  // The verdict is the final result only: normalize falls back to intermediate text when it is empty.
+  const resultText = String(parseEvents(out).findLast((ev) => ev.type === 'result')?.result ?? '');
   if (timedOut || code !== 0) return { metrics: {}, semanticPass: false, evidence: {}, models, error: `judge call failed (code=${code}, timedOut=${timedOut})` };
 
   const j = extractJson(resultText);

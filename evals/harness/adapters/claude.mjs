@@ -48,6 +48,18 @@ const adapter = {
   },
 };
 
+export function parseEvents(jsonl) {
+  const evs = [];
+  for (const l of jsonl.split('\n').map((s) => s.trim()).filter(Boolean)) {
+    try {
+      evs.push(JSON.parse(l));
+    } catch {
+      /* skip non-JSON */
+    }
+  }
+  return evs;
+}
+
 /**
  * normalize(stream-json JSONL) → NormalizedTranscript.
  * CALIBRATED against real claude stream-json: events have `type` ∈
@@ -59,15 +71,7 @@ const adapter = {
  */
 export function normalize(jsonl) {
   const t = emptyTranscript();
-  const lines = jsonl.split('\n').map((l) => l.trim()).filter(Boolean);
-  const evs = [];
-  for (const l of lines) {
-    try {
-      evs.push(JSON.parse(l));
-    } catch {
-      /* skip non-JSON */
-    }
-  }
+  const evs = parseEvents(jsonl);
   // pass 1: tool_result error flags (by tool_use_id)
   const errById = new Map();
   for (const ev of evs) {
