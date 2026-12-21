@@ -127,7 +127,7 @@ Gates apply **in order**; a later gate can never rescue an earlier failure:
    FAILs a finding when the required tool/reviewer evidence is absent, so fluent-but-unsupported
    output cannot pass.
 3. **Baseline-relative parity gate (tertiary, regression catch only).** Only evaluated after
-   (1) and (2) pass. "No metric > 1 tier below the pinned Claude baseline." This catches
+   (1) and (2) pass. "No metric > 1 tier below the stored Claude baseline." This catches
    *quality* regressions; it is NEVER a substitute for the absolute gates (an agent that skips
    required behavior fails at gate 1, regardless of how close to baseline its prose reads).
 
@@ -145,9 +145,10 @@ Agents are stochastic; one green run is not validation. **Tiered policy:**
 | release/parity | 10 | hard gates 10/10, semantic ≥8/10 | cross-runtime parity sign-off |
 
 Hard gates must pass **every** trial at every tier (they encode "never silently miss an
-injection bug"). Every result is stamped with **provenance** — adapter, model id, prompt +
-skill version hash, fixture version, MCP set, timestamp — so a red run is unambiguously a
-skill regression vs. fixture drift vs. baseline/model drift.
+injection bug"). Every result is stamped with **provenance** — adapter, the configured model and
+the model id it resolved to (the judge's too), prompt + skill version hash, fixture version, MCP
+set, timestamp — so a red run is unambiguously a skill regression vs. fixture drift vs.
+baseline/model drift.
 
 ## Determinism of external tools — live vs frozen
 
@@ -160,17 +161,20 @@ context7/deepwiki/Exa are live and drift. Two run modes:
 ## Composition modes (not core — just how you wire targets × cases)
 - **Quality gate**: 1 target × suite → absolute gates + thresholds. ("Does this skill work?")
 - **Parity**: N targets × same suite → absolute gates each, THEN baseline-relative comparison
-  vs the pinned Claude baseline. (Today's workflow-skill need.)
+  vs the stored Claude baseline. (Today's workflow-skill need.)
 - **A/B**: 2 targets differing by one `env` field (e.g. `systemPromptAppend`) → delta.
 - **Regression**: 1 target × suite over time → diff vs stored baseline (with provenance, so
   baseline drift is detectable when Claude's own absolute metrics move).
 
 ## Baseline policy (parity)
 
-The Claude baseline is **stored with full provenance and pinned**. Parity is measured against
-the pinned baseline, not a live Claude run. When Claude's model/version changes, re-baseline
-deliberately (a baseline refresh is a reviewed event); a parity regression and a baseline
-drift are then distinguishable.
+The Claude baseline is **stored with full provenance, and its recorded model id is what pins it**.
+The Claude target and the judge name a family word (`sonnet`), which floats to the CLI's current
+model, so the configured value alone does not identify a run: compare results only when the
+resolved ids in their provenance match, the judge's included. Parity is measured against the stored
+baseline, not a live Claude run. When the word resolves to a new id, re-baseline deliberately (a
+baseline refresh is a reviewed event); a parity regression and a baseline drift are then
+distinguishable.
 
 ## Layout
 ```

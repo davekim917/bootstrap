@@ -1,6 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractJson } from './judge.mjs';
+import { extractJson, parseJudgeReply } from './judge.mjs';
+
+test('parseJudgeReply: the reply text and the ids the judge ran on', () => {
+  const reply = { result: '{"n":1}', modelUsage: { 'claude-example-1': { inputTokens: 1 } } };
+  assert.deepEqual(parseJudgeReply(JSON.stringify(reply)), { text: '{"n":1}', models: ['claude-example-1'] });
+  assert.deepEqual(parseJudgeReply('not json'), { text: 'not json', models: [] });
+});
 
 test('extractJson: bare object', () => {
   assert.deepEqual(extractJson('{"a":1,"b":"x"}'), { a: 1, b: 'x' });

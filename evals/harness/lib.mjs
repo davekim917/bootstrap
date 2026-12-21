@@ -49,6 +49,16 @@ export function resolveSkillDir(name, prefer = 'workflow-agents') {
   return null;
 }
 
+/**
+ * How a report names a model: the configured value, then the ids it ran on when they say more. A configured family
+ * word (`sonnet`) floats, so a run that reported no id says so.
+ */
+export function modelLabel(configured, resolved) {
+  const ids = [...new Set(resolved)];
+  if (ids.length === 0) return `${configured} (resolved id not reported)`;
+  return ids.length === 1 && ids[0] === configured ? configured : `${configured} (ran ${ids.join(', ')})`;
+}
+
 const RUNTIME_FAMILY_PLUGINS = new Set(['workflow', 'workflow-agents', 'orchestrate']);
 
 /**

@@ -19,8 +19,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertConformant } from './transcript.mjs';
 import { scoreHardGates, VERDICT } from './score.mjs';
-import { judgeCase } from './judge.mjs';
-import { resolveSuiteSkill, skillFrontmatter, suiteSkills } from './lib.mjs';
+import { JUDGE_MODEL, judgeCase } from './judge.mjs';
+import { modelLabel, resolveSuiteSkill, skillFrontmatter, suiteSkills } from './lib.mjs';
 
 const HARNESS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const EVALS_DIR = path.resolve(HARNESS_DIR, '..');
@@ -236,8 +236,13 @@ async function runTarget(targetId, suiteDir, caseNames, args, outRoot) {
       }
       // Per-trial verdict = the deterministic hard-gate result; semanticPass is reported
       // alongside (the semantic gate is a rate applied at aggregate, not a per-trial pass/fail).
-      trials.push({ i, verdict: hardVerdict, semanticPass, gates, semantic, error: transcript.error });
-      fs.writeFileSync(path.join(outRoot, `${targetId}.${caseName}.trial${i}.json`), JSON.stringify({ hardVerdict, semanticPass, gates, semantic, transcript }, null, 2));
+      const resolved = {
+        ...provenance,
+        resolvedModels: transcript.models ?? [],
+        ...(semantic ? { judgeModel: JUDGE_MODEL, judgeResolvedModels: semantic.models } : {}),
+      };
+      trials.push({ i, verdict: hardVerdict, semanticPass, gates, semantic, provenance: resolved, error: transcript.error });
+      fs.writeFileSync(path.join(outRoot, `${targetId}.${caseName}.trial${i}.json`), JSON.stringify({ provenance: resolved, hardVerdict, semanticPass, gates, semantic, transcript }, null, 2));
     }
 
     // Aggregate per tier (per evals/README.md): HARD gates must PASS every trial; the
@@ -291,7 +296,10 @@ function parityReport(resultsByTarget, caseNames, targets) {
 function report(caseName, tier, verdict, trials, provenance, note) {
   const lines = [];
   lines.push(`\n━━ ${caseName} [${tier}] → ${verdict} ${note ? `(${note})` : ''}`);
-  lines.push(`   ${provenance.adapter}/${provenance.model}`);
+  const ran = trials.map((t) => t.provenance);
+  lines.push(`   ${provenance.adapter}/${modelLabel(provenance.model, ran.flatMap((p) => p.resolvedModels))}`);
+  const judged = ran.filter((p) => p.judgeModel);
+  if (judged.length) lines.push(`   judge ${modelLabel(judged[0].judgeModel, judged.flatMap((p) => p.judgeResolvedModels))}`);
   for (const t of trials) {
     const gateStr = (t.gates || []).map((g) => `${g.pass ? '✓' : '✗'} ${g.id}`).join('  ');
     const sem = t.semanticPass == null ? '' : `  sem:${t.semanticPass ? '✓' : '✗'}`;
