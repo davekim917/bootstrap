@@ -14,18 +14,42 @@ def _pairs: "(?:;\\s*[\\w.-]+=[^\\s;\"'`]*)*";
 def _marker_only: "(?!\\\\*[\"'`]?\\[REDACTED:[a-z-]+\\](?:[\\s\"'`\\\\,;)}\\]&]|\\z))";
 
 def _bool_cred_flag:
-  test("^--?(?:(?:no|skip|without|disable|ask|prompt)-(?:[a-z]+-)*?(?:auth|pass(?:w(?:or)?d)?|token|secret|key|cookie)s?(?:-warning|-stdin|-pass)?|(?:proxy-)?anyauth|password-stdin|with-token|(?:store|key)passwd|(?:basic|digest|ntlm|negotiate|aws|iam|oauth2?)-auth)$"; "i");
+  test("^--?(?:(?:no|skip|without|disable|ask|prompt)-(?:[a-z]+-)*?(?:auth|pass(?:w(?:or)?d)?|token|secret|key|cookie)s?(?:-warning|-stdin|-pass)?|(?:proxy-)?anyauth|password-stdin|with-token|(?:store|key)passwd|(?:ntlm|negotiate|aws|iam|oauth2?)-auth)$"; "i");
 
 # Tokenizes shell segments while preserving every character verbatim so non-CLI text passes through unchanged.
 def _cli_tokens:
-  [scan("\\\\\\r?\\n|&&|\\|\\||[|;&]|\\r\\n|\\r|\\n|[ \\t]+|(?:\\\\\"(?:(?!\\\\\")[\\s\\S])*(?:\\\\\"|\\z)|\\\\(?:[^\\r\\n]|\\z)|\\$\\([^)\\r\\n]*(?:\\)|\\z)|(?<=[A-Za-z0-9]{2})'|'[^']*(?:'|\\z)|\"(?:\\\\[\\s\\S]|[^\"\\\\])*(?:\"|\\z)|`(?:\\\\[\\s\\S]|[^`\\\\])*(?:`|\\z)|[^ \\t\\r\\n|;&'\"`\\\\])+")]
+  [scan("\\\\\\r?\\n|&&|\\|\\||[|;&]|\\r\\n|\\r|\\n|[ \\t]+|(?:\\\\\"(?:(?!\\\\\")[\\s\\S])*(?:\\\\\"|\\z)|\\\\(?:[^\\r\\n]|\\z)|\\$\\((?:[^()\\r\\n]|\\([^()\\r\\n]*\\))*(?:\\)|\\z)|(?<=[A-Za-z0-9])'\\S* \\S*'(?=[ \\t\\r\\n,;:)}\\]|&>]|\\z)|(?<=[A-Za-z0-9]{2})'|'[^']*(?:'|\\z)|\"(?:\\\\[\\s\\S]|[^\"\\\\])*(?:\"|\\z)|`(?:\\\\[\\s\\S]|[^`\\\\])*(?:`|\\z)|[^ \\t\\r\\n|;&'\"`\\\\])+")]
   | map(
       if test("^(?:&&|\\|\\||[|;&]|\\r\\n|\\r|\\n)$") then {k: "sep", v: .}
       elif test("^(?:[ \\t]|\\\\\\r?\\n)+$") then {k: "ws", v: .}
       else {k: "word", v: .} end
     );
 
+def _argv_arrays:
+  gsub("(?<arr>\\[\\s*\"(?:\\\\.|[^\"\\\\])*\"(?:\\s*,\\s*\"(?:\\\\.|[^\"\\\\])*\")*\\s*\\])";
+    (.arr | try fromjson catch null) as $a
+    | if ($a | type) == "array" then "[" + ([$a[] | tostring | if test("[\\s\"'|;&]") then tojson else . end] | join(" ")) + "]" else .arr end);
+
+def _protect_escaped_spaces:
+  explode as $c
+  | length as $n
+  | {i: 0, bs: 0, stack: [], out: []}
+  | until(.i >= $n;
+      $c[.i] as $ch
+      | if $ch == 92 then .bs += 1 | .out += [92] | .i += 1
+        elif $ch == 34 and .bs > 0 then
+          .bs as $b
+          | (if (.stack | length) > 0 and .stack[-1] == $b then .stack = .stack[:-1]
+             elif (.stack | length) == 0 or $b > .stack[-1] then .stack += [$b]
+             else . end)
+          | .bs = 0 | .out += [34] | .i += 1
+        elif $ch == 32 and any(.stack[]; . >= 2) then .bs = 0 | .out += [1] | .i += 1
+        else .bs = 0 | .out += [$ch] | .i += 1 end)
+  | .out | implode;
+
 def redact_cli_flags:
+  _argv_arrays | _protect_escaped_spaces
+  |
   def flush:
     if (.semi | length) > 0 then .out += .semi | .semi = [] | .cmd = null | .expect = null | .cookie = false
     else . end;
@@ -52,8 +76,9 @@ def redact_cli_flags:
         .out += ["[REDACTED:secret]"] | .expect = next_expect($w)
       end
     else
-      ($w | sub("^[A-Za-z_][A-Za-z0-9_]*="; "") | sub("^\\$\\("; "") | sub("^[(]+"; "") | sub("^[\"']"; "") | sub("[\"']$"; "") | sub("^.*/"; "")) as $base
-      | (if $base == "curl" then .cmd = "curl"
+      ($w | sub("^[A-Za-z_][A-Za-z0-9_]*="; "") | sub("^\\$\\("; "") | sub("^[[(]+"; "") | sub("^[\"']"; "") | sub("[\"']$"; "") | sub("^.*/"; "")) as $base
+      | (if ($w | contains("://")) or .cmd != null then .
+         elif $base == "curl" then .cmd = "curl"
          elif ($base | test("^(?:mysql\\w*|mariadb\\w*|sshpass|login)$")) then .cmd = "p_secret"
          elif $base == "redis-cli" then .cmd = "redis-cli"
          else . end)
@@ -80,12 +105,20 @@ def redact_cli_flags:
           .out += [$w] | .expect = "secret"
         else .out += [$w | redact_embedded] end
     end;
-  reduce _cli_tokens[] as $t ({out: [], cmd: null, expect: null, cookie: false, semi: []};
-    if $t.k == "sep" then
-      if .cookie and $t.v == ";" and (.semi | length) == 0 then .semi = [$t.v]
-      else flush | .out += [$t.v] | .cmd = null | .expect = null | .cookie = false end
+  _cli_tokens as $ts
+  | reduce range(0; $ts | length) as $i ({out: [], cmd: null, expect: null, cookie: false, semi: [], nl: false}; $ts[$i] as $t |
+    if .nl and $t.k != "ws" then .expect = null | .nl = false else . end
+    | if $t.k == "sep" then
+      (.out | join("")) as $prev
+      | if $t.v == "&" and ((($prev | test("[^\\s]$")) and (($prev | test("[\\s;&|]$")) | not)) or (($ts[$i + 1].v // "") | startswith(">"))) then
+          .out += ["&"]
+        elif .cookie and $t.v == ";" and (.semi | length) == 0 then .semi = [$t.v]
+        elif .expect != null and ($t.v | test("^[\\r\\n]+$")) then
+          flush | .out += [$t.v] | .cmd = null | .cookie = false | .nl = true
+        else flush | .out += [$t.v] | .cmd = null | .expect = null | .cookie = false end
     elif $t.k == "ws" then
-      if (.semi | length) > 0 then .semi += [$t.v]
+      (if .nl then (if ($t.v | test("^[ \\t]+$")) then . else .expect = null end) | .nl = false else . end)
+      | if (.semi | length) > 0 then .semi += [$t.v]
       else .out += [$t.v] | .cookie = false end
     else
       if (.semi | length) > 0 then
@@ -94,13 +127,16 @@ def redact_cli_flags:
       else handle_word($t.v) end
     end)
   | (if (.semi | length) > 0 then .out += .semi else . end)
-  | .out | join("");
+  | .out | join("") | (explode | map(if . == 1 then 32 else . end) | implode);
 
 def redact:
   gsub("-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\\z)"; "[REDACTED:private-key]")
   # The end of a key whose start was cut off by a byte or line cap.
   | gsub("\\A[\\s\\S]*-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"; "[REDACTED:private-key]")
   | gsub("https?://(?:hooks\\.slack\\.com|(?:[a-z]+\\.)?discord(?:app)?\\.com/api/webhooks|[a-z0-9.-]+\\.webhook\\.office\\.com)/[^\\s\"'`<>]+"; "[REDACTED:webhook-url]"; "i")
+
+  | gsub("(?<f>(?:^|[\\s\"'`(,;])-{1,2}[A-Za-z0-9-]*[ \\t]+)(?<v>\\\\+\"(?:[^\"\\r\\n]|\\\\\")*?\\\\+\")";
+    if (.f | test("token|pass|secret|key|cookie|auth|pwd|cred|user"; "i")) and (.v | explode | any(. == 32 or . == 9 or . == 1)) then .f + "[REDACTED:secret]" else .f + .v end)
   | redact_cli_flags
   | gsub("(?<h>(?:proxy-)?authorization|(?:set-)?cookies?)(?<k>\\\\*[\"'`]?\\]?\\s*[:=])\\s*(?:[^\\r\\n]*[(\\[{][ \\t]*\\r?\\n[\\s\\S]*|[^\\r\\n]+)"; "\(.h)\(.k) [REDACTED:auth-header]"; "i")
   | gsub("(?<h>(?:(?:proxy-)?authorization|(?:set-)?cookies?)\\\\*[\"'`]\\s*,)\\s*" + _value; "\(.h) [REDACTED:auth-header]"; "i")

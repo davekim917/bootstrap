@@ -204,6 +204,30 @@ test('ordinary text survives redaction', () => {
   ]) assert.equal(jq('redact', text), text);
 });
 
+test('redacts CLI secrets across URLs, ampersands, line breaks, apostrophes, auth flags and argv arrays', () => {
+  for (const text of [
+    `curl https://example.com/login -b session=${S}`,
+    `curl https://example.com/login -b session=${S} && git checkout -b feat`,
+    `curl -s https://example.com/api?a=1&b=2 -b session=${S}`,
+    `curl 2>&1 -b session=${S} https://example.com`,
+    `tool --token\n  ${S}`,
+    `tool --token abc'def ${S}' next`,
+    `tool --digest-auth bob:${S}`,
+    `tool --basic-auth bob:${S}`,
+    JSON.stringify(['curl', '-u', `bob:${S}`]),
+    JSON.stringify(['tool', '--token', S]),
+    `tool --token $(echo $(cat x) ${S}) next`,
+    `{\\"cmd\\": \\"tool --token \\\\"a ${S}\\\\\\"\\"}`,
+  ]) {
+    const out = jq('redact', text);
+    assert.ok(!out.includes(S), out);
+  }
+  for (const text of ['curl https://example.com/login -b session=' + S + ' && git checkout -b feat', 'curl https://example.com/login & git checkout -b feat']) {
+    assert.ok(jq('redact', text).endsWith('git checkout -b feat'), text);
+  }
+  assert.equal(jq('redact', 'tool --token\nnext prose'), 'tool --token\nnext prose');
+});
+
 // Codex logs argv as an array. Joined with bare spaces, only the first word of a value would be redacted.
 const argvSecrets = {
   '--password': [['tool', '--password', `orange ${S}`, 'next'], 'tool --password [REDACTED:secret] next'],
