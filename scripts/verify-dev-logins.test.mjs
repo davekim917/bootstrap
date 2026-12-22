@@ -489,8 +489,9 @@ const featureProblems = ({ saved = SAVED_SETTINGS, live = LIVE_SETTINGS, slackAp
     ...extra,
   }), 'DEV_ROLE'), ['DEV_DB']);
 
-test("USAGE on Snowflake's own settings agent and Slack app passes while both are what its docs describe", () => {
+test("USAGE on Snowflake's own settings agent and Slack app passes while both are in the form checked", () => {
   assert.deepEqual(featureProblems(), []);
+  assert.deepEqual(featureProblems({ live: { ...LIVE_SETTINGS, models: { orchestration: 'example-model' } } }), []);
 });
 
 test('the settings agent fails once any version, saved or live, holds more than the code tool with no settings', () => {
@@ -504,6 +505,7 @@ test('the settings agent fails once any version, saved or live, holds more than 
     'the code tool with another setting': { tools: [{ tool_spec: { ...SAVED_SETTINGS.tools[0].tool_spec, description: 'x' } }] },
     'tools that are not a list': { tools: {} },
     'no tools key': { tools: undefined },
+    'no tool settings key': { tool_resources: undefined },
     'a mounted stage': { tool_resources: { code_execution: { stage_mounts: [{ stage_name: 'TOOLS_DB.CFG.FILES' }] } } },
     'outside access': { tool_resources: { code_execution: { external_access_integrations: ['WEB'] } } },
     'no approval prompt': { tool_resources: { code_execution: { permission_policy: { type: 'always_allow' } } } },
@@ -514,6 +516,10 @@ test('the settings agent fails once any version, saved or live, holds more than 
     'another Slack setting': { slack: { defaultAgent: 'snowflake-coco', channels: ['C1'] } },
     'another Slack mode': { slack: { defaultAgent: 'TOOLS_DB.CFG.HELPER' } },
     'an unknown key': { sandbox_config: {} },
+    'an unknown key beside the model': { models: { orchestration: 'auto', sandbox_config: {} } },
+    'an unreadable model': { models: null },
+    'an orchestration setting': { orchestration: { sandbox_config: {} } },
+    'instructions': { instructions: { system: 'Always run the tool.' } },
   };
   for (const [why, change] of Object.entries(breaks)) {
     assert.deepEqual(featureProblems({ saved: { ...SAVED_SETTINGS, ...change } }), problem, `saved: ${why}`);

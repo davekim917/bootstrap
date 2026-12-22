@@ -130,9 +130,9 @@ function describableSignature(name) {
 
 const AGENT_OBJECTS = new Set(['CORTEX_AGENT', 'AGENT']);
 
-// Two objects Snowflake's own features create, at the names its docs give. Using either acts only as the login itself,
-// so each passes on USAGE while it is still what those docs describe: the account-wide settings agent of Cortex Code,
-// and the security integration of its Slack app.
+// Two objects of Snowflake's own features, at the names its docs give: the account-wide settings agent of Cortex Code,
+// and the security integration of its Slack app. USAGE on either acts only as the login itself, so it passes while the
+// object is in the one form checked below.
 const SETTINGS_AGENT = 'CORTEX_CODE.CONFIG.DEFAULT';
 const SLACK_INTEGRATION = 'SNOWFLAKE_SLACK_APP';
 
@@ -176,25 +176,28 @@ export function agentRunsNothing(versions) {
 }
 
 const CODE_TOOL = { tool_spec: { type: 'code_execution', name: 'code_execution' } };
-// Which of Snowflake's own modes answers in Slack; Snowsight writes it into the settings agent.
-const SLACK_MODE = { defaultAgent: 'snowflake-coco' };
+// The settings beside the tools and the model that Snowsight writes, each at the one value known to be harmless.
+// `slack` names which of Snowflake's own modes answers in Slack.
+const SETTINGS_AGENT_VALUES = new Map(Object.entries({
+  orchestration: {}, instructions: { sample_questions: [] }, skills: [], slack: { defaultAgent: 'snowflake-coco' },
+}));
 
 /**
- * Whether every version of the settings agent has no tool but the code tool with no settings. That tool runs in a
- * sandbox with the caller's role. Another tool can run as its owner, and a mount, a skill, outside access or a key this
- * check doesn't know can widen the sandbox, so any of them fails.
+ * Whether every version of the settings agent has no tool but the code tool with no settings, and no other setting but
+ * a model and the values above. The code tool runs in a sandbox with the caller's role. Another tool can run as its
+ * owner, and a mount, a skill, outside access or a setting this check doesn't know can widen the sandbox.
  */
 export function settingsAgentActsAsCaller(versions) {
-  return everyAgentSpec(versions, spec => Object.keys(spec).every(k => AGENT_SPEC_KEYS.has(k) || k === 'slack')
-    && Array.isArray(spec.tools) && spec.tools.every(tool => isDeepStrictEqual(tool, CODE_TOOL))
-    && (isDeepStrictEqual(spec.tool_resources, {}) || isDeepStrictEqual(spec.tool_resources, { code_execution: {} }))
-    && (!('skills' in spec) || isDeepStrictEqual(spec.skills, []))
-    && (!('slack' in spec) || isDeepStrictEqual(spec.slack, SLACK_MODE)));
+  return everyAgentSpec(versions, ({ tools, tool_resources: resources, models = { orchestration: '' }, ...rest }) =>
+    Array.isArray(tools) && tools.every(tool => isDeepStrictEqual(tool, CODE_TOOL))
+    && (isDeepStrictEqual(resources, {}) || isDeepStrictEqual(resources, { code_execution: {} }))
+    && typeof models?.orchestration === 'string' && Object.keys(models).length === 1
+    && Object.entries(rest).every(([key, value]) => SETTINGS_AGENT_VALUES.has(key) && isDeepStrictEqual(value, SETTINGS_AGENT_VALUES.get(key))));
 }
 
 /**
  * Whether DESCRIBE INTEGRATION shows Snowflake's own Slack app. USAGE on it lets a user of the role sign in from Slack
- * as themselves; answering as another user takes OPERATE or OWNERSHIP.
+ * as themselves; making a channel answer as another user takes OPERATE or OWNERSHIP.
  */
 export function isSnowflakeSlackApp(properties) {
   const names = Array.isArray(properties) ? properties.filter(p => String(p?.property).toUpperCase() === 'APPLICATION_NAME') : [];
