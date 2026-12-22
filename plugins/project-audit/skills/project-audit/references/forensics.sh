@@ -48,11 +48,22 @@ since_epoch() { run_jq -n -r --arg s "$SINCE" 'include "forensics"; $s | to_ms /
 list_files() {
   local dir pattern='*.jsonl' epoch
   epoch=$(since_epoch)
-  [ "$1" = codex ] && pattern='rollout-*.jsonl*'
+  [ "$1" = codex ] && pattern='rollout-*.jsonl'
   sources "$1" | while IFS= read -r dir; do
     [ -d "$dir" ] || continue
     if find --version >/dev/null 2>&1; then find "$dir/" -name "$pattern" -type f -printf '%T@\t%s\t%p\n'
     else find "$dir/" -name "$pattern" -type f -exec stat -f '%m%t%z%t%N' {} +; fi
+  done | awk -F'\t' -v e="$epoch" '$1 >= e' | sort -rn
+}
+
+# Compressed rollouts, listed apart so a backup such as rollout-*.jsonl.bak is never read as a log.
+list_compressed() {
+  local dir epoch
+  epoch=$(since_epoch)
+  sources codex | while IFS= read -r dir; do
+    [ -d "$dir" ] || continue
+    if find --version >/dev/null 2>&1; then find "$dir/" -name 'rollout-*.jsonl.zst' -type f -printf '%T@\t%s\t%p\n'
+    else find "$dir/" -name 'rollout-*.jsonl.zst' -type f -exec stat -f '%m%t%z%t%N' {} +; fi
   done | awk -F'\t' -v e="$epoch" '$1 >= e' | sort -rn
 }
 
@@ -73,7 +84,7 @@ expand_compressed() {
         if command -v zstdcat >/dev/null 2>&1 && zstdcat -- "$path" > "$dest" 2>/dev/null; then
           printf '%s\t%s\t%s\n' "$mtime" "$(wc -c < "$dest" | tr -d ' ')" "$dest"
         else
-          rm -f "$dest"; printf '%s\t%s\t%s\n' "$mtime" "$size" "$path"
+          rm -f "$dest"; printf '%s\t%s\t%s\n' "$mtime" "$size" "$SCRATCH/codex-unreadable/$(basename "$path")"
         fi ;;
       *) printf '%s\t%s\t%s\n' "$mtime" "$size" "$path" ;;
     esac
@@ -91,6 +102,7 @@ discover() {
   local out="$SCRATCH/$h"
   : > "$out-unreadable"; : > "$out-readable"; : > "$out-capped"; : > "$out-files"; : > "$out-clone-roots"
   list_files "$h" > "$out-found" || die "listing $h logs failed"
+  if [ "$h" = codex ]; then list_compressed >> "$out-found" && sort -rn -o "$out-found" "$out-found" || die "listing compressed $h logs failed"; fi
   expand_compressed "$h" || die "expanding compressed $h logs failed"
   while IFS=$'\t' read -r mtime size path; do
     if [ -r "$path" ]; then printf '%s\n' "$path" >> "$out-readable"; else printf '%s\n' "$path" >> "$out-unreadable"; fi

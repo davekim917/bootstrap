@@ -63,6 +63,10 @@ const secrets = {
   'curl -b quoted': `curl -b 'a=${S}1; b=${S}2' next`,
   'curl -b after a quoted header containing a semicolon': `curl -H 'Accept: text/html; q=0.9' -b session=${S} https://example.com`,
   '--password with a flag-shaped value': `tool --password --x${S} next`,
+  'password value starting with a dash and a credential word': `tool --password -token${S} next`,
+  'redis-cli -a after --no-auth-warning': `redis-cli --no-auth-warning -a ${S}`,
+  'mysql -p after --no-auth': `mysql --no-auth -p ${S}`,
+  'curl -b on a continued line': `curl -H \"a\" \\\n  -b session=${S} https://example.com`,
   'curl -b after a quoted header containing a pipe': `curl -H 'a|b' -b session=${S} https://example.com`,
   'cookie as a call argument': `headers.set("Cookie", "a=${S}1; b=${S}2")`,
   'cookie object over several lines': `cookies = {\n  "a": "${S}1",\n  "b": "${S}2"\n}`,
@@ -123,6 +127,7 @@ for (const [name, row] of Object.entries(secrets)) {
 }
 
 test('a credential-like flag without a value does not hide the credential flag after it', () => {
+  assert.ok(!jq('redact', 'curl --anyauth -u bob:' + S).includes(S));
   for (const text of [
     'curl --anyauth --user bob:' + S,
     'curl --proxy-anyauth --proxy-user bob:' + S,
@@ -493,5 +498,29 @@ test('compressed Codex rollouts are expanded and extracted like plain ones', () 
     assert.match(report, / 0 failed to parse/);
   } finally {
     fs.rmSync(plain + '.zst', { force: true });
+  }
+});
+
+test('Codex prompt history keeps a first prompt whose turn is logged more than a second later', () => {
+  const at = (time) => '2026-01-02T' + time + 'Z';
+  const seconds = (time) => Math.floor(Date.parse(at(time)) / 1000);
+  write(codexFile('late-context'), [
+    meta('late-context', {}), { type: 'turn_context', timestamp: at('12:00:01.400'), payload: { cwd: REPO } }, event('first prompt', at('12:00:01.500')),
+  ]);
+  write(path.join(HOME, '.codex/history.jsonl'), [{ session_id: 'late-context', ts: seconds('12:00:00'), text: 'first prompt' }]);
+  extracted('codex');
+  assert.deepEqual(forensics('history codex').trim().split('\n').map((l) => l.split('] ')[1]), ['first prompt']);
+});
+
+test('backup copies of Codex rollouts are not read as logs', () => {
+  const plain = codexFile('backup-src');
+  write(plain, [meta('backup-src'), event('only once')]);
+  fs.copyFileSync(plain, plain + '.bak');
+  try {
+    const { events } = extracted('codex');
+    assert.deepEqual(users(events, 'backup-src'), ['only once']);
+  } finally {
+    fs.rmSync(plain, { force: true });
+    fs.rmSync(plain + '.bak', { force: true });
   }
 });

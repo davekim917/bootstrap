@@ -188,7 +188,7 @@ def select_tiers:
 # one second after it; otherwise to the directory already in force. A later change is a different turn. $cwds: [[ms, in this project], ...] for one session.
 def prompt_in_project($cwds):
   . as $ms
-  | (first($cwds[] | select(.[0] >= $ms and .[0] <= $ms + 1000)) // ($cwds | map(select(.[0] <= $ms)) | last)) as $at
+  | (first($cwds[] | select(.[0] >= $ms and .[0] <= $ms + 1000)) // ($cwds | map(select(.[0] <= $ms)) | last) // $cwds[0]) as $at
   | $at != null and $at[1];
 
 def local_excerpt: safe_excerpt("output"; 300) | .text // "(withheld: \(.withheld))";
@@ -197,7 +197,7 @@ def local_excerpt: safe_excerpt("output"; 300) | .text // "(withheld: \(.withhel
 # $offset ("Z", "+01:00" or "") applies to times written without one.
 def line_time($offset):
   def text_time:
-    (capture("^(?:\\[(?![0-9])[^\\]\\n]{0,30}\\]|[A-Za-z][A-Za-z0-9_.-]{0,15}:?)?[ \\t]{0,3}\\[?(?<d>\\d{4}-\\d\\d-\\d\\d)[Tt ](?<t>\\d\\d:\\d\\d:\\d\\d)(?:[.,](?<f>\\d+))?(?: ?(?<z>[Zz]\\b|UTC|GMT|[+-]\\d\\d:?\\d\\d))?") // null) as $m
+    (capture("^(?:\\[(?![0-9])[^\\]\\n]{0,30}\\]|(?:(?i:trace|debug|info|notice|warn|warning|error|err|fatal|critical|crit)):?)?[ \\t]{0,3}\\[?(?<d>\\d{4}-\\d\\d-\\d\\d)[Tt ](?<t>\\d\\d:\\d\\d:\\d\\d)(?:[.,](?<f>\\d+))?(?: ?(?<z>[Zz]\\b|UTC|GMT|[+-]\\d\\d:?\\d\\d))?") // null) as $m
     | if $m == null then null
       else {ms: ("\($m.d)T\($m.t).\($m.f // "0")\(if $m.z == null then $offset elif $m.z | test("^[+-]") then $m.z else "Z" end)" | to_ms)} end;
   . as $line
