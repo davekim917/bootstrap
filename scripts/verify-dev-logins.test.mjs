@@ -473,3 +473,74 @@ test('the grants check lists every agent version the login can use or owns, each
   const quoted = { ...grants(EMPTY), 'show grants to role "PUBLIC"': [g('USAGE', 'CORTEX_AGENT', 'TOOLS_DB.CFG."Helper"')] };
   assert.deepEqual(writeGrantsOutside(collectGrants('AGENT', fixture(quoted), 'DEV_ROLE'), ['DEV_DB']), ['USAGE on CORTEX_AGENT TOOLS_DB.CFG."Helper"']);
 });
+
+const SETTINGS_AGENT = 'CORTEX_CODE.CONFIG.DEFAULT';
+const LIVE_SETTINGS = { ...BARE_AGENT, slack: { defaultAgent: 'snowflake-coco' } };
+const SAVED_SETTINGS = { tools: [{ tool_spec: { type: 'code_execution', name: 'code_execution' } }], tool_resources: { code_execution: {} } };
+const SLACK_APP = [{ property: 'ENABLED', property_value: 'true' }, { property: 'APPLICATION_NAME', property_value: 'SNOWFLAKE$SLACK' }, { property: 'COMMENT', property_value: '' }];
+const featureProblems = ({ saved = SAVED_SETTINGS, live = LIVE_SETTINGS, slackApp = SLACK_APP, agent = g('USAGE', 'CORTEX_AGENT', SETTINGS_AGENT), integration = g('USAGE', 'INTEGRATION', 'SNOWFLAKE_SLACK_APP'), extra = {} } = {}) =>
+  writeGrantsOutside(collectGrants('AGENT', fixture({
+    'show grants to user "AGENT"': [{ role: 'DEV_ROLE' }],
+    'show grants to role "DEV_ROLE"': [g('OWNERSHIP', 'SCHEMA', 'DEV_DB.S'), integration],
+    'show grants to role "PUBLIC"': [agent],
+    [`show versions in agent ${agent.name}`]: [version(live), version(saved, 'VERSION$1')],
+    'describe integration SNOWFLAKE_SLACK_APP': slackApp,
+    [SANDBOX_SQL]: sandbox('false'),
+    ...extra,
+  }), 'DEV_ROLE'), ['DEV_DB']);
+
+test("USAGE on Snowflake's own settings agent and Slack app passes while both are what its docs describe", () => {
+  assert.deepEqual(featureProblems(), []);
+});
+
+test('the settings agent fails once any version, saved or live, holds more than the code tool with no settings', () => {
+  const problem = [`USAGE on CORTEX_AGENT ${SETTINGS_AGENT}`];
+  const tool = (type, name = type) => ({ tool_spec: { type, name } });
+  const breaks = {
+    'a custom tool': { tools: [tool('generic', 'run_proc')] },
+    'a custom tool beside the code tool': { tools: [...SAVED_SETTINGS.tools, tool('generic', 'run_proc')] },
+    'the full coding toolset': { tools: [tool('code_toolset_all')] },
+    'a tool under the code tool name': { tools: [tool('generic', 'code_execution')] },
+    'the code tool with another setting': { tools: [{ tool_spec: { ...SAVED_SETTINGS.tools[0].tool_spec, description: 'x' } }] },
+    'tools that are not a list': { tools: {} },
+    'no tools key': { tools: undefined },
+    'a mounted stage': { tool_resources: { code_execution: { stage_mounts: [{ stage_name: 'TOOLS_DB.CFG.FILES' }] } } },
+    'outside access': { tool_resources: { code_execution: { external_access_integrations: ['WEB'] } } },
+    'no approval prompt': { tool_resources: { code_execution: { permission_policy: { type: 'always_allow' } } } },
+    'settings for another tool': { tool_resources: { code_execution: {}, run_proc: { identifier: 'TOOLS_DB.S.P' } } },
+    'unreadable tool settings': { tool_resources: { code_execution: null } },
+    'a skill': { skills: [{ name: 'summarize' }] },
+    'unreadable skills': { skills: null },
+    'another Slack setting': { slack: { defaultAgent: 'snowflake-coco', channels: ['C1'] } },
+    'another Slack mode': { slack: { defaultAgent: 'TOOLS_DB.CFG.HELPER' } },
+    'an unknown key': { sandbox_config: {} },
+  };
+  for (const [why, change] of Object.entries(breaks)) {
+    assert.deepEqual(featureProblems({ saved: { ...SAVED_SETTINGS, ...change } }), problem, `saved: ${why}`);
+    assert.deepEqual(featureProblems({ live: { ...LIVE_SETTINGS, ...change } }), problem, `live: ${why}`);
+  }
+  assert.deepEqual(featureProblems({ saved: '{not json' }), problem);
+  assert.deepEqual(featureProblems({ extra: { [`show versions in agent ${SETTINGS_AGENT}`]: [] } }), problem);
+  assert.deepEqual(featureProblems({ extra: { [SANDBOX_SQL]: sandbox('true') } }), problem);
+  assert.throws(() => featureProblems({ extra: { [`show versions in agent ${SETTINGS_AGENT}`]: undefined } }), /unexpected show versions/);
+});
+
+test('the Slack app fails unless Snowflake describes the integration as its own', () => {
+  const problem = ['USAGE on INTEGRATION SNOWFLAKE_SLACK_APP'];
+  const named = value => [SLACK_APP[0], { property: 'APPLICATION_NAME', property_value: value }];
+  for (const [why, slackApp] of [['another application', named('SNOWFLAKE$CORTEX_GITHUB')], ['no name in the row', named(undefined)], ['no application', [SLACK_APP[0]]], ['two applications', [...SLACK_APP, ...named('OTHER')]], ['nothing', []], ['not a list', {}]]) {
+    assert.deepEqual(featureProblems({ slackApp }), problem, why);
+  }
+  assert.throws(() => featureProblems({ slackApp: undefined, extra: { 'describe integration SNOWFLAKE_SLACK_APP': undefined } }), /unexpected describe integration/);
+});
+
+test('both pass on USAGE alone and under their exact names', () => {
+  for (const privilege of ['OWNERSHIP', 'MODIFY']) {
+    assert.deepEqual(featureProblems({ agent: g(privilege, 'CORTEX_AGENT', SETTINGS_AGENT) }), [`${privilege} on CORTEX_AGENT ${SETTINGS_AGENT}`]);
+  }
+  for (const privilege of ['OWNERSHIP', 'OPERATE', 'USE_ANY_ROLE']) {
+    assert.deepEqual(featureProblems({ integration: g(privilege, 'INTEGRATION', 'SNOWFLAKE_SLACK_APP') }), [`${privilege} on INTEGRATION SNOWFLAKE_SLACK_APP`]);
+  }
+  assert.deepEqual(featureProblems({ agent: g('USAGE', 'CORTEX_AGENT', 'CORTEX_CODE.CONFIG.OTHER') }), ['USAGE on CORTEX_AGENT CORTEX_CODE.CONFIG.OTHER']);
+  assert.deepEqual(featureProblems({ integration: g('USAGE', 'INTEGRATION', 'OTHER_SLACK_APP') }), ['USAGE on INTEGRATION OTHER_SLACK_APP']);
+});

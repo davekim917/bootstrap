@@ -11,6 +11,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 // Privileges that read or describe and never write, on objects outside the dev databases.
 const READ_PRIVILEGES = new Set(['SELECT', 'REFERENCES', 'MONITOR', 'READ', 'REFERENCE_USAGE', 'USAGE', 'IMPORTED PRIVILEGES']);
@@ -64,6 +65,7 @@ export function writeGrantsOutside(grants, databases) {
     if (on === 'WAREHOUSE' && WAREHOUSE_PRIVILEGES.has(privilege)) continue;
     if (COMPUTE_OBJECTS.has(on) && privilege === 'USAGE') continue;
     if (on === 'ACCOUNT' && ACCOUNT_FEATURE_PRIVILEGES.has(privilege)) continue;
+    if (g.actsAsLogin && privilege === 'USAGE') continue;
     // Signing in as an owned user is walked like a role it holds.
     if (on === 'USER' && privilege === 'OWNERSHIP') continue;
     // An agent any privilege but MONITOR can invoke or reconfigure, wherever it lives: its version check decides.
@@ -128,6 +130,12 @@ function describableSignature(name) {
 
 const AGENT_OBJECTS = new Set(['CORTEX_AGENT', 'AGENT']);
 
+// Two objects Snowflake's own features create, at the names its docs give. Using either acts only as the login itself,
+// so each passes on USAGE while it is still what those docs describe: the account-wide settings agent of Cortex Code,
+// and the security integration of its Slack app.
+const SETTINGS_AGENT = 'CORTEX_CODE.CONFIG.DEFAULT';
+const SLACK_INTEGRATION = 'SNOWFLAKE_SLACK_APP';
+
 /**
  * Whether the account's sandbox-by-default setting reads as off. When it is on, Snowflake gives every agent request a
  * sandbox whatever its stored spec says, so no spec proves an agent inert; a missing or unexpected row reads as on.
@@ -142,13 +150,11 @@ export function agentSandboxOff(parameters) {
 const AGENT_SPEC_KEYS = new Set(['models', 'orchestration', 'instructions', 'tools', 'skills', 'tool_resources']);
 
 /**
- * Whether SHOW VERSIONS IN AGENT shows nothing the agent can run: at least one version (the live one included), each
- * with a spec of only documented keys and no tools, skills or tool resources, each present and empty. DESCRIBE AGENT
- * shows only the live spec, while a caller can run any version. Anything unreadable or unexpected reads as runnable.
+ * Whether `accepts` holds for the spec of every version SHOW VERSIONS IN AGENT lists, the live one included. DESCRIBE
+ * AGENT shows only the live spec, while a caller can run any version. No version, or a spec that can't be read, fails.
  */
-export function agentRunsNothing(versions) {
+function everyAgentSpec(versions, accepts) {
   if (!Array.isArray(versions) || versions.length === 0) return false;
-  const empty = v => (Array.isArray(v) ? v.length === 0 : !!v && typeof v === 'object' && Object.keys(v).length === 0);
   return versions.every(version => {
     let spec;
     try {
@@ -156,10 +162,43 @@ export function agentRunsNothing(versions) {
     } catch {
       return false;
     }
-    return !!spec && typeof spec === 'object' && !Array.isArray(spec) && Object.keys(spec).every(k => AGENT_SPEC_KEYS.has(k))
-      && Array.isArray(spec.tools) && empty(spec.tools) && Array.isArray(spec.skills) && empty(spec.skills)
-      && !!spec.tool_resources && !Array.isArray(spec.tool_resources) && empty(spec.tool_resources);
+    return !!spec && typeof spec === 'object' && !Array.isArray(spec) && accepts(spec);
   });
+}
+
+/**
+ * Whether no version of an agent has anything it can run: a spec of only documented keys and no tools, skills or tool
+ * resources, each present and empty. Anything unexpected reads as runnable.
+ */
+export function agentRunsNothing(versions) {
+  return everyAgentSpec(versions, spec => Object.keys(spec).every(k => AGENT_SPEC_KEYS.has(k))
+    && isDeepStrictEqual(spec.tools, []) && isDeepStrictEqual(spec.skills, []) && isDeepStrictEqual(spec.tool_resources, {}));
+}
+
+const CODE_TOOL = { tool_spec: { type: 'code_execution', name: 'code_execution' } };
+// Which of Snowflake's own modes answers in Slack; Snowsight writes it into the settings agent.
+const SLACK_MODE = { defaultAgent: 'snowflake-coco' };
+
+/**
+ * Whether every version of the settings agent has no tool but the code tool with no settings. That tool runs in a
+ * sandbox with the caller's role. Another tool can run as its owner, and a mount, a skill, outside access or a key this
+ * check doesn't know can widen the sandbox, so any of them fails.
+ */
+export function settingsAgentActsAsCaller(versions) {
+  return everyAgentSpec(versions, spec => Object.keys(spec).every(k => AGENT_SPEC_KEYS.has(k) || k === 'slack')
+    && Array.isArray(spec.tools) && spec.tools.every(tool => isDeepStrictEqual(tool, CODE_TOOL))
+    && (isDeepStrictEqual(spec.tool_resources, {}) || isDeepStrictEqual(spec.tool_resources, { code_execution: {} }))
+    && (!('skills' in spec) || isDeepStrictEqual(spec.skills, []))
+    && (!('slack' in spec) || isDeepStrictEqual(spec.slack, SLACK_MODE)));
+}
+
+/**
+ * Whether DESCRIBE INTEGRATION shows Snowflake's own Slack app. USAGE on it lets a user of the role sign in from Slack
+ * as themselves; answering as another user takes OPERATE or OWNERSHIP.
+ */
+export function isSnowflakeSlackApp(properties) {
+  const names = Array.isArray(properties) ? properties.filter(p => String(p?.property).toUpperCase() === 'APPLICATION_NAME') : [];
+  return names.length === 1 && names[0].property_value === 'SNOWFLAKE$SLACK';
 }
 
 /**
@@ -222,7 +261,16 @@ export function collectGrants(user, rows, sessionRole) {
       else if (AGENT_OBJECTS.has(on) && privilege !== 'MONITOR' && !String(g.name).includes('"')) {
         // An agent's tools run with the caller's roles, except a custom tool's procedure, which may run as its owner.
         sandboxOff ??= agentSandboxOff(rows("show parameters like 'CORTEX_AGENT_SANDBOX_DEFAULT_ON' in account"));
-        grants.push(sandboxOff && agentRunsNothing(rows(`show versions in agent ${g.name}`)) ? { ...g, runsNothing: true } : g);
+        const versions = sandboxOff ? rows(`show versions in agent ${g.name}`) : null;
+        grants.push({
+          ...g,
+          runsNothing: agentRunsNothing(versions),
+          actsAsLogin: g.name === SETTINGS_AGENT && settingsAgentActsAsCaller(versions),
+        });
+        continue;
+      }
+      else if (on === 'INTEGRATION' && privilege === 'USAGE' && g.name === SLACK_INTEGRATION) {
+        grants.push({ ...g, actsAsLogin: isSnowflakeSlackApp(rows(`describe integration ${SLACK_INTEGRATION}`)) });
         continue;
       }
       else if (on === 'FUNCTION' && privilege === 'USAGE' && !inSnowflakeDatabase(g.name) && !String(g.name).includes('"')) {
