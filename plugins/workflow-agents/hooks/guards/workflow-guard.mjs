@@ -5144,8 +5144,10 @@ function gwsDotenv(cwd) {
   for (let dir = start;; dir = dirname(dir)) {
     const file = join(dir, ".env");
     try {
-      if (statSync(file).isFile())
-        return /^(?!\s*#).*GOOGLE_WORKSPACE_/m.test(readFileSync(file, "utf8")) ? file : null;
+      if (statSync(file).isFile()) {
+        const text = boundedRead(file);
+        return text === null || /^(?!\s*#).*GOOGLE_WORKSPACE_/m.test(text) ? file : null;
+      }
     } catch (error) {
       if (!absent(error))
         return file;
@@ -6129,7 +6131,7 @@ function accountRefusal(binding, credentials = gwsCredentials(binding.credential
   }
   const dotenv = gwsDotenv(binding.cwd ?? ".");
   if (dotenv !== null) {
-    return `Email send refused: gws loads ${dotenv}, which names a GOOGLE_WORKSPACE_ setting or can't be read, so it may send ` + "from a mailbox the approval card does not name. Run the send from a directory with no such file in it or above it.";
+    return `Email send refused: gws loads ${dotenv}, which names a GOOGLE_WORKSPACE_ setting or is too large or unreadable here, so it may send ` + "from a mailbox the approval card does not name. Run the send from a directory with no such file in it or above it.";
   }
   const { defaultConfigDir, credentialsFile } = binding;
   const configDir = binding.configDir === defaultConfigDir ? null : binding.configDir;

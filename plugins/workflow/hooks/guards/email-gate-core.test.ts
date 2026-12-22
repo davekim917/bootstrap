@@ -853,6 +853,9 @@ describe('evaluateEmailSend — the send goes from the account its credentials f
         const why = `gws loads ${join(work, '.env')}, which names a GOOGLE_WORKSPACE_ setting`;
         expect(from(inner).deny).toStartWith(`Email send refused: ${why}`);
         expect(withEnv({}, () => accountChangedSince(carded.account!))).toContain(why);
+        // One too large to read is taken to name a setting.
+        writeFileSync(join(work, '.env'), `APP_NOTE=${'x'.repeat(300 * 1024)}\n`);
+        expect(from(inner).deny).toStartWith(`Email send refused: ${why}`);
         // gws reads the nearest .env and no other.
         writeFileSync(join(inner, '.env'), 'APP_PORT=9090\n');
         expect(from(inner).deny).toBeUndefined();

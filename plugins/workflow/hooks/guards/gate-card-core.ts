@@ -1465,7 +1465,7 @@ export function freshDirProblem(dir: string): 'exists' | 'indirect' | 'unreadabl
 
 /**
  * The `.env` file gws would load a setting of its own from when run in `cwd`: the nearest one there or above, when it
- * names one or can't be read. A token in it outranks the credentials file the command names.
+ * names one, is too large to read here, or can't be read. A token in it outranks the credentials file the command names.
  */
 export function gwsDotenv(cwd: string): string | null {
     // gws climbs from the directory the kernel names, so a symlinked one is followed first; nothing runs in one that is gone.
@@ -1478,7 +1478,10 @@ export function gwsDotenv(cwd: string): string | null {
     for (let dir = start; ; dir = dirname(dir)) {
         const file = join(dir, '.env');
         try {
-            if (statSync(file).isFile()) return /^(?!\s*#).*GOOGLE_WORKSPACE_/m.test(readFileSync(file, 'utf8')) ? file : null;
+            if (statSync(file).isFile()) {
+                const text = boundedRead(file);
+                return text === null || /^(?!\s*#).*GOOGLE_WORKSPACE_/m.test(text) ? file : null;
+            }
         } catch (error) {
             if (!absent(error)) return file;
         }

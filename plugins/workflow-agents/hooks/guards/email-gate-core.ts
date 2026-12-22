@@ -1106,7 +1106,7 @@ export function accountRefusal(binding: AccountBinding, credentials: GwsCredenti
     }
     const dotenv = gwsDotenv(binding.cwd ?? '.');
     if (dotenv !== null) {
-        return `Email send refused: gws loads ${dotenv}, which names a GOOGLE_WORKSPACE_ setting or can't be read, so it may send ` +
+        return `Email send refused: gws loads ${dotenv}, which names a GOOGLE_WORKSPACE_ setting or is too large or unreadable here, so it may send ` +
             'from a mailbox the approval card does not name. Run the send from a directory with no such file in it or above it.';
     }
     const { defaultConfigDir, credentialsFile } = binding;
