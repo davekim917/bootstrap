@@ -842,6 +842,22 @@ describe('evaluateEmailSend — the send goes from the account its credentials f
         expect(v.summary).toContain('From: default (not confirmed: the host holds no mailbox for these credentials); GOOGLE_WORKSPACE_CLI_TOKEN is set, so gws sends as whichever account that token belongs to');
     });
 
+    test('a .env gws would load an account setting from refuses the send, before the card and after approval', () => {
+        const work = dir('work', []);
+        const inner = dir('work/inner', []);
+        const from = (cwd: string) => withEnv({}, () => evaluateEmailSend(`${CREDS} ${SEND}`, { isScheduledTask: false, gwsConfigDir: containerDefault, signaturesDir, cwd }));
+        writeFileSync(join(work, '.env'), 'APP_PORT=8080\n');
+        const carded = from(inner);
+        expect(carded.deny).toBeUndefined();
+        writeFileSync(join(work, '.env'), 'APP_PORT=8080\nexport GOOGLE_WORKSPACE_CLI_TOKEN=ya29.example-token\n');
+        const why = `gws loads ${join(work, '.env')}, which names a GOOGLE_WORKSPACE_ setting`;
+        expect(from(inner).deny).toStartWith(`Email send refused: ${why}`);
+        expect(withEnv({}, () => accountChangedSince(carded.account!))).toContain(why);
+        // gws reads the nearest .env and no other.
+        writeFileSync(join(inner, '.env'), 'APP_PORT=9090\n');
+        expect(from(inner).deny).toBeUndefined();
+    });
+
     test('a send naming no credentials file is refused with the line to add, and binds nothing', () => {
         expect(deny(SEND, hostDefault)).toBe('Email send refused: the command names no credentials file, so the card cannot say which mailbox it goes from. ' +
             'Put export GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE=/home/node/.config/gws/accounts/<account>.json on the line before the gws call.');
@@ -955,6 +971,55 @@ describe('purity — no I/O imports', () => {
         // The bypass flags are token-matched (not regex-over-raw-segment) so
         // quoted content can't trip them — pin the canonical set.
         expect([...EMAIL_BYPASS_FLAGS].sort()).toEqual(['--draft', '--dry-run', '--help', '-h']);
+    });
+});
+
+describe('evaluateEmailSend — a gws call is read word by word, as gws reads it', () => {
+    const TO = '--to a@example.com --subject hi --body hello';
+    const RAW = `--params '{"userId":"me"}' --json '{"raw":"eA"}'`;
+    test.each([
+        ['an option before the verb', `gws gmail --format json +send ${TO}`],
+        ['an option with = before the verb', `gws gmail --format=json +reply --message-id 18f0aa --body hi`],
+        ['an option before the service', `gws --api-version v1 gmail +send ${TO}`],
+        ['a versioned service', `gws gmail:v1 +send ${TO}`],
+        ['an option among the raw words', `gws gmail users --format json messages send ${RAW}`],
+        ['an option before the raw send', `gws gmail users drafts --sanitize projects/p/locations/l/templates/t send ${RAW}`],
+        ['quoted words', `gws "gmail" '+send' ${TO}`],
+        ['a line continuation', `gws gmail \\\n  +send ${TO}`],
+        ['a path to gws', `/opt/tools/gws gmail --format json +forward --message-id 18f0aa --to a@example.com`],
+        ['a wrapper', `timeout 60 gws gmail --format json +send ${TO}`],
+        ['a shell given the line', `bash -c 'gws gmail --format json +send --to a@example.com --subject hi --body hello'`],
+        ['a Python argument list', `python3 -c "import subprocess; subprocess.run(['gws', 'gmail', '+send', '--to', 'a@example.com'])"`],
+        ['a line the parser cannot read', `gws gmail --format json +send ${TO} "`],
+        ['a function that passes its words on', `g() { gws "$@"; }; g gmail +send ${TO}`],
+        ['a Python function that passes its words on', `python3 -c "import subprocess; g = lambda *a: subprocess.run(['gws', *a]); g('gmail', '+send', '--to', 'a@example.com')"`],
+        ['a verb in a variable', `V=+send; gws gmail "$V" ${TO}`],
+        ['a verb only the shell knows', `gws gmail "$VERB" ${TO}`],
+        ['a draft method only the shell knows', `gws gmail users drafts "$METHOD" ${RAW}`],
+        ['a verb from a brace', `gws gmail +{send,} ${TO}`],
+        ['a helper gws may add', `gws gmail +schedule ${TO}`],
+    ])('%s is refused as a send', (_name, command) => {
+        const v = evaluateEmailSend(command, INTERACTIVE);
+        expect(v.action).toBe('gate');
+        expect(v.deny).toStartWith(SEND_ALONE);
+        expect(evaluateEmailSend(command, SCHEDULED)).toEqual({ action: 'allow' });
+    });
+
+    test.each([
+        ['a read with an option before the verb', 'gws gmail --format json +triage --max 5'],
+        ['a read whose option value only the shell knows', 'gws gmail --format "$F" users messages list'],
+        ['a read of an id only the shell knows', 'for i in $IDS; do gws gmail +read --id "$i"; done'],
+        ['a raw read', `gws gmail users messages get --params "{\\"userId\\":\\"me\\",\\"id\\":\\"$ID\\"}"`],
+        ['a raw read searching for the word send', `gws gmail users messages list --params '{"userId":"me","q":"please send"}'`],
+        ['a saved draft', `gws gmail --format json users drafts create ${RAW}`],
+        ['another service', 'gws --format=json drive files list'],
+        ['a function that passes its words on to reads', 'g() { gws "$@" 2>&1 | head; }; g drive files get --output deck.pptx'],
+        ['a Python argument list that reads', `python3 -c "import subprocess; subprocess.run(['gws','gmail','users','messages','get','--params',p])"`],
+        ['a dry run with an option before the verb', `gws gmail --format json +send ${TO} --dry-run`],
+        ['a search for the words', 'grep -rn "gws gmail" docs/ | head'],
+        ['prose about gws', 'git commit -m "docs: say how gws gmail reads mail, and how to send a reply"'],
+    ])('%s passes', (_name, command) => {
+        expect(evaluateEmailSend(command, INTERACTIVE)).toEqual({ action: 'allow' });
     });
 });
 

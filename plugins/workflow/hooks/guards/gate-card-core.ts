@@ -1463,6 +1463,23 @@ export function freshDirProblem(dir: string): 'exists' | 'indirect' | 'unreadabl
     }
 }
 
+/**
+ * The `.env` file gws would load a setting of its own from when run in `cwd`: the nearest one there or above, when it
+ * names one or can't be read. A token in it outranks the credentials file the command names.
+ */
+export function gwsDotenv(cwd: string): string | null {
+    // gws climbs from the directory the kernel names, so a symlinked one is followed first.
+    for (let dir = realpathSync(cwd); ; dir = dirname(dir)) {
+        const file = join(dir, '.env');
+        try {
+            if (statSync(file).isFile()) return /GOOGLE_WORKSPACE_/.test(readFileSync(file, 'utf8')) ? file : null;
+        } catch (error) {
+            if (!absent(error)) return file;
+        }
+        if (dir === dirname(dir)) return null;
+    }
+}
+
 /** `run` given a new empty directory, which is removed after. */
 export function inEmptyDir<T>(run: (dir: string) => T): T {
     const dir = mkdtempSync(join(tmpdir(), 'gws-read-'));

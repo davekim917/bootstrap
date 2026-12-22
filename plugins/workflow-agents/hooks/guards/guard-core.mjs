@@ -5126,6 +5126,20 @@ function freshDirProblem(dir) {
     }
   }
 }
+function gwsDotenv(cwd) {
+  for (let dir = realpathSync(cwd);; dir = dirname(dir)) {
+    const file = join(dir, ".env");
+    try {
+      if (statSync(file).isFile())
+        return /GOOGLE_WORKSPACE_/.test(readFileSync(file, "utf8")) ? file : null;
+    } catch (error) {
+      if (!absent(error))
+        return file;
+    }
+    if (dir === dirname(dir))
+      return null;
+  }
+}
 function inEmptyDir(run) {
   const dir = mkdtempSync(join(tmpdir(), "gws-read-"));
   try {
@@ -5295,6 +5309,57 @@ function shellQuoted(text) {
 
 // plugins/workflow-agents/hooks/guards/email-gate-core.ts
 var GWS_EMAIL_SEND_RE = /\bgws\s+gmail\s+(?:\+(?:send|reply|reply-all|forward)|users\s+(?:messages|drafts)\s+send)\b/;
+var GWS_VALUE_OPTIONS = new Set(["--api-version", "--format", "--sanitize"]);
+var GMAIL_READ_HELPERS = new Set(["+read", "+triage", "+watch"]);
+var FILLED_IN = /[$`{}*?[\]]/;
+var NAMES_A_SEND = /(?<!\w)\+(?:send|reply|forward)\b|\b(?:messages|drafts)[\s'",]+send\b/;
+var LOOSE_WORDS_MAX = 32;
+function gwsSends(words, text) {
+  const named = [];
+  for (let i = 0;i < words.length && named.length < 4; i++) {
+    if (!words[i].startsWith("-"))
+      named.push(words[i]);
+    else if (GWS_VALUE_OPTIONS.has(words[i]))
+      i++;
+  }
+  const [service = "", first = "", second = "", third = ""] = named;
+  if (/^(?:[$*{]|`\w)/.test(service))
+    return NAMES_A_SEND.test(text) ? "send" : null;
+  if (service.split(":")[0] !== "gmail")
+    return null;
+  if (first.startsWith("+"))
+    return SEND_VERB.test(first) ? "send" : GMAIL_READ_HELPERS.has(first) ? null : "unread";
+  for (const [word, sends] of [[first, /^users$/], [second, /^(?:messages|drafts)$/], [third, /^send$/]]) {
+    if (FILLED_IN.test(word))
+      return "unread";
+    if (!sends.test(word))
+      return null;
+  }
+  return "send";
+}
+function mayGwsSend(text) {
+  if (GWS_EMAIL_SEND_RE.test(text))
+    return true;
+  if (!/\bgws\b/.test(text))
+    return false;
+  const view = viewShell(text);
+  for (const c of view.commands) {
+    const words = [c.name, ...c.argTexts].map((t) => evalWord(t, view, c.pos).value);
+    const at = words.findIndex((w) => /(?:^|\/)gws$/.test(w));
+    if (at >= 0 && gwsSends(words.slice(at + 1), text) !== null)
+      return true;
+  }
+  for (const m of text.matchAll(/\bgws\b/g)) {
+    const word = /(?:[^\s'",[\]()\\]|\\(?![\s'"\\]))+/g;
+    word.lastIndex = m.index + 3;
+    const words = [];
+    for (let w = word.exec(text);w && words.length < LOOSE_WORDS_MAX; w = word.exec(text))
+      words.push(w[0]);
+    if (gwsSends(words, text) === "send")
+      return true;
+  }
+  return false;
+}
 var EMAIL_BYPASS_FLAGS = new Set(["--dry-run", "--draft", "--help", "-h"]);
 var NOT_A_PLAIN_COMMAND = /[;&|`$()<>{}\[\]*?!~#\\\n\t\r\0]/;
 var GWS_BOOLEAN_OPTIONS = new Set(["--html", "--dry-run", "--draft", "--help", "-h", "--no-original-attachments"]);
@@ -5511,7 +5576,7 @@ function noSendOption(command) {
   return named.length ? named.join(" and ") : undefined;
 }
 function gateEmailSend(command, env) {
-  if (!command || !GWS_EMAIL_SEND_RE.test(withoutStoredHeredocs(command)))
+  if (!command || !mayGwsSend(withoutStoredHeredocs(command)))
     return { action: "allow" };
   if (sendsNothing(command) !== null)
     return { action: "allow" };
@@ -5544,7 +5609,8 @@ function gateEmailSend(command, env) {
     credentialsFile,
     credentials: gwsCredentials(credentialsFile),
     configDir: shape.configDir,
-    defaultConfigDir: env.gwsConfigDir ?? defaultGwsConfigDir(env.cwd)
+    defaultConfigDir: env.gwsConfigDir ?? defaultGwsConfigDir(env.cwd),
+    cwd: env.cwd
   } : null;
   const refusedAccount = account ? accountRefusal(account, account.credentials) : null;
   if (shape?.sendsNothing && shape.verb !== null && shape.namesNoSend.some((w) => w !== "--draft"))
@@ -6034,11 +6100,15 @@ function leftOffRefusal(addresses, replyAll) {
   const list = addresses.join(",");
   return `Email reply refused: gws would leave off ${addresses.join(", ")}. The original message names ${addresses.length === 1 ? "that address" : "them"} ` + `in a ${replyAll ? "To, Cc or Reply-To" : "Reply-To"} header spelled another way (such as CC), which gws does not read. Run the send again ` + `with --cc ${list} added${replyAll ? `, or --remove ${list} if ${addresses.length === 1 ? "they should" : "they should all"} be left off` : ""}.`;
 }
-var SEND_ALONE = "Email send refused: run it as its own Bash command. That command may hold only the gws gmail call, with " + "GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE and, beside it when needed, GOOGLE_WORKSPACE_CLI_CONFIG_DIR (an absolute " + "path that does not exist yet) each set on it or exported on the line before, and, for the text, one " + "BODY=$(cat <<'EOF' \u2026 EOF) or BODY='\u2026' line before it. Make any folder, draft file or other step in a separate " + "Bash call first. Write values plainly: no globs, ~, $'\u2026', escapes, command substitution or other variables. " + "It may end with 2>&1 | tail -N or | head -N.";
+var SEND_ALONE = "Email send refused: run it as its own Bash command. That command may hold only the gws gmail call, with " + "GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE and, beside it when needed, GOOGLE_WORKSPACE_CLI_CONFIG_DIR (an absolute " + "path that does not exist yet) each set on it or exported on the line before, and, for the text, one " + "BODY=$(cat <<'EOF' \u2026 EOF) or BODY='\u2026' line before it. Make any folder, draft file or other step in a separate " + "Bash call first. Write values plainly: no globs, ~, $'\u2026', escapes, command substitution or other variables. " + "Put +send, +reply, +reply-all or +forward right after gws gmail, before any option. It may end with " + "2>&1 | tail -N or | head -N.";
 var FRESH_CONFIG_DIR = "an absolute path with no symlink in it that does not exist yet, a new one for each send, " + "so gws creates it empty and writes its token cache there";
 function accountRefusal(binding, credentials = gwsCredentials(binding.credentialsFile)) {
   if (process.env.GOOGLE_WORKSPACE_CLI_TOKEN) {
     return "Email send refused: GOOGLE_WORKSPACE_CLI_TOKEN is set in the environment this command inherits, and gws " + "sends with that access token ahead of GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE, from a mailbox the approval card " + "does not name. Run the send from an environment without it.";
+  }
+  const dotenv = gwsDotenv(binding.cwd ?? ".");
+  if (dotenv !== null) {
+    return `Email send refused: gws loads ${dotenv}, which names a GOOGLE_WORKSPACE_ setting or can't be read, so it may send ` + "from a mailbox the approval card does not name. Run the send from a directory with no such file in it or above it.";
   }
   const { defaultConfigDir, credentialsFile } = binding;
   const configDir = binding.configDir === defaultConfigDir ? null : binding.configDir;
@@ -7876,6 +7946,10 @@ function snowStatementLines(text) {
       out += `;>
 `;
       i++;
+    } else if (to < 0 && spliced.startsWith("->>", i)) {
+      out += `;
+`;
+      i += 2;
     } else if (to < 0) {
       out += spliced[i] === ";" ? `;
 ` : spliced[i];
@@ -7954,6 +8028,13 @@ function withOptionValue(a) {
   if (a.startsWith("--") && a.includes("="))
     return [a, a.slice(a.indexOf("=") + 1)];
   return [a];
+}
+function sqlAsRun(client, text) {
+  if (client === "snow" && /\S\/\*|->>/.test(text))
+    return snowStatementLines(text)[0];
+  if (client === "mysql" && /--[^\s\x00-\x1f][^\n]*;/.test(text))
+    return text.replace(/-(?=-[^\s\x00-\x1f])/g, "- ");
+  return null;
 }
 function sqlInputOf(cmd) {
   const client = cmd.name === "snow" ? "snow" : cmd.name;
@@ -8084,8 +8165,8 @@ function sqlInputOf(cmd) {
       unreadable ??= f;
       continue;
     }
-    const named = /[$`]/.test(f);
-    if (candidates && !writes.length && (named || cmd.name === "snow" && commandFiles.has(f)) && !candidates.some((path) => existsSync2(path))) {
+    const named = /[$`]/.test(f) || commandFiles.has(f) && (cmd.name === "snow" || cmd.name === "psql" && f !== "-");
+    if (candidates && !writes.length && named && !candidates.some((path) => existsSync2(path))) {
       unreadable ??= `${f}, ${SQL_PATH_MISSING}`;
     }
     for (const written of writes.map((w) => flattenInput(w, cmd.script))) {
@@ -8125,6 +8206,7 @@ function sqlInputOf(cmd) {
     unreadable ??= `${unclearInclude}, an include path the guard can't read as snow does`;
   if (pending.length)
     unreadable ??= pending[0];
+  texts.push(...texts.map((t) => sqlAsRun(client, t)).filter((t) => t !== null));
   return { texts, unreadable, argCounts, templatedInclude };
 }
 var sqlInputs = new WeakMap;
@@ -14909,7 +14991,7 @@ function ddWritesOnlyHere(cmd) {
 }
 var STATEMENT_MAX_CHARS = 4000;
 function splitsLikeSnow(sql) {
-  return !/[$`\\\u0085\x1c-\x1f]|\r(?!\n)|\/\/|\/\*|;\s*>|^\s*!/m.test(sql);
+  return !/[$`\\\u0085\x1c-\x1f]|\r(?!\n)|\/\/|\/\*|;\s*>|->>|^\s*!/m.test(sql);
 }
 var SNOWFLAKE_TEMP_TABLE_REPLACE = /\bCREATE[ \t]+OR[ \t]+REPLACE[ \t]+TEMP(?:ORARY)?[ \t]+TABLE\b/gi;
 function snowTempTablesAsSelect(sql) {
@@ -17731,6 +17813,10 @@ ${rewrite.line}${password}`
         yield { cmd, reason, outer, moves, fix: devExpansion };
         continue;
       }
+      if ((cmd.name === "snow" || cmd.name === "psql") && reason.includes(SQL_PATH_MISSING)) {
+        yield { cmd, reason, outer, moves, fix: `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` };
+        continue;
+      }
       const unreadOnly = cmd.name === "psql" && ((u) => u !== null && reason === unreadSqlReason("PostgreSQL", u))(unreadSqlExpansion(cmd));
       const unresolved = cmd === outer && !unreadOnly ? unresolvedPgTargetFix(cmd) : null;
       if (unresolved !== null) {
@@ -17753,10 +17839,6 @@ ${rewrite.line}${password}`
       }
       if (dbtCommandOf(cmd) && reason.includes(DBT_MACRO_MISSING)) {
         yield { cmd, reason, outer, moves, fix: `${reason} Write the macro in one call, then run it in the next, and the guard reads it first.` };
-        continue;
-      }
-      if (cmd.name === "snow" && reason.includes(SQL_PATH_MISSING)) {
-        yield { cmd, reason, outer, moves, fix: `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` };
         continue;
       }
       const fix = !unreadOptionSql(cmd, reason) ? undefined : cmd.name === "psql" ? "psql SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -c. Write the SQL in -c with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: psql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask." : "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: snow sql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask.";

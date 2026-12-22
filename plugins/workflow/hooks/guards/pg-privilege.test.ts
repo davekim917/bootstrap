@@ -368,6 +368,7 @@ describe('a Lab database waives database objects, not roles the whole cluster ho
         ['a MySQL table qualified by another database', `mysql -h db.example.com --database=lab_app -e 'TRUNCATE TABLE app.orders'`],
         ['a MySQL table qualified by a quoted database', `mysql -h db.example.com --database=lab_app -e 'DELETE FROM \`app\`.orders'`],
         ['a MySQL table qualified by another database in a list', `mysql -h db.example.com --database=lab_app -e 'DROP TABLE orders, app.orders'`],
+        ['a MySQL table of another database after a subtraction', `mysql -h db.example.com --database=lab_app -e 'SELECT 1--1; DROP TABLE app.orders'`],
         ['a MySQL USE of another database', `mysql -h db.example.com --database=lab_app -e 'USE app; TRUNCATE TABLE orders'`],
         ['a MySQL TRUNCATE short form qualified by another database', `mysql -h db.example.com --database=lab_app -e 'TRUNCATE app.orders'`],
         ['a MySQL column qualified by its table', `mysql -h db.example.com --database=lab_app -e 'DELETE FROM orders WHERE orders.id = 1'`],

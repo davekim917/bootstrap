@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { SQL_WRITE, evaluateBashCommand } from './block-destructive-core';
+import { SQL_WRITE, describeGate, evaluateBashCommand } from './block-destructive-core';
 
 let dir = '';
 let n = 0;
@@ -163,6 +163,62 @@ describe('a scripting statement too large to scan one start at a time holds, qui
         expect(result.action).toBe('gate');
         expect(result.reason).toStartWith('Destructive');
         expect(result.reason).toContain('SQL too complex to scan');
+    });
+});
+
+describe('snow SQL is read as Snowflake runs it: block comments dropped, both sides of ->> run', () => {
+    test.each([
+        ['a keyword split by a block comment', 'DR/**/OP TABLE example_db.core.orders', 'DROP TABLE example_db.core.orders'],
+        ['the same with a ; and a quote in the comment', "SELECT 1; TRUN/* it's; */CATE TABLE example_db.core.orders", 'TRUNCATE TABLE example_db.core.orders'],
+        ['a drop after the flow operator', 'SELECT 1 ->> DROP TABLE example_db.core.orders', 'DROP TABLE example_db.core.orders'],
+        ['a delete at the end of a longer flow', 'SHOW TABLES ->> SELECT "name" FROM $1\n->> DELETE FROM example_db.core.orders', 'DELETE FROM example_db.core.orders'],
+        ['a flow in text the guard lexes only roughly', 'SELECT a$b FROM t ->> DROP TABLE example_db.core.orders', 'DROP TABLE example_db.core.orders'],
+    ])('%s is held as destructive', (_name, sql, statement) => {
+        const result = evaluate(sql);
+        expect(result.action).toBe('gate');
+        expect(result.reason).toMatch(/^Destructive Snowflake SQL detected/);
+        expect(result.reason).toContain(statement);
+    });
+
+    test.each([
+        ['an insert split by a block comment', 'INS/**/ERT INTO example_db.core.orders SELECT 1'],
+        ['a write after the flow operator', "SELECT 1 AS id ->> UPDATE example_db.core.orders SET status = 'closed' WHERE id = 1"],
+    ])('%s is held as a write', (_name, sql) => {
+        const result = evaluate(sql);
+        expect(result.action).toBe('gate');
+        expect(result.reason).toMatch(/^Snowflake SQL that writes, on a target not proven dev \((?:INSERT|UPDATE)\)/);
+    });
+
+    test.each([
+        ['a flow of reads', 'SHOW TABLES IN SCHEMA example_db.core ->> SELECT "name" FROM $1 WHERE "rows" > 0'],
+        ['the operator and a drop inside a literal', "SELECT 'a ->> DROP TABLE t' AS note, 1/**/+2"],
+        ['a drop inside a block comment that touches words', 'SELECT id/* DROP TABLE t */FROM example_db.core.orders'],
+        ['a lambda', 'SELECT FILTER(items, x -> x > 1) FROM example_db.core.orders'],
+    ])('%s passes', (_name, sql) => {
+        expect(evaluate(sql).action).toBe('allow');
+    });
+
+    test('the card names what the second half of a flow drops', () => {
+        const command = "snow sql -c example_prod -q 'SELECT 1 ->> DROP TABLE example_db.core.orders'";
+        expect(describeGate(command, evaluateBashCommand(command, { cwd: dir }).reason!, dir).summary).toContain('example_db.core.orders');
+    });
+});
+
+describe('MySQL starts a -- comment only before a blank', () => {
+    const run = (sql: string) => evaluateBashCommand(`mysql -h db.example -e "${sql}"`, { cwd: dir });
+    test.each([
+        ['a drop after a subtraction', 'SELECT 1--1; DROP TABLE orders'],
+        ['a drop after a run of dashes', 'SELECT 1---1; DROP TABLE orders'],
+    ])('%s is held', (_name, sql) => {
+        const result = run(sql);
+        expect(result.action).toBe('gate');
+        expect(result.reason).toBe('Destructive MySQL SQL detected (DROP) — DROP TABLE orders');
+    });
+    test.each([
+        ['a drop in a real comment', 'SELECT 1 -- DROP TABLE a; DROP TABLE orders'],
+        ['a subtraction beside another read', 'SELECT balance--1 AS b FROM orders; SELECT 2'],
+    ])('%s passes', (_name, sql) => {
+        expect(run(sql).action).toBe('allow');
     });
 });
 
