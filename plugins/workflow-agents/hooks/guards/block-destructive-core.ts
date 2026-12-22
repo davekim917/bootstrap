@@ -1486,8 +1486,11 @@ function sqlAsRun(client: string, text: string): string | null {
     // The connector drops a block comment, which joins the words around it, and Snowflake runs both sides of `->>`.
     if (client === 'snow' && /\S\/\*|->>/.test(text)) return snowStatementLines(text)[0];
     // MySQL starts a `--` comment only before a blank; anywhere else it is two minus signs, and the line goes on.
-    if (client === 'mysql' && /--[^\s\x00-\x1f][^\n]*;/.test(text)) return text.replace(/-(?=-[^\s\x00-\x1f])/g, '- ');
-    return null;
+    const hidesStatement = (line: string) => {
+        const at = line.search(/--[^\s\x00-\x1f]/);
+        return at >= 0 && line.includes(';', at);
+    };
+    return client === 'mysql' && text.split('\n').some(hidesStatement) ? text.replace(/-(?=-[^\s\x00-\x1f])/g, '- ') : null;
 }
 
 /**
@@ -1588,6 +1591,10 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
     };
     const fileReadsStdin = files.some(f => f === '-' || namesStdin(f));
     if (fileReadsStdin) readsStdin = true;
+    // A cat in a directory the line leaves open is listed once for each it may run in; one of those files is enough.
+    const catFiles: string[] = [];
+    const isThere = (f: string) => !!sqlPathCandidates(f, cmd)?.some(path => existsSync(path));
+    const catReads = (f: string) => catFiles.includes(f) && catFiles.some(o => basename(o) === basename(f) && isThere(o));
     // Other files beside the one naming stdin don't stop the client reading it.
     if (readsStdin && (fileReadsStdin || !files.length) && !(cmd.stdinTexts?.length)) {
         const piped = flattenInput(cmd.pipedInput ?? (cmd.pos === undefined ? undefined : cmd.script?.pipedInto.get(cmd.pos)), cmd.script);
@@ -1595,6 +1602,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
         else {
             texts.push(...piped.texts);
             files.push(...piped.catFiles);
+            catFiles.push(...piped.catFiles);
         }
     }
 
@@ -1626,8 +1634,8 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
         }
         // A file that isn't there may be generated on the line by a writer the guard doesn't model (cp, curl, a script).
         // A written-out path keeps running on every client but snow and psql, where `-` is psql's own stdin.
-        const named = /[$`]/.test(f) || (commandFiles.has(f) && (cmd.name === 'snow' || (cmd.name === 'psql' && f !== '-')));
-        if (candidates && !writes.length && named && !candidates.some(path => existsSync(path))) {
+        const named = /[$`]/.test(f) || (commandFiles.has(f) && (cmd.name === 'snow' || (cmd.name === 'psql' && f !== '-' && !catReads(f))));
+        if (candidates && !writes.length && named && !isThere(f)) {
             unreadable ??= `${f}, ${SQL_PATH_MISSING}`;
         }
         for (const written of writes.map(w => flattenInput(w, cmd.script))) {

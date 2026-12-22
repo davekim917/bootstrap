@@ -5127,7 +5127,14 @@ function freshDirProblem(dir) {
   }
 }
 function gwsDotenv(cwd) {
-  for (let dir = realpathSync(cwd);; dir = dirname(dir)) {
+  let start = pathResolve(cwd);
+  try {
+    start = realpathSync(start);
+  } catch (error) {
+    if (!absent(error))
+      return join(start, ".env");
+  }
+  for (let dir = start;; dir = dirname(dir)) {
     const file = join(dir, ".env");
     try {
       if (statSync(file).isFile())
@@ -5314,7 +5321,7 @@ var GMAIL_READ_HELPERS = new Set(["+read", "+triage", "+watch"]);
 var FILLED_IN = /[$`{}*?[\]]/;
 var NAMES_A_SEND = /(?<!\w)\+(?:send|reply|forward)\b|\b(?:messages|drafts)[\s'",]+send\b/;
 var LOOSE_WORDS_MAX = 32;
-function gwsSends(words, text) {
+function gwsSends(words, lineNamesSend) {
   const named = [];
   for (let i = 0;i < words.length && named.length < 4; i++) {
     if (!words[i].startsWith("-"))
@@ -5324,7 +5331,7 @@ function gwsSends(words, text) {
   }
   const [service = "", first = "", second = "", third = ""] = named;
   if (/^(?:[$*{]|`\w)/.test(service))
-    return NAMES_A_SEND.test(text) ? "send" : null;
+    return lineNamesSend ? "send" : null;
   if (service.split(":")[0] !== "gmail")
     return null;
   if (first.startsWith("+"))
@@ -5342,11 +5349,12 @@ function mayGwsSend(text) {
     return true;
   if (!/\bgws\b/.test(text))
     return false;
+  const lineNamesSend = NAMES_A_SEND.test(text);
   const view = viewShell(text);
   for (const c of view.commands) {
     const words = [c.name, ...c.argTexts].map((t) => evalWord(t, view, c.pos).value);
     const at = words.findIndex((w) => /(?:^|\/)gws$/.test(w));
-    if (at >= 0 && gwsSends(words.slice(at + 1), text) !== null)
+    if (at >= 0 && gwsSends(words.slice(at + 1), lineNamesSend) !== null)
       return true;
   }
   for (const m of text.matchAll(/\bgws\b/g)) {
@@ -5355,7 +5363,7 @@ function mayGwsSend(text) {
     const words = [];
     for (let w = word.exec(text);w && words.length < LOOSE_WORDS_MAX; w = word.exec(text))
       words.push(w[0]);
-    if (gwsSends(words, text) === "send")
+    if (gwsSends(words, lineNamesSend) === "send")
       return true;
   }
   return false;
@@ -8032,9 +8040,12 @@ function withOptionValue(a) {
 function sqlAsRun(client, text) {
   if (client === "snow" && /\S\/\*|->>/.test(text))
     return snowStatementLines(text)[0];
-  if (client === "mysql" && /--[^\s\x00-\x1f][^\n]*;/.test(text))
-    return text.replace(/-(?=-[^\s\x00-\x1f])/g, "- ");
-  return null;
+  const hidesStatement = (line) => {
+    const at = line.search(/--[^\s\x00-\x1f]/);
+    return at >= 0 && line.includes(";", at);
+  };
+  return client === "mysql" && text.split(`
+`).some(hidesStatement) ? text.replace(/-(?=-[^\s\x00-\x1f])/g, "- ") : null;
 }
 function sqlInputOf(cmd) {
   const client = cmd.name === "snow" ? "snow" : cmd.name;
@@ -8130,6 +8141,9 @@ function sqlInputOf(cmd) {
   const fileReadsStdin = files.some((f) => f === "-" || namesStdin(f));
   if (fileReadsStdin)
     readsStdin = true;
+  const catFiles = [];
+  const isThere = (f) => !!sqlPathCandidates(f, cmd)?.some((path) => existsSync2(path));
+  const catReads = (f) => catFiles.includes(f) && catFiles.some((o) => basename2(o) === basename2(f) && isThere(o));
   if (readsStdin && (fileReadsStdin || !files.length) && !cmd.stdinTexts?.length) {
     const piped = flattenInput(cmd.pipedInput ?? (cmd.pos === undefined ? undefined : cmd.script?.pipedInto.get(cmd.pos)), cmd.script);
     if (piped.over || !spendTrace(cmd.script, textSize(piped.texts) + piped.catFiles.length))
@@ -8137,6 +8151,7 @@ function sqlInputOf(cmd) {
     else {
       texts.push(...piped.texts);
       files.push(...piped.catFiles);
+      catFiles.push(...piped.catFiles);
     }
   }
   if (client === "psql")
@@ -8165,8 +8180,8 @@ function sqlInputOf(cmd) {
       unreadable ??= f;
       continue;
     }
-    const named = /[$`]/.test(f) || commandFiles.has(f) && (cmd.name === "snow" || cmd.name === "psql" && f !== "-");
-    if (candidates && !writes.length && named && !candidates.some((path) => existsSync2(path))) {
+    const named = /[$`]/.test(f) || commandFiles.has(f) && (cmd.name === "snow" || cmd.name === "psql" && f !== "-" && !catReads(f));
+    if (candidates && !writes.length && named && !isThere(f)) {
       unreadable ??= `${f}, ${SQL_PATH_MISSING}`;
     }
     for (const written of writes.map((w) => flattenInput(w, cmd.script))) {

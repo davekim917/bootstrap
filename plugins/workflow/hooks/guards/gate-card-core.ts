@@ -1468,8 +1468,14 @@ export function freshDirProblem(dir: string): 'exists' | 'indirect' | 'unreadabl
  * names one or can't be read. A token in it outranks the credentials file the command names.
  */
 export function gwsDotenv(cwd: string): string | null {
-    // gws climbs from the directory the kernel names, so a symlinked one is followed first.
-    for (let dir = realpathSync(cwd); ; dir = dirname(dir)) {
+    // gws climbs from the directory the kernel names, so a symlinked one is followed first; nothing runs in one that is gone.
+    let start = pathResolve(cwd);
+    try {
+        start = realpathSync(start);
+    } catch (error) {
+        if (!absent(error)) return join(start, '.env');
+    }
+    for (let dir = start; ; dir = dirname(dir)) {
         const file = join(dir, '.env');
         try {
             if (statSync(file).isFile()) return /GOOGLE_WORKSPACE_/.test(readFileSync(file, 'utf8')) ? file : null;

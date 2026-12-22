@@ -63,16 +63,16 @@ const LOOSE_WORDS_MAX = 32;
  * Whether the gws call made with `words` (those after `gws`) sends mail, read as gws reads them: its options may stand
  * between the words that name the call, and the service may carry a version (`gmail:v1`). 'unread' when a word naming a
  * gmail call is filled in as the line runs, or is a helper not known to send nothing. A service filled in that way
- * counts as a send when `text` names one anywhere.
+ * counts as a send when the line names one anywhere (`lineNamesSend`).
  */
-function gwsSends(words: string[], text: string): 'send' | 'unread' | null {
+function gwsSends(words: string[], lineNamesSend: boolean): 'send' | 'unread' | null {
     const named: string[] = [];
     for (let i = 0; i < words.length && named.length < 4; i++) {
         if (!words[i].startsWith('-')) named.push(words[i]);
         else if (GWS_VALUE_OPTIONS.has(words[i])) i++;
     }
     const [service = '', first = '', second = '', third = ''] = named;
-    if (/^(?:[$*{]|`\w)/.test(service)) return NAMES_A_SEND.test(text) ? 'send' : null;
+    if (/^(?:[$*{]|`\w)/.test(service)) return lineNamesSend ? 'send' : null;
     if (service.split(':')[0] !== 'gmail') return null;
     if (first.startsWith('+')) return SEND_VERB.test(first) ? 'send' : GMAIL_READ_HELPERS.has(first) ? null : 'unread';
     for (const [word, sends] of [[first, /^users$/], [second, /^(?:messages|drafts)$/], [third, /^send$/]] as const) {
@@ -86,11 +86,12 @@ function gwsSends(words: string[], text: string): 'send' | 'unread' | null {
 function mayGwsSend(text: string): boolean {
     if (GWS_EMAIL_SEND_RE.test(text)) return true;
     if (!/\bgws\b/.test(text)) return false;
+    const lineNamesSend = NAMES_A_SEND.test(text);
     const view = viewShell(text);
     for (const c of view.commands) {
         const words = [c.name, ...c.argTexts].map(t => evalWord(t, view, c.pos).value);
         const at = words.findIndex(w => /(?:^|\/)gws$/.test(w));
-        if (at >= 0 && gwsSends(words.slice(at + 1), text) !== null) return true;
+        if (at >= 0 && gwsSends(words.slice(at + 1), lineNamesSend) !== null) return true;
     }
     // Text another program runs (`bash -c`, a Python argument list), or a line the parser can't read: only words that
     // name a send count there, since prose about gws is text too.
@@ -99,7 +100,7 @@ function mayGwsSend(text: string): boolean {
         word.lastIndex = m.index + 3;
         const words: string[] = [];
         for (let w = word.exec(text); w && words.length < LOOSE_WORDS_MAX; w = word.exec(text)) words.push(w[0]);
-        if (gwsSends(words, text) === 'send') return true;
+        if (gwsSends(words, lineNamesSend) === 'send') return true;
     }
     return false;
 }

@@ -220,6 +220,13 @@ describe('MySQL starts a -- comment only before a blank', () => {
     ])('%s passes', (_name, sql) => {
         expect(run(sql).action).toBe('allow');
     });
+    test('a long line of dashes with no statement after it is read once', () => {
+        const file = join(dir, 'dashes.sql');
+        writeFileSync(file, `SELECT 1${'--1'.repeat(300_000)}`);
+        const started = performance.now();
+        expect(evaluateBashCommand(`mysql -h db.example < ${file}`, { cwd: dir }).action).toBe('allow');
+        expect(performance.now() - started).toBeLessThan(2000);
+    });
 });
 
 describe('a psql DO body is still scanned when it holds a backslash', () => {

@@ -465,12 +465,12 @@ test('SQL reaching a client through a substitution pipe, -init, a template file,
         `x=$(cd job; cat drop.sql | psql -h db.example)`,
         `x=$(printf '' | { cat bad.sql | psql -h db.example; })`,
         `B='DROP TABLE users'; x=$(echo "$B" | psql -h db.example; B='SELECT 1')`,
+        `x=$(cd missing; cat bad.sql | psql -h db.example)`,
         `S='SELECT 1'; D='DROP TABLE users'; ` + 'x=$(echo "$S" | psql -h db.example); '.repeat(16) + 'x=$(echo "$D" | psql -h db.example)',
     ]) {
         expect(verdict(command)).toBe('gate');
     }
-    // A cd that may fail leaves two files the pipe can name, and one of them isn't there.
-    expect(evaluateBashCommand('x=$(cd missing; cat bad.sql | psql -h db.example)', { cwd: dir }).reason).toContain("missing/bad.sql, a file that isn't there yet");
+    expect(verdict('x=$(cd job; cat ok.sql | psql -h db.example)')).toBe('allow');
     for (const command of [
         `result=$(printf 'SELECT 1;' | psql)`,
         `printf 'select 1;' | sqlite3 -init ok.sql db.sqlite`,
