@@ -22,7 +22,7 @@ beforeAll(() => {
     }
     dir = mkdtempSync(join(tmpdir(), 'parse-only-test-'));
     const files: Record<string, string> = {
-        'apply.mjs': "import fs from 'node:fs';\nimport pg from 'pg';\nfs.writeFileSync('ran', '');\nawait new pg.Client().query('INSERT INTO widgets VALUES (1)');\n",
+        'apply.mjs': "import fs from 'node:fs';\nfs.writeFileSync('ran', '');\nconst { default: pg } = await import('pg');\nawait new pg.Client().query('INSERT INTO widgets VALUES (1)');\n",
         'apply.cjs': "require('fs').writeFileSync('ran', '');\nconst pg = require('pg');\nnew pg.Client().query('INSERT INTO widgets VALUES (1)');\n",
         'apply.rb': "File.write('ran', '')\nsystem('psql', '-c', 'INSERT INTO widgets VALUES (1)')\n",
         'apply.py': "open('ran', 'w').close()\nimport psycopg2\npsycopg2.connect('').cursor().execute('INSERT INTO widgets VALUES (1)')\n",
@@ -32,7 +32,6 @@ beforeAll(() => {
         'pre.cjs': "require('fs').writeFileSync('ran', '');\n",
         'pre.mjs': "import fs from 'node:fs';\nfs.writeFileSync('ran', '');\n",
         'env.sh': "export NODE_OPTIONS='--require ./pre.cjs'\n",
-        'config.json': '{"nodeOptions":{"import":["./pre.mjs"]}}\n',
         'bin/node': "#!/bin/sh\necho > ran\n",
     };
     mkdirSync(join(dir, 'bin'));
@@ -49,12 +48,12 @@ afterAll(() => {
 
 const actions = (command: string) => [evaluateBashCommand, vendoredEvaluate].map(evaluate => evaluate(command, { cwd: dir }).action);
 
-/** Whether running the line for real runs any of the code it names. */
-function runsCode(command: string): boolean {
+/** Runs the line for real: whether any of the code it names ran, and the line's exit code. */
+function realRun(command: string): { ran: boolean; exitCode: number | null } {
     const marker = join(dir, 'ran');
     rmSync(marker, { force: true });
-    Bun.spawnSync(['bash', '-c', command], { cwd: dir, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: dir }, stdin: 'ignore', timeout: 20_000 });
-    return existsSync(marker);
+    const { exitCode } = Bun.spawnSync(['bash', '-c', command], { cwd: dir, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: dir }, stdin: 'ignore', timeout: 20_000 });
+    return { ran: existsSync(marker), exitCode };
 }
 
 // Lines whose tools CI and the agent image both have, so each is also run for real.
@@ -84,7 +83,6 @@ const RUNS = [
     ['--no-check, which undoes --check', 'node --check --no-check apply.cjs'],
     ['--no-check from a brace expansion', 'node --check {--no-check,apply.cjs}'],
     ['--no-check behind a backslash', 'node --check \\--no-check apply.cjs'],
-    ['a config file node loads', 'node --check --experimental-config-file=config.json apply.cjs'],
     ['NODE_OPTIONS set on the step', "NODE_OPTIONS='--import ./pre.mjs' node --check apply.mjs"],
     ['NODE_OPTIONS set through env', "env NODE_OPTIONS='--import ./pre.mjs' node --check apply.mjs"],
     ['NODE_OPTIONS exported earlier on the line', "export NODE_OPTIONS='--require ./pre.cjs'; node --check apply.cjs"],
@@ -105,7 +103,8 @@ const RUNS = [
 describe('a step that only parses gets no database card', () => {
     test.each(PARSES)('%s', (_name, command) => {
         expect(actions(command)).toEqual(['allow', 'allow']);
-        expect(runsCode(command)).toBe(false);
+        // A command that failed would leave no marker either, so a parse has to succeed.
+        expect(realRun(command)).toEqual({ ran: false, exitCode: 0 });
     });
 
     // Real runs of ruby 3.2 and 3.4 and php 8.4 parse these; neither tool is on every host that runs this suite.
@@ -121,11 +120,12 @@ describe('a step that only parses gets no database card', () => {
 describe('a step that can still run code keeps its card', () => {
     test.each(RUNS)('%s', (_name, command) => {
         expect(actions(command)).toEqual(['gate', 'gate']);
-        expect(runsCode(command)).toBe(true);
+        expect(realRun(command).ran).toBe(true);
     });
 
-    // Nothing here is proven to run code, or proven not to, so the card stays.
+    // Not run here: the tool or option isn't on every host, or nothing proves whether it runs code.
     test.each([
+        ['a config file, which node 22.16 and later load', 'node --check --experimental-config-file=config.json apply.cjs'],
         ['--loader', 'node --check --loader ./pre.mjs apply.mjs'],
         ['--experimental-loader', 'node --check --experimental-loader=./pre.mjs apply.mjs'],
         ['--test', 'node --check --test apply.cjs'],

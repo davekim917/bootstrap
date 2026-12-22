@@ -9390,8 +9390,9 @@ const INTERPRETER_PRELOADS = ['NODE_OPTIONS', 'RUBYOPT'];
 const INTERPRETER_ENVIRONMENT_NAME = /^(?:PATH|EXECIGNORE|(?:LD|DYLD|NODE)_\w+|RUBY\w*)$/;
 
 /**
- * True when a step is proven to parse code and run none of it: the parse-only option first, then only literal operands.
- * Any other option keeps the card, because some still run code beside --check: a preload, `--run`, or `--no-check`,
+ * True when a step's words and the line before it prove that it parses code and runs none: the parse-only option first,
+ * then only literal operands. Which program the inherited PATH finds is taken on trust, as for every command the guard
+ * names. Any other option keeps the card, because some still run code beside --check: a preload, `--run`, or `--no-check`,
  * which undoes it.
  */
 function parsesOnly(cmd: ResolvedCommand): boolean {
