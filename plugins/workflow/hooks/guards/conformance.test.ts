@@ -1,5 +1,7 @@
-import { describe, it, expect } from 'bun:test';
+import { afterAll, describe, it, expect } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
+import { join } from 'path';
 import { SQL_WRITE,
   evaluateBashCommand as evaluateBash,
   evaluateGitCloneDestination,
@@ -10,7 +12,10 @@ import { evaluateEmailSend } from './email-gate-core';
 import { checkEditProtection } from './file-protection-core';
 
 // The rows' relative writes must not land in the checkout these cores run from, which file protection refuses.
-const evaluateBashCommand: typeof evaluateBash = (command, opts) => evaluateBash(command, { cwd: tmpdir(), ...opts });
+const cwd = mkdtempSync(join(tmpdir(), 'conformance-'));
+for (const file of ['migration.sql', 'safe.sql']) writeFileSync(join(cwd, file), 'SELECT 1;\n');
+afterAll(() => rmSync(cwd, { recursive: true, force: true }));
+const evaluateBashCommand: typeof evaluateBash = (command, opts) => evaluateBash(command, { cwd, ...opts });
 
 /**
  * CROSS-SURFACE PARITY CONTRACT.

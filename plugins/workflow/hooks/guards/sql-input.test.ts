@@ -16,12 +16,14 @@ beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'sql-input-test-'));
     writeFileSync(join(dir, 'bad.sql'), 'select 1;\ndrop table users;\n');
     writeFileSync(join(dir, 'ok.sql'), 'select 1;\n');
+    writeFileSync(join(dir, 'safe.sql'), 'select 1;\n');
     writeFileSync(join(dir, 'huge.sql'), 'select 1;\n'.repeat(120_000));
     writeFileSync(join(dir, 'outer.sql'), `\\i ${join(dir, 'inner.sql')}\n`);
     writeFileSync(join(dir, 'inner.sql'), `\\i ${join(dir, 'bad.sql')}\n`);
     mkdirSync(join(dir, 'job'));
     writeFileSync(join(dir, 'job', 'outer.sql'), '\\ir drop.sql\n');
     writeFileSync(join(dir, 'job', 'drop.sql'), 'drop table users;\n');
+    writeFileSync(join(dir, 'job', 'ok.sql'), 'select 1;\n');
     writeFileSync(join(dir, 'drop schema.sql'), 'drop schema s;\n');
     writeFileSync(join(dir, 'template.sql'), '<% action %> TABLE users;\n');
     writeFileSync(join(dir, 'include-template.sql'), '!source <% path %>\n');
@@ -83,7 +85,33 @@ test('a file path the command proves is read: a variable with a known value, or 
 test('a cd the step does not depend on leaves both directories possible, and each is read', () => {
     expect(verdict(`cd /does/not/exist || psql -h db.example -f bad.sql`)).toBe('gate');
     expect(verdict(`cd /does/not/exist; psql -h db.example -f bad.sql`)).toBe('gate');
-    expect(verdict(`cd /does/not/exist && psql -f bad.sql`)).toBe('allow');
+    expect(evaluateBashCommand(`cd /does/not/exist && psql -f bad.sql`, { cwd: dir }).reason).toContain("bad.sql, a file that isn't there yet");
+});
+
+describe('a file psql runs that is not there yet is refused, as snow refuses it', () => {
+    test.each([
+        'psql -h db.example -f fresh_a.sql',
+        'psql -h db.example --file=fresh_a.sql',
+        'psql -h db.example --file fresh_a.sql',
+        'psql -h db.example -ffresh_a.sql',
+        'psql -h db.example -Xqf fresh_a.sql',
+        'F=fresh_a.sql; psql -h db.example -f "$F"',
+        'psql -h db.example < fresh_a.sql',
+        'cp bad.sql fresh_a.sql && psql -h db.example -f fresh_a.sql',
+        'python3 make_sql.py > fresh_a.sql; psql -h db.example -f fresh_a.sql',
+        'cat fresh_a.sql | psql -h db.example',
+        'python3 make_sql.py && psql -h db.example -f ok.sql -f fresh_a.sql',
+        'psql -f fresh_a.sql',
+    ])('%s', (command) => {
+        const result = evaluateBashCommand(command, { cwd: dir });
+        expect(result.action).toBe('block');
+        expect(result.reason).toContain("a file that isn't there yet");
+        expect(result.reason).toContain('Write the file in one call, then run it in the next with its path written out');
+    });
+
+    test('a file the line writes out in full is read and runs', () => {
+        expect(verdict("cat > fresh_b.sql <<'EOF'\nselect 1;\nEOF\npsql -h db.example -f fresh_b.sql")).toBe('allow');
+    });
 });
 
 test('env -C with a relative directory resolves from where the command starts', () => {
@@ -265,8 +293,8 @@ describe('a SQL file named through a value on the line', () => {
     });
 
     test('a file that is not there keeps its card on another client, and a written-out one still runs there', () => {
-        expect(inDir(`D=DIR/loop; psql -h db.example -f $D/missing.sql`)).toBe('gate');
-        expect(inDir(`psql -h db.example -f DIR/loop/missing.sql`)).toBe('allow');
+        expect(inDir(`D=DIR/loop; duckdb app.db -f $D/missing.sql`)).toBe('gate');
+        expect(inDir(`duckdb app.db -f DIR/loop/missing.sql`)).toBe('allow');
     });
 
     test.each([
@@ -352,7 +380,7 @@ describe('a SQL file path held in a variable set on the line gets the verdict of
     // A file the line may create with a writer the guard doesn't model, or a value the shell reads differently from
     // the guard, is held for a variable path when no candidate exists yet.
     test.each([
-        ['a file a cp makes on the line', `cd Q; cp cleanup.sql fresh.sql; F=fresh.sql; psql -h db.example -f "$F"`],
+        ['a file a cp makes on the line', `cd Q; cp cleanup.sql fresh.sql; F=fresh.sql; duckdb app.db -f "$F"`],
         ['an array element set after the value', `cd Q; F=cleanup.sql; F[1]=missing.sql; sqlite3 local.db < "$F"`],
     ])('%s needs approval', (_label, command) => {
         const verdict = run(command);
@@ -442,6 +470,7 @@ test('SQL reaching a client through a substitution pipe, -init, a template file,
     ]) {
         expect(verdict(command)).toBe('gate');
     }
+    expect(verdict('x=$(cd job; cat ok.sql | psql -h db.example)')).toBe('allow');
     for (const command of [
         `result=$(printf 'SELECT 1;' | psql)`,
         `printf 'select 1;' | sqlite3 -init ok.sql db.sqlite`,
@@ -528,7 +557,8 @@ test('text echoed to the terminal is not fed to a client that is not in its pipe
 });
 
 test('after a cd the command implies, a relative file is not read from the starting directory, where it names a different file', () => {
-    expect(verdict(`cd /elsewhere && psql -f bad.sql`)).toBe('allow');
+    expect(verdict(`cd ${dir}/job && psql -f ok.sql`)).toBe('allow');
+    expect(evaluateBashCommand(`cd /elsewhere && psql -f bad.sql`, { cwd: dir }).reason).toContain("bad.sql, a file that isn't there yet");
 });
 
 test('a SQL client inside a substitution expands its own variables', () => {

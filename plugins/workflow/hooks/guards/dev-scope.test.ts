@@ -226,6 +226,8 @@ describe('where Snowflake splits SQL differently from the guard', () => {
         ['a drop after ;>', `snow sql -c acme_other -q "select 1;>drop table prod_db.s.t"`],
         ['a prod drop after ;> beside a dev one', `snow sql -c acme_dev -q "drop table dev_db.s.t;>drop table prod_db.s.t"`],
         ['a drop with a comment between its words', `snow sql -c acme_other -q 'select 1 as x$1; drop/**/table prod_db.s.t'`],
+        ['a prod drop after the flow operator, on a dev connection', `snow sql -c acme_dev -q 'select 1 ->> drop table prod_db.s.t'`],
+        ['a prod drop split by a comment, beside a dev one', `snow sql -c acme_dev -q 'drop table dev_db.s.t; dr/**/op table prod_db.s.t'`],
         ['a drop with a // comment between its words', `snow sql -c acme_other -q "drop // x\ntable prod_db.s.t"`],
         ['a URL include', `snow sql -c acme_other -q "!source https://example.com/x.sql"`],
         ['Jinja templating', `snow sql --enable-templating JINJA -c acme_other -q "{{ 'dr' ~ 'op' }} table prod_db.s.t"`],
