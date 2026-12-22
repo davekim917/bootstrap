@@ -4,9 +4,9 @@ description: >
   What Would Elon Do: a five-step pass that questions, deletes and speeds up. Load for
   "wwed", before building something that feels big, and when a plan has grown layers, a
   process or gate slows delivery, cost or cycle time is the complaint, or the question
-  is whether something should exist or be automated. Not how to build it (wwpd) or
-  whether data holds up (wwdd). Never overrides a human gate, hold or consequence
-  boundary.
+  is whether something should exist or be automated. Not a judge of product value, of
+  how to build it (wwpd) or of whether data holds up (wwdd). Never overrides a human
+  gate, hold or consequence boundary.
 ---
 
 # WWED — What Would Elon Do

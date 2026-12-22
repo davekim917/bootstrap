@@ -6,7 +6,7 @@ description: >
   or research that someone will use or pass on, chat answers included, when asked to
   validate, verify or cross-check an analysis, and when you are the verifier. Not for
   the state of your own work (changes, tests, PRs, deploys) or someone else's number
-  relayed unchanged.
+  relayed unchanged; a query result is in scope however it is framed.
 ---
 
 # Analytics verify

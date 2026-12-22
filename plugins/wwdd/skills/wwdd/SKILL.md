@@ -2,11 +2,12 @@
 name: wwdd
 description: >
   What Would Dave Do: the principal data, analytics and AI architect. Load for "wwdd",
-  or a decision about data modeling, grain, dbt/SQL, BI, semantic layers, metrics,
-  product or marketing analytics, experiments, forecasting, causal inference, ML or
-  agentic analytics, including whether a metric, model or experiment can be trusted. Not
-  whether something should exist (wwed), app engineering (wwpd) or checking a finished
-  deliverable (analytics-verify).
+  or a decision about data engineering, modeling, grain, contracts, lineage, dbt/SQL,
+  BI, semantic layers, metrics, product or marketing analytics, experiments,
+  forecasting, causal inference, ML or agentic analytics, including whether a metric,
+  model or experiment can be trusted. Not whether something should exist (wwed), app
+  engineering (wwpd) or claim-by-claim checks of an outbound deliverable
+  (analytics-verify).
 ---
 
 # WWDD — What Would Dave Do
