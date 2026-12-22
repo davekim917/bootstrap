@@ -42,7 +42,8 @@ const COMPUTE_OBJECTS = new Set(['COMPUTE_POOL', 'AI_GATEWAY']);
 function databaseOf(grantedOn, name) {
   const first = String(name).match(/^\s*("(?:[^"]|"")+"|[^."]+)/)?.[1] ?? '';
   const db = first.startsWith('"') ? first.slice(1, -1).replace(/""/g, '"') : first.toUpperCase();
-  if (grantedOn === 'DATABASE') return db;
+  // A database's own name can hold a period, which SHOW GRANTS may print without quotes.
+  if (grantedOn === 'DATABASE') return first.startsWith('"') ? db : String(name).trim().toUpperCase();
   return String(name).includes('.') ? db : null;
 }
 
@@ -307,8 +308,10 @@ export function verifyEntry(entry, rows) {
   // The grants walked are the signed-in user's, as Snowflake names it, never the configured spelling.
   if (!me.R) return 'connection has no current role';
   // Snowflake gives a user a personal database the first time it needs one, and no admin can drop it. It holds no table
-  // data and only its user can create in it, so the signed-in user's own counts as one of its dev databases.
-  const problems = writeGrantsOutside(collectGrants(String(me.U), rows, String(me.R)), [...entry.databases, `USER$${me.U}`]);
+  // data and only its user can create in it, so the signed-in user's own counts as one of its dev databases. Database
+  // names are compared in upper case, so a user name with other letters can't be told from its upper-case twin.
+  const own = /^[A-Z_][A-Z0-9_$]*$/.test(String(me.U)) ? [`USER$${me.U}`] : [];
+  const problems = writeGrantsOutside(collectGrants(String(me.U), rows, String(me.R)), [...entry.databases, ...own]);
   if (process.env.VERIFY_DEV_LOGINS_VERBOSE) for (const p of problems) console.error(`  ${entry.connection}: ${p}`);
   return problems.length ? `can write outside ${entry.databases.join('/')}: ${problems.slice(0, 5).join('; ')}${problems.length > 5 ? ` (+${problems.length - 5} more)` : ''}` : null;
 }
