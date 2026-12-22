@@ -3920,6 +3920,36 @@ class Terminal(ReceiptCase):
         self.assertEqual(code, 1, out)
         self.assertIn('core claim margin is not in the verified ledger', out)
 
+    def test_a_kept_claim_may_drop_the_anchor_of_a_cut_line_and_nothing_else(self):
+        kept, cut = 'Stores opened 4 sites', 'as we opened 4 sites'
+        self.claims[1] = {'id': 'sites', 'value': 4, 'source': 'd', 'anchors': [kept, cut]}
+        self.led = self.write('claims.json', {'sources': {'d': {'type': 'doc', 'ref': 'ops log, 2026-09-22'}},
+                                              'claims': self.claims})
+        self.doc = self.write('d.md', self.TEXT + f'Revenue rose 12% {cut}.\n')
+        self.end()
+        rev = {k: v for k, v in self.claims[0].items() if k != 'anchors'} | {'omit': 'disputed'}
+        for anchors in ([kept], kept):
+            with self.subTest(anchors=anchors):
+                code, out = self.core(self.GOOD, claims=[rev, {**self.claims[1], 'anchors': anchors}])
+                self.assertEqual(code, 0, out)
+                self.assertIn('RESULT: VERIFIED_CORE', out)
+        for anchors in ([kept, 'opened 4 sites'], ['opened 4 sites'], 'opened 4 sites', [], '', [''], None):
+            with self.subTest(anchors=anchors):
+                code, out = self.core(self.GOOD, claims=[rev, {**self.claims[1], 'anchors': anchors}])
+                self.assertEqual(code, 1, out)
+                self.assertIn('core claim sites changed its anchors', out)
+
+    def test_a_claim_the_verified_ledger_left_out_cannot_gain_an_anchor(self):
+        shown = self.claims[1]
+        self.claims[1] = {k: v for k, v in shown.items() if k != 'anchors'} | {'omit': 'not asked for'}
+        self.led = self.write('claims.json', {'sources': {'d': {'type': 'doc', 'ref': 'ops log, 2026-09-22'}},
+                                              'claims': self.claims, 'exempt': ['opened 4 sites']})
+        self.end()
+        rev = {k: v for k, v in self.claims[0].items() if k != 'anchors'} | {'omit': 'disputed'}
+        code, out = self.core(self.GOOD, claims=[rev, shown])
+        self.assertEqual(code, 1, out)
+        self.assertIn('core claim sites changed its anchors', out)
+
     def test_nothing_ships_when_the_core_does_not_stand(self):
         self.end(core_stands='no')
         code, out = self.core(self.GOOD)

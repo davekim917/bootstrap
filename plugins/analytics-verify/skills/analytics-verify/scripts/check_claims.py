@@ -1995,8 +1995,7 @@ def cmd_labels(args):
     for raw in ledger['claims']:
         if not isinstance(raw, dict):
             continue
-        anchors = raw.get('anchors')
-        for anchor in [anchors] if isinstance(anchors, str) else anchors if isinstance(anchors, list) else []:
+        for anchor in _anchor_list(raw.get('anchors')):
             na = normalize(str(anchor))
             label = (_data_label(raw, sources), raw.get('id'), raw.get('source') or 'derived')
             shown = [((k, i), section, around) for k, doc in enumerate(docs)
@@ -3274,8 +3273,13 @@ def _core_line(line):
     return _LINE_MARKER.sub('', line).strip().strip('*_').strip()
 
 
+def _anchor_list(anchors):
+    return [anchors] if isinstance(anchors, str) else anchors if isinstance(anchors, list) else []
+
+
 def _ledger_subset(verified, core):
-    """Why the core ledger is not the verified ledger with claims only removed or moved from anchors to omit."""
+    """Why the core ledger is not the verified ledger with claims only removed, moved from anchors to omit, or left
+    with fewer of their anchors."""
     out = []
     for key in ('ask', 'sources'):
         if json.dumps(verified.get(key), sort_keys=True, default=str) != json.dumps(core.get(key), sort_keys=True, default=str):
@@ -3294,8 +3298,10 @@ def _ledger_subset(verified, core):
         strip = lambda claim: {k: val for k, val in claim.items() if k not in ('anchors', 'omit')}
         if json.dumps(strip(old), sort_keys=True, default=str) != json.dumps(strip(c), sort_keys=True, default=str):
             out.append(f'core claim {c["id"]} differs from the verified one beyond moving it to "omit"')
-        elif 'anchors' in c and c.get('anchors') != old.get('anchors'):
-            out.append(f'core claim {c["id"]} changed its anchors')
+        elif 'anchors' in c:
+            kept, shown = _anchor_list(c['anchors']), _anchor_list(old.get('anchors'))
+            if not kept or any(anchor not in shown for anchor in kept):
+                out.append(f'core claim {c["id"]} changed its anchors; a verified core may only drop some of them')
     return out
 
 
