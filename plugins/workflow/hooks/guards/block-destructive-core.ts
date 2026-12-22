@@ -9397,6 +9397,8 @@ function parsesOnly(cmd: ResolvedCommand): boolean {
     if (!operands.every(a => a === '-' || /^[\w./@%+:,~][\w./@%+:,~ -]*$/.test(a))) return false;
     if (cmd.env?.length || !PARSE_ONLY_UNDER_SAFE_WRAPPERS_RE.test(cmd.raw)) return false;
     if (INTERPRETER_PRELOADS.some(name => process.env[name])) return false;
+    // An empty or relative PATH entry finds another program once the line enters a directory.
+    if (!(process.env.PATH ?? '').split(':').every(entry => entry.startsWith('/'))) return false;
     return cmd.script !== undefined && stepEnvironmentProven(cmd.script.command, cmd, INTERPRETER_ENVIRONMENT_NAME, true);
 }
 

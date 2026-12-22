@@ -52,7 +52,7 @@ const actions = (command: string) => [evaluateBashCommand, vendoredEvaluate].map
 function realRun(command: string): { ran: boolean; exitCode: number | null } {
     const marker = join(dir, 'ran');
     rmSync(marker, { force: true });
-    const { exitCode } = Bun.spawnSync(['bash', '-c', command], { cwd: dir, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: dir }, stdin: 'ignore', timeout: 20_000 });
+    const { exitCode } = Bun.spawnSync(['bash', '-o', 'pipefail', '-c', command], { cwd: dir, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: dir }, stdin: 'ignore', timeout: 20_000 });
     return { ran: existsSync(marker), exitCode };
 }
 
@@ -140,6 +140,16 @@ describe('a step that can still run code keeps its card', () => {
         ['ruby with RUBYOPT', 'RUBYOPT=-r./pre.rb ruby -c apply.rb'],
     ])('%s', (_name, command) => {
         expect(actions(command)).toEqual(['gate', 'gate']);
+    });
+
+    test.each([['a relative', 'bin:'], ['an empty', ':']])('%s entry in the inherited PATH, which a cd points elsewhere', (_name, entry) => {
+        const path = process.env.PATH;
+        process.env.PATH = entry + path;
+        try {
+            expect(actions('cd bin && node --check ../apply.mjs')).toEqual(['gate', 'gate']);
+        } finally {
+            process.env.PATH = path;
+        }
     });
 
     test.each([['NODE_OPTIONS', 'node --check apply.cjs'], ['RUBYOPT', 'ruby -c apply.rb']])('%s inherited from the session', (name, command) => {

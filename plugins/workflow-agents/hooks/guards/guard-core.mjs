@@ -15451,6 +15451,8 @@ function parsesOnly(cmd) {
     return false;
   if (INTERPRETER_PRELOADS.some((name) => process.env[name]))
     return false;
+  if (!(process.env.PATH ?? "").split(":").every((entry) => entry.startsWith("/")))
+    return false;
   return cmd.script !== undefined && stepEnvironmentProven(cmd.script.command, cmd, INTERPRETER_ENVIRONMENT_NAME, true);
 }
 function readInterpreterDb(cmd) {
