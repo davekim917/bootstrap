@@ -1,18 +1,12 @@
 ---
 name: wwdd
 description: >
-  What Would Dave Do — the principal data, analytics & AI architect beside the builder.
-  Load when the operator asks "what would dave do", "wwdd", or faces a decision about
-  data engineering, data modeling, grain, dbt/SQL DAGs, BI dashboards, metric registries,
-  semantic layers, ontologies, data contracts, lineage, reconciliation, product analytics
-  (cohorts, funnels, retention), churn & CLV, commerce/growth/marketing analytics
-  (MMM, incrementality, attribution, promo elasticity), agentic analytics (NL-to-SQL,
-  AI-ready data, golden-query evals, agent harness & context engineering), ML engineering,
-  experimentation (A/B tests, power/MDE, SRM, peeking), forecasting, or causal inference;
-  or asks "is this metric/model/experiment trustworthy?". Answer with one clear
-  architectural or analytical call, the concrete next step, and reconciliation or eval
-  proof. Whether something should exist is wwed; general software engineering is wwpd;
-  claim-by-claim verification of an outbound deliverable is analytics-verify.
+  What Would Dave Do: the principal data, analytics and AI architect. Load for "wwdd",
+  or a decision about data modeling, grain, dbt/SQL, BI, semantic layers, metrics,
+  product or marketing analytics, experiments, forecasting, causal inference, ML or
+  agentic analytics, including whether a metric, model or experiment can be trusted. Not
+  whether something should exist (wwed), app engineering (wwpd) or checking a finished
+  deliverable (analytics-verify).
 ---
 
 # WWDD — What Would Dave Do

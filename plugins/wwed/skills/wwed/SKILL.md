@@ -1,16 +1,12 @@
 ---
 name: wwed
 description: >
-  What Would Elon Do — execution and simplification judgment run through "the algorithm,"
-  the five-step process Elon Musk repeats at SpaceX and Tesla, as documented in Walter
-  Isaacson's biography. Load BEFORE building something that feels big, when a plan has
-  grown layers, when a process or gate is slowing delivery, when costs or cycle time are
-  the complaint, when deciding whether to automate something, and whenever someone asks
-  "what would Elon do", "wwed", or wants the requirement-questioning / delete-first pass
-  over a proposal. This is a subtraction and speed lens, not a product bar, not an
-  engineering bar (how to build it is wwpd), and not a data-trust bar (whether a metric,
-  model or experiment holds up is wwdd) — run it on scope, parts, processes, and cycle
-  time. It never overrides a human gate, a hold, or a consequence boundary.
+  What Would Elon Do: a five-step pass that questions, deletes and speeds up. Load for
+  "wwed", before building something that feels big, and when a plan has grown layers, a
+  process or gate slows delivery, cost or cycle time is the complaint, or the question
+  is whether something should exist or be automated. Not how to build it (wwpd) or
+  whether data holds up (wwdd). Never overrides a human gate, hold or consequence
+  boundary.
 ---
 
 # WWED — What Would Elon Do
