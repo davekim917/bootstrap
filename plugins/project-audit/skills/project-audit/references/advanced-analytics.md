@@ -14,8 +14,10 @@ reports it, and check the code computes what the sentence claims.
   SUSPECTED: numerator and denominator built from separate filters.
 - **Exposure analyzed as assignment.** Analysis keyed on exposure, breaking
   randomization; users in both arms; bucketing on a key that changes (device, not user).
-  PROVEN: the query itself joins or filters on the exposure event, or a count finds users
-  in both arms. A sample ratio mismatch proves only that allocation is off; it is a
+  PROVEN: the query drops randomized participants who were never exposed, through an INNER
+  join to exposure data or a LEFT join whose later `WHERE` removes NULL exposure, or a
+  count finds users in both arms. A plain LEFT join from assignment keeps every randomized
+  participant and is not evidence of selection bias. A sample ratio mismatch proves only that allocation is off; it is a
   symptom with many causes (bucketing, logging loss, bots, exposure filtering), so the
   cause stays SUSPECTED until traced.
 - **Post-treatment filters.** Only converters, completed sessions or retained users kept;

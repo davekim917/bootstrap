@@ -47,6 +47,11 @@ forensics discover claude      # writes $SCRATCH/claude-files; honours MAX_FILES
 forensics extract claude       # loops over $SCRATCH/claude-files into $SCRATCH/claude-events
 ```
 
+**Run a large pass in the background.** Extraction takes roughly 30 seconds per 30 MB of log, so
+a pass near the 200 MB cap outlives most tool timeouts, and a killed pass leaves no events
+file. Above about 30 MB, start `extract` as a background task (or with `nohup`, output to
+`$SCRATCH`), wait for its coverage report, and only then read the events.
+
 **Discover** matches logs to the project by the `cwd` recorded inside them (directory slugs
 are lossy), adds other clones whose `origin` is the same remote, then caps newest first.
 It lists what it left out: files over the cap by date, size and name, files with no `cwd`,
@@ -84,6 +89,9 @@ forensics history claude               # typed prompts, including sessions whose
   that may include injected context, so call it less certain in the report.
 - Calls are compared by command or target with numbers, quoted text and secrets normalized.
   Other arguments appear by key name only.
+- `retries` counts a failure against the call whose ID it carries. Failures that match no
+  extracted call are counted on stderr, not guessed.
+- `history codex` keeps only prompts typed while the session was in this project.
 - Codex failures come from a non-zero exit code or a failure status in the output header,
   not from the words "exit code" inside a log.
 
@@ -123,14 +131,17 @@ A new shape is a coverage gap. Name it in the report.
 - **Codex:** `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, `~/.codex/archived_sessions/`,
   prompt history in `~/.codex/history.jsonl`. `CODEX_HOME` overrides `~/.codex`.
 - **Project-local:** `.agent/`, `logs/`, a repo-level `.claude/`, CI artifacts from agent
-  runs. No shared format, so no recipe: list files and sizes, apply the window and caps, and
-  pass any text through `redact.jq` before it is printed:
+  runs. List files and sizes, then read each through the extractor, never with `cat` or `tail`:
 
 ```bash
 . "/path/printed/by/setup/lib.sh"
-LOCAL_LOG="logs/agent.log"
-jq -L "$(dirname "$FORENSICS")" -R -s -r 'include "redact"; split("\n") | .[-200:] | join("\n") | safe_excerpt("output"; 600) | .text // "(withheld: \(.withheld))"' "$LOCAL_LOG"
+forensics local logs/agent.log            # newest 1 MB; LOCAL_BYTES changes the cap
+forensics local logs/agent.log +00:00     # the offset of times written without one
 ```
+
+  It skips a file last written before the window, keeps only entries whose own time is inside
+  it, redacts them, and counts the rest. A log with no line times is placed only by its last
+  write; it says so, and so must the report.
 
 ## Classifying what you extract
 

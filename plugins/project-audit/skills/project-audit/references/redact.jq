@@ -11,12 +11,19 @@ def _value:
   + "|\\\\*[\"'`][\\s\\S]*"
   + "|" + _bare("q3") + ")";
 def _gap: "(?:\\s|\\\\\\r?\\n)+";
+def _pairs: "(?:;\\s*[\\w.-]+=[^\\s;\"'`]*)*";
 def _marker_only: "(?!\\\\*[\"'`]?\\[REDACTED:[a-z-]+\\](?:[\\s\"'`\\\\,;)}\\]&]|\\z))";
 
 def redact:
   gsub("-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\\z)"; "[REDACTED:private-key]")
+  # The end of a key whose start was cut off by a byte or line cap.
+  | gsub("\\A[\\s\\S]*-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"; "[REDACTED:private-key]")
   | gsub("https?://(?:hooks\\.slack\\.com|(?:[a-z]+\\.)?discord(?:app)?\\.com/api/webhooks|[a-z0-9.-]+\\.webhook\\.office\\.com)/[^\\s\"'`<>]+"; "[REDACTED:webhook-url]"; "i")
-  | gsub("(?<h>(?:proxy-)?authorization|(?:set-)?cookies?)(?<k>\\\\*[\"'`]?\\]?\\s*[:=])\\s*[^\\r\\n]+"; "\(.h)\(.k) [REDACTED:auth-header]"; "i")
+  | gsub("(?<h>(?:proxy-)?authorization|(?:set-)?cookies?)(?<k>\\\\*[\"'`]?\\]?\\s*[:=])\\s*(?:[^\\r\\n]*[(\\[{][ \\t]*\\r?\\n[\\s\\S]*|[^\\r\\n]+)"; "\(.h)\(.k) [REDACTED:auth-header]"; "i")
+  | gsub("(?<h>(?:(?:proxy-)?authorization|(?:set-)?cookies?)\\\\*[\"'`]\\s*,)\\s*" + _value; "\(.h) [REDACTED:auth-header]"; "i")
+  | gsub("(?<f>(?<![\\w-])--cookie|\\bcurl\\b[^\\n|;&]*?\\s-b)(?:" + _gap + "|(?=[^\\s=-]))" + _value + _pairs; "\(.f) [REDACTED:cookie]")
+  | gsub("(?<h>\\bcookies?\\b[^\\n=]{0,24}?\\s[\"'`]?)[\\w.-]+=[^\\s;\"'`]+" + _pairs; "\(.h)[REDACTED:cookie]"; "i")
+  | gsub("(?<k>(?:[?&]|&amp;|\\\\u0026)key=)[^\\s&#\"'`<>\\\\]+"; "\(.k)[REDACTED:secret]"; "i")
   | gsub("(?<s>[a-z][a-z0-9+.-]*://)(?:[^\\s\"/@:]*:[^\\s\"]*|[^\\s\"/@:]{8,})@"; "\(.s)[REDACTED:url-credentials]@"; "i")
   | gsub("\\bbearer\\s+[A-Za-z0-9._~+/=-]{8,}"; "Bearer [REDACTED:token]"; "i")
   | gsub("\\bbasic\\s+[A-Za-z0-9+/=_-]{12,}"; "Basic [REDACTED:token]"; "i")
@@ -31,7 +38,7 @@ def redact:
   | gsub("(?<f>(?:(?<=[\\s\"'`(\\[,=])|\\A)-{1,2}[\\w-]*?" + _keyword + ")" + _gap + "(?!--)" + _marker_only + _value; "\(.f) [REDACTED:secret]"; "i")
   | gsub("(?<f>(?<![\\w-])(?:-[A-Za-z]*[uU]|--(?:proxy-)?user))(?:=|" + _gap + ")?(?=\\\\*[\"'][^\\n]*:|[^\\s\"':]*:\\S)" + _value; "\(.f) [REDACTED:user-credentials]")
   | gsub("(?<f>\\b(?:mysql\\w*|mariadb\\w*|sshpass|login)\\b[^\\n|;&]*?\\s-p)\\s*" + _value; "\(.f) [REDACTED:secret]")
-  | gsub("(?<f>\\bcurl\\b[^\\n|;&]*?\\s-b)\\s*" + _value; "\(.f) [REDACTED:cookie]")
+  | gsub("(?<f>\\bredis-cli\\b[^\\n|;&]*?\\s-a)" + _gap + _value; "\(.f) [REDACTED:secret]")
   | gsub("(?<k><(?!/)[^<>\\s]*?" + _keyword + "[^<>]*>)[^<]+"; "\(.k)[REDACTED:secret]"; "i")
   | gsub("(?<k>\\bconfigure\\s+set\\s+\\S+\\s+)" + _value; "\(.k)[REDACTED:secret]"; "i")
   | gsub("(?<f>\\blogin\\s+\\S+\\s+password)\\s+\\S+"; "\(.f) [REDACTED:secret]"; "i")

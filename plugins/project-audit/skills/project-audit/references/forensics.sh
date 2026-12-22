@@ -114,7 +114,7 @@ extract() {
     else printf '%s\n' "$f" >> "$SCRATCH/$h-failed"; echo "forensics: extraction failed: $f" >&2; fi
   done < "$SCRATCH/$h-files"
   # A resumed or forked session copies earlier records into a new file under the same uuid.
-  jq -s -c '(map(select(.kind != "coverage")) | group_by(.uid) | map(if .[0].uid == null then .[] else (group_by([.kind, .tool, .sig, .excerpt]) | .[] | .[0]) end) | sort_by(.ms)[] | del(.uid))' "$SCRATCH/$h-raw-events" > "$SCRATCH/$h-events" || die "merging $h events failed"
+  jq -s -c '(map(select(.kind != "coverage")) | group_by(.uid) | map(if .[0].uid == null then .[] else (group_by([.kind, .id, .tool, .sig, .excerpt]) | .[] | .[0]) end) | sort_by(.ms)[] | del(.uid))' "$SCRATCH/$h-raw-events" > "$SCRATCH/$h-events" || die "merging $h events failed"
   jq -c 'select(.kind == "coverage")' "$SCRATCH/$h-raw-events" > "$SCRATCH/$h-coverage"
   coverage "$h"
 }
@@ -146,15 +146,21 @@ show() {
   events | jq -r --arg k "${1:-user}" --arg c "${2:-}" 'select(.kind == $k and ($c == "" or .class == $c))
     | "\(.h):\(.s) \(.ts) [\(.class // .tool)\(if .status then ", \(.status)" else "" end), \(.chars) chars] \(.excerpt // "(withheld: \(.withheld))")"'
 }
-# Three or more consecutive calls with one signature in one session, with a failure among them.
+# Three or more consecutive calls with one signature in one session, with a failure among them. A failure belongs to
+# the call whose id it carries, never to whichever call came last: calls run concurrently.
 retries() {
-  events | jq -s -r 'map(select(.kind != "user")) | group_by([.h, .s])[] | sort_by(.ms)
+  events | jq -s -r 'map(select(.kind != "user")) | group_by([.h, .s])[]
+    | (map(select(.kind == "tool_error" and .id != null) | {key: (.id | tostring), value: 1}) | from_entries) as $failed
+    | map(select(.kind == "tool_call")) | sort_by(.ms)
     | reduce .[] as $e ({runs: [], cur: null};
-        if $e.kind == "tool_error" then (if .cur then .cur.fails += 1 else . end)
-        elif .cur and .cur.key == [$e.tool, $e.sig] then .cur.n += 1 | .cur.last = $e.ts
-        else .runs += [.cur | values] | .cur = {key: [$e.tool, $e.sig], n: 1, fails: 0, first: $e.ts, last: $e.ts, at: "\($e.h):\($e.s)", text: ($e.excerpt // "(withheld)")} end)
+        ($failed[$e.id // "" | tostring] // 0) as $f
+        | if .cur and .cur.key == [$e.tool, $e.sig] then .cur.n += 1 | .cur.fails += $f | .cur.last = $e.ts
+        else .runs += [.cur | values] | .cur = {key: [$e.tool, $e.sig], n: 1, fails: $f, first: $e.ts, last: $e.ts, at: "\($e.h):\($e.s)", text: ($e.excerpt // "(withheld)")} end)
     | (.runs + [.cur | values])[] | select(.n >= 3 and .fails > 0)
     | "\(.n) calls, \(.fails) failures\t\(.at) \(.first) → \(.last)\t\(.key[0]): \(.text[0:160])"' | sort -rn
+  events | jq -s -r '(map(select(.kind == "tool_call" and .id != null) | {key: "\(.h):\(.s):\(.id)", value: 1}) | from_entries) as $calls
+    | map(select(.kind == "tool_error" and $calls["\(.h):\(.s):\(.id)"] == null)) | length | select(. > 0)
+    | "retries: \(.) failures match no extracted call and are not counted above"' >&2
 }
 repeats() {
   events | jq -s -r 'map(select(.kind == "tool_call")) | group_by([.tool, .sig])[] | (map(.s) | unique | length) as $n | select($n >= 2)
@@ -165,14 +171,34 @@ history() {
   local h=$1 file
   if [ "$h" = claude ]; then file="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/history.jsonl"; else file="${CODEX_HOME:-$HOME/.codex}/history.jsonl"; fi
   [ -r "$file" ] || { echo "history: $file not found or unreadable"; return 0; }
-  jq -s -c 'map(.s) | unique' "$SCRATCH/$h-coverage" > "$SCRATCH/$h-sessions" 2>/dev/null || echo '[]' > "$SCRATCH/$h-sessions"
+  if [ "$h" = codex ]; then
+    [ -f "$SCRATCH/$h-coverage" ] || die "run: forensics extract codex"
+    # Which project each session was in, and when: a session can change directory.
+    jq -s -c 'map(select(.subagent | not)) | group_by(.s) | map({key: (.[0].s | tostring), value: (map(.cwds[]) | sort_by(.[0]))}) | from_entries' "$SCRATCH/$h-coverage" > "$SCRATCH/$h-sessions" || die "reading $h coverage failed"
+  else echo '{}' > "$SCRATCH/$h-sessions"; fi
   run_jq -R -r --arg h "$h" --arg since "$SINCE" --arg until "$UNTIL" --slurpfile roots "$SCRATCH/$h-roots.json" --slurpfile ids "$SCRATCH/$h-sessions" 'include "redact"; include "forensics";
     fromjson? | objects | (.timestamp? // .ts? | to_ms) as $ms | select($ms != null and ($ms | in_window($since | to_ms; $until | to_ms)))
-    | select(if $h == "claude" then (.project | strings | under($roots[0])) else (.session_id as $s | any($ids[0][]; . == $s)) end)
+    | select(if $h == "claude" then (.project | strings | under($roots[0])) else (.session_id | tostring) as $s | $ids[0][$s] != null and ($ms | prompt_in_project($ids[0][$s])) end)
     | (.display? // .text? // "") as $t | ($t | safe_excerpt("user"; 300)) as $x
     | "\($h):\(.sessionId? // .session_id) \($ms / 1000 | floor | todate) [\($t | user_class)] \($x.text // "(withheld: \($x.withheld))")"' "$file" || die "reading $file failed"
   local bad; bad=$(jq -R -n '[inputs | select(test("\\S")) | (try (fromjson | type) catch "bad") | select(. != "object")] | length' "$file")
   echo "history: $bad malformed lines in $file" >&2
+}
+
+# A log kept inside the project: newest LOCAL_BYTES only, windowed line by line, redacted.
+local_log() {
+  local file=${1:?usage: forensics local <file> [offset of times that have none]} offset=${2:-} cap=${LOCAL_BYTES:-1048576} size mtime since until
+  [ -f "$file" ] && [ -r "$file" ] || die "not a readable file: $file"
+  case "$cap" in '' | *[!0-9]*) die "LOCAL_BYTES must be a whole number of bytes" ;; esac
+  [[ "$offset" =~ ^(Z|[+-][0-9]{2}:?[0-9]{2})?$ ]] || die "offset must be Z or like +01:00: $offset"
+  read -r size mtime < <(stat -L -c '%s %Y' "$file" 2>/dev/null || stat -L -f '%z %m' "$file") || die "cannot stat $file"
+  if [ "$mtime" -lt "$(since_epoch)" ]; then echo "$file: last written $(date_of "$mtime"), before the window; not read"; return 0; fi
+  echo "$file: read the last $((size < cap ? size : cap)) of $size bytes, last written $(date_of "$mtime")"
+  since=$(run_jq -n --arg t "$SINCE" 'include "forensics"; $t | to_ms'); until=$(run_jq -n --arg t "$UNTIL" 'include "forensics"; $t | to_ms')
+  # A capped read starts mid-line, so its first line is dropped.
+  tail -c "$cap" "$file" | { if [ "$size" -gt "$cap" ]; then tail -n +2; else cat; fi; } |
+    run_jq -R -n -r --arg offset "$offset" --argjson since "$since" --argjson until "$until" --argjson mtime "$((mtime * 1000))" \
+      'include "forensics"; [inputs] | local_entries($offset; $since; $until; $mtime; 200)' || die "reading $file failed"
 }
 
 cmd=${1:-}; [ $# -gt 0 ] && shift
@@ -180,5 +206,6 @@ cmd=${1:-}; [ $# -gt 0 ] && shift
 case "$cmd" in
   setup | discover | extract | coverage | summary | show | retries | repeats | history) "$cmd" "$@" ;;
   add-root) add_root "$@" ;;
-  *) die "commands: setup discover add-root extract coverage summary show retries repeats history" ;;
+  local) local_log "$@" ;;
+  *) die "commands: setup discover add-root extract coverage summary show retries repeats history local" ;;
 esac
