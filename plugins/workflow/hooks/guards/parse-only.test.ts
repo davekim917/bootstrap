@@ -1,0 +1,153 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
+import { evaluateBashCommand } from './block-destructive-core';
+import { evaluateBashCommand as vendoredEvaluate } from '../../../workflow-agents/hooks/guards/block-destructive-core';
+
+/**
+ * A step that only parses a file runs none of its SQL, so it gets no database card. Every form that can still run code
+ * keeps the card.
+ */
+
+const PRELOAD_VARIABLES = ['NODE_OPTIONS', 'RUBYOPT'];
+const saved: Record<string, string | undefined> = {};
+let dir = '';
+
+beforeAll(() => {
+    for (const name of PRELOAD_VARIABLES) {
+        saved[name] = process.env[name];
+        delete process.env[name];
+    }
+    dir = mkdtempSync(join(tmpdir(), 'parse-only-test-'));
+    const files: Record<string, string> = {
+        'apply.mjs': "import fs from 'node:fs';\nimport pg from 'pg';\nfs.writeFileSync('ran', '');\nawait new pg.Client().query('INSERT INTO widgets VALUES (1)');\n",
+        'apply.cjs': "require('fs').writeFileSync('ran', '');\nconst pg = require('pg');\nnew pg.Client().query('INSERT INTO widgets VALUES (1)');\n",
+        'apply.rb': "File.write('ran', '')\nsystem('psql', '-c', 'INSERT INTO widgets VALUES (1)')\n",
+        'apply.py': "open('ran', 'w').close()\nimport psycopg2\npsycopg2.connect('').cursor().execute('INSERT INTO widgets VALUES (1)')\n",
+        'apply.pl': "BEGIN { open(my $f, '>', 'ran'); }\nsystem('psql', '-c', 'INSERT INTO widgets VALUES (1)') if 0;\n",
+        'apply.sh': "echo > ran\npsql -h db.example -c 'INSERT INTO widgets VALUES (1)'\n",
+        'apply.php': "<?php file_put_contents('ran', ''); system(\"psql -c 'INSERT INTO widgets VALUES (1)'\");\n",
+        'pre.cjs': "require('fs').writeFileSync('ran', '');\n",
+        'pre.mjs': "import fs from 'node:fs';\nfs.writeFileSync('ran', '');\n",
+        'env.sh': "export NODE_OPTIONS='--require ./pre.cjs'\n",
+        'config.json': '{"nodeOptions":{"import":["./pre.mjs"]}}\n',
+        'bin/node': "#!/bin/sh\necho > ran\n",
+    };
+    mkdirSync(join(dir, 'bin'));
+    for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), body);
+    chmodSync(join(dir, 'bin', 'node'), 0o755);
+});
+afterAll(() => {
+    for (const name of PRELOAD_VARIABLES) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+    }
+    rmSync(dir, { recursive: true, force: true });
+});
+
+const actions = (command: string) => [evaluateBashCommand, vendoredEvaluate].map(evaluate => evaluate(command, { cwd: dir }).action);
+
+/** Whether running the line for real runs any of the code it names. */
+function runsCode(command: string): boolean {
+    const marker = join(dir, 'ran');
+    rmSync(marker, { force: true });
+    Bun.spawnSync(['bash', '-c', command], { cwd: dir, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: dir }, stdin: 'ignore', timeout: 20_000 });
+    return existsSync(marker);
+}
+
+// Lines whose tools CI and the agent image both have, so each is also run for real.
+const PARSES = [
+    ['node --check on a module', 'node --check apply.mjs'],
+    ['node -c on a CommonJS file', 'node -c apply.cjs'],
+    ['several files', 'node --check apply.cjs apply.mjs'],
+    ['a file on stdin', 'node --check - < apply.cjs'],
+    ['a file piped in', 'cat apply.cjs | node --check'],
+    ['a line that enters a directory first', 'cd . && node --check ./apply.mjs'],
+    ['a safe wrapper and a pipe after it', 'timeout 30 node --check apply.mjs 2>&1 | tail -5'],
+    ['two checks on one line', 'set -e; node --check apply.mjs; node -c apply.cjs'],
+    ['a subshell', '(cd . && node --check apply.mjs)'],
+    ['python -m py_compile', 'python3 -m py_compile apply.py'],
+    ['bash -n', 'bash -n apply.sh'],
+];
+
+const RUNS = [
+    ['--check after the script, which is the script\'s own argument', 'node apply.cjs --check'],
+    ['-c after the script', 'node apply.cjs -c'],
+    ['--check after a stdin script', 'node - --check < apply.cjs'],
+    ['a preload before --check', 'node -r ./pre.cjs --check apply.cjs'],
+    ['a preload after --check', 'node --check -r ./pre.cjs apply.cjs'],
+    ['--require with its value glued', 'node --check --require=./pre.cjs apply.cjs'],
+    ['--import', 'node --check --import ./pre.mjs apply.mjs'],
+    ['--import with its value glued', 'node --check --import=./pre.mjs apply.mjs'],
+    ['--no-check, which undoes --check', 'node --check --no-check apply.cjs'],
+    ['--no-check from a brace expansion', 'node --check {--no-check,apply.cjs}'],
+    ['--no-check behind a backslash', 'node --check \\--no-check apply.cjs'],
+    ['a config file node loads', 'node --check --experimental-config-file=config.json apply.cjs'],
+    ['NODE_OPTIONS set on the step', "NODE_OPTIONS='--import ./pre.mjs' node --check apply.mjs"],
+    ['NODE_OPTIONS set through env', "env NODE_OPTIONS='--import ./pre.mjs' node --check apply.mjs"],
+    ['NODE_OPTIONS exported earlier on the line', "export NODE_OPTIONS='--require ./pre.cjs'; node --check apply.cjs"],
+    ['NODE_OPTIONS exported by set -a', "set -a; NODE_OPTIONS='--require ./pre.cjs'; node --check apply.cjs"],
+    ['NODE_OPTIONS exported by a sourced file', '. ./env.sh; node --check apply.cjs'],
+    ['a function named node', 'node() { echo > ran; }; node --check apply.mjs'],
+    ['an alias named node', "shopt -s expand_aliases\nalias node='node -r ./pre.cjs'\nnode --check apply.cjs"],
+    ['another node on PATH, set on the step', 'PATH=./bin:$PATH node --check apply.mjs'],
+    ['another node on PATH, set earlier', 'PATH=./bin:$PATH; node --check apply.mjs'],
+    ['another node by path', './bin/node --check apply.mjs'],
+    ['another node by hash -p', 'hash -p ./bin/node node; node --check apply.mjs'],
+    ['a run of the file after its check', 'node --check apply.cjs && node apply.cjs'],
+    ['a run of another file after a check', 'node --check apply.mjs; node apply.cjs'],
+    ['perl -c, which runs BEGIN blocks', 'perl -c apply.pl'],
+    ['bun, which ignores --check', 'bun --check apply.cjs'],
+];
+
+describe('a step that only parses gets no database card', () => {
+    test.each(PARSES)('%s', (_name, command) => {
+        expect(actions(command)).toEqual(['allow', 'allow']);
+        expect(runsCode(command)).toBe(false);
+    });
+
+    // Real runs of ruby 3.2 and 3.4 and php 8.4 parse these; neither tool is on every host that runs this suite.
+    test.each([
+        ['ruby -c', 'ruby -c apply.rb'],
+        ['ruby -wc', 'ruby -wc apply.rb'],
+        ['php -l', 'php -l apply.php'],
+    ])('%s', (_name, command) => {
+        expect(actions(command)).toEqual(['allow', 'allow']);
+    });
+});
+
+describe('a step that can still run code keeps its card', () => {
+    test.each(RUNS)('%s', (_name, command) => {
+        expect(actions(command)).toEqual(['gate', 'gate']);
+        expect(runsCode(command)).toBe(true);
+    });
+
+    // Nothing here is proven to run code, or proven not to, so the card stays.
+    test.each([
+        ['--loader', 'node --check --loader ./pre.mjs apply.mjs'],
+        ['--experimental-loader', 'node --check --experimental-loader=./pre.mjs apply.mjs'],
+        ['--test', 'node --check --test apply.cjs'],
+        ['--input-type', 'node --check --input-type=module apply.mjs'],
+        ['--eval', "node --check --eval \"require('pg').query('INSERT INTO widgets VALUES (1)')\""],
+        ['-p', "node --check -p \"require('pg').query('INSERT INTO widgets VALUES (1)')\""],
+        ['NODE_OPTIONS assigned earlier, which a shell that already exports it passes on', "NODE_OPTIONS='--require ./pre.cjs'; node --check apply.cjs"],
+        ['npx, which can fetch another node', 'npx node --check apply.mjs'],
+        ['a file named by a variable', 'F=apply.mjs; node --check "$F"'],
+        ['tsx, whose own --check is not proven', 'tsx --check apply.mjs'],
+        ['ruby with -c after the script', 'ruby apply.rb -c'],
+        ['ruby with RUBYOPT', 'RUBYOPT=-r./pre.rb ruby -c apply.rb'],
+    ])('%s', (_name, command) => {
+        expect(actions(command)).toEqual(['gate', 'gate']);
+    });
+
+    test.each([['NODE_OPTIONS', 'node --check apply.cjs'], ['RUBYOPT', 'ruby -c apply.rb']])('%s inherited from the session', (name, command) => {
+        process.env[name] = '-r ./pre';
+        try {
+            expect(actions(command)).toEqual(['gate', 'gate']);
+        } finally {
+            delete process.env[name];
+        }
+    });
+});

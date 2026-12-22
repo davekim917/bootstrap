@@ -9377,10 +9377,36 @@ function interpreterDbVerdict(cmd: ResolvedCommand): InterpreterDbVerdict {
     return verdict;
 }
 
+// The first words with which an interpreter only parses its file or stdin. perl is absent because its -c runs BEGIN
+// blocks, and bun because it ignores --check and runs the file.
+const PARSE_ONLY_OPTIONS = new Map([
+    ['node', new Set(['--check', '-c'])],
+    ['nodejs', new Set(['--check', '-c'])],
+    ['ruby', new Set(['-c', '-cw', '-wc'])],
+]);
+const PARSE_ONLY_UNDER_SAFE_WRAPPERS_RE = new RegExp(`${SAFE_WRAPPERS_PREFIX}(?:${[...PARSE_ONLY_OPTIONS.keys()].join('|')})\\s`);
+// What makes these interpreters load code first, or makes their name find another program.
+const INTERPRETER_PRELOADS = ['NODE_OPTIONS', 'RUBYOPT'];
+const INTERPRETER_ENVIRONMENT_NAME = /^(?:PATH|EXECIGNORE|(?:LD|DYLD|NODE)_\w+|RUBY\w*)$/;
+
+/**
+ * True when a step is proven to parse code and run none of it: the parse-only option first, then only literal operands.
+ * Any other option keeps the card, because some still run code beside --check: a preload, `--run`, or `--no-check`,
+ * which undoes it.
+ */
+function parsesOnly(cmd: ResolvedCommand): boolean {
+    const [option, ...operands] = cmd.args;
+    if (!PARSE_ONLY_OPTIONS.get(cmd.name)?.has(option)) return false;
+    if (!operands.every(a => a === '-' || /^[\w./@%+:,~][\w./@%+:,~ -]*$/.test(a))) return false;
+    if (cmd.env?.length || !PARSE_ONLY_UNDER_SAFE_WRAPPERS_RE.test(cmd.raw)) return false;
+    if (INTERPRETER_PRELOADS.some(name => process.env[name])) return false;
+    return cmd.script !== undefined && stepEnvironmentProven(cmd.script.command, cmd, INTERPRETER_ENVIRONMENT_NAME, true);
+}
+
 function readInterpreterDb(cmd: ResolvedCommand): InterpreterDbVerdict {
     const none = { reason: null, placed: null };
     const run = interpreterOf(cmd);
-    if (!run) return none;
+    if (!run || parsesOnly(cmd)) return none;
     const read = interpreterCode(cmd, run);
     const code = read.sources.map(s => s.text).join('\n');
     const how = `${run.name} code that reaches a database`;

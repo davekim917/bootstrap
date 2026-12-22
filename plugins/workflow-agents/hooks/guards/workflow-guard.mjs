@@ -15433,10 +15433,30 @@ function interpreterDbVerdict(cmd) {
   }
   return verdict;
 }
+var PARSE_ONLY_OPTIONS = new Map([
+  ["node", new Set(["--check", "-c"])],
+  ["nodejs", new Set(["--check", "-c"])],
+  ["ruby", new Set(["-c", "-cw", "-wc"])]
+]);
+var PARSE_ONLY_UNDER_SAFE_WRAPPERS_RE = new RegExp(`${SAFE_WRAPPERS_PREFIX}(?:${[...PARSE_ONLY_OPTIONS.keys()].join("|")})\\s`);
+var INTERPRETER_PRELOADS = ["NODE_OPTIONS", "RUBYOPT"];
+var INTERPRETER_ENVIRONMENT_NAME = /^(?:PATH|EXECIGNORE|(?:LD|DYLD|NODE)_\w+|RUBY\w*)$/;
+function parsesOnly(cmd) {
+  const [option, ...operands] = cmd.args;
+  if (!PARSE_ONLY_OPTIONS.get(cmd.name)?.has(option))
+    return false;
+  if (!operands.every((a) => a === "-" || /^[\w./@%+:,~][\w./@%+:,~ -]*$/.test(a)))
+    return false;
+  if (cmd.env?.length || !PARSE_ONLY_UNDER_SAFE_WRAPPERS_RE.test(cmd.raw))
+    return false;
+  if (INTERPRETER_PRELOADS.some((name) => process.env[name]))
+    return false;
+  return cmd.script !== undefined && stepEnvironmentProven(cmd.script.command, cmd, INTERPRETER_ENVIRONMENT_NAME, true);
+}
 function readInterpreterDb(cmd) {
   const none = { reason: null, placed: null };
   const run = interpreterOf(cmd);
-  if (!run)
+  if (!run || parsesOnly(cmd))
     return none;
   const read = interpreterCode(cmd, run);
   const code = read.sources.map((s) => s.text).join(`
