@@ -14,11 +14,11 @@ def _pairs: "(?:;\\s*[\\w.-]+=[^\\s;\"'`]*)*";
 def _marker_only: "(?!\\\\*[\"'`]?\\[REDACTED:[a-z-]+\\](?:[\\s\"'`\\\\,;)}\\]&]|\\z))";
 
 def _bool_cred_flag:
-  test("^--?(?:(?:no|skip|without|disable|enable|use|force|with|any|proxy-any|ask|prompt)-?[a-z-]*?(?:auth|pass(?:w(?:or)?d)?|token|secret|key|cookie)s?(?:-warning|-stdin|-pass)?|password-stdin|(?:store|key)passwd|(?:basic|digest|ntlm|negotiate|aws|iam|oauth2?)-?auth)$"; "i");
+  test("^--?(?:(?:no|skip|without|disable|ask|prompt)-(?:[a-z]+-)*?(?:auth|pass(?:w(?:or)?d)?|token|secret|key|cookie)s?(?:-warning|-stdin|-pass)?|(?:proxy-)?anyauth|password-stdin|with-token|(?:store|key)passwd|(?:basic|digest|ntlm|negotiate|aws|iam|oauth2?)-auth)$"; "i");
 
 # Tokenizes shell segments while preserving every character verbatim so non-CLI text passes through unchanged.
 def _cli_tokens:
-  [scan("\\\\\\r?\\n|&&|\\|\\||[|;&]|\\r\\n|\\r|\\n|[ \\t]+|(?:\\\\(?:[^\\r\\n]|\\z)|\\$\\([^)\\r\\n]*(?:\\)|\\z)|(?<=[A-Za-z0-9]{2})'|'[^']*(?:'|\\z)|\"(?:\\\\[\\s\\S]|[^\"\\\\])*(?:\"|\\z)|`(?:\\\\[\\s\\S]|[^`\\\\])*(?:`|\\z)|[^ \\t\\r\\n|;&'\"`\\\\])+")]
+  [scan("\\\\\\r?\\n|&&|\\|\\||[|;&]|\\r\\n|\\r|\\n|[ \\t]+|(?:\\\\\"(?:(?!\\\\\")[\\s\\S])*(?:\\\\\"|\\z)|\\\\(?:[^\\r\\n]|\\z)|\\$\\([^)\\r\\n]*(?:\\)|\\z)|(?<=[A-Za-z0-9]{2})'|'[^']*(?:'|\\z)|\"(?:\\\\[\\s\\S]|[^\"\\\\])*(?:\"|\\z)|`(?:\\\\[\\s\\S]|[^`\\\\])*(?:`|\\z)|[^ \\t\\r\\n|;&'\"`\\\\])+")]
   | map(
       if test("^(?:&&|\\|\\||[|;&]|\\r\\n|\\r|\\n)$") then {k: "sep", v: .}
       elif test("^(?:[ \\t]|\\\\\\r?\\n)+$") then {k: "ws", v: .}
@@ -36,11 +36,11 @@ def redact_cli_flags:
     elif ($w | test("^(?:--[a-z][a-z0-9-]*|-(?:password|storepass|keypass))$")) and ($w | _bool_cred_flag | not) and ($w | test(_keyword)) then "secret"
     else null end;
   def redact_embedded:
-    gsub("(?<q>\"|'|`|\\$\\()(?<b>(?:\\\\[\\s\\S]|[^\"'`\\\\)])+)(?<e>\"|'|`|\\)|\\z)";
-      if (.q == "$(" and (.e == ")" or .e == "")) or (.q != "$(" and (.e == .q or .e == "")) then
-        if (.b | test("[ \\t]")) and (.b | contains("-")) then .q + (.b | redact_cli_flags) + .e
-        else .q + .b + .e end
-      else .q + .b + .e end);
+    def inner($q): .e as $e | .b | if (test("[ \t]")) and (contains("-")) then $q + redact_cli_flags + $e else $q + . + $e end;
+    gsub("\"(?<b>(?:\\\\[\\s\\S]|[^\"\\\\])+)(?<e>\"|\\z)"; inner("\""))
+    | gsub("'(?<b>[^']+)(?<e>'|\\z)"; inner("'"))
+    | gsub("`(?<b>(?:\\\\[\\s\\S]|[^`\\\\])+)(?<e>`|\\z)"; inner("`"))
+    | gsub("\\$\\((?<b>[^)\\r\\n]+)(?<e>\\)|\\z)"; inner("$("));
   def handle_word($w):
     if .expect != null then
       if .expect == "user" then
@@ -60,11 +60,6 @@ def redact_cli_flags:
       | if ($w | _bool_cred_flag) then .out += [$w]
         elif $w == "--cookie" then .out += [$w] | .expect = "cookie"
         elif ($w | test("^--cookie=.+")) then .out += ["--cookie=[REDACTED:cookie]"] | .cookie = true
-        elif ($w | test("^(?:-[A-Za-z]*[uU]|--(?:proxy-)?user)$")) then .out += [$w] | .expect = "user"
-        elif ($w | test("^--(?:proxy-)?user=.*:")) then
-          .out += [($w | sub("=.*$"; "=[REDACTED:user-credentials]"))]
-        elif ($w | test("^-[A-Za-z]*[uU].*:")) then
-          .out += [($w | capture("^(?<f>-[A-Za-z]*[uU])") | "\(.f) [REDACTED:user-credentials]")]
         elif .cmd == "curl" and ($w | test("^-[A-Za-z]*b$")) then .out += [$w] | .expect = "cookie"
         elif .cmd == "curl" and ($w | test("^-[A-Za-z]*b.+")) then
           .out += [($w | capture("^(?<f>-[A-Za-z]*b)") | "\(.f) [REDACTED:cookie]")] | .cookie = true
@@ -72,6 +67,11 @@ def redact_cli_flags:
         elif .cmd == "p_secret" and ($w | test("^-p.+")) then .out += ["-p [REDACTED:secret]"]
         elif .cmd == "redis-cli" and $w == "-a" then .out += [$w] | .expect = "secret"
         elif .cmd == "redis-cli" and ($w | test("^-a.+")) then .out += ["-a [REDACTED:secret]"]
+        elif ($w | test("^(?:-[A-Za-z]*[uU]|--(?:proxy-)?user)$")) then .out += [$w] | .expect = "user"
+        elif ($w | test("^--(?:proxy-)?user=.*:")) then
+          .out += [($w | sub("=.*$"; "=[REDACTED:user-credentials]"))]
+        elif ($w | test("^-[A-Za-z]*[uU].*:")) then
+          .out += [($w | capture("^(?<f>-[A-Za-z]*[uU])") | "\(.f) [REDACTED:user-credentials]")]
         elif ($w | test("^-{1,2}[A-Za-z0-9_-]+=.+")) then
           ($w | capture("^(?<f>-{1,2}[A-Za-z0-9_-]+)=(?<v>[\\s\\S]+)$")) as $m
           | if ($m.f | _bool_cred_flag | not) and ($m.f | test(_keyword; "i")) then .out += ["\($m.f)=[REDACTED:secret]"]
