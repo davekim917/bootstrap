@@ -1,0 +1,37 @@
+{
+  "name": "project-audit",
+  "version": "1.0.0",
+  "description": "Domain-adaptive two-track project and session audit: forensics on raw agent session transcripts that turn repeated corrections into ranked fixes, candidate skills and evals, plus a workslop sweep (end-to-end bugs, silent failures and drift, over-engineering, low-signal tests, weak CI, prompt bloat, junk comments and dead code) with on-demand domain references. Read-only until you approve.",
+  "author": {
+    "name": "Dave Kim"
+  },
+  "repository": "https://github.com/davekim917/bootstrap",
+  "license": "MIT",
+  "keywords": [
+    "audit",
+    "code-review",
+    "transcript-forensics",
+    "bug-hunting",
+    "prompt-bloat",
+    "dead-code",
+    "evals"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Project Audit",
+    "shortDescription": "Two-track project and session audit, read-only until approved",
+    "longDescription": "Track 1 reads raw agent session transcripts in a bounded time window and ranks the mistakes that repeat, mapping each to the highest-leverage fix (architecture, then types, lint and CI, then tests, then docs and rules), with candidate skills and evals drawn from real failures. Track 2 traces real execution paths for bugs and silent failures labeled PROVEN or SUSPECTED, then audits workslop: tangled or over-engineered structure, reinvented wheels, useless and bloated tests, CI and smoke-check gaps, unaddressed drift, prompt and harness bloat, comments against a keep-only rubric, and dead code and config. Domain checklists load on demand to match the project. Every finding is cited, secrets are redacted, and every proposed change waits in one numbered approval batch.",
+    "developerName": "Dave Kim",
+    "category": "Coding",
+    "capabilities": [
+      "Interactive"
+    ],
+    "websiteURL": "https://github.com/davekim917/bootstrap",
+    "defaultPrompt": [
+      "Run a project audit on this repository and my recent agent sessions.",
+      "Audit this codebase for bugs, prompt bloat, needless comments and dead code. Code only.",
+      "What mistakes keep repeating in my agent sessions on this project, and how do I stop them?"
+    ],
+    "brandColor": "#b45309"
+  }
+}

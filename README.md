@@ -22,6 +22,7 @@ receives security, rollback, and verification depth.
 | Claude Code / Codex / agy | `analytics-verify` | 2.0.1 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
 | Claude Code / Codex / agy | `test-audit` | 1.4.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-audit` (named `ci-speed` before 1.4.0), loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
 | Claude Code / Codex / OpenCode / agy | `comment-rule` | 2.1.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet. Also `comment-audit`, loaded on demand: a batched sweep that deletes, files, moves or enforces each comment in one scope per pull request |
+| Claude Code / Codex / agy | `project-audit` | 1.0.0 | Read-only, domain-adaptive two-track audit: forensics on raw agent session transcripts that rank repeated mistakes by fix tier (architecture > types/lint/CI > tests > docs/rules) with candidate skills and evals, plus an end-to-end bug and silent-failure hunt (PROVEN vs SUSPECTED) and a workslop sweep: drift, over-engineering, reinvented wheels, useless or bloated tests, CI and smoke-check gaps, prompt and harness bloat, keep-only comment rubric and dead code. Domain checklists load on demand; every change waits in one numbered approval batch |
 
 ### WW*D Advisory Family
 
@@ -322,6 +323,7 @@ artifact, environment and command, and invalidate it after relevant changes.
 /plugin install analytics-verify@davekim917-bootstrap
 /plugin install test-audit@davekim917-bootstrap
 /plugin install comment-rule@davekim917-bootstrap
+/plugin install project-audit@davekim917-bootstrap
 ```
 
 ### Codex
@@ -347,6 +349,7 @@ codex plugin add wwdd@davekim917-bootstrap
 codex plugin add analytics-verify@davekim917-bootstrap
 codex plugin add test-audit@davekim917-bootstrap
 codex plugin add comment-rule@davekim917-bootstrap
+codex plugin add project-audit@davekim917-bootstrap
 ```
 
 For a local checkout at `~/plugins/bootstrap`:
@@ -361,6 +364,7 @@ codex plugin add wwdd@davekim917-bootstrap
 codex plugin add analytics-verify@davekim917-bootstrap
 codex plugin add test-audit@davekim917-bootstrap
 codex plugin add comment-rule@davekim917-bootstrap
+codex plugin add project-audit@davekim917-bootstrap
 ```
 
 Codex loads the plugin from its cache through `.codex-plugin/plugin.json`; do not copy workflow

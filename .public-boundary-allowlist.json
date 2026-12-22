@@ -216,6 +216,11 @@
       "reason": "Same published author identity in its first-name form, including the public product name What Would Dave Do"
     },
     {
+      "path": ".claude-plugin/marketplace.json",
+      "value": "Dave Kim",
+      "reason": "Published author identity of this public marketplace (matches the GitHub owner); out of scope for the boundary like any public author identity"
+    },
+    {
       "path": "evals/harness/wwd-routing.test.mjs",
       "value": "dave",
       "reason": "Published author identity of this public plugin family (matches the GitHub owner), matched case-insensitively, including the public product name What Would Dave Do"
@@ -292,6 +297,66 @@
     },
     {
       "path": "plugins/analytics-verify/.codex-plugin/plugin.json",
+      "value": "Kim",
+      "reason": "Surname of the same published author identity (author and developerName fields)"
+    },
+    {
+      "path": "plugins/project-audit/.antigravity-plugin/plugin.json",
+      "value": "dave",
+      "reason": "Published author identity of this public plugin (matches the GitHub owner), matched case-insensitively"
+    },
+    {
+      "path": "plugins/project-audit/.antigravity-plugin/plugin.json",
+      "value": "Dave",
+      "reason": "Same published author identity in its first-name form"
+    },
+    {
+      "path": "plugins/project-audit/.antigravity-plugin/plugin.json",
+      "value": "Dave Kim",
+      "reason": "Published author identity of this public plugin (matches the GitHub owner); out of scope for the boundary like any public author identity"
+    },
+    {
+      "path": "plugins/project-audit/.antigravity-plugin/plugin.json",
+      "value": "Kim",
+      "reason": "Surname of the same published author identity (author field)"
+    },
+    {
+      "path": "plugins/project-audit/.claude-plugin/plugin.json",
+      "value": "dave",
+      "reason": "Published author identity of this public plugin (matches the GitHub owner), matched case-insensitively"
+    },
+    {
+      "path": "plugins/project-audit/.claude-plugin/plugin.json",
+      "value": "Dave",
+      "reason": "Same published author identity in its first-name form"
+    },
+    {
+      "path": "plugins/project-audit/.claude-plugin/plugin.json",
+      "value": "Dave Kim",
+      "reason": "Published author identity of this public plugin (matches the GitHub owner); out of scope for the boundary like any public author identity"
+    },
+    {
+      "path": "plugins/project-audit/.claude-plugin/plugin.json",
+      "value": "Kim",
+      "reason": "Surname of the same published author identity (author field)"
+    },
+    {
+      "path": "plugins/project-audit/.codex-plugin/plugin.json",
+      "value": "dave",
+      "reason": "Published author identity of this public plugin (matches the GitHub owner), matched case-insensitively"
+    },
+    {
+      "path": "plugins/project-audit/.codex-plugin/plugin.json",
+      "value": "Dave",
+      "reason": "Same published author identity in its first-name form"
+    },
+    {
+      "path": "plugins/project-audit/.codex-plugin/plugin.json",
+      "value": "Dave Kim",
+      "reason": "Published author identity of this public plugin (matches the GitHub owner); out of scope for the boundary like any public author identity"
+    },
+    {
+      "path": "plugins/project-audit/.codex-plugin/plugin.json",
       "value": "Kim",
       "reason": "Surname of the same published author identity (author and developerName fields)"
     },

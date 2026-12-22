@@ -1,0 +1,20 @@
+{
+  "name": "project-audit",
+  "version": "1.0.0",
+  "description": "Domain-adaptive two-track project and session audit: forensics on raw agent session transcripts that turn repeated corrections into ranked fixes, candidate skills and evals, plus a workslop sweep (end-to-end bugs, silent failures and drift, over-engineering, low-signal tests, weak CI, prompt bloat, junk comments and dead code) with on-demand domain references. Read-only until you approve.",
+  "author": {
+    "name": "Dave Kim"
+  },
+  "repository": "https://github.com/davekim917/bootstrap",
+  "license": "MIT",
+  "keywords": [
+    "audit",
+    "code-review",
+    "transcript-forensics",
+    "bug-hunting",
+    "prompt-bloat",
+    "dead-code",
+    "evals"
+  ],
+  "skills": "./skills/"
+}

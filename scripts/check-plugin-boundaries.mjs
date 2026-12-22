@@ -117,7 +117,7 @@ function sessionStartCommands(manifestRelativePath) {
  *      empty path and the session silently starts with no directive.
  *
  * `analytics-verify` and `test-audit` ship a directive today. `bootstrap-orchestrate`,
- * `wwpd`, `wwed` and `wwdd` deliberately do not.
+ * `wwpd`, `wwed`, `wwdd` and `project-audit` deliberately do not.
  */
 function checkAlwaysOnDelivery() {
   const SKIP_DIRS = new Set(['.git', 'node_modules']);
@@ -259,6 +259,8 @@ const analyticsVerifyClaudeManifest = readJson('plugins/analytics-verify/.claude
 const analyticsVerifyCodexManifest = readJson('plugins/analytics-verify/.codex-plugin/plugin.json');
 const testAuditClaudeManifest = readJson('plugins/test-audit/.claude-plugin/plugin.json');
 const testAuditCodexManifest = readJson('plugins/test-audit/.codex-plugin/plugin.json');
+const projectAuditClaudeManifest = readJson('plugins/project-audit/.claude-plugin/plugin.json');
+const projectAuditCodexManifest = readJson('plugins/project-audit/.codex-plugin/plugin.json');
 const codexCopyPasteEntry = readJson('plugins/workflow-agents/marketplace-entry.json');
 const codexHookManifest = readJson('plugins/workflow-agents/hooks/workflow-hooks.json');
 
@@ -299,6 +301,7 @@ const codexRoster = new Map([
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
   ['instruction-audit', './plugins/instruction-audit'],
+  ['project-audit', './plugins/project-audit'],
 ]);
 for (const entry of codexEntries) {
   const entrySource = normalizeSource(sourcePath(entry));
@@ -367,6 +370,15 @@ if (!codexTestAuditEntry) {
   );
 }
 
+const codexProjectAuditEntry = codexEntries.find((entry) => entry.name === 'project-audit');
+if (!codexProjectAuditEntry) {
+  fail('.agents/plugins/marketplace.json must register project-audit');
+} else if (codexProjectAuditEntry.version !== projectAuditCodexManifest?.version) {
+  fail(
+    `project-audit version must match between .agents marketplace and .codex-plugin manifest (${codexProjectAuditEntry.version} !== ${projectAuditCodexManifest?.version})`,
+  );
+}
+
 const claudeWorkflowEntry = claudeEntries.find((entry) => entry.name === 'bootstrap-workflow');
 if (!claudeWorkflowEntry) {
   fail('.claude-plugin/marketplace.json must register bootstrap-workflow');
@@ -388,6 +400,7 @@ const claudeRoster = new Map([
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
   ['instruction-audit', './plugins/instruction-audit'],
+  ['project-audit', './plugins/project-audit'],
 ]);
 for (const entry of claudeEntries) {
   const entrySource = normalizeSource(sourcePath(entry));
@@ -457,6 +470,15 @@ if (!claudeTestAuditEntry) {
   );
 }
 
+const claudeProjectAuditEntry = claudeEntries.find((entry) => entry.name === 'project-audit');
+if (!claudeProjectAuditEntry) {
+  fail('.claude-plugin/marketplace.json must register project-audit');
+} else if (claudeProjectAuditEntry.version !== projectAuditClaudeManifest?.version) {
+  fail(
+    `project-audit version must match between .claude-plugin marketplace and plugin manifest (${claudeProjectAuditEntry.version} !== ${projectAuditClaudeManifest?.version})`,
+  );
+}
+
 // wwpd is single-source: one directory serves Claude and Codex/OpenCode, so the
 // two manifests must agree on identity and both point at the same skills tree.
 if (wwpdClaudeManifest?.name !== 'wwpd') {
@@ -502,11 +524,41 @@ if (wwddClaudeManifest?.version !== wwddCodexManifest?.version) {
 if (!exists('plugins/wwdd/skills/wwdd/SKILL.md')) {
   fail('plugins/wwdd must ship skills/wwdd/SKILL.md');
 }
-// wwpd, wwed and wwdd are advisory skills loaded by name or description, never a standing nudge.
+if (projectAuditClaudeManifest?.name !== 'project-audit') {
+  fail('plugins/project-audit/.claude-plugin/plugin.json name must be project-audit');
+}
+if (projectAuditCodexManifest?.name !== 'project-audit') {
+  fail('plugins/project-audit/.codex-plugin/plugin.json name must be project-audit');
+}
+if (projectAuditClaudeManifest?.version !== projectAuditCodexManifest?.version) {
+  fail(
+    `project-audit Claude and Codex manifests must share one version (${projectAuditClaudeManifest?.version} !== ${projectAuditCodexManifest?.version})`,
+  );
+}
+for (const file of [
+  'skills/project-audit/SKILL.md',
+  'skills/project-audit/references/transcript-forensics.md',
+  'skills/project-audit/references/fullstack-software.md',
+  'skills/project-audit/references/data-engineering.md',
+  'skills/project-audit/references/analytics-engineering.md',
+  'skills/project-audit/references/advanced-analytics.md',
+  'skills/project-audit/references/ml-engineering.md',
+  'skills/project-audit/references/ai-agent-engineering.md',
+  'skills/project-audit/references/devops-infra.md',
+  'skills/project-audit/references/quant-trading.md',
+  'skills/project-audit/references/product-analytics-instrumentation.md',
+  'skills/project-audit/references/frontend-seo-video.md',
+  'skills/project-audit/references/cli-mcp-plugin-tooling.md',
+  'skills/project-audit/references/mobile-engineering.md',
+]) {
+  if (!exists(`plugins/project-audit/${file}`)) fail(`plugins/project-audit must ship ${file}`);
+}
+// wwpd, wwed, wwdd and project-audit are loaded by name or description, never a standing nudge.
 for (const [plugin, claudeM, codexM] of [
   ['wwpd', wwpdClaudeManifest, wwpdCodexManifest],
   ['wwed', wwedClaudeManifest, wwedCodexManifest],
   ['wwdd', wwddClaudeManifest, wwddCodexManifest],
+  ['project-audit', projectAuditClaudeManifest, projectAuditCodexManifest],
 ]) {
   for (const activationPath of [`plugins/${plugin}/hooks`, `plugins/${plugin}/always-on.md`, `plugins/${plugin}/.nanoclaw-always-on.md`]) {
     if (exists(activationPath)) fail(`${activationPath} must not exist; ${plugin} is invoke-only`);
@@ -1372,6 +1424,7 @@ checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwpd/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwed/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwdd/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/test-audit/skills'));
+checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/project-audit/skills'));
 checkSkillMarkdownLinks(claudeSkillsRoot);
 
 for (const skillName of codexSkills) {

@@ -2,7 +2,7 @@
   "name": "davekim917-bootstrap",
   "description": "Risk-scaled plan, build, review, and tiered ship workflows for Claude Code and Codex.",
   "owner": {
-    "name": "David Kim"
+    "name": "Dave Kim"
   },
   "renames": {
     "concise": null
@@ -61,6 +61,12 @@
       "source": "./plugins/comment-rule",
       "description": "One comment checker for every repo: blocks file:line citations and PR/issue/ticket history in comments, lists every new comment line for a reviewer to judge, and ratchets chosen paths so their comment count only falls. CLI for CI and merge gates, write-time feedback after each edit, and the comment-audit skill for batched comment sweeps.",
       "version": "2.1.0"
+    },
+    {
+      "name": "project-audit",
+      "source": "./plugins/project-audit",
+      "description": "Domain-adaptive two-track project and session audit: forensics on raw agent session transcripts that turn repeated corrections into ranked fixes, candidate skills and evals, plus a workslop sweep (end-to-end bugs, silent failures and drift, over-engineering, low-signal tests, weak CI, prompt bloat, junk comments and dead code) with on-demand domain references. Read-only until you approve.",
+      "version": "1.0.0"
     }
   ]
 }
