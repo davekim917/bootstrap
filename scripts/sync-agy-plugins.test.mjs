@@ -192,13 +192,14 @@ for (const [label, frontmatter, expected] of [
 test('the frontmatter does not reach bun through stdin', () => {
   const bin = path.join(repo, 'bin');
   const { PATH } = process.env;
-  put('bin/bun', `#!/bin/sh\nPATH='${PATH}' exec bun "$@" </dev/null\n`);
+  put('bin/bun', '#!/bin/sh\nPATH="$REAL_PATH" exec bun "$@" </dev/null\n');
   fs.chmodSync(path.join(bin, 'bun'), 0o755);
-  process.env.PATH = `${bin}:${PATH}`;
+  Object.assign(process.env, { REAL_PATH: PATH, PATH: `${bin}:${PATH}` });
   try {
     assert.deepEqual(frontmatterProblems([{ name: 'alpha', text: skill('alpha') }]), [[]]);
   } finally {
     process.env.PATH = PATH;
+    delete process.env.REAL_PATH;
   }
 });
 
