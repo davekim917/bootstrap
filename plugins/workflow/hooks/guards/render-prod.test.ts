@@ -496,6 +496,12 @@ describe('changing a Render resource not listed as dev is a production change', 
         ['a restart', `render restart ${PROD} --confirm`],
         ['a deploy', `render deploys create ${PROD} --wait`],
         ['a service update', `render services update ${PROD} --plan pro`],
+        ['an auto-deploy switch', `render services update ${PROD} --auto-deploy=false --confirm`],
+        ['another setting on a dev service', `render services update ${DEV} --plan pro`],
+        ['another setting beside a dev auto-deploy switch', `render services update ${DEV} --auto-deploy=false --plan pro`],
+        ['a dev auto-deploy switch with a spaced value, which the CLI reads as on', `render services update ${DEV} --auto-deploy false`],
+        ['a dev auto-deploy switch set from a variable', `render services update ${DEV} --auto-deploy=$X`],
+        ['a dev auto-deploy switch with a second service', `render services update ${DEV} ${PROD} --auto-deploy=false`],
         ['a service delete', `render services delete ${PROD} --confirm`],
         ['a database suspend', `render postgres suspend ${PROD_DB}`],
         ['a shell on the service', `render ssh ${PROD}`],
@@ -563,6 +569,8 @@ describe('a Render resource listed as dev changes freely', () => {
         `render restart ${DEV}`,
         `render deploys create ${DEV}`,
         `render jobs create --start-command "node job.js" ${DEV}`,
+        `render services update ${DEV} --auto-deploy=false --confirm -o json`,
+        `render services update ${DEV} --auto-deploy=true --confirm -o json`,
     ])('%s', (command) => {
         expect(verdict(command)).toBe('allow');
     });
