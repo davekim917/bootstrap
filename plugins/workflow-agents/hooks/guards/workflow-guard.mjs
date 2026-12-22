@@ -8729,6 +8729,7 @@ var RENDER_COMMANDS = new Map([
   ["workflows versions list", menu()],
   ["blueprints", read()],
   ["blueprints validate", read({ "--workspace": "value" })],
+  ["services update", proof({ "--auto-deploy": "switch" })],
   ["restart", proof()],
   ["deploys create", proof({ "--clear-cache": "switch", "--commit": "value", "--image": "value", "--wait": "switch" })],
   ["deploys cancel", proof()],
