@@ -128,7 +128,7 @@ A new shape is a coverage gap. Name it in the report.
 - **Claude Code:** `~/.claude/projects/<cwd-slug>/<session-id>.jsonl`, sub-agents in
   `<session-id>/subagents/`, prompt history in `~/.claude/history.jsonl`.
   `CLAUDE_CONFIG_DIR` overrides `~/.claude`.
-- **Codex:** `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, `~/.codex/archived_sessions/`,
+- **Codex:** `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` (and zstd-compressed `rollout-*.jsonl.zst`, expanded into `$SCRATCH`), `~/.codex/archived_sessions/`,
   prompt history in `~/.codex/history.jsonl`. `CODEX_HOME` overrides `~/.codex`.
 - **Project-local:** `.agent/`, `logs/`, a repo-level `.claude/`, CI artifacts from agent
   runs. List files and sizes, then read each through the extractor, never with `cat` or `tail`:

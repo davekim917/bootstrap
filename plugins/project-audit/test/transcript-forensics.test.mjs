@@ -63,6 +63,7 @@ const secrets = {
   'curl -b quoted': `curl -b 'a=${S}1; b=${S}2' next`,
   'curl -b after a quoted header containing a semicolon': `curl -H 'Accept: text/html; q=0.9' -b session=${S} https://example.com`,
   '--password with a flag-shaped value': `tool --password --x${S} next`,
+  'curl -b after a quoted header containing a pipe': `curl -H 'a|b' -b session=${S} https://example.com`,
   'cookie as a call argument': `headers.set("Cookie", "a=${S}1; b=${S}2")`,
   'cookie object over several lines': `cookies = {\n  "a": "${S}1",\n  "b": "${S}2"\n}`,
   'prose cookie': `the cookie is a=${S}1; b=${S}2 next`,
@@ -120,6 +121,17 @@ for (const [name, row] of Object.entries(secrets)) {
     if (text.endsWith(' next')) assert.ok(out.endsWith(' next'), `redaction ran past the value: ${out}`);
   });
 }
+
+test('a credential-like flag without a value does not hide the credential flag after it', () => {
+  for (const text of [
+    'curl --anyauth --user bob:' + S,
+    'curl --proxy-anyauth --proxy-user bob:' + S,
+    'tool --no-auth --token ' + S,
+    'deploy --skip-auth --api-key ' + S,
+  ]) assert.ok(!jq('redact', text).includes(S), jq('redact', text));
+  const argv = jq('include "forensics"; {command: ["tool", "--password", "--foo=x --bar ' + S + '"]} | call_text | redact', null);
+  assert.ok(!String(argv).includes(S), String(argv));
+});
 
 test('ordinary text survives redaction', () => {
   for (const text of [
@@ -270,7 +282,7 @@ test('Codex: clones, sub-agents, in-window fallback, arguments and failures', ()
   assert.ok(!events.some((e) => e.s.startsWith('sub-')));
   assert.match(report, /2 sub-agent rollouts skipped/);
   assert.deepEqual(events.filter((e) => e.kind === 'tool_error').map((e) => [e.tool, e.status]), Array(3).fill(['shell', 'exit 1']));
-  assert.match(forensics('retries'), /^3 calls, 3 failures\tcodex:retry .*npm test -- --seed=1 --token \[REDACTED:secret\]/);
+  assert.match(forensics('retries'), /^3 calls, 3 failures\tcodex:retry .*npm test -- --seed="1 --token \[REDACTED:secret\]/);
   assert.ok(!JSON.stringify(events).includes(S));
 });
 
@@ -376,7 +388,7 @@ test('Codex prompt history follows the session out of the project and back', () 
   ]);
   write(path.join(HOME, '.codex/history.jsonl'), [
     ['12:00:00', 'in the project'], ['12:05:00', 'still in the project'], ['12:10:00', 'first prompt elsewhere'],
-    ['12:15:00', 'second prompt elsewhere'], ['12:19:55', 'prompt elsewhere just before returning'], ['12:20:00', 'back in the project'],
+    ['12:15:00', 'second prompt elsewhere'], ['12:19:55', 'prompt elsewhere just before returning'], ['12:19:58.500', 'prompt elsewhere 1.5 s before returning'], ['12:20:00', 'back in the project'],
   ].map(([time, text]) => ({ session_id: 'wanders', ts: seconds(time), text })));
   extracted('codex');
   assert.deepEqual(forensics('history codex').trim().split('\n').map((l) => l.split('] ')[1]), ['in the project', 'still in the project', 'back in the project']);
@@ -393,13 +405,14 @@ test('project-local logs are capped, windowed and redacted', () => {
     '2026-01-01T23:59:59Z before the window', '  continuation of the old entry',
     `2026-01-02T10:00:00Z login --password "a ${S}"`, '  its continuation',
     '[INFO] 2026-01-03T00:00:00Z prefixed and after the window', 'INFO 2026-01-03T00:00:01Z prefixed too',
+    '[worker-1] 2026-01-03T00:00:02Z bracketed worker prefix', 'next retry: 2026-01-02T10:00:00Z prose inside the old entry',
     JSON.stringify({ timestamp: IN, message: 'json entry' }),
     '[2026-01-02 05:00:00,250-05:00] offset entry',
     '2026-01-02 11:00:00 no offset',
     '2026-01-03T00:00:00Z at the upper bound',
   ]);
   const [counts, ...entries] = body();
-  assert.match(counts, /^ {2}3 entries in the window, last 3 shown · 4 outside it · 1 not shown because their time has no offset/);
+  assert.match(counts, /^ {2}3 entries in the window, last 3 shown · 5 outside it · 1 not shown because their time has no offset/);
   assert.deepEqual(entries, [
     '2026-01-02T10:00:00Z 2026-01-02T10:00:00Z login --password [REDACTED:secret] ⏎   its continuation',
     `2026-01-02T10:00:00Z ${JSON.stringify({ timestamp: IN, message: 'json entry' })}`,
@@ -466,5 +479,19 @@ test('every bash block in the references parses', () => {
       const run = spawnSync('bash', ['-n'], { input: block, encoding: 'utf8', env });
       assert.equal(run.status, 0, `${name}: ${run.stderr}\n${block}`);
     }
+  }
+});
+
+test('compressed Codex rollouts are expanded and extracted like plain ones', () => {
+  const dir = path.join(HOME, '.codex/sessions/2026/01/02');
+  const plain = path.join(dir, 'rollout-2026-01-02T00-00-00-zipped.jsonl');
+  write(plain, [meta('zipped'), event('typed in a compressed rollout')]);
+  execFileSync('zstd', ['-q', '-f', '--rm', plain, '-o', plain + '.zst'], { env });
+  try {
+    const { report, events } = extracted('codex');
+    assert.deepEqual(users(events, 'zipped'), ['typed in a compressed rollout']);
+    assert.match(report, / 0 failed to parse/);
+  } finally {
+    fs.rmSync(plain + '.zst', { force: true });
   }
 });

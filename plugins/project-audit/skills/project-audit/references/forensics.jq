@@ -41,8 +41,7 @@ def error_class:
 # after a flag or NAME= prefix. The script handed to `sh -c` stays as written, and so does a word that is itself a
 # run of flags, unless its first flag names a credential.
 def argv_word:
-  if test("^--?(?![\\w-]*" + _keyword + "=)[\\w-]+=\\S*(?:\\s+--[\\w-]+\\s+[^\\s-]\\S*)+$"; "i") then .
-  elif test("[\\s\"'`]") then capture("^(?<p>--?[\\w-]+=|[A-Za-z_][\\w.-]*=|-[A-Za-z](?=[^\\s-]))?(?<v>[\\s\\S]*)$") | "\(.p // "")\(.v | tojson)" else . end;
+  if test("[\\s\"'`]") then capture("^(?<p>--?[\\w-]+=|[A-Za-z_][\\w.-]*=|-[A-Za-z](?=[^\\s-]))?(?<v>[\\s\\S]*)$") | "\(.p // "")\(.v | tojson)" else . end;
 def argv_text:
   map(tostring) as $a
   | [range($a | length) as $i
@@ -186,10 +185,10 @@ def select_tiers:
   | .[] | if .kind == "coverage" then .withheld = $w else . end;
 
 # Codex prompt history has no directory. A prompt belongs to the turn it started, whose directory is logged within
-# two seconds after it; otherwise to the directory already in force. A later change is a different turn. $cwds: [[ms, in this project], ...] for one session.
+# one second after it; otherwise to the directory already in force. A later change is a different turn. $cwds: [[ms, in this project], ...] for one session.
 def prompt_in_project($cwds):
   . as $ms
-  | (first($cwds[] | select(.[0] >= $ms and .[0] <= $ms + 2000)) // ($cwds | map(select(.[0] <= $ms)) | last)) as $at
+  | (first($cwds[] | select(.[0] >= $ms and .[0] <= $ms + 1000)) // ($cwds | map(select(.[0] <= $ms)) | last)) as $at
   | $at != null and $at[1];
 
 def local_excerpt: safe_excerpt("output"; 300) | .text // "(withheld: \(.withheld))";
@@ -198,7 +197,7 @@ def local_excerpt: safe_excerpt("output"; 300) | .text // "(withheld: \(.withhel
 # $offset ("Z", "+01:00" or "") applies to times written without one.
 def line_time($offset):
   def text_time:
-    (capture("^[^\\d\\n]{0,32}?(?<d>\\d{4}-\\d\\d-\\d\\d)[Tt ](?<t>\\d\\d:\\d\\d:\\d\\d)(?:[.,](?<f>\\d+))?(?: ?(?<z>[Zz]\\b|UTC|GMT|[+-]\\d\\d:?\\d\\d))?") // null) as $m
+    (capture("^(?:\\[(?![0-9])[^\\]\\n]{0,30}\\]|[A-Za-z][A-Za-z0-9_.-]{0,15}:?)?[ \\t]{0,3}\\[?(?<d>\\d{4}-\\d\\d-\\d\\d)[Tt ](?<t>\\d\\d:\\d\\d:\\d\\d)(?:[.,](?<f>\\d+))?(?: ?(?<z>[Zz]\\b|UTC|GMT|[+-]\\d\\d:?\\d\\d))?") // null) as $m
     | if $m == null then null
       else {ms: ("\($m.d)T\($m.t).\($m.f // "0")\(if $m.z == null then $offset elif $m.z | test("^[+-]") then $m.z else "Z" end)" | to_ms)} end;
   . as $line

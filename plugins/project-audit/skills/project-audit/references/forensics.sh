@@ -48,12 +48,37 @@ since_epoch() { run_jq -n -r --arg s "$SINCE" 'include "forensics"; $s | to_ms /
 list_files() {
   local dir pattern='*.jsonl' epoch
   epoch=$(since_epoch)
-  [ "$1" = codex ] && pattern='rollout-*.jsonl'
+  [ "$1" = codex ] && pattern='rollout-*.jsonl*'
   sources "$1" | while IFS= read -r dir; do
     [ -d "$dir" ] || continue
     if find --version >/dev/null 2>&1; then find "$dir/" -name "$pattern" -type f -printf '%T@\t%s\t%p\n'
     else find "$dir/" -name "$pattern" -type f -exec stat -f '%m%t%z%t%N' {} +; fi
   done | awk -F'\t' -v e="$epoch" '$1 >= e' | sort -rn
+}
+
+# Codex also stores rollouts zstd-compressed as rollout-*.jsonl.zst. Expand those into scratch so every later
+# step reads plain JSONL; a compressed copy whose plain file still exists is dropped, and one that cannot be
+# expanded is kept unreadable so coverage counts it.
+expand_compressed() {
+  local h=$1 out="$SCRATCH/$1" n=0 mtime size path plain dest
+  [ "$h" = codex ] || return 0
+  : > "$out-found.plain"
+  while IFS=$'\t' read -r mtime size path; do
+    case "$path" in
+      *.jsonl.zst)
+        plain=${path%.zst}
+        if [ -e "$plain" ]; then continue; fi
+        n=$((n + 1)); dest="$SCRATCH/codex-uncompressed/$n.jsonl"
+        mkdir -p "$SCRATCH/codex-uncompressed"
+        if command -v zstdcat >/dev/null 2>&1 && zstdcat -- "$path" > "$dest" 2>/dev/null; then
+          printf '%s\t%s\t%s\n' "$mtime" "$(wc -c < "$dest" | tr -d ' ')" "$dest"
+        else
+          rm -f "$dest"; printf '%s\t%s\t%s\n' "$mtime" "$size" "$path"
+        fi ;;
+      *) printf '%s\t%s\t%s\n' "$mtime" "$size" "$path" ;;
+    esac
+  done < "$out-found" > "$out-found.plain"
+  mv "$out-found.plain" "$out-found"
 }
 
 # path<TAB>match for every match of a pattern in the files listed on stdin. A batch with no match is not a failure.
@@ -66,6 +91,7 @@ discover() {
   local out="$SCRATCH/$h"
   : > "$out-unreadable"; : > "$out-readable"; : > "$out-capped"; : > "$out-files"; : > "$out-clone-roots"
   list_files "$h" > "$out-found" || die "listing $h logs failed"
+  expand_compressed "$h" || die "expanding compressed $h logs failed"
   while IFS=$'\t' read -r mtime size path; do
     if [ -r "$path" ]; then printf '%s\n' "$path" >> "$out-readable"; else printf '%s\n' "$path" >> "$out-unreadable"; fi
   done < "$out-found"
