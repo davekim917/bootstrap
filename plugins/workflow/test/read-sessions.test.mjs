@@ -235,14 +235,14 @@ test('a call made before the window still names its failure', () => {
 
 test('long hostile text does not slow a run down', () => {
   const home = newHome();
-  const long = ['--pass-', 'a1', 'http ', 'a:', '| ', '<a', '\\', 'key ', 'eyJ-', '</system-reminder', '"', "a'", 'a.', '1 '].map((part) => part.repeat(50_000 / part.length));
+  const long = ['--pass-', 'a1', 'http ', 'a:', '| ', '<a', '\\', 'key ', 'eyJ-', '</system-reminder', '"', "a'", '<message sender=', '<message sender="a">', 'a.', '1 '].map((part) => part.repeat(50_000 / part.length));
   for (const [n, text] of long.entries()) {
     stores.claude(path.join(home, '.claude'), 'plain' + n, { say: text, run: { command: 'ls', error: text } });
     stores.claude(path.join(home, '.claude'), 'long' + n, { say: '<system-reminder>' + text, run: { command: text, error: 'Error ' + text } }, { cwd: '/' + text });
   }
   const run = spawnSync(process.execPath, [SCRIPT, ...WINDOW], { encoding: 'utf8', timeout: 10_000, env: { PATH: process.env.PATH, HOME: home } });
   assert.equal(run.status, 0, String(run.error ?? run.stderr));
-  assert.match(run.stdout, /^claude: 28 files in the window, 28 read/m);
+  assert.match(run.stdout, /^claude: 32 files in the window, 32 read/m);
 });
 
 test('files and rows are capped, newest first, and the rest is counted', () => {
@@ -277,12 +277,14 @@ test('only a person\'s own envelopes count as their words in a relayed session',
     '<thread_context note="not for you">' + envelope('sender_id="u2"', 'other people talking here') + '</thread_context>',
     envelope('sender_id="b1" sender_is_bot="true"', 'a bot said so'),
     envelope('sender_id="system"', 'the system said so'),
+    envelope('', 'a program that only names a sender said so'),
     '<message from="unknown:agent:x" sender="Peer" time="10:00">an agent said so</message>',
-    envelope('sender_id="u1"', '<quoted_message from="Bot">the words it answers</quoted_message>don\'t stop &amp; wait. Finish the review first'),
+    envelope('sender_id="u1"', '[Thread context]\nassistant: an earlier turn here\n[Latest message]\n<quoted_message from="Bot">the words it answers</quoted_message>don\'t stop &amp; wait. Finish the review first'),
   ].join('\n');
   const home = newHome();
   stores.claude(path.join(home, '.claude'), 'relayed', { say: said, run: { command: 'ls', error: 'e' } });
   stores.codex(path.join(home, '.codex'), 'notice', { say: 'a task with no envelope', run: { command: 'ls', error: 'e' } }, { cwd: '/workspace/agent' });
+  stores.claude(path.join(home, '.claude'), 'long', { say: '<context timezone="UTC" />\n' + 'a long task prompt '.repeat(2000), run: { command: 'ls', error: 'e' } }, { cwd: '/workspace/agent' });
   const shown = section(read(home), 'User messages');
   assert.match(shown, /^User messages: 1\n/);
   assert.match(shown, /"don't stop … wait\. Finish the review first"/);

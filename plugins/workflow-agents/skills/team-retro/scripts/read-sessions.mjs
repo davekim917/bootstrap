@@ -293,11 +293,10 @@ function defaultRoots(env, home, problems) {
     }
   };
   const siblings = (dir, name) => names(dir).filter((entry) => entry === name || entry.startsWith(name + '-')).map((entry) => path.join(dir, entry));
-  const data = path.join(home, '.local/share');
   return [
     ...[env.CLAUDE_CONFIG_DIR, path.join(home, '.claude')].filter(Boolean).map((dir) => path.join(dir, 'projects')),
     ...[env.CODEX_HOME, ...siblings(home, '.codex')].filter(Boolean).flatMap((dir) => [path.join(dir, 'sessions'), path.join(dir, 'archived_sessions')]),
-    ...[env.OPENCODE_DB, env.XDG_DATA_HOME && path.join(env.XDG_DATA_HOME, 'opencode'), ...siblings(data, 'opencode')].filter(Boolean),
+    ...[env.OPENCODE_DB, env.XDG_DATA_HOME && path.join(env.XDG_DATA_HOME, 'opencode'), ...siblings(path.join(home, '.local/share'), 'opencode')].filter(Boolean),
     path.join(home, '.gemini/antigravity-cli/brain'),
   ];
 }
@@ -344,14 +343,17 @@ function withoutBlocks(text, opening) {
 
 /**
  * What a person wrote to the agent. NanoClaw relays people as <message> envelopes, so there nothing else is theirs, nor is
- * an envelope from a bot, the system or an agent. Same rule as addressedEnvelopes in plugins/orchestrate's dispatch-lib.mjs.
+ * an envelope from a bot, the system or an agent. The rule is addressedEnvelopes in plugins/orchestrate's dispatch-lib.mjs,
+ * and stricter: an envelope with no sender id came from a program, and earlier turns of a thread precede [Latest message].
  */
 function personsWords({ said, cwd, relayed }) {
   const text = withoutBlocks(said, HARNESS_BLOCKS).replace(/<\/?USER_REQUEST>/g, '\n');
-  if (text.length > 20_000 || !(relayed || 'NANOCLAW_ASSISTANT_NAME' in process.env || cwd?.startsWith('/workspace/') || /<message\b[^>]*\bsender=/.test(text))) return text;
-  return [...text.matchAll(/<message\b([^>]*)>([^]*?)<\/message>/g)]
-    .filter(([, sender]) => !/\bsender_id="system"|\bsender_is_bot="true"|\bfrom="unknown:agent:/.test(sender))
-    .map(([, , body]) => body.replace(/&(lt|gt|quot|amp);/g, (_, name) => ({ lt: '<', gt: '>', quot: '"', amp: '&' })[name]))
+  const [before, ...envelopes] = text.split(/<message\b(?=[^<>]{0,2000}\bsender=)/);
+  if (!envelopes.length && !relayed && !('NANOCLAW_ASSISTANT_NAME' in process.env) && !cwd?.startsWith('/workspace/')) return before;
+  return envelopes
+    .map((envelope) => envelope.split('</message>')[0].match(/^([^>]*)>([^]*)$/) ?? [])
+    .filter(([, sender = '']) => /\bsender_id="(?!system")/.test(sender) && !/\bsender_is_bot="true"|\bfrom="unknown:agent:/.test(sender))
+    .map(([, , body]) => body.split('[Latest message]\n').at(-1).replace(/&(lt|gt|quot|amp);/g, (_, name) => ({ lt: '<', gt: '>', quot: '"', amp: '&' })[name]))
     .join('\n');
 }
 
@@ -439,8 +441,7 @@ async function main(argv) {
         problems.push(label(file) + ' (' + (error instanceof RangeError ? 'too large' : error.code ?? error.name) + ')');
       }
     }
-    const left = Math.max(0, mine.length - opts.maxFiles);
-    console.log(harness + ': ' + (mine.length ? count(mine.length, 'file') + ' in the window, ' + stats.read + ' read, ' + left + ' over the file limit, ' + stats.large + ' too large, ' + stats.broken + ' unreadable, ' + count(stats.bad, 'bad line') + ', ' + count(stats.undated, 'undated record') + (stats.unknown ? ', ' + stats.unknown + ' with no record of who started them, counted as started by an agent' : '') : 'no session files found'));
+    console.log(harness + ': ' + (mine.length ? count(mine.length, 'file') + ' in the window, ' + stats.read + ' read, ' + Math.max(0, mine.length - opts.maxFiles) + ' over the file limit, ' + stats.large + ' too large, ' + stats.broken + ' unreadable, ' + count(stats.bad, 'bad line') + ', ' + count(stats.undated, 'undated record') + (stats.unknown ? ', ' + stats.unknown + ' with no record of who started them, counted as started by an agent' : '') : 'no session files found'));
   }
 
   const bySessions = ([, a], [, b]) => b.size - a.size;
