@@ -130,10 +130,24 @@ test('a credential-like flag without a value does not hide the credential flag a
   assert.ok(!jq('redact', 'curl --anyauth -u bob:' + S).includes(S));
   for (const text of [
     'curl --anyauth --user bob:' + S,
+    'curl --anyauth -s --user bob:' + S,
     'curl --proxy-anyauth --proxy-user bob:' + S,
     'tool --no-auth --token ' + S,
+    'tool --no-auth -v --token ' + S,
+    'tool --no-auth -password ' + S,
+    'keytool -storepasswd -storepass ' + S,
     'deploy --skip-auth --api-key ' + S,
-  ]) assert.ok(!jq('redact', text).includes(S), jq('redact', text));
+    'tool --password -fakeu next',
+    'tool --password -b-' + S + ' next',
+    'curl --cookie "a=' + S + '1; b=' + S + '2" \\\n  -b session=' + S + '3 https://example.com',
+    'curl --cookie a=' + S + '1; b=' + S + '2 \\\n  -b session=' + S + '3 https://example.com',
+    "bash -c 'curl -b session=" + S + " https://example.com'",
+  ]) {
+    const out = jq('redact', text);
+    assert.ok(!out.includes(S), out);
+    assert.ok(!out.includes('-fakeu'), out);
+    if (text.endsWith(' next')) assert.ok(out.endsWith(' next'), out);
+  }
   const argv = jq('include "forensics"; {command: ["tool", "--password", "--foo=x --bar ' + S + '"]} | call_text | redact', null);
   assert.ok(!String(argv).includes(S), String(argv));
 });
@@ -147,6 +161,9 @@ test('ordinary text survives redaction', () => {
     'https://unpkg.com/@scope/pkg@1.2.3/file',
     'accept the cookie banner, then run redis-cli -h cache ping',
     'https://example.com/list?sort=key&monkey=1',
+    'curl https://example.com && git checkout -b feature',
+    'curl https://example.com | git checkout -b feature',
+    'curl https://example.com; git checkout -b feature',
   ]) assert.equal(jq('redact', text), text);
 });
 
@@ -411,13 +428,15 @@ test('project-local logs are capped, windowed and redacted', () => {
     `2026-01-02T10:00:00Z login --password "a ${S}"`, '  its continuation',
     '[INFO] 2026-01-03T00:00:00Z prefixed and after the window', 'INFO 2026-01-03T00:00:01Z prefixed too',
     '[worker-1] 2026-01-03T00:00:02Z bracketed worker prefix', 'next retry: 2026-01-02T10:00:00Z prose inside the old entry',
+    'worker-1 2026-01-03T00:00:03Z bare worker prefix',
+    '[INFO] [worker] 2026-01-03T00:00:04Z double bracket prefix',
     JSON.stringify({ timestamp: IN, message: 'json entry' }),
     '[2026-01-02 05:00:00,250-05:00] offset entry',
     '2026-01-02 11:00:00 no offset',
     '2026-01-03T00:00:00Z at the upper bound',
   ]);
   const [counts, ...entries] = body();
-  assert.match(counts, /^ {2}3 entries in the window, last 3 shown · 5 outside it · 1 not shown because their time has no offset/);
+  assert.match(counts, /^ {2}3 entries in the window, last 3 shown · 7 outside it · 1 not shown because their time has no offset/);
   assert.deepEqual(entries, [
     '2026-01-02T10:00:00Z 2026-01-02T10:00:00Z login --password [REDACTED:secret] ⏎   its continuation',
     `2026-01-02T10:00:00Z ${JSON.stringify({ timestamp: IN, message: 'json entry' })}`,
@@ -523,4 +542,32 @@ test('backup copies of Codex rollouts are not read as logs', () => {
     fs.rmSync(plain, { force: true });
     fs.rmSync(plain + '.bak', { force: true });
   }
+});
+
+test('Codex prompt history does not pull stale pre-project prompts via the first-directory fallback', () => {
+  const at = (time) => '2026-01-02T' + time + 'Z';
+  const seconds = (time) => Math.floor(Date.parse(at(time)) / 1000);
+  write(codexFile('no-stale-fallback'), [
+    { type: 'session_meta', timestamp: at('12:00:00.000'), payload: { id: 'no-stale-fallback', session_id: 'no-stale-fallback', source: 'cli' } },
+    { type: 'turn_context', timestamp: at('12:00:01.400'), payload: { cwd: REPO } },
+    event('first in-project prompt', at('12:00:01.500')),
+  ]);
+  write(path.join(HOME, '.codex/history.jsonl'), [
+    { session_id: 'no-stale-fallback', ts: seconds('11:50:00'), text: 'stale prompt ten minutes earlier' },
+    { session_id: 'no-stale-fallback', ts: seconds('11:59:50'), text: 'stale prompt ten seconds earlier' },
+    { session_id: 'no-stale-fallback', ts: seconds('12:00:00'), text: 'first in-project prompt' },
+  ]);
+  extracted('codex');
+  assert.deepEqual(forensics('history codex').trim().split('\n').map((l) => l.split('] ')[1]), ['first in-project prompt']);
+});
+
+test('Codex: distinct env-only turns with the same length do not collapse across tiers', () => {
+  const at = (time) => '2026-01-02T' + time + 'Z';
+  write(codexFile('env-turns'), [
+    meta('env-turns'),
+    event('MODE=test', at('12:00:00.000')),
+    item('MODE=prod', at('12:00:01.000')),
+  ]);
+  const { events } = extracted('codex');
+  assert.deepEqual(users(events, 'env-turns'), ['[env line omitted]', '[env line omitted]']);
 });

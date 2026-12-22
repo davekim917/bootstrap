@@ -118,7 +118,7 @@ def render:
       class: (if .kind == "user" then ($t | strip_blocks | user_class) elif .kind == "tool_error" then ($t | error_class) else null end),
       chars: ($t | length), lines: ($t | split("\n") | length),
       excerpt: $x.text, withheld: $x.withheld }
-    + (if .tier then {norm: ($t | explode | map(select(. > 32)) | length)} else {} end)
+    + (if .tier then {norm: ($t | explode | map(select(. > 32)) | [length, (reduce .[] as $c (0; (. * 31 + $c) % 2147483647))])} else {} end)
     + (if .kind == "tool_call" then {sig: (if $x.text then $x.text | signature else "withheld:\($t | length)" end)} else {} end)
   | with_entries(select(.value != null));
 
@@ -141,7 +141,7 @@ def extract($h; $roots; $since; $until):
                (if ($r.type == "session_meta" or $r.type == "turn_context") then
                   .cwd = (($r.payload.cwd? | strings | select(. != "")) // .cwd)
                   | (.cwd // "" | under($roots)) as $mine
-                  | ($r.timestamp | to_ms) as $ms | if $ms then .cwds += [[$ms, $mine]] else . end
+                  | ($r.timestamp | to_ms) as $ms | if $ms and .cwd != null then .cwds += [[$ms, $mine]] else . end
                 else . end)
                | (if $r.type == "session_meta" and (.meta | not) then
                     .meta = true | .sid = $r.payload.id
@@ -188,7 +188,7 @@ def select_tiers:
 # one second after it; otherwise to the directory already in force. A later change is a different turn. $cwds: [[ms, in this project], ...] for one session.
 def prompt_in_project($cwds):
   . as $ms
-  | (first($cwds[] | select(.[0] >= $ms and .[0] <= $ms + 1000)) // ($cwds | map(select(.[0] <= $ms)) | last) // $cwds[0]) as $at
+  | (first($cwds[] | select(.[0] >= $ms and .[0] <= $ms + 1000)) // ($cwds | map(select(.[0] <= $ms)) | last) // ($cwds[0] | select(. != null and .[0] >= $ms and .[0] <= $ms + 5000))) as $at
   | $at != null and $at[1];
 
 def local_excerpt: safe_excerpt("output"; 300) | .text // "(withheld: \(.withheld))";
@@ -197,7 +197,7 @@ def local_excerpt: safe_excerpt("output"; 300) | .text // "(withheld: \(.withhel
 # $offset ("Z", "+01:00" or "") applies to times written without one.
 def line_time($offset):
   def text_time:
-    (capture("^(?:\\[(?![0-9])[^\\]\\n]{0,30}\\]|(?:(?i:trace|debug|info|notice|warn|warning|error|err|fatal|critical|crit)):?)?[ \\t]{0,3}\\[?(?<d>\\d{4}-\\d\\d-\\d\\d)[Tt ](?<t>\\d\\d:\\d\\d:\\d\\d)(?:[.,](?<f>\\d+))?(?: ?(?<z>[Zz]\\b|UTC|GMT|[+-]\\d\\d:?\\d\\d))?") // null) as $m
+    (capture("^(?:(?:\\[(?![0-9])[^\\]\\n]{0,30}\\][ \\t]{0,3}){1,2}(?:(?i:trace|debug|info|notice|warn|warning|error|err|fatal|critical|crit):?[ \\t]{0,3})?|[A-Za-z][A-Za-z0-9_./-]{0,30}(?::|[ \\t]*\\|)?[ \\t]{0,3}(?:\\[(?![0-9])[^\\]\\n]{0,30}\\][ \\t]{0,3})?)?\\[?(?<d>\\d{4}-\\d\\d-\\d\\d)[Tt ](?<t>\\d\\d:\\d\\d:\\d\\d)(?:[.,](?<f>\\d+))?(?: ?(?<z>[Zz]\\b|UTC|GMT|[+-]\\d\\d:?\\d\\d))?") // null) as $m
     | if $m == null then null
       else {ms: ("\($m.d)T\($m.t).\($m.f // "0")\(if $m.z == null then $offset elif $m.z | test("^[+-]") then $m.z else "Z" end)" | to_ms)} end;
   . as $line
