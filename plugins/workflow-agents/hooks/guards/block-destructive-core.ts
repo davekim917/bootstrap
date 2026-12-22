@@ -9108,10 +9108,10 @@ function codeLiteralsAt(code: string): Array<{ body: string; index: number }> {
     });
 }
 
-/** Whether interpreter code opens a database driver, read as code: an import spelled inside a string doesn't count. */
 /**
  * Code that launches psql or snow itself. A launch written inside a string is text the code holds, such as a test's
- * sample command, unless the code evaluates strings as code.
+ * sample command, unless the code evaluates strings as code. Any `exec(` counts as evaluating, a regular expression's
+ * method included, unless stringsNothingRuns proves otherwise.
  */
 function launchesDbClient(code: string): boolean {
     if (!DB_CLIENT_LAUNCH.test(code)) return false;
@@ -9120,11 +9120,18 @@ function launchesDbClient(code: string): boolean {
     const spans = [...code.matchAll(CODE_LITERAL)]
         .filter(m => !(m[0].includes('${') || (/^[rRbBuU]?[fF]/.test(m[0]) && m[0].includes('{'))))
         .map(m => [m.index!, m.index! + m[0].length] as const);
-    const launch = new RegExp(DB_CLIENT_LAUNCH.source, 'g');
-    for (const m of code.matchAll(launch)) if (!spans.some(([s, e]) => m.index! > s && m.index! < e)) return true;
-    return false;
+    return launchesOutside(code, spans);
 }
 
+/** Whether code launches a client anywhere outside `spans`. */
+function launchesOutside(code: string, spans: ReadonlyArray<readonly [number, number]>): boolean {
+    return [...code.matchAll(new RegExp(DB_CLIENT_LAUNCH.source, 'g'))].some(m => !spans.some(([s, e]) => m.index! > s && m.index! < e));
+}
+
+/**
+ * Whether interpreter code imports a database driver. In JavaScript an import spelled in a comment doesn't count; one
+ * spelled in a string does, unless stringsNothingRuns proves the string inert.
+ */
 function importsDbDriver(name: string, code: string): boolean {
     if (/^(?:python|pypy)/.test(name)) {
         // `import os; import psycopg2` on one line imports both.
@@ -9137,8 +9144,10 @@ function importsDbDriver(name: string, code: string): boolean {
         return false;
     }
     // In JavaScript the module is a string, so only one in import or require position names a module.
-    for (const m of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"`])([^'"`\n]+)\1/g)) if (JS_DRIVERS.test(m[2])) return true;
-    return false;
+    const named = [...code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"`])([^'"`\n]+)\1/g)].filter(m => JS_DRIVERS.test(m[2]));
+    if (!named.length || !JS_INTERPRETERS.test(name)) return named.length > 0;
+    const js = readJsTokens(code);
+    return !js || mayLoadDriver(js.tokens) || named.some(m => !inSpans(js.comments, m.index!));
 }
 
 /** The interpreter a step runs, past a runner such as §uv run§; null for any other step. */
@@ -9250,6 +9259,402 @@ function interpreterCode(cmd: ResolvedCommand, run: { name: string; args: string
         if (!read.length && !written?.length) unread = true;
     }
     return named();
+}
+
+// ── JavaScript whose strings nothing runs ────────────────────────────────────
+// A driver import or a psql launch spelled in a string is a sample only when nothing can run the string. That is proven
+// from the tokens of the file and of every module of its own it loads; whatever the proof doesn't cover keeps the card.
+
+const JS_INTERPRETERS = /^(?:node(?:js)?|bun|deno|tsx|ts-node(?:-esm)?|esno)$/;
+// Modules that neither run code, start a program nor open a connection. fs is here because the names that write a file
+// are in JS_RUNS_TEXT.
+const JS_INERT_MODULES = new Set([
+    'assert', 'assert/strict', 'buffer', 'console', 'constants', 'crypto', 'events', 'fs', 'fs/promises', 'os', 'path', 'path/posix', 'path/win32',
+    'perf_hooks', 'punycode', 'querystring', 'readline', 'readline/promises', 'stream', 'stream/consumers', 'stream/promises', 'stream/web',
+    'string_decoder', 'timers', 'timers/promises', 'tty', 'url', 'util', 'util/types', 'zlib',
+]);
+const JS_TEST_MODULES = new Set(['node:test', 'node:test/reporters', 'bun:test', 'vitest', '@jest/globals']);
+// Names that can run text as code, start a program, load a module by a computed name, reach the network, or write a file
+// that is then run. `node -e` has the built-in modules as globals, so their names are here too.
+const JS_RUNS_TEXT = new Set([
+    'eval', 'Function', 'AsyncFunction', 'GeneratorFunction', 'ShadowRealm', 'WebAssembly', 'Worker', 'SharedWorker', 'importScripts', 'constructor',
+    'runInThisContext', 'runInNewContext', 'runInContext', 'compileFunction', 'SourceTextModule', '_compile', '_load', '_eval',
+    'globalThis', 'global', 'Reflect', 'Bun', 'Deno', '$', 'require', 'createRequire', 'importActual', 'importMock', 'requireActual', 'requireMock',
+    'child_process', 'worker_threads', 'cluster', 'vm', 'repl', 'inspector', 'wasi', 'v8', 'net', 'tls', 'dgram', 'http', 'https', 'http2',
+    'exec', 'execSync', 'execFile', 'execFileSync', 'spawn', 'spawnSync', 'fork',
+    'binding', '_linkedBinding', 'dlopen', 'getBuiltinModule', 'mainModule', 'execve', 'fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest',
+    'writeFile', 'writeFileSync', 'appendFile', 'appendFileSync', 'createWriteStream', 'WriteStream', 'FileWriteStream', 'open', 'openSync',
+    'copyFile', 'copyFileSync', 'cp', 'cpSync', 'rename', 'renameSync', 'link', 'linkSync', 'symlink', 'symlinkSync',
+]);
+const JS_COMPUTED_ACCESS = new Set(['process', 'module', 'fs', 'fsp', 'fsPromises']);
+// After these words a `/` starts a regular expression.
+const JS_BEFORE_EXPRESSION = new Set(['return', 'typeof', 'case', 'in', 'do', 'else', 'void', 'delete', 'throw', 'new', 'instanceof', 'extends', 'default']);
+// Words that are names in some places and operators in others, so what a `/` or `<` after one means isn't certain.
+const JS_CONTEXTUAL = new Set(['of', 'yield', 'await', 'async', 'as', 'satisfies', 'is', 'keyof', 'infer', 'asserts']);
+const JS_HEAD_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+const JS_NUMBER = /(?:0[xXbBoO][\da-fA-F_]+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?)n?/y;
+const JS_NAME = /[\p{ID_Start}$_][\p{ID_Continue}$\u{200c}\u{200d}]*/uy;
+const JS_PUNCTUATOR = /=>|\?\.(?!\d)|\+\+|--|<<=?|<=|[{}()[\];,.<>=!+\-*%&|^~?:#@]/y;
+const JS_CLOSERS: Record<string, string> = { ')': '(', ']': '[', '}': '{' };
+const JS_PLACEHOLDER = '$' + '{';
+
+type JsToken = {
+    kind: 'name' | 'string' | 'template' | 'regex' | 'number' | 'mark';
+    text: string;               // a string's or a plain template's body as written; otherwise the token
+    start: number;
+    end: number;
+    newline: boolean;           // whether a line break comes before it
+    open?: number;              // a closing bracket's opening token; for any other token, the bracket it is inside
+    nested: boolean;            // inside a template's placeholder
+};
+
+/**
+ * The tokens and comments of JavaScript or TypeScript code, or null when they can't be told apart with certainty. Only a parser knows
+ * whether some `/` divides or starts a regular expression, and some `<` compares or starts JSX, so those are null.
+ */
+function readJsTokens(code: string): { tokens: JsToken[]; comments: Array<[number, number]> } | null {
+    if (/[\u{2028}\u{2029}]|<!--|-->/u.test(code)) return null;
+    const tokens: JsToken[] = [];
+    const comments: Array<[number, number]> = [];
+    const brackets: number[] = [];
+    let newline = false;
+    let at = code.startsWith('#!') ? endOfLine(code, 0) : 0;
+    const match = (re: RegExp) => {
+        re.lastIndex = at;
+        return re.exec(code)?.[0];
+    };
+    const push = (kind: JsToken['kind'], text: string, start: number, end: number) => {
+        tokens.push({ kind, text, start, end, newline, open: brackets.at(-1), nested: brackets.some(b => tokens[b].text === JS_PLACEHOLDER) });
+        newline = false;
+        at = end;
+    };
+    /** Whether an expression starts here, after the tokens so far; null when that isn't certain. */
+    const startsExpression = (): boolean | null => {
+        const last = tokens.at(-1);
+        if (!last) return true;
+        if (last.kind === 'name') {
+            if (isMember(tokens, tokens.length - 1)) return false;
+            return JS_CONTEXTUAL.has(last.text) ? null : JS_BEFORE_EXPRESSION.has(last.text);
+        }
+        if (last.kind !== 'mark' || last.text === ']') return false;
+        if (last.text === ')') {
+            let head = last.open! - 1;
+            if (tokens[head]?.text === 'await') head--;
+            return tokens[head]?.kind === 'name' && JS_HEAD_KEYWORDS.has(tokens[head].text) && !isMember(tokens, head) ? null : false;
+        }
+        if (['}', '++', '--', '>'].includes(last.text)) return null;
+        // TypeScript's `x!` ends a value; `!x` starts one.
+        const before = tokens.at(-2);
+        if (last.text === '!' && before && (before.kind !== 'mark' || /^[)\]}]$/.test(before.text))) return null;
+        return true;
+    };
+    /** Reads template text from `at` to its closing backtick or the next placeholder; false when neither comes. */
+    const template = (start: number): boolean => {
+        for (let i = at; i < code.length; i++) {
+            if (code[i] === '\\') i++;
+            else if (code[i] === '\x60') {
+                push('template', code.slice(start + 1, i), start, i + 1);
+                return true;
+            } else if (code.startsWith(JS_PLACEHOLDER, i)) {
+                push('mark', JS_PLACEHOLDER, i, i + 2);
+                brackets.push(tokens.length - 1);
+                return true;
+            }
+        }
+        return false;
+    };
+    while (at < code.length) {
+        const c = code[at];
+        if (/\s/.test(c)) {
+            if (c === '\n' || c === '\r') newline = true;
+            at++;
+        } else if (code.startsWith('//', at)) {
+            const end = endOfLine(code, at);
+            comments.push([at, end]);
+            at = end;
+        } else if (code.startsWith('/*', at)) {
+            const end = code.indexOf('*/', at + 2);
+            if (end < 0) return null;
+            if (/[\n\r]/.test(code.slice(at, end))) newline = true;
+            comments.push([at, end + 2]);
+            at = end + 2;
+        } else if (c === '"' || c === "'") {
+            let i = at + 1;
+            while (i < code.length && code[i] !== c && code[i] !== '\n' && code[i] !== '\r') i += code[i] !== '\\' ? 1 : code.startsWith('\r\n', i + 1) ? 3 : 2;
+            if (code[i] !== c) return null;
+            push('string', code.slice(at + 1, i), at, i + 1);
+        } else if (c === '\x60') {
+            if (!template(at++)) return null;
+        } else if (c === '/') {
+            const expression = startsExpression();
+            if (expression === null) return null;
+            if (!expression) {
+                push('mark', '/', at, at + 1);
+                continue;
+            }
+            let i = at + 1;
+            for (let inClass = false; code[i] !== '/' || inClass; i++) {
+                if (i >= code.length || code[i] === '\n' || code[i] === '\r') return null;
+                if (code[i] === '\\') i++;
+                else if (code[i] === '[') inClass = true;
+                else if (code[i] === ']') inClass = false;
+            }
+            const flags = /^[a-zA-Z]*/.exec(code.slice(i + 1, i + 12))![0];
+            // The v flag nests classes, so a `/` inside one is read differently.
+            if (flags.includes('v')) return null;
+            push('regex', code.slice(at, i + 1), at, i + 1 + flags.length);
+        } else {
+            const number = match(JS_NUMBER);
+            const name = number ? undefined : match(JS_NAME);
+            if (number || name) {
+                push(number ? 'number' : 'name', (number || name)!, at, at + (number || name)!.length);
+                continue;
+            }
+            const mark = match(JS_PUNCTUATOR);
+            if (!mark || (mark === '<' && startsExpression() !== false)) return null;
+            if (!/^[)\]}]$/.test(mark)) {
+                push('mark', mark, at, at + mark.length);
+                if (/^[([{]$/.test(mark)) brackets.push(tokens.length - 1);
+                continue;
+            }
+            const open = brackets.pop();
+            if (open === undefined) return null;
+            if (mark === '}' && tokens[open].text === JS_PLACEHOLDER) {
+                if (!template(at++)) return null;
+                continue;
+            }
+            if (tokens[open].text !== JS_CLOSERS[mark]) return null;
+            push('mark', mark, at, at + 1);
+            tokens.at(-1)!.open = open;
+        }
+    }
+    return brackets.length ? null : { tokens, comments };
+}
+
+function endOfLine(code: string, from: number): number {
+    const m = /[\n\r]/g;
+    m.lastIndex = from;
+    return m.exec(code)?.index ?? code.length;
+}
+
+/** Whether token `i` is a property read off a value: `.name` or `?.name`, not the name after a spread. */
+function isMember(tokens: JsToken[], i: number): boolean {
+    const before = tokens[i - 1];
+    if (before?.kind !== 'mark') return false;
+    return before.text === '?.' || (before.text === '.' && !(tokens[i - 2]?.text === '.' && tokens[i - 3]?.text === '.'));
+}
+
+/** Whether a module name is written out: a string or a template with no placeholder, and no escape. */
+function isPlainModuleName(t: JsToken | undefined): t is JsToken {
+    return (t?.kind === 'string' || t?.kind === 'template') && !t.text.includes('\\');
+}
+
+/** Whether the code loads a driver, or a module whose name isn't written out where it is loaded. */
+function mayLoadDriver(tokens: JsToken[]): boolean {
+    return tokens.some((t, i) => {
+        if (t.kind !== 'name') return false;
+        if (/^(?:createRequire|getBuiltinModule|_load)$/.test(t.text)) return true;
+        if (!/^(?:import|from|require)$/.test(t.text)) return false;
+        const next = tokens[i + 1];
+        if (next?.kind === 'string') return !isPlainModuleName(next) || JS_DRIVERS.test(next.text);
+        // `require` handed on under another name can load anything.
+        if (t.text === 'from' || next?.kind !== 'mark' || next.text !== '(') return t.text === 'require';
+        const name = tokens[i + 2];
+        return !isPlainModuleName(name) || !/^[),]$/.test(tokens[i + 3]?.text ?? '') || JS_DRIVERS.test(name.text);
+    });
+}
+
+/** Whether the value ending at token `i` is written as a regular expression: a literal, or RegExp(…). */
+function isRegexValue(tokens: JsToken[], i: number): boolean {
+    const t = tokens[i];
+    if (t?.kind === 'regex') return true;
+    return t?.kind === 'mark' && t.text === ')' && tokens[t.open! - 1]?.text === 'RegExp' && !isMember(tokens, t.open! - 1);
+}
+
+/** Whether the file binds `name` once, to a regular expression, and does nothing that could bind it again. */
+function boundToRegex(tokens: JsToken[], name: string): boolean {
+    let bound = false;
+    for (let k = 0; k < tokens.length; k++) {
+        if (tokens[k].kind !== 'name' || tokens[k].text !== name || isMember(tokens, k)) continue;
+        const before = tokens[k - 1];
+        const after = tokens[k + 1];
+        if (before?.kind === 'name' && /^(?:const|let|var)$/.test(before.text)) {
+            const equals = after?.text === ':' && tokens[k + 2]?.text === 'RegExp' ? k + 3 : k + 1;
+            if (bound || tokens[equals]?.text !== '=') return false;
+            let value = tokens[equals + 1]?.text === 'new' ? equals + 2 : equals + 1;
+            if (tokens[value]?.text === 'RegExp' && tokens[value + 1]?.text === '(') {
+                const open = value + 1;
+                value = tokens.findIndex((c, n) => n > open && c.text === ')' && c.open === open);
+            }
+            // The value has to end there: `/x/.exec(s)` and `/x/ ? a : b` bind something else.
+            const next = tokens[value + 1];
+            const ends = next === undefined || next.text === ';' || next.text === ',' || (next.newline && next.kind === 'name');
+            if (!ends || !isRegexValue(tokens, value)) return false;
+            bound = true;
+            continue;
+        }
+        if (after?.kind === 'mark' && (after.text === '.' || after.text === '?.')) continue;
+        // An argument of a method call only reads it. A parameter, an assignment or a pattern can bind it again.
+        const list = tokens[k].open;
+        const argument = list !== undefined && tokens[list].text === '(' && isMember(tokens, list - 1)
+            && /^[(,]$/.test(before?.text ?? '') && /^[),]$/.test(after?.text ?? '');
+        if (!argument) return false;
+    }
+    return bound;
+}
+
+/**
+ * What a file of JavaScript holds when nothing in it can run text: the spans of its plain strings, and the relative
+ * modules it loads. Null when something can, or when that isn't certain.
+ */
+function inertJs(code: string): { strings: Array<[number, number]>; modules: string[] } | null {
+    const tokens = readJsTokens(code)?.tokens;
+    if (!tokens) return null;
+    const modules: string[] = [];
+    const regexNames = new Map<string, boolean>();
+    const loads = (t: JsToken | undefined): boolean => {
+        if (!isPlainModuleName(t)) return false;
+        if (/^\.\.?\//.test(t.text)) {
+            modules.push(t.text);
+            return true;
+        }
+        return JS_TEST_MODULES.has(t.text) || JS_INERT_MODULES.has(t.text.replace(/^node:/, ''));
+    };
+    const holdsRegex = (i: number): boolean => {
+        const t = tokens[i];
+        if (t?.kind !== 'name' || isMember(tokens, i)) return isRegexValue(tokens, i);
+        if (!regexNames.has(t.text)) regexNames.set(t.text, boundToRegex(tokens, t.text));
+        return regexNames.get(t.text)!;
+    };
+    for (let i = 0; i < tokens.length; i++) {
+        const t = tokens[i];
+        const next = tokens[i + 1];
+        const called = next?.kind === 'mark' && next.text === '(';
+        const member = isMember(tokens, i);
+        if ((t.kind === 'string' || t.kind === 'template') && JS_RUNS_TEXT.has(t.text) && tokens[i - 1]?.text === '[' && next?.text === ']') return null;
+        if (t.kind !== 'name') continue;
+        if (t.text === 'import' && !member) {
+            if (called) {
+                if (!loads(tokens[i + 2]) || !/^[),]$/.test(tokens[i + 3]?.text ?? '')) return null;
+            } else if (next?.kind === 'string') {
+                if (!loads(next)) return null;
+            } else if (next?.text !== '.') {
+                let from = i + 1;
+                while (tokens[from] && !(tokens[from].text === 'from' && tokens[from + 1]?.kind === 'string')) {
+                    if (tokens[from].kind !== 'name' && !/^[{},*]$/.test(tokens[from].text)) return null;
+                    from++;
+                }
+                if (!tokens[from]) return null;
+            }
+        } else if (t.text === 'from' && next?.kind === 'string') {
+            if (!loads(next)) return null;
+        } else if (t.text === 'require' && !member && called) {
+            if (!loads(tokens[i + 2]) || tokens[i + 3]?.text !== ')') return null;
+        } else if (t.text === 'constructor' && !member && called) {
+            continue;
+        } else if (t.text === 'exec' && member && called) {
+            if (!holdsRegex(i - 2)) return null;
+        } else if (JS_RUNS_TEXT.has(t.text) || (called && (t.text === 'compile' || t.text === 'with'))) {
+            return null;
+        } else if (JS_COMPUTED_ACCESS.has(t.text) && (next?.text === '[' || (next?.text === '?.' && tokens[i + 2]?.text === '['))) {
+            return null;
+        }
+    }
+    // A template with placeholders is no plain string: its head is not a token and its tail starts at a `}`.
+    const plain = tokens.filter(t => !t.nested && (t.kind === 'string' || (t.kind === 'template' && code[t.start] === '\x60')));
+    return { strings: plain.map(t => [t.start, t.end]), modules };
+}
+
+// Past either limit the proof stops and the card stays, so a long line or a large program can't make the guard slow.
+const JS_MODULES_MAX = 64;
+const LINE_STEPS_MAX = 64;
+// Options that load another module before the script.
+const JS_PRELOAD_OPTION = /^(?:-r|--require|--import|--preload|--loader|--experimental-loader|--experimental-config-file|--config|-c)(?:=|$)/;
+// Commands that treat what they read as text, or read nothing.
+const TEXT_FILTERS = new Set(['cat', 'tail', 'head', 'grep', 'egrep', 'fgrep', 'rg', 'cut', 'sort', 'uniq', 'wc', 'tr', 'jq', 'tee', 'nl', 'column', 'ls', 'rm', 'stat', 'echo', 'test', '[']);
+const LOG_FILE = /^(?:\/dev\/(?:null|stdout|stderr)|&[12]|[^*?]*\.(?:log|out|txt|json|tap))$/;
+
+/** Where a step's output is saved: its redirects, and the files tee writes. */
+function savedTo(cmd: ResolvedCommand): string[] {
+    return [...new Set([...(cmd.stdoutFiles ?? []), ...(cmd.stdoutLast ? [cmd.stdoutLast] : [])]), ...(cmd.name === 'tee' ? cmd.args.filter(a => !a.startsWith('-')) : [])];
+}
+
+/** Whether what a step prints stays text: only text filters read it, or a log it is saved to, and what they save. */
+function outputStaysText(cmd: ResolvedCommand): boolean {
+    const script = cmd.script;
+    if (!script || cmd.pos === undefined || cmd.argsAreValues) return false;
+    // A redirect on a group, a loop or the shell itself isn't on the step, and a preload can come from the environment.
+    if (/(?:[)}]|\b(?:done|fi|esac|exec))\s*\d*(?:>|&>)|\b(?:NODE|BUN)_OPTIONS\b/.test(script.command)) return false;
+    const logs = new Map<string, number>();
+    const occurrences = (text: string, part: string) => text.split(part).length - 1;
+    // Notes the logs a step saves and the times its own words name one; false when it saves to any other file.
+    const note = (step: ResolvedCommand, words: string[]): boolean => {
+        const saved = savedTo(step);
+        for (const f of saved) if (!f.startsWith('/dev/') && !f.startsWith('&')) logs.set(basename(f), logs.get(basename(f)) ?? 0);
+        for (const name of logs.keys()) logs.set(name, logs.get(name)! + [...saved.filter(f => !words.includes(f)), ...words].reduce((n, w) => n + occurrences(w, name), 0));
+        return saved.every(f => LOG_FILE.test(f));
+    };
+    if (!note(cmd, cmd.args)) return false;
+    const steps = extractCommands(script.command);
+    if (steps.length > LINE_STEPS_MAX) return false;
+    for (const other of steps) {
+        if (other.pos === cmd.pos) continue;
+        const words = [...other.args, ...(other.stdinFiles ?? [])];
+        const reads = other.pipedInput !== undefined || (other.pos !== undefined && script.pipedInto.has(other.pos))
+            || [...logs.keys()].some(name => words.some(w => w.includes(name) || /[*?]/.test(w)));
+        if (reads && (!TEXT_FILTERS.has(other.name) || !note(other, words))) return false;
+    }
+    // A log the line names anywhere else, in a variable or as a command, can be run from there.
+    return [...logs].every(([name, named]) => occurrences(script.command, name) === named);
+}
+
+/** Whether the shell fills in part of a step's words or its here-document, which can add code the guard doesn't see. */
+function shellFillsIn(cmd: ResolvedCommand): boolean {
+    if (cmd.stdinExpanded?.some(w => /[$\x60]/.test(w.plain))) return true;
+    if (!cmd.args.some(a => /[$\x60]/.test(a))) return false;
+    const words = argumentWords(cmd);
+    return !words.length || words.some(w => /[$\x60]/.test(withoutSingleQuoted(w.word)));
+}
+
+/**
+ * The spans of the plain strings in each source of a JavaScript step, when nothing in the program, the modules of its
+ * own it loads, or the rest of the line can run what they hold. Null when that isn't proven.
+ */
+function stringsNothingRuns(cmd: ResolvedCommand, run: { name: string; args: string[] }, read: InterpreterCode): Array<Array<[number, number]>> | null {
+    if (!JS_INTERPRETERS.test(run.name) || read.unread || run.args.some(a => JS_PRELOAD_OPTION.test(a))) return null;
+    if (read.sources.some(s => s.path === undefined) && [cmd, ...(cmd.script?.writes ?? []).map(w => w.writer)].some(shellFillsIn)) return null;
+    // Code piped in can hold what a program printed, which isn't read.
+    if (cmd.pipedInput || cmd.script?.pipedInto.has(cmd.pos ?? -1) || !outputStaysText(cmd)) return null;
+    const spans: Array<Array<[number, number]>> = [];
+    const queue: Array<{ from: string; module: string }> = [];
+    const visit = (code: string, path: string | undefined): Array<[number, number]> | null => {
+        const js = inertJs(code);
+        if (!js || (js.modules.length && path === undefined)) return null;
+        queue.push(...js.modules.map(module => ({ from: path!, module })));
+        return js.strings;
+    };
+    for (const s of read.sources) {
+        // Code on stdin loads its modules from the directory it runs in, not from the file it was read from.
+        const named = s.path !== undefined && run.args.some(a => basename(a) === basename(s.path!));
+        const strings = visit(s.text, named ? s.path : undefined);
+        if (!strings) return null;
+        spans.push(strings);
+    }
+    const seen = new Set<string>();
+    for (const { from, module } of queue) {
+        try {
+            const path = realpathSync(pathResolve(dirname(realpathSync(from)), module));
+            if (seen.has(path)) continue;
+            seen.add(path);
+            const st = statSync(path);
+            if (seen.size > JS_MODULES_MAX || !st.isFile() || st.size > SQL_FILE_MAX_BYTES || writesTo(path, cmd)?.length !== 0) return null;
+            if (/\.json$/.test(path)) continue;
+            if (!/\.[cm]?[jt]s$/.test(path) || !visit(readFileSync(path, 'utf-8'), path)) return null;
+        } catch {
+            return null;
+        }
+    }
+    return spans;
 }
 
 /** Line starts of `code`, for turning an offset into a line number. */
@@ -9416,6 +9821,9 @@ function readInterpreterDb(cmd: ResolvedCommand): InterpreterDbVerdict {
     const fix = interpreterDbFix(run.name);
     // Only SQL the code spells out is judged: SQL it builds, loads from a computed path or can't be read is left alone.
     if (!importsDbDriver(run.name, code) && !launchesDbClient(code)) return none;
+    // The proof loads only modules that hold no driver, so what is left is a launch written outside its strings.
+    const inert = stringsNothingRuns(cmd, run, read);
+    if (inert && read.sources.every((s, i) => !launchesOutside(s.text, inert[i]))) return none;
     // Each literal keeps the offset it starts at; only the statement a card quotes is located.
     const outer = [...code.matchAll(CODE_LITERAL)];
     const literals: Array<{ body: string; at: number | CodePlace }> = codeLiteralsAt(code).map(l => ({ body: l.body, at: l.index }));

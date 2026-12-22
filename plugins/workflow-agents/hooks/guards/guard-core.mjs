@@ -15088,11 +15088,10 @@ function launchesDbClient(code) {
   if (/\b(?:exec|eval|compile|Function|runInThisContext|runInNewContext)\s*\(|\brunpy\b/.test(code))
     return true;
   const spans = [...code.matchAll(CODE_LITERAL)].filter((m) => !(m[0].includes("${") || /^[rRbBuU]?[fF]/.test(m[0]) && m[0].includes("{"))).map((m) => [m.index, m.index + m[0].length]);
-  const launch = new RegExp(DB_CLIENT_LAUNCH.source, "g");
-  for (const m of code.matchAll(launch))
-    if (!spans.some(([s, e]) => m.index > s && m.index < e))
-      return true;
-  return false;
+  return launchesOutside(code, spans);
+}
+function launchesOutside(code, spans) {
+  return [...code.matchAll(new RegExp(DB_CLIENT_LAUNCH.source, "g"))].some((m) => !spans.some(([s, e]) => m.index > s && m.index < e));
 }
 function importsDbDriver(name, code) {
   if (/^(?:python|pypy)/.test(name)) {
@@ -15105,10 +15104,11 @@ function importsDbDriver(name, code) {
     }
     return false;
   }
-  for (const m of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"`])([^'"`\n]+)\1/g))
-    if (JS_DRIVERS.test(m[2]))
-      return true;
-  return false;
+  const named = [...code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"`])([^'"`\n]+)\1/g)].filter((m) => JS_DRIVERS.test(m[2]));
+  if (!named.length || !JS_INTERPRETERS.test(name))
+    return named.length > 0;
+  const js = readJsTokens(code);
+  return !js || mayLoadDriver(js.tokens) || named.some((m) => !inSpans(js.comments, m.index));
 }
 function interpreterOf(cmd) {
   if (INTERPRETERS.test(cmd.name))
@@ -15331,6 +15331,503 @@ function interpreterCode(cmd, run) {
   }
   return named();
 }
+var JS_INTERPRETERS = /^(?:node(?:js)?|bun|deno|tsx|ts-node(?:-esm)?|esno)$/;
+var JS_INERT_MODULES = new Set([
+  "assert",
+  "assert/strict",
+  "buffer",
+  "console",
+  "constants",
+  "crypto",
+  "events",
+  "fs",
+  "fs/promises",
+  "os",
+  "path",
+  "path/posix",
+  "path/win32",
+  "perf_hooks",
+  "punycode",
+  "querystring",
+  "readline",
+  "readline/promises",
+  "stream",
+  "stream/consumers",
+  "stream/promises",
+  "stream/web",
+  "string_decoder",
+  "timers",
+  "timers/promises",
+  "tty",
+  "url",
+  "util",
+  "util/types",
+  "zlib"
+]);
+var JS_TEST_MODULES = new Set(["node:test", "node:test/reporters", "bun:test", "vitest", "@jest/globals"]);
+var JS_RUNS_TEXT = new Set([
+  "eval",
+  "Function",
+  "AsyncFunction",
+  "GeneratorFunction",
+  "ShadowRealm",
+  "WebAssembly",
+  "Worker",
+  "SharedWorker",
+  "importScripts",
+  "constructor",
+  "runInThisContext",
+  "runInNewContext",
+  "runInContext",
+  "compileFunction",
+  "SourceTextModule",
+  "_compile",
+  "_load",
+  "_eval",
+  "globalThis",
+  "global",
+  "Reflect",
+  "Bun",
+  "Deno",
+  "$",
+  "require",
+  "createRequire",
+  "importActual",
+  "importMock",
+  "requireActual",
+  "requireMock",
+  "child_process",
+  "worker_threads",
+  "cluster",
+  "vm",
+  "repl",
+  "inspector",
+  "wasi",
+  "v8",
+  "net",
+  "tls",
+  "dgram",
+  "http",
+  "https",
+  "http2",
+  "exec",
+  "execSync",
+  "execFile",
+  "execFileSync",
+  "spawn",
+  "spawnSync",
+  "fork",
+  "binding",
+  "_linkedBinding",
+  "dlopen",
+  "getBuiltinModule",
+  "mainModule",
+  "execve",
+  "fetch",
+  "WebSocket",
+  "EventSource",
+  "XMLHttpRequest",
+  "writeFile",
+  "writeFileSync",
+  "appendFile",
+  "appendFileSync",
+  "createWriteStream",
+  "WriteStream",
+  "FileWriteStream",
+  "open",
+  "openSync",
+  "copyFile",
+  "copyFileSync",
+  "cp",
+  "cpSync",
+  "rename",
+  "renameSync",
+  "link",
+  "linkSync",
+  "symlink",
+  "symlinkSync"
+]);
+var JS_COMPUTED_ACCESS = new Set(["process", "module", "fs", "fsp", "fsPromises"]);
+var JS_BEFORE_EXPRESSION = new Set(["return", "typeof", "case", "in", "do", "else", "void", "delete", "throw", "new", "instanceof", "extends", "default"]);
+var JS_CONTEXTUAL = new Set(["of", "yield", "await", "async", "as", "satisfies", "is", "keyof", "infer", "asserts"]);
+var JS_HEAD_KEYWORDS = new Set(["if", "while", "for", "with"]);
+var JS_NUMBER = /(?:0[xXbBoO][\da-fA-F_]+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?)n?/y;
+var JS_NAME = /[\p{ID_Start}$_][\p{ID_Continue}$\u{200c}\u{200d}]*/uy;
+var JS_PUNCTUATOR = /=>|\?\.(?!\d)|\+\+|--|<<=?|<=|[{}()[\];,.<>=!+\-*%&|^~?:#@]/y;
+var JS_CLOSERS = { ")": "(", "]": "[", "}": "{" };
+var JS_PLACEHOLDER = "$" + "{";
+function readJsTokens(code) {
+  if (/[\u{2028}\u{2029}]|<!--|-->/u.test(code))
+    return null;
+  const tokens = [];
+  const comments = [];
+  const brackets = [];
+  let newline = false;
+  let at = code.startsWith("#!") ? endOfLine(code, 0) : 0;
+  const match = (re) => {
+    re.lastIndex = at;
+    return re.exec(code)?.[0];
+  };
+  const push = (kind, text, start, end) => {
+    tokens.push({ kind, text, start, end, newline, open: brackets.at(-1), nested: brackets.some((b) => tokens[b].text === JS_PLACEHOLDER) });
+    newline = false;
+    at = end;
+  };
+  const startsExpression = () => {
+    const last = tokens.at(-1);
+    if (!last)
+      return true;
+    if (last.kind === "name") {
+      if (isMember(tokens, tokens.length - 1))
+        return false;
+      return JS_CONTEXTUAL.has(last.text) ? null : JS_BEFORE_EXPRESSION.has(last.text);
+    }
+    if (last.kind !== "mark" || last.text === "]")
+      return false;
+    if (last.text === ")") {
+      let head = last.open - 1;
+      if (tokens[head]?.text === "await")
+        head--;
+      return tokens[head]?.kind === "name" && JS_HEAD_KEYWORDS.has(tokens[head].text) && !isMember(tokens, head) ? null : false;
+    }
+    if (["}", "++", "--", ">"].includes(last.text))
+      return null;
+    const before = tokens.at(-2);
+    if (last.text === "!" && before && (before.kind !== "mark" || /^[)\]}]$/.test(before.text)))
+      return null;
+    return true;
+  };
+  const template = (start) => {
+    for (let i = at;i < code.length; i++) {
+      if (code[i] === "\\")
+        i++;
+      else if (code[i] === "`") {
+        push("template", code.slice(start + 1, i), start, i + 1);
+        return true;
+      } else if (code.startsWith(JS_PLACEHOLDER, i)) {
+        push("mark", JS_PLACEHOLDER, i, i + 2);
+        brackets.push(tokens.length - 1);
+        return true;
+      }
+    }
+    return false;
+  };
+  while (at < code.length) {
+    const c = code[at];
+    if (/\s/.test(c)) {
+      if (c === `
+` || c === "\r")
+        newline = true;
+      at++;
+    } else if (code.startsWith("//", at)) {
+      const end = endOfLine(code, at);
+      comments.push([at, end]);
+      at = end;
+    } else if (code.startsWith("/*", at)) {
+      const end = code.indexOf("*/", at + 2);
+      if (end < 0)
+        return null;
+      if (/[\n\r]/.test(code.slice(at, end)))
+        newline = true;
+      comments.push([at, end + 2]);
+      at = end + 2;
+    } else if (c === '"' || c === "'") {
+      let i = at + 1;
+      while (i < code.length && code[i] !== c && code[i] !== `
+` && code[i] !== "\r")
+        i += code[i] !== "\\" ? 1 : code.startsWith(`\r
+`, i + 1) ? 3 : 2;
+      if (code[i] !== c)
+        return null;
+      push("string", code.slice(at + 1, i), at, i + 1);
+    } else if (c === "`") {
+      if (!template(at++))
+        return null;
+    } else if (c === "/") {
+      const expression = startsExpression();
+      if (expression === null)
+        return null;
+      if (!expression) {
+        push("mark", "/", at, at + 1);
+        continue;
+      }
+      let i = at + 1;
+      for (let inClass = false;code[i] !== "/" || inClass; i++) {
+        if (i >= code.length || code[i] === `
+` || code[i] === "\r")
+          return null;
+        if (code[i] === "\\")
+          i++;
+        else if (code[i] === "[")
+          inClass = true;
+        else if (code[i] === "]")
+          inClass = false;
+      }
+      const flags = /^[a-zA-Z]*/.exec(code.slice(i + 1, i + 12))[0];
+      if (flags.includes("v"))
+        return null;
+      push("regex", code.slice(at, i + 1), at, i + 1 + flags.length);
+    } else {
+      const number = match(JS_NUMBER);
+      const name = number ? undefined : match(JS_NAME);
+      if (number || name) {
+        push(number ? "number" : "name", number || name, at, at + (number || name).length);
+        continue;
+      }
+      const mark = match(JS_PUNCTUATOR);
+      if (!mark || mark === "<" && startsExpression() !== false)
+        return null;
+      if (!/^[)\]}]$/.test(mark)) {
+        push("mark", mark, at, at + mark.length);
+        if (/^[([{]$/.test(mark))
+          brackets.push(tokens.length - 1);
+        continue;
+      }
+      const open = brackets.pop();
+      if (open === undefined)
+        return null;
+      if (mark === "}" && tokens[open].text === JS_PLACEHOLDER) {
+        if (!template(at++))
+          return null;
+        continue;
+      }
+      if (tokens[open].text !== JS_CLOSERS[mark])
+        return null;
+      push("mark", mark, at, at + 1);
+      tokens.at(-1).open = open;
+    }
+  }
+  return brackets.length ? null : { tokens, comments };
+}
+function endOfLine(code, from) {
+  const m = /[\n\r]/g;
+  m.lastIndex = from;
+  return m.exec(code)?.index ?? code.length;
+}
+function isMember(tokens, i) {
+  const before = tokens[i - 1];
+  if (before?.kind !== "mark")
+    return false;
+  return before.text === "?." || before.text === "." && !(tokens[i - 2]?.text === "." && tokens[i - 3]?.text === ".");
+}
+function isPlainModuleName(t) {
+  return (t?.kind === "string" || t?.kind === "template") && !t.text.includes("\\");
+}
+function mayLoadDriver(tokens) {
+  return tokens.some((t, i) => {
+    if (t.kind !== "name")
+      return false;
+    if (/^(?:createRequire|getBuiltinModule|_load)$/.test(t.text))
+      return true;
+    if (!/^(?:import|from|require)$/.test(t.text))
+      return false;
+    const next = tokens[i + 1];
+    if (next?.kind === "string")
+      return !isPlainModuleName(next) || JS_DRIVERS.test(next.text);
+    if (t.text === "from" || next?.kind !== "mark" || next.text !== "(")
+      return t.text === "require";
+    const name = tokens[i + 2];
+    return !isPlainModuleName(name) || !/^[),]$/.test(tokens[i + 3]?.text ?? "") || JS_DRIVERS.test(name.text);
+  });
+}
+function isRegexValue(tokens, i) {
+  const t = tokens[i];
+  if (t?.kind === "regex")
+    return true;
+  return t?.kind === "mark" && t.text === ")" && tokens[t.open - 1]?.text === "RegExp" && !isMember(tokens, t.open - 1);
+}
+function boundToRegex(tokens, name) {
+  let bound = false;
+  for (let k = 0;k < tokens.length; k++) {
+    if (tokens[k].kind !== "name" || tokens[k].text !== name || isMember(tokens, k))
+      continue;
+    const before = tokens[k - 1];
+    const after = tokens[k + 1];
+    if (before?.kind === "name" && /^(?:const|let|var)$/.test(before.text)) {
+      const equals = after?.text === ":" && tokens[k + 2]?.text === "RegExp" ? k + 3 : k + 1;
+      if (bound || tokens[equals]?.text !== "=")
+        return false;
+      let value = tokens[equals + 1]?.text === "new" ? equals + 2 : equals + 1;
+      if (tokens[value]?.text === "RegExp" && tokens[value + 1]?.text === "(") {
+        const open = value + 1;
+        value = tokens.findIndex((c, n) => n > open && c.text === ")" && c.open === open);
+      }
+      const next = tokens[value + 1];
+      const ends = next === undefined || next.text === ";" || next.text === "," || next.newline && next.kind === "name";
+      if (!ends || !isRegexValue(tokens, value))
+        return false;
+      bound = true;
+      continue;
+    }
+    if (after?.kind === "mark" && (after.text === "." || after.text === "?."))
+      continue;
+    const list = tokens[k].open;
+    const argument = list !== undefined && tokens[list].text === "(" && isMember(tokens, list - 1) && /^[(,]$/.test(before?.text ?? "") && /^[),]$/.test(after?.text ?? "");
+    if (!argument)
+      return false;
+  }
+  return bound;
+}
+function inertJs(code) {
+  const tokens = readJsTokens(code)?.tokens;
+  if (!tokens)
+    return null;
+  const modules = [];
+  const regexNames = new Map;
+  const loads = (t) => {
+    if (!isPlainModuleName(t))
+      return false;
+    if (/^\.\.?\//.test(t.text)) {
+      modules.push(t.text);
+      return true;
+    }
+    return JS_TEST_MODULES.has(t.text) || JS_INERT_MODULES.has(t.text.replace(/^node:/, ""));
+  };
+  const holdsRegex = (i) => {
+    const t = tokens[i];
+    if (t?.kind !== "name" || isMember(tokens, i))
+      return isRegexValue(tokens, i);
+    if (!regexNames.has(t.text))
+      regexNames.set(t.text, boundToRegex(tokens, t.text));
+    return regexNames.get(t.text);
+  };
+  for (let i = 0;i < tokens.length; i++) {
+    const t = tokens[i];
+    const next = tokens[i + 1];
+    const called = next?.kind === "mark" && next.text === "(";
+    const member = isMember(tokens, i);
+    if ((t.kind === "string" || t.kind === "template") && JS_RUNS_TEXT.has(t.text) && tokens[i - 1]?.text === "[" && next?.text === "]")
+      return null;
+    if (t.kind !== "name")
+      continue;
+    if (t.text === "import" && !member) {
+      if (called) {
+        if (!loads(tokens[i + 2]) || !/^[),]$/.test(tokens[i + 3]?.text ?? ""))
+          return null;
+      } else if (next?.kind === "string") {
+        if (!loads(next))
+          return null;
+      } else if (next?.text !== ".") {
+        let from = i + 1;
+        while (tokens[from] && !(tokens[from].text === "from" && tokens[from + 1]?.kind === "string")) {
+          if (tokens[from].kind !== "name" && !/^[{},*]$/.test(tokens[from].text))
+            return null;
+          from++;
+        }
+        if (!tokens[from])
+          return null;
+      }
+    } else if (t.text === "from" && next?.kind === "string") {
+      if (!loads(next))
+        return null;
+    } else if (t.text === "require" && !member && called) {
+      if (!loads(tokens[i + 2]) || tokens[i + 3]?.text !== ")")
+        return null;
+    } else if (t.text === "constructor" && !member && called) {
+      continue;
+    } else if (t.text === "exec" && member && called) {
+      if (!holdsRegex(i - 2))
+        return null;
+    } else if (JS_RUNS_TEXT.has(t.text) || called && (t.text === "compile" || t.text === "with")) {
+      return null;
+    } else if (JS_COMPUTED_ACCESS.has(t.text) && (next?.text === "[" || next?.text === "?." && tokens[i + 2]?.text === "[")) {
+      return null;
+    }
+  }
+  const plain = tokens.filter((t) => !t.nested && (t.kind === "string" || t.kind === "template" && code[t.start] === "`"));
+  return { strings: plain.map((t) => [t.start, t.end]), modules };
+}
+var JS_MODULES_MAX = 64;
+var LINE_STEPS_MAX = 64;
+var JS_PRELOAD_OPTION = /^(?:-r|--require|--import|--preload|--loader|--experimental-loader|--experimental-config-file|--config|-c)(?:=|$)/;
+var TEXT_FILTERS = new Set(["cat", "tail", "head", "grep", "egrep", "fgrep", "rg", "cut", "sort", "uniq", "wc", "tr", "jq", "tee", "nl", "column", "ls", "rm", "stat", "echo", "test", "["]);
+var LOG_FILE = /^(?:\/dev\/(?:null|stdout|stderr)|&[12]|[^*?]*\.(?:log|out|txt|json|tap))$/;
+function savedTo(cmd) {
+  return [...new Set([...cmd.stdoutFiles ?? [], ...cmd.stdoutLast ? [cmd.stdoutLast] : []]), ...cmd.name === "tee" ? cmd.args.filter((a) => !a.startsWith("-")) : []];
+}
+function outputStaysText(cmd) {
+  const script = cmd.script;
+  if (!script || cmd.pos === undefined || cmd.argsAreValues)
+    return false;
+  if (/(?:[)}]|\b(?:done|fi|esac|exec))\s*\d*(?:>|&>)|\b(?:NODE|BUN)_OPTIONS\b/.test(script.command))
+    return false;
+  const logs = new Map;
+  const occurrences = (text, part) => text.split(part).length - 1;
+  const note = (step, words) => {
+    const saved = savedTo(step);
+    for (const f of saved)
+      if (!f.startsWith("/dev/") && !f.startsWith("&"))
+        logs.set(basename2(f), logs.get(basename2(f)) ?? 0);
+    for (const name of logs.keys())
+      logs.set(name, logs.get(name) + [...saved.filter((f) => !words.includes(f)), ...words].reduce((n, w) => n + occurrences(w, name), 0));
+    return saved.every((f) => LOG_FILE.test(f));
+  };
+  if (!note(cmd, cmd.args))
+    return false;
+  const steps = extractCommands(script.command);
+  if (steps.length > LINE_STEPS_MAX)
+    return false;
+  for (const other of steps) {
+    if (other.pos === cmd.pos)
+      continue;
+    const words = [...other.args, ...other.stdinFiles ?? []];
+    const reads = other.pipedInput !== undefined || other.pos !== undefined && script.pipedInto.has(other.pos) || [...logs.keys()].some((name) => words.some((w) => w.includes(name) || /[*?]/.test(w)));
+    if (reads && (!TEXT_FILTERS.has(other.name) || !note(other, words)))
+      return false;
+  }
+  return [...logs].every(([name, named]) => occurrences(script.command, name) === named);
+}
+function shellFillsIn(cmd) {
+  if (cmd.stdinExpanded?.some((w) => /[$\x60]/.test(w.plain)))
+    return true;
+  if (!cmd.args.some((a) => /[$\x60]/.test(a)))
+    return false;
+  const words = argumentWords(cmd);
+  return !words.length || words.some((w) => /[$\x60]/.test(withoutSingleQuoted(w.word)));
+}
+function stringsNothingRuns(cmd, run, read) {
+  if (!JS_INTERPRETERS.test(run.name) || read.unread || run.args.some((a) => JS_PRELOAD_OPTION.test(a)))
+    return null;
+  if (read.sources.some((s) => s.path === undefined) && [cmd, ...(cmd.script?.writes ?? []).map((w) => w.writer)].some(shellFillsIn))
+    return null;
+  if (cmd.pipedInput || cmd.script?.pipedInto.has(cmd.pos ?? -1) || !outputStaysText(cmd))
+    return null;
+  const spans = [];
+  const queue = [];
+  const visit = (code, path) => {
+    const js = inertJs(code);
+    if (!js || js.modules.length && path === undefined)
+      return null;
+    queue.push(...js.modules.map((module) => ({ from: path, module })));
+    return js.strings;
+  };
+  for (const s of read.sources) {
+    const named = s.path !== undefined && run.args.some((a) => basename2(a) === basename2(s.path));
+    const strings = visit(s.text, named ? s.path : undefined);
+    if (!strings)
+      return null;
+    spans.push(strings);
+  }
+  const seen = new Set;
+  for (const { from, module } of queue) {
+    try {
+      const path = realpathSync4(pathResolve2(dirname4(realpathSync4(from)), module));
+      if (seen.has(path))
+        continue;
+      seen.add(path);
+      const st = statSync3(path);
+      if (seen.size > JS_MODULES_MAX || !st.isFile() || st.size > SQL_FILE_MAX_BYTES || writesTo(path, cmd)?.length !== 0)
+        return null;
+      if (/\.json$/.test(path))
+        continue;
+      if (!/\.[cm]?[jt]s$/.test(path) || !visit(readFileSync3(path, "utf-8"), path))
+        return null;
+    } catch {
+      return null;
+    }
+  }
+  return spans;
+}
 function lineStarts(code) {
   const starts = [0];
   for (let i = code.indexOf(`
@@ -15466,6 +15963,9 @@ function readInterpreterDb(cmd) {
   const how = `${run.name} code that reaches a database`;
   const fix = interpreterDbFix(run.name);
   if (!importsDbDriver(run.name, code) && !launchesDbClient(code))
+    return none;
+  const inert = stringsNothingRuns(cmd, run, read);
+  if (inert && read.sources.every((s, i) => !launchesOutside(s.text, inert[i])))
     return none;
   const outer = [...code.matchAll(CODE_LITERAL)];
   const literals = codeLiteralsAt(code).map((l) => ({ body: l.body, at: l.index }));
