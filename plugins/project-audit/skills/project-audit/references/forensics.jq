@@ -185,11 +185,11 @@ def select_tiers:
   | (map(select(.kind != "coverage" and .withheld != null)) | length) as $w
   | .[] | if .kind == "coverage" then .withheld = $w else . end;
 
-# Codex prompt history has no directory. A prompt belongs to the turn it started, whose directory is logged just
-# after it, else to the directory already in force. $cwds: [[ms, in this project], ...] for one session.
+# Codex prompt history has no directory. A prompt belongs to the turn it started, whose directory is logged within
+# two seconds after it; otherwise to the directory already in force. A later change is a different turn. $cwds: [[ms, in this project], ...] for one session.
 def prompt_in_project($cwds):
   . as $ms
-  | (first($cwds[] | select(.[0] >= $ms and .[0] <= $ms + 10000)) // ($cwds | map(select(.[0] <= $ms)) | last)) as $at
+  | (first($cwds[] | select(.[0] >= $ms and .[0] <= $ms + 2000)) // ($cwds | map(select(.[0] <= $ms)) | last)) as $at
   | $at != null and $at[1];
 
 def local_excerpt: safe_excerpt("output"; 300) | .text // "(withheld: \(.withheld))";
@@ -198,7 +198,7 @@ def local_excerpt: safe_excerpt("output"; 300) | .text // "(withheld: \(.withhel
 # $offset ("Z", "+01:00" or "") applies to times written without one.
 def line_time($offset):
   def text_time:
-    (capture("^[\\s\\[(\"]*(?<d>\\d{4}-\\d\\d-\\d\\d)[Tt ](?<t>\\d\\d:\\d\\d:\\d\\d)(?:[.,](?<f>\\d+))?(?: ?(?<z>[Zz]\\b|UTC|GMT|[+-]\\d\\d:?\\d\\d))?") // null) as $m
+    (capture("^[^\\d\\n]{0,32}?(?<d>\\d{4}-\\d\\d-\\d\\d)[Tt ](?<t>\\d\\d:\\d\\d:\\d\\d)(?:[.,](?<f>\\d+))?(?: ?(?<z>[Zz]\\b|UTC|GMT|[+-]\\d\\d:?\\d\\d))?") // null) as $m
     | if $m == null then null
       else {ms: ("\($m.d)T\($m.t).\($m.f // "0")\(if $m.z == null then $offset elif $m.z | test("^[+-]") then $m.z else "Z" end)" | to_ms)} end;
   . as $line

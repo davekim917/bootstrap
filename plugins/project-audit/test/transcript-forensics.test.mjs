@@ -61,6 +61,8 @@ const secrets = {
   'curl --cookie quoted': `curl --cookie "a=${S}1; b=${S}2" next`,
   'curl --cookie unquoted': `curl --cookie a=${S}1; b=${S}2 next`,
   'curl -b quoted': `curl -b 'a=${S}1; b=${S}2' next`,
+  'curl -b after a quoted header containing a semicolon': `curl -H 'Accept: text/html; q=0.9' -b session=${S} https://example.com`,
+  '--password with a flag-shaped value': `tool --password --x${S} next`,
   'cookie as a call argument': `headers.set("Cookie", "a=${S}1; b=${S}2")`,
   'cookie object over several lines': `cookies = {\n  "a": "${S}1",\n  "b": "${S}2"\n}`,
   'prose cookie': `the cookie is a=${S}1; b=${S}2 next`,
@@ -339,9 +341,10 @@ test('retries attribute a failure to the call that failed, not to the latest one
     { type: 'user', uuid: 'pr', sessionId: 'parallel', timestamp: at(4), cwd: REPO, message: { content: [{ type: 'tool_result', tool_use_id: 'slow', is_error: true, content: 'Exit code 2' }] } },
   ]);
   extracted('claude');
+  assert.deepEqual(forensics('retries').split('\n').filter((r) => r.includes('claude:parallel')), []);
   extracted('codex');
   const rows = forensics('retries').split('\n');
-  assert.deepEqual(rows.filter((r) => /codex:polling|claude:parallel/.test(r)), []);
+  assert.deepEqual(rows.filter((r) => r.includes('codex:polling')), []);
   assert.deepEqual(rows.filter((r) => r.includes('codex:late-failures')).map((r) => r.split('\t')[0]), ['3 calls, 3 failures']);
 });
 
@@ -373,7 +376,7 @@ test('Codex prompt history follows the session out of the project and back', () 
   ]);
   write(path.join(HOME, '.codex/history.jsonl'), [
     ['12:00:00', 'in the project'], ['12:05:00', 'still in the project'], ['12:10:00', 'first prompt elsewhere'],
-    ['12:15:00', 'second prompt elsewhere'], ['12:20:00', 'back in the project'],
+    ['12:15:00', 'second prompt elsewhere'], ['12:19:55', 'prompt elsewhere just before returning'], ['12:20:00', 'back in the project'],
   ].map(([time, text]) => ({ session_id: 'wanders', ts: seconds(time), text })));
   extracted('codex');
   assert.deepEqual(forensics('history codex').trim().split('\n').map((l) => l.split('] ')[1]), ['in the project', 'still in the project', 'back in the project']);
@@ -389,13 +392,14 @@ test('project-local logs are capped, windowed and redacted', () => {
   put([
     '2026-01-01T23:59:59Z before the window', '  continuation of the old entry',
     `2026-01-02T10:00:00Z login --password "a ${S}"`, '  its continuation',
+    '[INFO] 2026-01-03T00:00:00Z prefixed and after the window', 'INFO 2026-01-03T00:00:01Z prefixed too',
     JSON.stringify({ timestamp: IN, message: 'json entry' }),
     '[2026-01-02 05:00:00,250-05:00] offset entry',
     '2026-01-02 11:00:00 no offset',
     '2026-01-03T00:00:00Z at the upper bound',
   ]);
   const [counts, ...entries] = body();
-  assert.match(counts, /^ {2}3 entries in the window, last 3 shown · 2 outside it · 1 not shown because their time has no offset/);
+  assert.match(counts, /^ {2}3 entries in the window, last 3 shown · 4 outside it · 1 not shown because their time has no offset/);
   assert.deepEqual(entries, [
     '2026-01-02T10:00:00Z 2026-01-02T10:00:00Z login --password [REDACTED:secret] ⏎   its continuation',
     `2026-01-02T10:00:00Z ${JSON.stringify({ timestamp: IN, message: 'json entry' })}`,
