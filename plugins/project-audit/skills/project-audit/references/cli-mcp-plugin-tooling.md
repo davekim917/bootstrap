@@ -57,18 +57,27 @@ stderr and exit code → what the agent or user sees next.
 - CLI retries with flag variations after a vague error: fix the message.
 - Version bumps forgotten in one manifest, again: a parity check belongs in CI.
 
-## Read-only checks
+## Static checks (read-only)
 
 ```bash
 git ls-files | grep -E '(plugin|marketplace|manifest|hooks?)\.json$|SKILL\.md$|\.mcp\.json$|\.mdc$' | head -60
 git ls-files -z '*.json' | while IFS= read -r -d '' f; do jq empty "$f" >/dev/null 2>&1 || echo "invalid: $f"; done
 git ls-files '*plugin.json' | xargs -I{} jq -r '"\(.name) \(.version) {}"' {} | sort
 git ls-files -z '*SKILL.md' | while IFS= read -r -d '' f; do echo "$(awk '/^---$/{n++;next} n==1&&/^[A-Za-z0-9_-]+:/{d=/^description:/} n==1&&d' "$f" | wc -c) $f"; done | sort -rn | head
-timeout 10 <cli> --help </dev/null; echo "exit=$?"                   # non-interactive exit
-git grep -nE "console\.log|print\(" -- '*mcp*' '*server*' | head      # stdout in stdio servers
+git grep -nE "console\.log|print\(" -- '*mcp*' '*server*' | cut -c1-160 | head      # stdout in stdio servers
 ```
 
-Run the project's own parity or boundary scripts if they exist. Never publish,
+## Gated executable checks
+
+These run project code. Follow the gate in `SKILL.md` first.
+
+```bash
+: "${SCRATCH:?set as in SKILL.md}"
+CLI="./bin/tool"                                                     # the entrypoint, in the disposable copy
+HOME="$SCRATCH" timeout 10 "$CLI" --help </dev/null; echo "exit=$?"   # non-interactive exit
+```
+
+The project's own parity or boundary scripts run here too, if they exist. Never publish,
 install into a shared harness config, or run a hook against real user state to prove
 a bug; use a temp `HOME`.
 

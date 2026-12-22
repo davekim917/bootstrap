@@ -55,20 +55,24 @@ relaunch), then one release (variant → signing → store artifact → what shi
 - Signing errors retried with small variations: signing is undocumented or unscripted.
 - Lost data after an app update: no migration test.
 
-## Read-only checks
+## Static checks (read-only)
 
 ```bash
 git ls-files | grep -E 'AndroidManifest\.xml$|build\.gradle(\.kts)?$|Info\.plist$|PrivacyInfo\.xcprivacy$|\.entitlements$' | head -40
 git ls-files | grep -E '\.(jks|keystore|p12|mobileprovision)$'          # committed signing material
-grep -rnE "debuggable|usesCleartextTraffic|minifyEnabled|isMinifyEnabled" --include='*.gradle*' --include='*.xml' . | head
-grep -rnE "NSAllowsArbitraryLoads|UsageDescription" --include='*.plist' . | head -30
-grep -rnE "https?://[^\"' ]*(staging|dev|test|localhost)" --include='*.kt' --include='*.swift' --include='*.ts' --include='*.dart' . | head
+git grep -noE '(debuggable|usesCleartextTraffic|minifyEnabled|isMinifyEnabled)[^>]{0,20}' -- '*.gradle' '*.gradle.kts' '*.xml' | head
+git grep -noE 'NSAllowsArbitraryLoads|NS[A-Za-z]+UsageDescription' -- '*.plist' | head -30
+git grep -lE "https?://[^\"' ]*(staging|dev|test|localhost)" -- '*.kt' '*.swift' '*.ts' '*.dart' | head   # files only: URLs can embed credentials
 ```
+
+## Gated executable checks
+
+These run project code. Follow the gate in `SKILL.md` first.
 
 `./gradlew` is not read-only: it writes `build/` and `.gradle/` inside the repo and may
 download the wrapper and dependencies. To inspect the release dependency tree, run
-`./gradlew --offline :app:dependencies --configuration releaseRuntimeClasspath` in a copy
-outside the repo, or list it as a decision-batch item.
+`./gradlew --offline :app:dependencies --configuration releaseRuntimeClasspath` in the
+disposable copy, or list it as a decision-batch item.
 
 Use local emulators and simulators only. Never upload builds, submit to a store,
 trigger push sends to real devices, or read signing passwords to prove a bug.

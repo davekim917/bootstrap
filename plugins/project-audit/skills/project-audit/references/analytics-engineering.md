@@ -8,8 +8,9 @@ down the grain (one row per what?) at every hop.
 
 - **Fan-out joins.** A fact joined to a one-to-many table before aggregating (order → line
   item, user → session, account → contact) inflates sums and counts.
-  PROVEN: `COUNT(*)` and `COUNT(DISTINCT <grain key>)` differ on the model, or the metric
-  misses a reconciliation query at the declared grain.
+  PROVEN (grain violation): `COUNT(*)` and `COUNT(DISTINCT <grain key>)` differ on the
+  model. That does not say which join did it, or that a join did: attribute the cause only
+  after counting rows before and after each join, or finding the duplicate upstream.
   SUSPECTED: a join on a non-unique key feeding a `SUM`, with no uniqueness test.
 - **Undeclared grain.** No unique and not-null test on the primary key; a composite key
   tested column by column; surrogate keys hashed from nullable columns, so nulls collide.
@@ -51,23 +52,45 @@ down the grain (one row per what?) at every hop.
 - `dbt run` on the whole project to test one model; edits to compiled SQL in `target/`.
 - Corrections about which schema, target or profile to use.
 
-## Read-only checks
+## Static checks (read-only)
 
 ```bash
-SCRATCH=$(mktemp -d)                         # outside the repo: keeps target/ and logs/ out of it
-OUT=(--target-path "$SCRATCH/dbt-target" --log-path "$SCRATCH/dbt-logs")
-dbt parse "${OUT[@]}"                        # project compiles
-dbt ls "${OUT[@]}" --resource-type model --select +<model>+   # lineage around a model
-dbt test "${OUT[@]}" --select <model>        # existing tests, dev target only
-dbt compile "${OUT[@]}" --select <model>     # inspect SQL without running it
+: "${SCRATCH:?set as in SKILL.md}"
+MODEL="orders"                               # the model under inspection
+OUT=(--target-path "$SCRATCH/dbt-target" --log-path "$SCRATCH/dbt-logs")   # keeps artifacts out of the repo
+dbt parse "${OUT[@]}"                        # project parses
+dbt ls "${OUT[@]}" --resource-type model --select "+${MODEL}+"   # lineage around a model
 dbt ls "${OUT[@]}" --select "config.materialized:incremental"
+git grep -nE 'on-run-(start|end)|store_failures|(pre|post)[-_]hook' -- '*.yml' '*.yaml' '*.sql'   # read before any gated check
 ```
 
-Grain and fan-out checks, read-only on a dev target:
+Grain and fan-out checks, with a read-only role on a non-production target:
 
 ```sql
 SELECT COUNT(*) AS n_rows, COUNT(DISTINCT <grain_key>) AS n_keys FROM <model>;
 SELECT <grain_key>, COUNT(*) FROM <model> GROUP BY 1 HAVING COUNT(*) > 1 LIMIT 20;
+```
+
+## Gated executable checks
+
+These run project code. Follow the gate in `SKILL.md` first.
+
+`dbt compile` and `dbt test` are not read-only: `on-run-start` and `on-run-end` hooks run
+with both, macros can query or write while compiling, and `store_failures: true` makes
+tests create tables. Run them only when all of these hold:
+
+- `dbt_project.yml`, installed packages and the selected models have been read, and no
+  hook, macro or `store_failures: true` config (project, package or model) writes.
+- `--target` names a verified non-production target. Never rely on the profile's default.
+- The user approved it.
+
+```bash
+: "${SCRATCH:?set as in SKILL.md}"
+MODEL="orders"
+DBT_TARGET="dev"                             # verified non-production in profiles.yml (never print that file)
+OUT=(--target-path "$SCRATCH/dbt-target" --log-path "$SCRATCH/dbt-logs")
+dbt compile "${OUT[@]}" --target "$DBT_TARGET" --select "$MODEL"
+dbt test "${OUT[@]}" --target "$DBT_TARGET" --select "$MODEL"
 ```
 
 Never run `dbt run`, `dbt build` or `--full-refresh` against a production target to

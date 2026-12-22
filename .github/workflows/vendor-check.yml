@@ -78,6 +78,9 @@ jobs:
           env -u PYTHONDONTWRITEBYTECODE -u PYTHONPYCACHEPREFIX python3 test_check_claims.py
           test ! -e __pycache__
 
+      - name: Run the project-audit transcript extraction and redaction tests
+        run: node --test plugins/project-audit/test/transcript-forensics.test.mjs
+
       - name: Install the comment-rule parser
         working-directory: plugins/comment-rule
         run: npm ci --ignore-scripts --no-audit --no-fund

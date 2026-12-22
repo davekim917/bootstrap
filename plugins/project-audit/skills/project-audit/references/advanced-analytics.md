@@ -14,7 +14,10 @@ reports it, and check the code computes what the sentence claims.
   SUSPECTED: numerator and denominator built from separate filters.
 - **Exposure analyzed as assignment.** Analysis keyed on exposure, breaking
   randomization; users in both arms; bucketing on a key that changes (device, not user).
-  PROVEN: a chi-square sample ratio mismatch check on arm counts, run read-only.
+  PROVEN: the query itself joins or filters on the exposure event, or a count finds users
+  in both arms. A sample ratio mismatch proves only that allocation is off; it is a
+  symptom with many causes (bucketing, logging loss, bots, exposure filtering), so the
+  cause stays SUSPECTED until traced.
 - **Post-treatment filters.** Only converters, completed sessions or retained users kept;
   nulls dropped that are not missing at random.
 - **Peeking in code.** A fixed-horizon p-value recomputed by a daily job or dashboard;
@@ -52,26 +55,38 @@ reports it, and check the code computes what the sentence claims.
   template, not a reminder.
 - Corrections about the analysis window or which experiment run to use.
 
-## Read-only checks
+## Static checks (read-only)
 
 ```bash
 git ls-files '*.ipynb' | head -50
-git ls-files -z '*.ipynb' | xargs -0 -r grep -l '"output_type"' | head   # committed outputs
-jupyter nbconvert --to notebook --execute --output-dir /tmp/nbcheck <nb>   # clean-kernel rerun, output outside repo
-python -m pytest -q
+git grep -l '"output_type"' -- '*.ipynb' | head    # committed outputs: list files, never print cells
+git grep -nE 'p_?value|ttest|chisquare|alpha *=' -- '*.py' '*.sql' | cut -c1-160 | head -30
 ```
 
-SRM check on arm counts (read-only, from the assignment table):
+SRM check on arm counts already in hand, or from a bounded read-only query on the
+assignment table:
 
 ```python
 from scipy.stats import chisquare
 chisquare([n_control, n_treatment], f_exp=[expected_control, expected_treatment])
 ```
 
-Rerun a notebook only when every cell reads local or read-only data; a notebook that
-writes tables, files or messages is a decision-batch item. Recompute one headline metric
-from raw rows with the denominator explicit and compare it to the reported figure. A
-figure that will be shared goes through `analytics-verify`.
+Recompute one headline metric from raw rows with the denominator explicit and compare it
+to the reported figure. A figure that will be shared goes through `analytics-verify`.
+
+## Gated executable checks
+
+These run project code. Follow the gate in `SKILL.md` first.
+
+```bash
+: "${SCRATCH:?set as in SKILL.md}"
+NOTEBOOK="path/to/notebook.ipynb"   # inside the disposable copy
+jupyter nbconvert --to notebook --execute --output-dir "$SCRATCH/nbcheck" "$NOTEBOOK"   # clean-kernel rerun
+PYTHONDONTWRITEBYTECODE=1 python -m pytest -q -p no:cacheprovider
+```
+
+`--output-dir` moves only the output notebook: the cells can still write tables, files or
+messages. Read every cell first; one that writes or sends is a decision-batch item.
 
 ## Do not flag
 

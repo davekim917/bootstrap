@@ -50,24 +50,35 @@ again through serving, and diff every transformation down to the decision it dri
 - Long training runs launched to test a change a small-sample smoke run would catch.
 - Out-of-memory retries with small batch-size tweaks.
 
-## Read-only checks
+## Static checks (read-only)
 
 ```bash
 git ls-files | grep -E '(train|eval|infer|serve|features?)' | head -50
-grep -rnE "train_test_split|KFold|shuffle=True" --include='*.py' .
-grep -rnE "seed|manual_seed|set_seed|random_state" --include='*.py' . | head -40
-grep -rnE "\.fit(_transform)?\(" --include='*.py' . | head -40     # fit before split?
-grep -rnE "fillna\((0|-1)\)|nan_to_num" --include='*.py' . | head -20   # defaults masking missing data
-python -m pytest -q
+git grep -noE 'train_test_split|KFold|shuffle=True' -- '*.py' | head -40
+git grep -noE '(manual_seed|set_seed|random_state|seed)[^,)]{0,20}' -- '*.py' | head -40
+git grep -noE '[A-Za-z_]+\.fit(_transform)?\(' -- '*.py' | head -40     # fit before split?
+git grep -noE 'fillna\((0|-1)\)|nan_to_num' -- '*.py' | head -20   # defaults masking missing data
 git ls-files -z | xargs -0 du -k 2>/dev/null | sort -rn | head      # large committed artifacts
 ```
 
-Split-overlap check, read-only:
+Split-overlap check, on split files already on disk or read with a read-only role:
 
 ```python
 overlap = set(train[entity_key]) & set(test[entity_key])
 print(len(overlap), len(set(test[entity_key])))
 ```
+
+## Gated executable checks
+
+These run project code. Follow the gate in `SKILL.md` first.
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python -m pytest -q -p no:cacheprovider
+```
+
+Loading a pickled model or checkpoint executes code: only in the disposable copy, and
+only from a source the project controls. Train/serve parity and reproducibility runs
+belong here too, on a small local sample.
 
 Never launch a full training run, register a model or touch a serving endpoint to
 prove a bug; use a small local sample.

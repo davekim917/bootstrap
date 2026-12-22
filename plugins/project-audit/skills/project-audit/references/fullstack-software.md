@@ -56,20 +56,29 @@ where one layer assumes another checked.
 - Tests green, feature broken in the browser: no smoke check on that flow.
 - Corrections about the package manager, workspace or env file.
 
-## Read-only checks
+## Static checks (read-only)
 
 ```bash
 git ls-files | grep -E '(routes|controllers|handlers|api)/' | head -50   # entrypoints
-npx --no-install tsc --noEmit       # type drift
-npx --no-install eslint .           # only if configured
-npx --no-install knip               # unused files, exports, deps (if installed)
-npx --no-install depcheck           # unused or missing deps
-npm test -- --run                   # or pnpm/yarn/bun equivalent; existing suite only
-python -m pytest -q -x              # Python services
-git grep -n "params\.\(id\|userId\)" -- 'src/**'   # IDOR hunt starting points
+git grep -noE 'params\.(id|userId)' -- '*.ts' '*.js' '*.tsx' '*.jsx'   # IDOR hunt starting points
 git log --oneline -- '**/migrations/**' | head -20  # migration history to check order
 ```
 
+## Gated executable checks
+
+These run project code. Follow the gate in `SKILL.md` first.
+
+```bash
+npx --no-install tsc --noEmit --incremental false   # type drift
+npx --no-install eslint .           # config and plugins are project code; no --fix, no --cache
+npx --no-install knip               # unused files, exports, deps (if installed)
+npx --no-install depcheck           # unused or missing deps
+CI=1 npx --no-install jest --ci     # --ci: never writes new snapshots
+CI=1 npx --no-install vitest run    # CI=1: never writes new snapshots
+PYTHONDONTWRITEBYTECODE=1 python -m pytest -q -x -p no:cacheprovider   # Python services
+```
+
+Read the `test` script before using `npm test`: it can migrate, seed or call out.
 `--no-install` keeps `npx` from downloading a tool the project does not already carry.
 Run a local server or tests only against local or test databases, never a shared one.
 

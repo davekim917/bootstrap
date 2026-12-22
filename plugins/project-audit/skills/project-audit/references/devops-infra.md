@@ -10,12 +10,14 @@ rollback), then one credential from storage to every place it can be read.
 - **Rollback that does not work.** A destructive migration before the new version is
   healthy; images tagged `latest`, so the previous version cannot be redeployed; an
   undocumented manual rollback step; feature flags with no off path.
-  PROVEN: the pipeline definition shows the migration step ahead of the health gate.
+  PROVEN: the pipeline definition, quoted, orders the destructive migration ahead of the
+  health gate. Whether a past rollback failed because of it is a separate claim.
 - **Over-broad permissions.** Wildcard IAM actions or resources; CI tokens with write on
   every repo or environment; `pull_request_target` checking out untrusted code with
   secrets in scope; cluster-admin service accounts; privileged or root containers with
   host mounts.
-  PROVEN: the policy or workflow file, quoted with the exact grant.
+  PROVEN: the policy or workflow file, quoted with the exact grant: the file is the
+  defect. That the grant was used, or that a boundary policy fails to narrow it, is SUSPECTED.
 - **Secrets exposure.** Secrets in history, `.env`, Terraform state, build args or image
   layers; secrets echoed in CI logs; long-lived keys where OIDC or workload identity
   exists. PROVEN: a scanner hit, value redacted.
@@ -54,14 +56,19 @@ rollback), then one credential from storage to every place it can be read.
 - Credentials requested or pasted into sessions: a missing secret-manager path.
 - Corrections about the current environment, cluster context or account.
 
-## Read-only checks
+## Static checks (read-only)
 
 ```bash
 git ls-files | grep -E '\.(tf|tfvars|hcl)$|(^|/)(Dockerfile|docker-compose[^/]*\.ya?ml)$|\.github/workflows/|charts/|k8s/' | head -60
 terraform fmt -check -recursive                           # no init, no state
-grep -rnE "uses: [^@]+@(v[0-9]+|main|master)$" .github/workflows/   # unpinned actions
-grep -rnE "pull_request_target|continue-on-error: true|\|\| true" .github/workflows/
-grep -rnE '"Action":\s*"\*"|"Resource":\s*"\*"|actions\s*=\s*\["\*"\]' . | head
+# Actions not pinned to a full commit SHA (local ./ actions excluded; docker:// needs a sha256 digest)
+git grep -nE "^[[:space:]]*(-[[:space:]]+)?['\"]?uses['\"]?[[:space:]]*:" -- '.github/workflows/*' '*action.yml' '*action.yaml' \
+  | grep -vE "@([0-9a-f]{40}|sha256:[0-9a-f]{64})['\"]?[[:space:]]*(#.*)?$" | grep -vE "uses['\"]?[[:space:]]*:[[:space:]]*['\"]?\./"
+git grep -nE 'pull_request_target|continue-on-error: *true|\|\| true' -- '.github/workflows/*'
+# Wildcard grants in JSON, HCL and YAML, as a string or a list on one line: "*", "s3:*"
+git grep -nE "\"?([Nn]ot)?([Aa]ctions?|[Rr]esources?)\"?[[:space:]]*[:=][[:space:]]*\[?[^]]*['\"]{1}([A-Za-z0-9-]+:)?\*['\"]" -- '*.json' '*.tf' '*.hcl' '*.yaml' '*.yml' '*.ts' '*.py' | cut -c1-200 | head -40
+# The same grants inside multi-line lists: read the statement around each hit
+git grep -nE "^[[:space:]]*(-[[:space:]]*)?['\"]{1}([A-Za-z0-9-]+:)?\*['\"],?[[:space:]]*$" -- '*.json' '*.tf' '*.hcl' '*.yaml' '*.yml' | head -40
 hadolint Dockerfile                                       # if installed
 gitleaks detect --no-banner --redact                      # if installed; always --redact
 ```

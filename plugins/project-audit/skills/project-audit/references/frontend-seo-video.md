@@ -59,19 +59,26 @@ route change; trace one video from composition props to a probed output file.
 - A frame, caption or font wrong only in the final render: no headless key-frame check.
 - Hand edits to generated sitemaps, metadata or token output.
 
-## Read-only checks
+## Static checks (read-only)
 
 ```bash
 git ls-files | grep -E '(components|tokens|styles|compositions?)/|robots\.txt|sitemap|llms\.txt' | head -50
-grep -rnE "loading=['\"]lazy|outline:\s*none|<div[^>]*onClick" --include='*.tsx' --include='*.jsx' --include='*.css' . | head -40
-grep -rnE "transition:.*(top|left|width|height)|animate\(.*(top|left|width|height)" . | head
-git grep -nE "Math\.random\(|Date\.now\(|setTimeout\(" -- '*composition*' '*video*' | head
+git grep -noE "loading=['\"]lazy|outline:[[:space:]]*none|<div[^>]*onClick" -- '*.tsx' '*.jsx' '*.css' | cut -c1-200 | head -40
+git grep -noE '(transition:|animate\()[^;]{0,60}(top|left|width|height)' -- '*.css' '*.scss' '*.tsx' '*.jsx' '*.ts' '*.js' | head
+git grep -noE "Math\.random\(|Date\.now\(|setTimeout\(" -- '*composition*' '*video*' | head
 git grep -l 'application/ld+json' | head        # JSON-LD sources; parse each block with JSON.parse
-ffprobe -v error -show_entries stream=codec_type,r_frame_rate,duration -of json <render>   # existing output
+RENDER="out/video.mp4"
+ffprobe -v error -show_entries stream=codec_type,r_frame_rate,duration -of json "$RENDER"   # existing output
 ```
 
-Run accessibility scans and lab performance runs only against a local build. Never
-submit sitemaps, ping search engines or upload renders to prove a finding.
+## Gated executable checks
+
+These run project code. Follow the gate in `SKILL.md` first.
+
+Accessibility scans, lab performance runs and still renders need a build, so run them in
+the disposable copy against a local server.
+
+Never submit sitemaps, ping search engines or upload renders to prove a finding.
 
 ## Do not flag
 

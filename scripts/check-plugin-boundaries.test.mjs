@@ -116,6 +116,12 @@ const rows = [
   ['an exemption removed from the map', 'scripts/check-plugin-boundaries.mjs',
     (src) => src.replace(/\n  \{\n    manifest: 'plugins\/orchestrate\/hooks\/orchestrate-hooks\.json',\n    matcher: '\^SendMessage\$',[\s\S]*?\n  \},/, ''),
     /revive-guard\.mjs\\?".* must set onFailure/],
+  ['a project-audit Claude manifest whose skills path holds no skill', 'plugins/project-audit/.claude-plugin/plugin.json',
+    (m) => ((m.skills = './absent/'), m), /project-audit\/\.claude-plugin\/plugin\.json skills must resolve/],
+  ['a project-audit Codex manifest whose skills path holds no skill', 'plugins/project-audit/.codex-plugin/plugin.json',
+    (m) => ((m.skills = './absent/'), m), /project-audit\/\.codex-plugin\/plugin\.json skills must resolve/],
+  ['a project-audit eval file with no cases', 'plugins/project-audit/evals/evals.json',
+    (m) => ((m.evals = []), m), /evals\.json must hold a non-empty evals array/],
 ];
 
 for (const [name, file, change, expected] of rows) {

@@ -52,15 +52,17 @@ visit through login, a second device, logout, and another user on that device.
 - A new `track` call added beside an existing one for the same action.
 - Dashboards questioned after each release: no volume monitor on the metric's events.
 
-## Read-only checks
+## Static checks (read-only)
 
 ```bash
 git ls-files | grep -iE '(analytics|tracking|telemetry|events?)[^/]*\.(ts|tsx|js|py|ya?ml|json)$' | head -40
-grep -rnoE "\b(track|page|screen)\(\s*['\"][^'\"]+['\"]" --include='*.ts' --include='*.tsx' --include='*.js' . | head -60
-grep -rnE "\b(identify|alias|reset)\(" --include='*.ts' --include='*.tsx' --include='*.js' . | head -30
-grep -rnE "useEffect\([^)]*\b(track|page)\(" --include='*.tsx' --include='*.jsx' . | head
-grep -rnE "sendBeacon|keepalive|pagehide|visibilitychange|beforeunload" . | head
-grep -rnEi "(track|identify)\([^)]*(email|phone|address|password)" . | head
+git grep -noE "\b(track|page|screen)\([[:space:]]*['\"][^'\"]+['\"]" -- '*.ts' '*.tsx' '*.js' '*.jsx' | head -60
+git grep -noE '\b(identify|alias|reset)\(' -- '*.ts' '*.tsx' '*.js' '*.jsx' | head -30
+# Heuristic, not a clean bill: misses effects longer than 8 lines and calls behind a wrapper
+git grep -nE -A8 'useEffect\(' -- '*.ts' '*.tsx' '*.js' '*.jsx' | grep -E '\b(track|page)\(' | sed -E 's/\b(track|page)\(.*/\1(/' | head -40
+git grep -noE 'sendBeacon|keepalive|pagehide|visibilitychange|beforeunload' -- '*.ts' '*.tsx' '*.js' '*.jsx' | head
+# Location and field name only: the matched line can hold a real value
+git grep -noiE '\b(track|identify)\([^)]*\b(email|phone|address|password)' -- '*.ts' '*.tsx' '*.js' '*.jsx' | sed -E 's/^([^:]+:[0-9]+):.*(email|phone|address|password)$/\1: \2/I' | head
 ```
 
 Read-only warehouse checks, one bounded window, with a read-only role:
@@ -71,6 +73,13 @@ FROM <events> WHERE <ts> >= :start GROUP BY 1 HAVING COUNT(DISTINCT event) > 1;
 SELECT <message_id>, COUNT(*) FROM <events> WHERE <ts> >= :start
 GROUP BY 1 HAVING COUNT(*) > 1 LIMIT 50;
 ```
+
+## Gated executable checks
+
+These run project code. Follow the gate in `SKILL.md` first.
+
+Capturing a payload from a local run needs the app running: the disposable copy, the
+collector stubbed or pointed at localhost, and the value redacted before it is printed.
 
 Never send test events to a production project or destination to prove a bug.
 

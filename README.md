@@ -22,7 +22,7 @@ receives security, rollback, and verification depth.
 | Claude Code / Codex / agy | `analytics-verify` | 2.0.1 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
 | Claude Code / Codex / agy | `test-audit` | 1.4.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-audit` (named `ci-speed` before 1.4.0), loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
 | Claude Code / Codex / OpenCode / agy | `comment-rule` | 2.1.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet. Also `comment-audit`, loaded on demand: a batched sweep that deletes, files, moves or enforces each comment in one scope per pull request |
-| Claude Code / Codex / agy | `project-audit` | 1.0.0 | Read-only, domain-adaptive two-track audit: forensics on raw agent session transcripts that rank repeated mistakes by fix tier (architecture > types/lint/CI > tests > docs/rules) with candidate skills and evals, plus an end-to-end bug and silent-failure hunt (PROVEN vs SUSPECTED) and a workslop sweep: drift, over-engineering, reinvented wheels, useless or bloated tests, CI and smoke-check gaps, prompt and harness bloat, keep-only comment rubric and dead code. Domain checklists load on demand; every change waits in one numbered approval batch |
+| Claude Code / Codex / agy | `project-audit` | 1.0.0 | Domain-adaptive two-track audit that changes nothing until approved: forensics on raw session transcripts (Claude Code, Codex and project-local agent logs; in agy, Track 2 plus any logs you provide) that rank repeated mistakes by fix tier (architecture > types/lint/CI > tests > docs/rules) with candidate skills and evals, plus an end-to-end bug and silent-failure hunt (PROVEN vs SUSPECTED) and a workslop sweep: drift, over-engineering, reinvented wheels, useless or bloated tests, CI and smoke-check gaps, prompt and harness bloat, comments (judged by `comment-rule` categories) and dead code. Checks that run project code are gated. Domain checklists load on demand; every change waits in one numbered approval batch |
 
 ### WW*D Advisory Family
 
@@ -684,6 +684,7 @@ node --test scripts/sync-agy-plugins.test.mjs
 node scripts/check-plugin-boundaries.mjs
 node scripts/check-parity.mjs
 node --test plugins/comment-rule/test/comment-rule.test.mjs
+node --test plugins/project-audit/test/transcript-forensics.test.mjs
 
 cd plugins/workflow/hooks && bun test && bun run check
 (cd plugins/workflow-agents/hooks && bun install --frozen-lockfile --ignore-scripts)

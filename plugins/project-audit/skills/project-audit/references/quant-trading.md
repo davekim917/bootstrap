@@ -19,8 +19,9 @@ the backtest and again through the live path, and diff each step: data as of t â
   the reverse); factors applied twice; dividends ignored; volume not split-adjusted.
 - **Execution fiction.** Fills at mid or last; flat slippage regardless of size; limits
   filled on touch; no partial fills; fees, borrow and financing omitted; lot and tick ignored.
-  PROVEN: rerun with doubled costs and next-bar fills; an edge that vanishes was a cost
-  assumption, not a signal.
+  PROVEN: the fill or cost code, quoted, omits the cost or fills at an unreachable price.
+  A gated rerun with doubled costs and next-bar fills measures sensitivity: an edge that
+  vanishes is a cost-sensitivity risk, not proof the signal is fictitious.
 - **Overfit selection.** Parameters tuned on the full history; no walk-forward or
   untouched holdout; many variants tried, best reported with no correction.
 - **Duplicate and orphaned orders.** A timeout retry resubmits with no deterministic client
@@ -34,7 +35,8 @@ the backtest and again through the live path, and diff each step: data as of t â
 - **Paper and live not separated.** A base URL or credential chosen by an env var that
   defaults to live; shared config or state; no expected-account check; notebooks that
   can reach a live endpoint.
-  PROVEN: the config resolution path, quoted, showing live as the fallback.
+  PROVEN: the config resolution path, quoted, showing live as the fallback (names and
+  defaults only, never credential values).
 
 ## Workslop traps
 
@@ -58,18 +60,28 @@ the backtest and again through the live path, and diff each step: data as of t â
 - Any attempt to run a live or paper order script, or read broker credentials, to "test"
   a change: the live gate is a rule, not a mechanism.
 
-## Read-only checks
+## Static checks (read-only)
 
 ```bash
 git ls-files | grep -iE '(backtest|strateg|signal|order|execution|risk|broker)' | head -50
-grep -rnE "shift\(-[0-9]|bfill|center=True|\.resample\(" --include='*.py' . | head -40
-grep -rnE "(base_url|endpoint|host)\s*[:=]|LIVE|PAPER|live_mode|dry_run" --include='*.py' --include='*.ts' --include='*.yaml' . | head -40
-grep -rnE "client_?order_?id|idempotenc" -i . | head -20
-grep -rnE "max_(position|notional|drawdown|loss|leverage|order)" -i . | head -30
-python -m pytest -q                         # existing suite, offline fixtures only
+git grep -noE 'shift\(-[0-9]+|bfill|center=True|\.resample\(' -- '*.py' | head -40
+# Names only: these lines can hold endpoints and keys, so the value is never printed
+git grep -noE '\b(base_url|endpoint|host|LIVE[A-Z_]*|PAPER[A-Z_]*|live_mode|dry_run)\b' -- '*.py' '*.ts' '*.yaml' '*.yml' | head -40
+git grep -noiE 'client_?order_?id|idempotenc[a-z]+' -- '*.py' '*.ts' '*.go' '*.rs' '*.java' | head -20
+git grep -noiE 'max_(position|notional|drawdown|loss|leverage|order)[a-z_]*' -- '*.py' '*.ts' '*.go' '*.rs' '*.java' '*.yaml' '*.yml' '*.toml' | head -30
 ```
 
-Run backtests only on local, offline data snapshots. Never connect with live or paper
+## Gated executable checks
+
+These run project code. Follow the gate in `SKILL.md` first.
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python -m pytest -q -p no:cacheprovider   # offline fixtures only, no broker credentials in the environment
+```
+
+Truncation and cost-sensitivity reruns belong here: local, offline data snapshots only.
+
+Never connect with live or paper
 credentials, place, cancel or modify orders, or stream from a paid feed to prove a bug;
 list those as decision-batch items.
 

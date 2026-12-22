@@ -535,23 +535,18 @@ if (projectAuditClaudeManifest?.version !== projectAuditCodexManifest?.version) 
     `project-audit Claude and Codex manifests must share one version (${projectAuditClaudeManifest?.version} !== ${projectAuditCodexManifest?.version})`,
   );
 }
-for (const file of [
-  'skills/project-audit/SKILL.md',
-  'skills/project-audit/references/transcript-forensics.md',
-  'skills/project-audit/references/fullstack-software.md',
-  'skills/project-audit/references/data-engineering.md',
-  'skills/project-audit/references/analytics-engineering.md',
-  'skills/project-audit/references/advanced-analytics.md',
-  'skills/project-audit/references/ml-engineering.md',
-  'skills/project-audit/references/ai-agent-engineering.md',
-  'skills/project-audit/references/devops-infra.md',
-  'skills/project-audit/references/quant-trading.md',
-  'skills/project-audit/references/product-analytics-instrumentation.md',
-  'skills/project-audit/references/frontend-seo-video.md',
-  'skills/project-audit/references/cli-mcp-plugin-tooling.md',
-  'skills/project-audit/references/mobile-engineering.md',
+for (const [label, manifest] of [
+  ['.claude-plugin', projectAuditClaudeManifest],
+  ['.codex-plugin', projectAuditCodexManifest],
 ]) {
-  if (!exists(`plugins/project-audit/${file}`)) fail(`plugins/project-audit must ship ${file}`);
+  const declared = [manifest?.skills ?? []].flat();
+  if (!declared.some((dir) => skillNames(path.resolve(repoRoot, 'plugins/project-audit', dir)).includes('project-audit'))) {
+    fail(`plugins/project-audit/${label}/plugin.json skills must resolve to a directory holding project-audit/SKILL.md (got ${JSON.stringify(manifest?.skills)})`);
+  }
+}
+const projectAuditEvals = readJson('plugins/project-audit/evals/evals.json');
+if (projectAuditEvals && !(Array.isArray(projectAuditEvals.evals) && projectAuditEvals.evals.length > 0)) {
+  fail('plugins/project-audit/evals/evals.json must hold a non-empty evals array');
 }
 // wwpd, wwed, wwdd and project-audit are loaded by name or description, never a standing nudge.
 for (const [plugin, claudeM, codexM] of [

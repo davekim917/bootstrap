@@ -55,17 +55,28 @@ result back into context → stop or continue → output and side effects.
   how to fix the call.
 - Repeated "don't send that" or "ask first": a missing confirmation gate on an outbound tool.
 
-## Read-only checks
+## Static checks (read-only)
 
 ```bash
 git ls-files | grep -iE '(prompt|agent|tool|skill|eval|mcp)' | head -60
-grep -rnE "model\s*[:=]\s*['\"]" --include='*.py' --include='*.ts' --include='*.js' . | head -30
-grep -rnE "max_(turns|iterations|steps|tool_calls)|recursion_limit" . | head -20
-grep -rnE "IMPORTANT|MUST|NEVER|ALWAYS" --include='*.md' . | wc -l
-python -m pytest -q tests/                 # existing suite; evals only if they run offline
+git grep -noE "\bmodel[[:space:]]*[:=][[:space:]]*['\"][A-Za-z0-9._:/-]{1,60}['\"]" -- '*.py' '*.ts' '*.js' | head -30
+git grep -noE '(max_(turns|iterations|steps|tool_calls)|recursion_limit)[^,;)]{0,20}' -- '*.py' '*.ts' '*.js' '*.toml' '*.yaml' '*.yml' | head -20
+git grep -cE 'IMPORTANT|MUST|NEVER|ALWAYS' -- '*.md' | sort -t: -k2 -rn | head -20
 ```
 
-Render, do not run: build the assembled prompt for a fixture input and inspect it.
+Read the prompt assembly by hand for a fixture input before rendering anything.
+
+## Gated executable checks
+
+These run project code. Follow the gate in `SKILL.md` first.
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python -m pytest -q -p no:cacheprovider tests/   # offline suite only
+```
+
+Rendering the assembled prompt for a fixture input imports project code, so it belongs
+here too; stub the model client and tools.
+
 Never run evals or agent loops that call paid APIs, send messages or write to external
 systems without approval; list them as decision-batch items with estimated cost.
 
