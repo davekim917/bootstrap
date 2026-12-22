@@ -189,6 +189,19 @@ for (const [label, frontmatter, expected] of [
   });
 }
 
+test('the frontmatter does not reach bun through stdin', () => {
+  const bin = path.join(repo, 'bin');
+  const { PATH } = process.env;
+  put('bin/bun', `#!/bin/sh\nPATH='${PATH}' exec bun "$@" </dev/null\n`);
+  fs.chmodSync(path.join(bin, 'bun'), 0o755);
+  process.env.PATH = `${bin}:${PATH}`;
+  try {
+    assert.deepEqual(frontmatterProblems([{ name: 'alpha', text: skill('alpha') }]), [[]]);
+  } finally {
+    process.env.PATH = PATH;
+  }
+});
+
 test('CRLF frontmatter is read like LF', () => {
   const crlf = (frontmatter) => ({ name: 'alpha', text: `---\n${frontmatter}\n---\nBody\n`.replaceAll('\n', '\r\n') });
   const [good, repeated] = frontmatterProblems([

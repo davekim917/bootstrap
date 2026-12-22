@@ -188,7 +188,7 @@ test('opencode normalizeFromDb: tool part → toolCall, text part → finalOutpu
     `INSERT INTO part VALUES('p1','m1','s1',1,'{"type":"tool","tool":"read","state":{"status":"completed","input":{"filePath":"x"},"output":"TOK"}}');`,
     `INSERT INTO part VALUES('p2','m1','s1',2,'{"type":"text","text":"answer"}');`,
   ].join('\n');
-  execFileSync('sqlite3', [db], { input: sql });
+  execFileSync('sqlite3', [db, sql]);
   const t = normalizeFromDb(db, '');
   assert.equal(t.toolCalls.length, 1);
   assert.equal(t.toolCalls[0].name, 'read');
@@ -215,7 +215,7 @@ test('opencode normalizeFromDb: overlapping child windows ⇒ parallel; disjoint
       `INSERT INTO part VALUES('p0','m1','s1',1,'{"type":"text","text":"done"}');`,
       ...childParts,
     ].join('\n');
-    execFileSync('sqlite3', [db], { input: sql });
+    execFileSync('sqlite3', [db, sql]);
     const t = normalizeFromDb(db, '');
     fs.rmSync(dir, { recursive: true, force: true });
     return t;
