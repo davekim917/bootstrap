@@ -4,7 +4,7 @@
  * Code, Codex, OpenCode and agy keep on this machine. Reads only: no file is written and nothing leaves the machine.
  *
  *   node read-sessions.mjs [--since 14d|<ISO time>] [--until <ISO time>] [--cwd <text>]... [--session <id>]
- *                          [--root <dir>]... [--rows 80] [--max-files 500] [--max-file-mb 1024]
+ *                          [--root <dir>]... [--rows 80] [--max-files 500] [--max-file-mb 256]
  *
  * --cwd matches any part of the folder a session recorded; that folder need not exist any more. --root adds a place to
  * look. Per harness, the newest --max-files are read; a larger, broken or left-out file is counted. --rows caps each list.
@@ -86,15 +86,13 @@ function excerpt(message, own) {
   return text.length > SHOWN ? text.slice(0, SHOWN).replace(/\S+$/, '…') : text;
 }
 
-const FAILURES = [
-  /\b[A-Z][A-Za-z]{2,30}(?:Error|Exception)\b/,
-  /no such file or directory|command not found|permission denied|not allowed|blocked|connection refused|timed? ?out|already exists|syntax error|conflict|not found|denied|rejected|usage:|assertion|does not exist|not been read/i,
-];
+const EXCEPTIONS = /\b(?:Assertion|Attribute|Connection|FileNotFound|Import|Indentation|Index|JSONDecode|Key|ModuleNotFound|Name|Operational|OS|Permission|Range|Reference|Runtime|Syntax|Timeout|Type|UnicodeDecode|Value)Error\b/;
+const PHRASES = /no such file or directory|command not found|permission denied|not allowed|blocked|connection refused|timed? ?out|already exists|syntax error|conflict|not found|denied|rejected|usage:|assertion|does not exist|not been read/i;
 
-/** The kind of failure an error text names, in words from a fixed list. */
+/** The kind of failure an error text names, in words from the two lists above. */
 function failureKind(text) {
   const start = text.slice(0, 20_000);
-  return FAILURES[0].exec(start)?.[0] ?? FAILURES[1].exec(start)?.[0].toLowerCase() ?? 'other';
+  return EXCEPTIONS.exec(start)?.[0] ?? PHRASES.exec(start)?.[0].toLowerCase() ?? 'other';
 }
 
 const NAME_PART = /^(?:\p{Lu}?\p{Ll}{1,13}(?:\p{Lu}\p{Ll}{2,13}){0,4}|\p{Lu}{1,6}|\p{Lo}{1,20}|\p{L}{0,2}\d{1,4}\p{L}?|\p{Ll}{1,8}\d{1,4})$/u;
@@ -121,15 +119,10 @@ function signature(command) {
   for (const step of steps) {
     const [program = '', first = '', second = ''] = step.replace(WRAPPERS, '').trim().split(/\s+/);
     const name = program.includes('://') ? '' : program.split('/').pop();
-    if (NOT_THE_POINT.test(name)) continue;
-    if (!/^[a-z][a-z0-9.+-]{0,20}$/.test(name)) {
-      if (/^\w/.test(name)) return 'shell';
-      continue;
-    }
-    if (doubtful) {
-      if (KNOWN_TOOLS.test(name) || INTERPRETERS.test(name)) return name;
-      continue;
-    }
+    if (NOT_THE_POINT.test(name) || !/^\w/.test(name)) continue;
+    if (!/^[a-z][a-z0-9.+-]{0,20}$/.test(name)) return 'shell';
+    if (doubtful && !KNOWN_TOOLS.test(name) && !INTERPRETERS.test(name)) continue;
+    if (doubtful) return name;
     const script = INTERPRETERS.test(name) && first.match(/[\w.-]+\.(?:[cm]?[jt]s|py|sh)$/)?.[0];
     if (script) return name + ' ' + script;
     if (!KNOWN_TOOLS.test(name) || !/^[a-z][a-z-]{1,15}$/.test(first)) return name;
@@ -150,9 +143,7 @@ async function* lines(file, stats, { maxBytes }) {
   const raw = fs.createReadStream(file);
   const input = file.endsWith('.zst') ? raw.pipe(zlib.createZstdDecompress()) : raw;
   raw.on('error', (error) => input.destroy(error));
-  let failure;
-  let bytes = 0;
-  let rows = 0;
+  let failure, bytes = 0, rows = 0;
   input.on('error', (error) => { failure = error; });
   input.on('data', (chunk) => { if ((bytes += chunk.length) > maxBytes) input.destroy(new RangeError('too large')); });
   for await (const line of readline.createInterface({ input, crlfDelay: Infinity })) {
@@ -176,7 +167,7 @@ async function* claude(file, stats, opts) {
   for await (const row of lines(file, stats, opts)) {
     const queued = row.type === 'attachment' && row.attachment?.type === 'queued_command' ? row.attachment : null;
     if (!queued && row.type !== 'user' && row.type !== 'assistant') continue;
-    const base = { at: row.timestamp, cwd: row.cwd, session: row.sessionId, sub: row.isSidechain || row.entrypoint === 'sdk-cli' || file.includes('/subagents/') };
+    const base = { at: row.timestamp, cwd: row.cwd, session: row.sessionId, sub: row.isSidechain || row.entrypoint === 'sdk-cli' || file.includes('/subagents/'), relayed: row.entrypoint === 'sdk-ts' };
     const content = queued ? queued.prompt : row.message?.content;
     const parts = Array.isArray(content) ? content : [];
     for (const part of parts.filter(Boolean)) {
@@ -192,6 +183,8 @@ async function* claude(file, stats, opts) {
 async function* codex(file, stats, opts) {
   const base = {};
   let count = 0;
+  // A fork copies its parent's items with their ids; an id with no UUID in it is only a position in one session.
+  const unique = (id) => (/[0-9a-f]{8}-[0-9a-f]{4}-/.test(id) ? id : base.session + id);
   for await (const row of lines(file, stats, opts)) {
     const payload = row.payload ?? {};
     if (row.type === 'session_meta') Object.assign(base, { session: payload.id, cwd: payload.cwd, sub: payload.source === 'exec' || Boolean(payload.source?.subagent) });
@@ -201,14 +194,14 @@ async function* codex(file, stats, opts) {
     const item = payload.item ?? {};
     if (item.type === 'UserMessage' || payload.type === 'user_message') {
       const said = string(payload.message ?? textOf(item.content));
-      yield { ...base, at, key: at + said, said };
+      yield { ...base, at, key: unique(item.id ?? at + said), said };
     }
     count++;
     const run = item.type === 'CommandExecution' ? item : payload.type === 'exec_command_end' ? payload : null;
     if (!run && item.type !== 'McpToolCall') continue;
     const id = run?.id ?? run?.call_id ?? item.id ?? String(count);
-    yield { ...base, at, key: id, call: { id, tool: run ? 'shell' : item.server + '.' + item.tool, command: run && shell(run.command) } };
-    if (run?.exit_code || (run ?? item).status === 'failed') yield { ...base, at, key: 'e' + id, failed: { id, text: string(run ? run.aggregated_output : item.result) } };
+    yield { ...base, at, key: unique(id), call: { id, tool: run ? 'shell' : item.server + '.' + item.tool, command: run && shell(run.command) } };
+    if (run?.exit_code || (run ?? item).status === 'failed') yield { ...base, at, key: 'e' + unique(id), failed: { id, text: string(run ? run.aggregated_output : item.result) } };
   }
 }
 
@@ -227,8 +220,7 @@ async function* opencode(file, stats, { since, until }) {
   try {
     const rows = db.prepare('select p.id, p.data, p.time_created as ms, m.data as message, s.id as session, s.directory, s.parent_id from part p join message m on m.id = p.message_id join session s on s.id = p.session_id where p.time_created >= ? and p.time_created < ?');
     for (const row of rows.iterate(since, until)) {
-      let part;
-      let role;
+      let part, role;
       try {
         part = Object(JSON.parse(row.data));
         role = JSON.parse(row.message).role;
@@ -262,17 +254,17 @@ async function* agy(file, stats, opts) {
   const [home, session] = [file.slice(0, file.lastIndexOf('/brain/')), file.slice(file.lastIndexOf('/brain/') + 7).split('/')[0]];
   if (!summaries.has(home)) {
     summaries.set(home, await agySummaries(path.join(home, 'conversation_summaries.db')).catch((error) => {
-      opts.problems.push(label(home) + '/conversation_summaries.db (' + (error.code ?? error.name) + '): folders and sub-agents of its sessions are unknown');
+      opts.problems.push(label(home) + '/conversation_summaries.db (' + (error.code ?? error.name) + '): folders unknown');
       return new Map();
     }));
   }
   const summary = summaries.get(home).get(session);
-  const base = { session, sub: Boolean(summary?.parent), cwd: summary?.uris?.match(/file:\/\/([^"]*)/)?.[1].replace(/%20/g, ' ') };
-  let waiting = [];
-  let step = 0;
+  if (!summary) stats.unknown++;
+  const base = { session, sub: !summary || Boolean(summary.parent), cwd: summary?.uris?.match(/file:\/\/([^"]*)/)?.[1].replace(/%20/g, ' ') };
+  let waiting = [], step = 0;
   for await (const row of lines(file, stats, opts)) {
     const at = row.created_at;
-    const key = String(step++);
+    const key = session + step++;
     if (row.type === 'USER_INPUT') yield { ...base, at, key, said: string(row.content) };
     if (row.type === 'PLANNER_RESPONSE') waiting = (Array.isArray(row.tool_calls) ? row.tool_calls : []).filter(Boolean).map((call, n) => ({ id: key + '.' + n, tool: call.name, command: call.name === 'run_command' ? call.args?.CommandLine : null }));
     for (const call of row.type === 'PLANNER_RESPONSE' ? waiting : []) yield { ...base, at, key: call.id, call };
@@ -325,7 +317,8 @@ function findSessions(roots, since, problems) {
         if (mtime >= since) found.set(fs.realpathSync(entry), { file: entry, harness: harnessOf(entry) ?? 'opencode', size: stat.size, mtime });
       }
     } catch (error) {
-      if (!/^(?:ENOENT|ENOTDIR)$/.test(error.code)) problems.push(label(entry) + ' (' + error.code + ')');
+      if (error.code === 'ENOENT' && harnessOf(entry)) found.set(entry, { file: entry, harness: harnessOf(entry), size: 0, mtime: Infinity });
+      else if (!/^(?:ENOENT|ENOTDIR)$/.test(error.code)) problems.push(label(entry) + ' (' + error.code + ')');
     }
   };
   for (const dir of roots) visit(path.resolve(dir), true);
@@ -334,7 +327,7 @@ function findSessions(roots, since, problems) {
 
 // ── Report ───────────────────────────────────────────────────────────────────
 
-const HARNESS_BLOCKS = /<(system-reminder|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|task-notification|cross-session-message|agent-message|local-command-[a-z]+|command-[a-z]+|environment_context|user_instructions|INSTRUCTIONS)\b/;
+const HARNESS_BLOCKS = /<(system-reminder|system|thread_context|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE|task-notification|cross-session-message|agent-message|local-command-[a-z]+|command-[a-z]+|environment_context|user_instructions|INSTRUCTIONS)\b/;
 const OTHERS_WORDS = /<(quoted_message|pasted_content)\b/;
 
 function withoutBlocks(text, opening) {
@@ -349,12 +342,25 @@ function withoutBlocks(text, opening) {
   }
 }
 
+/**
+ * What a person wrote to the agent. NanoClaw relays people as <message> envelopes, so there nothing else is theirs, nor is
+ * an envelope from a bot, the system or an agent. Same rule as addressedEnvelopes in plugins/orchestrate's dispatch-lib.mjs.
+ */
+function personsWords({ said, cwd, relayed }) {
+  const text = withoutBlocks(said, HARNESS_BLOCKS).replace(/<\/?USER_REQUEST>/g, '\n');
+  if (text.length > 20_000 || !(relayed || 'NANOCLAW_ASSISTANT_NAME' in process.env || cwd?.startsWith('/workspace/') || /<message\b[^>]*\bsender=/.test(text))) return text;
+  return [...text.matchAll(/<message\b([^>]*)>([^]*?)<\/message>/g)]
+    .filter(([, sender]) => !/\bsender_id="system"|\bsender_is_bot="true"|\bfrom="unknown:agent:/.test(sender))
+    .map(([, , body]) => body.replace(/&(lt|gt|quot|amp);/g, (_, name) => ({ lt: '<', gt: '>', quot: '"', amp: '&' })[name]))
+    .join('\n');
+}
+
 const count = (n, noun) => n + ' ' + noun + (n === 1 ? '' : 's');
 
 function options(argv) {
   const { values } = parseArgs({ args: argv, options: {
     since: { type: 'string', default: '14d' }, until: { type: 'string' }, cwd: { type: 'string', multiple: true, default: [] }, session: { type: 'string' },
-    root: { type: 'string', multiple: true, default: [] }, rows: { type: 'string', default: '80' }, 'max-files': { type: 'string', default: '500' }, 'max-file-mb': { type: 'string', default: '1024' },
+    root: { type: 'string', multiple: true, default: [] }, rows: { type: 'string', default: '80' }, 'max-files': { type: 'string', default: '500' }, 'max-file-mb': { type: 'string', default: '256' },
   } });
   const until = values.until ? Date.parse(values.until) : Date.now();
   const days = values.since.match(/^(\d+)d$/)?.[1];
@@ -371,17 +377,16 @@ function collect(events, harness, names, opts, totals) {
   for (const event of events) {
     const id = String(event.session);
     const session = harness + ':' + (SESSION_ID.test(id) ? id.slice(-12) : mentionsCredential(id) ? '(withheld)' : label(id));
-    const key = [harness, harness === 'claude' ? '' : id, event.key].join('|');
-    if ((opts.session && !id.includes(opts.session)) || totals.seen.has(key)) continue;
-    totals.seen.add(key);
+    if (opts.session && !id.includes(opts.session)) continue;
     const folder = label(event.cwd || 'not recorded');
     const kept = !opts.cwd.length || opts.cwd.some((text) => event.cwd?.includes(text));
     const folders = kept ? totals.folders : totals.leftOut;
     folders.set(folder, (folders.get(folder) ?? new Set()).add(session));
-    if (!kept) continue;
+    if (!kept || (event.said !== undefined && event.sub) || totals.seen.has(harness + event.key)) continue;
+    totals.seen.add(harness + event.key);
     const time = Date.parse(event.at);
     if (event.said !== undefined) {
-      const message = event.sub ? '' : withoutBlocks(event.said, HARNESS_BLOCKS).replace(/<\/?(?:message|USER_REQUEST)\b[^<>]*>/g, '\n');
+      const message = personsWords(event);
       const own = withoutBlocks(message, OTHERS_WORDS);
       if (own) totals.said.push({ time, session, folder, shown: excerpt(message, own) });
       continue;
@@ -403,19 +408,19 @@ function collect(events, harness, names, opts, totals) {
 async function main(argv) {
   const problems = [];
   const opts = { ...options(argv), problems };
-  const print = (line) => console.log(line);
   const list = (title, rows, show) => {
-    print('\n## ' + title + ': ' + rows.length + (rows.length > opts.rows ? ', first ' + opts.rows + ' shown' : ''));
-    for (const row of rows.slice(0, opts.rows)) print('- ' + show(row));
+    console.log('\n## ' + title + ': ' + rows.length + (rows.length > opts.rows ? ', first ' + opts.rows + ' shown' : ''));
+    for (const row of rows.slice(0, opts.rows)) console.log('- ' + show(row));
   };
   const files = findSessions([...defaultRoots(process.env, os.homedir(), problems), ...opts.root], opts.since, problems);
   const totals = { said: [], calls: new Map(), folders: new Map(), leftOut: new Map(), seen: new Set() };
-  print('# Agent sessions, ' + new Date(opts.since).toISOString() + ' to ' + new Date(opts.until).toISOString() + '\n');
+  console.log('# Agent sessions, ' + new Date(opts.since).toISOString() + ' to ' + new Date(opts.until).toISOString() + '\n');
 
   for (const [harness, reader] of Object.entries({ claude, codex, opencode, agy })) {
     const mine = files.filter((file) => file.harness === harness);
-    const stats = { read: 0, large: 0, broken: 0, bad: 0, undated: 0 };
+    const stats = { read: 0, large: 0, broken: 0, bad: 0, undated: 0, unknown: 0 };
     for (const { file, size } of mine.slice(0, opts.maxFiles)) {
+      const badBefore = stats.bad;
       try {
         if (size > opts.maxBytes) throw new RangeError('too large');
         const events = [];
@@ -428,19 +433,20 @@ async function main(argv) {
         }
         collect(events, harness, names, opts, totals);
         stats.read++;
+        if (stats.bad > badBefore) problems.push(label(file) + ' (' + count(stats.bad - badBefore, 'bad line') + ', the rest was read)');
       } catch (error) {
         stats[error instanceof RangeError ? 'large' : 'broken']++;
         problems.push(label(file) + ' (' + (error instanceof RangeError ? 'too large' : error.code ?? error.name) + ')');
       }
     }
     const left = Math.max(0, mine.length - opts.maxFiles);
-    print(harness + ': ' + (mine.length ? count(mine.length, 'file') + ' in the window, ' + stats.read + ' read, ' + left + ' over the file limit, ' + stats.large + ' too large, ' + stats.broken + ' unreadable, ' + count(stats.bad, 'bad line') + ', ' + count(stats.undated, 'undated record') : 'no session files found'));
+    console.log(harness + ': ' + (mine.length ? count(mine.length, 'file') + ' in the window, ' + stats.read + ' read, ' + left + ' over the file limit, ' + stats.large + ' too large, ' + stats.broken + ' unreadable, ' + count(stats.bad, 'bad line') + ', ' + count(stats.undated, 'undated record') + (stats.unknown ? ', ' + stats.unknown + ' with no record of who started them, counted as started by an agent' : '') : 'no session files found'));
   }
 
   const bySessions = ([, a], [, b]) => b.size - a.size;
   const folder = ([name, sessions]) => name + ': ' + count(sessions.size, 'session');
   const calls = [...totals.calls.values()];
-  if (problems.length) list('Not read', problems, String);
+  if (problems.length) list('Not read in full', problems, String);
   list('Folders', [...totals.folders].sort(bySessions), folder);
   if (totals.leftOut.size) list('Folders left out by --cwd', [...totals.leftOut].sort(bySessions), folder);
   list('User messages', totals.said.sort((a, b) => b.time - a.time), (row) =>
@@ -449,7 +455,7 @@ async function main(argv) {
     row.name + ': failed ' + row.failed + ' of ' + row.calls + ', ' + count(row.failedIn.size, 'session') + ' (' + [...row.kinds].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([kind, n]) => kind + ' ' + n).join(', ') + ')');
   list('Same subcommand or script in several sessions', calls.filter((row) => row.sessions.size > 1 && row.name.includes(' ')).sort((a, b) => b.sessions.size - a.sessions.size), (row) =>
     row.name + ': ' + row.sessions.size + ' sessions, ' + row.calls + ' calls');
-  print('\nUser messages withheld, because they mention a credential or hold no plain prose: ' + withheld);
+  console.log('\nUser messages withheld, because they mention a credential or hold no plain prose: ' + withheld);
 }
 
 main(process.argv.slice(2)).catch((error) => {

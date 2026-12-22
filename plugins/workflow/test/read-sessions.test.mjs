@@ -45,9 +45,9 @@ function closeDatabases() {
   }
   open.clear();
 }
-function read(home, args = [], env = {}) {
+function read(home, args = [], env = {}, node = []) {
   closeDatabases();
-  const run = spawnSync(process.execPath, [SCRIPT, ...WINDOW, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home, ...env } });
+  const run = spawnSync(process.execPath, [...node, SCRIPT, ...WINDOW, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: home, ...env } });
   assert.equal(run.status, 0, run.stderr);
   return run.stdout + run.stderr;
 }
@@ -191,7 +191,8 @@ test('a broken, oversized or left-out file is counted and named, and the rest is
   assert.match(out, /^codex: 3 files in the window, 1 read, 0 over the file limit, 1 too large, 1 unreadable/m);
   assert.match(out, /^opencode: 1 file in the window, 0 read, 0 over the file limit, 0 too large, 1 unreadable/m);
   assert.match(out, /^agy: no session files found/m);
-  for (const name of ['big.jsonl', 'rollout-cut-short', 'rollout-expands', 'opencode.db']) assert.ok(section(out, 'Not read').includes(name), name);
+  assert.match(section(out, 'Not read in full'), /aaaa1111\.jsonl \(2 bad lines, the rest was read\)/);
+  for (const name of ['big.jsonl', 'rollout-cut-short', 'rollout-expands', 'opencode.db']) assert.ok(section(out, 'Not read in full').includes(name), name);
   assert.match(out, /use the lint script/);
   assert.match(out, /use the whole script/);
 });
@@ -256,6 +257,74 @@ test('files and rows are capped, newest first, and the rest is counted', () => {
   const said = section(out, 'User messages');
   assert.match(said, /^User messages: 3, first 2 shown/);
   assert.deepEqual([...said.matchAll(/the (\w+) script/g)].map((m) => m[1]), ['fifth', 'fourth']);
+});
+
+test('a file that disappears during the search is counted and named', () => {
+  const home = newHome();
+  stores.claude(path.join(home, '.claude'), 'stays', session('lint'));
+  stores.claude(path.join(home, '.claude'), 'vanishes', session('build'));
+  const preload = path.join(home, 'preload.mjs');
+  put(preload, "import fs from 'node:fs'; const { lstatSync } = fs; fs.lstatSync = (file, ...rest) => { if (file.endsWith('vanishes.jsonl')) fs.existsSync(file) && fs.unlinkSync(file); return lstatSync(file, ...rest); };");
+  const out = read(home, [], {}, ['--import', preload]);
+  assert.match(out, /^claude: 2 files in the window, 1 read, .* 1 unreadable/m);
+  assert.match(section(out, 'Not read in full'), /vanishes\.jsonl \(ENOENT\)/);
+});
+
+test('only a person\'s own envelopes count as their words in a relayed session', () => {
+  const envelope = (attrs, text) => '<message from="team" sender="Kai" ' + attrs + ' time="10:00">' + text + '</message>';
+  const said = [
+    '<context timezone="UTC" />\n<system>runner notice here</system>',
+    '<thread_context note="not for you">' + envelope('sender_id="u2"', 'other people talking here') + '</thread_context>',
+    envelope('sender_id="b1" sender_is_bot="true"', 'a bot said so'),
+    envelope('sender_id="system"', 'the system said so'),
+    '<message from="unknown:agent:x" sender="Peer" time="10:00">an agent said so</message>',
+    envelope('sender_id="u1"', '<quoted_message from="Bot">the words it answers</quoted_message>don\'t stop &amp; wait. Finish the review first'),
+  ].join('\n');
+  const home = newHome();
+  stores.claude(path.join(home, '.claude'), 'relayed', { say: said, run: { command: 'ls', error: 'e' } });
+  stores.codex(path.join(home, '.codex'), 'notice', { say: 'a task with no envelope', run: { command: 'ls', error: 'e' } }, { cwd: '/workspace/agent' });
+  const shown = section(read(home), 'User messages');
+  assert.match(shown, /^User messages: 1\n/);
+  assert.match(shown, /"don't stop … wait\. Finish the review first"/);
+});
+
+test('a copied record counts once, for the person who wrote it, in whichever order the files are read', () => {
+  for (const newest of ['parent', 'fork']) {
+    for (const copy of [{ sub: true }, { cwd: '/work/elsewhere' }, {}]) {
+      const home = newHome();
+      const said = { type: 'item_completed', item: { type: 'UserMessage', id: uuid('one message'), content: [{ type: 'text', text: 'use the lint script' }] } };
+      const row = (sub) => ({ sessionId: uuid(sub ? 'fork' : 'parent'), type: 'user', uuid: uuid('one record'), timestamp: at(1), message: { content: 'use the build script' } });
+      for (const [name, { sub = false, cwd = APP }] of [['parent', {}], ['fork', copy]]) {
+        const files = [path.join(home, '.claude/projects/-work-app', name + '.jsonl'), path.join(home, '.codex/sessions', 'rollout-' + name + '.jsonl')];
+        put(files[0], jsonl([{ ...row(name === 'fork'), cwd, isSidechain: sub }]));
+        put(files[1], jsonl([{ type: 'session_meta', timestamp: at(1), payload: { id: uuid(name), cwd, source: sub ? { subagent: 'review' } : 'cli' } }, { type: 'event_msg', timestamp: at(name === 'fork' ? 3 : 1), payload: said }]));
+        for (const file of files) fs.utimesSync(file, new Date(at(5)), new Date(at(name === newest ? 9 : 5)));
+      }
+      const shown = section(read(home, ['--cwd', APP]), 'User messages');
+      assert.match(shown, /^User messages: 2\n/, newest + JSON.stringify(copy));
+      assert.match(shown, /use the lint script/);
+      assert.match(shown, /use the build script/);
+    }
+  }
+});
+
+test('an agy session with no record of who started it counts as started by an agent', () => {
+  const home = newHome();
+  stores.agy(path.join(home, defaults.agy), 'orphan', session('lint'));
+  closeDatabases();
+  fs.rmSync(path.join(home, defaults.agy, 'conversation_summaries.db'));
+  const out = read(home);
+  assert.match(out, /^agy: 1 file in the window, 1 read, .*, 1 with no record of who started them, counted as started by an agent$/m);
+  assert.match(section(out, 'User messages'), /^User messages: 0/);
+  assert.match(section(out, 'Failing calls'), /pnpm run lint: failed 1 of 1/);
+});
+
+test('an error class outside the list prints as other', () => {
+  const home = newHome();
+  for (const [name, error] of [['known', 'KeyError: 3'], ['unknown', 'OrangewalnutError: 3']]) stores.claude(path.join(home, '.claude'), name, { say: 'ok', run: { command: 'pnpm run ' + name, error } });
+  const out = read(home);
+  assert.match(out, /pnpm run known: .*\(KeyError 1\)/);
+  assert.match(out, /pnpm run unknown: .*\(other 1\)/);
 });
 
 test('calls repeated across sessions are listed; calls within one session are not', () => {
@@ -536,12 +605,14 @@ test('no secret reaches the output, wherever a session holds it', () => {
   assert.equal(out.match(/^- node run-\d+\.js: failed (?:1 of 1|4 of 4), /gm).length, rows.length);
 });
 
-test('a secret cut by the excerpt limit does not leak its start', () => {
+test('a secret that crosses the excerpt limit withholds the message', () => {
   const home = newHome();
-  for (let pad = 900; pad < 970; pad++) {
-    stores.claude(path.join(home, '.claude'), 'pad' + pad, { say: 'look' + ' '.repeat(pad) + 's' + 'k-ant-' + WORDY + WORDY, run: { command: 'ls', error: 'e' } });
+  for (let pad = 200; pad < 250; pad++) {
+    stores.claude(path.join(home, '.claude'), 'pad' + pad, { say: 'a'.repeat(pad % 10 + 1) + ' word'.repeat(pad / 5) + ' s' + 'k-ant-' + WORDY + WORDY, run: { command: 'ls', error: 'e' } });
   }
-  assert.ok(!read(home, ['--rows', '500']).includes('fake'));
+  const said = section(read(home), 'User messages');
+  assert.equal(said.match(/\(withheld\)$/gm)?.length, 50);
+  assert.ok(!said.includes(WORDY.slice(0, 4)));
 });
 
 test('ordinary corrections stay readable, with contact details and ids masked', () => {
