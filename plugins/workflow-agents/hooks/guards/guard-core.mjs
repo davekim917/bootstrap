@@ -5320,7 +5320,7 @@ var GWS_VALUE_OPTIONS = new Set(["--api-version", "--format", "--sanitize"]);
 var GMAIL_READ_HELPERS = new Set(["+read", "+triage", "+watch"]);
 var FILLED_IN = /[$`{}*?[\]]/;
 var NAMES_A_SEND = /(?<!\w)\+(?:send|reply|forward)\b|\b(?:messages|drafts)[\s'",]+send\b/;
-var READS_WORDS = new Set(["grep", "egrep", "fgrep", "rg", "ag", "cat", "echo", "printf", "sed", "awk", "head", "tail", "less", "ls", "find", "git", "gh", "wc", "diff"]);
+var READS_WORDS = new Set(["grep", "egrep", "fgrep", "rg", "ag", "cat", "echo", "printf", "sed", "awk", "head", "tail", "less", "ls", "git", "gh", "wc", "diff"]);
 var LOOSE_WORDS_MAX = 32;
 function gwsSends(words, lineNamesSend) {
   let at = 0;
@@ -5365,15 +5365,15 @@ function mayGwsSend(text) {
     if (at >= 0 && gwsSends(words.slice(at + 1), lineNamesSend) !== null)
       return true;
   }
-  for (const m of text.matchAll(/\bgws(?=[\s'",)])/g)) {
+  for (const m of text.matchAll(/\bgws(?=[\s'",)\\])/g)) {
     const word = /(?:[^\s'",[\]()\\]|\\(?![\s'"\\])){1,256}/g;
     word.lastIndex = m.index + 3;
     const words = [];
     for (let w = word.exec(text);w && words.length < LOOSE_WORDS_MAX; w = word.exec(text))
       words.push(w[0]);
-    const runs = /(?:^|[;&|({\n'"])[ \t]*$/.test(text.slice(Math.max(0, m.index - 16), m.index));
-    const spread = /^['"]\s*,/.test(text.slice(m.index + 3, m.index + 8));
-    if (gwsSends(words, lineNamesSend && runs && (spread || !words[0]?.startsWith("*"))) === "send")
+    const step = text.slice(Math.max(0, m.index - 256), m.index).split(/[;&|({\n]/).at(-1).trim().split(/\s/)[0];
+    const listed = /^\\?['"]\s*,/.test(text.slice(m.index + 3, m.index + 10));
+    if (gwsSends(words, lineNamesSend && !READS_WORDS.has(step) && (listed || !words[0]?.startsWith("*"))) === "send")
       return true;
   }
   return false;

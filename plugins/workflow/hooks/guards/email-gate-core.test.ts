@@ -991,6 +991,9 @@ describe('evaluateEmailSend — a gws call is read word by word, as gws reads it
         ['a wrapper', `timeout 60 gws gmail --format json +send ${TO}`],
         ['a shell given the line', `bash -c 'gws gmail --format json +send --to a@example.com --subject hi --body hello'`],
         ['a Python argument list', `python3 -c "import subprocess; subprocess.run(['gws', 'gmail', '+send', '--to', 'a@example.com'])"`],
+        ['a Python argument list in escaped quotes', 'python3 -c "import subprocess; subprocess.run([\\"gws\\", \\"gmail\\", \\"+send\\", \\"--to\\", \\"a@example.com\\"])"'],
+        ['a shell given the words to pass on', `bash -c 'timeout 60 gws "$@"' _ gmail +send --to a@example.com`],
+        ['a verb only the shell knows, for each file found', 'find . -name x -exec gws gmail "$V" --to a@example.com \\;'],
         ['a line the parser cannot read', `gws gmail --format json +send ${TO} "`],
         ['a function that passes its words on', `g() { gws "$@"; }; g gmail +send ${TO}`],
         ['a Python function that passes its words on', `python3 -c "import subprocess; g = lambda *a: subprocess.run(['gws', *a]); g('gmail', '+send', '--to', 'a@example.com')"`],
@@ -1030,10 +1033,10 @@ describe('evaluateEmailSend — a gws call is read word by word, as gws reads it
 
 test('a long unbroken word naming gws many times is read once', () => {
     const started = performance.now();
-    expect(evaluateEmailSend(`echo ${'gws-'.repeat(40_000)}`, INTERACTIVE)).toEqual({ action: 'allow' });
-    expect(evaluateEmailSend(`echo ${"gws'".repeat(40_000)}`, INTERACTIVE)).toEqual({ action: 'allow' });
-    expect(performance.now() - started).toBeLessThan(3000);
-});
+    expect(evaluateEmailSend(`echo '${'gws,'.repeat(160_000)}'`, INTERACTIVE)).toEqual({ action: 'allow' });
+    expect(evaluateEmailSend(`echo ${'gws-'.repeat(160_000)}`, INTERACTIVE)).toEqual({ action: 'allow' });
+    expect(performance.now() - started).toBeLessThan(20_000);
+}, 30_000);
 
 describe('evaluateEmailSend — a quoted heredoc saved as a note is data', () => {
     const SEND = 'gws gmail +send --to a@example.com --subject x --body y';

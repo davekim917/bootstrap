@@ -58,7 +58,7 @@ const GMAIL_READ_HELPERS = new Set(['+read', '+triage', '+watch']);
 const FILLED_IN = /[$`{}*?[\]]/;
 const NAMES_A_SEND = /(?<!\w)\+(?:send|reply|forward)\b|\b(?:messages|drafts)[\s'",]+send\b/;
 // Programs whose words are text to them, not a command they run.
-const READS_WORDS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'cat', 'echo', 'printf', 'sed', 'awk', 'head', 'tail', 'less', 'ls', 'find', 'git', 'gh', 'wc', 'diff']);
+const READS_WORDS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'cat', 'echo', 'printf', 'sed', 'awk', 'head', 'tail', 'less', 'ls', 'git', 'gh', 'wc', 'diff']);
 const LOOSE_WORDS_MAX = 32;
 
 /**
@@ -103,15 +103,15 @@ function mayGwsSend(text: string): boolean {
     }
     // Text another program runs (`bash -c`, a Python argument list), or a line the parser can't read: only words that
     // name a send count there, since prose about gws is text too.
-    for (const m of text.matchAll(/\bgws(?=[\s'",)])/g)) {
+    for (const m of text.matchAll(/\bgws(?=[\s'",)\\])/g)) {
         const word = /(?:[^\s'",[\]()\\]|\\(?![\s'"\\])){1,256}/g;
         word.lastIndex = m.index + 3;
         const words: string[] = [];
         for (let w = word.exec(text); w && words.length < LOOSE_WORDS_MAX; w = word.exec(text)) words.push(w[0]);
-        // A service filled in counts only where gws is a command or heads an argument list, not where a search names it.
-        const runs = /(?:^|[;&|({\n'"])[ \t]*$/.test(text.slice(Math.max(0, m.index - 16), m.index));
-        const spread = /^['"]\s*,/.test(text.slice(m.index + 3, m.index + 8));
-        if (gwsSends(words, lineNamesSend && runs && (spread || !words[0]?.startsWith('*'))) === 'send') return true;
+        // A service filled in counts unless a search or a print names it, and a `*` one only in an argument list.
+        const step = text.slice(Math.max(0, m.index - 256), m.index).split(/[;&|({\n]/).at(-1)!.trim().split(/\s/)[0];
+        const listed = /^\\?['"]\s*,/.test(text.slice(m.index + 3, m.index + 10));
+        if (gwsSends(words, lineNamesSend && !READS_WORDS.has(step) && (listed || !words[0]?.startsWith('*'))) === 'send') return true;
     }
     return false;
 }
