@@ -39,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import unicodedata
+from collections import Counter
 from decimal import Decimal, InvalidOperation, localcontext
 
 MECHANICAL_ONLY = (
@@ -3277,9 +3278,9 @@ def _anchor_list(anchors):
     return [anchors] if isinstance(anchors, str) else anchors if isinstance(anchors, list) else []
 
 
-def _ledger_subset(verified, core):
+def _ledger_subset(verified, core, core_texts):
     """Why the core ledger is not the verified ledger with claims only removed, moved from anchors to omit, or left
-    with fewer of their anchors."""
+    without the anchors whose text the core files no longer hold."""
     out = []
     for key in ('ask', 'sources'):
         if json.dumps(verified.get(key), sort_keys=True, default=str) != json.dumps(core.get(key), sort_keys=True, default=str):
@@ -3299,9 +3300,13 @@ def _ledger_subset(verified, core):
         if json.dumps(strip(old), sort_keys=True, default=str) != json.dumps(strip(c), sort_keys=True, default=str):
             out.append(f'core claim {c["id"]} differs from the verified one beyond moving it to "omit"')
         elif 'anchors' in c:
-            kept, shown = _anchor_list(c['anchors']), _anchor_list(old.get('anchors'))
-            if not kept or any(anchor not in shown for anchor in kept):
+            verified_anchors = _anchor_list(old.get('anchors'))
+            kept = Counter(json.dumps(a) for a in _anchor_list(c['anchors']))
+            if not kept or kept - Counter(json.dumps(a) for a in verified_anchors):
                 out.append(f'core claim {c["id"]} changed its anchors; a verified core may only drop some of them')
+            for a in verified_anchors:
+                if kept and json.dumps(a) not in kept and any(normalize(str(a)) in text for text in core_texts):
+                    out.append(f'core claim {c["id"]} dropped the anchor "{str(a)[:60]}", which the core still shows')
     return out
 
 
@@ -3365,7 +3370,7 @@ def cmd_terminal(args):
         if sha256(args.verified_ledger) != ledger_hash:
             reasons.append(f'{args.verified_ledger} is not the ledger {start["report"]} verified')
         reasons += _evidence_problems(core_ledger, args.ledger, ev)
-        reasons += _ledger_subset(verified_ledger, core_ledger)
+        reasons += _ledger_subset(verified_ledger, core_ledger, [normalize(read_text(core)) for _, core in args.pair])
         open_items = [b for b in v.get('blocking') or []]
         core_claims = {c.get('id'): c for c in core_ledger.get('claims') or [] if isinstance(c, dict)}
         disputed = {cid: b['id'] for b in open_items for cid in b['claims']}
