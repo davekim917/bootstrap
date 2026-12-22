@@ -1486,11 +1486,8 @@ function sqlAsRun(client: string, text: string): string | null {
     // The connector drops a block comment, which joins the words around it, and Snowflake runs both sides of `->>`.
     if (client === 'snow' && /\S\/\*|->>/.test(text)) return snowStatementLines(text)[0];
     // MySQL starts a `--` comment only before a blank; anywhere else it is two minus signs, and the line goes on.
-    const hidesStatement = (line: string) => {
-        const at = line.search(/--[^\s\x00-\x1f]/);
-        return at >= 0 && line.includes(';', at);
-    };
-    return client === 'mysql' && text.split('\n').some(hidesStatement) ? text.replace(/-(?=-[^\s\x00-\x1f])/g, '- ') : null;
+    if (client === 'mysql' && /--[^\s\x00-\x1f]/.test(text)) return text.replace(/-(?=-[^\s\x00-\x1f])/g, '- ');
+    return null;
 }
 
 /**

@@ -5145,7 +5145,7 @@ function gwsDotenv(cwd) {
     const file = join(dir, ".env");
     try {
       if (statSync(file).isFile())
-        return /GOOGLE_WORKSPACE_/.test(readFileSync(file, "utf8")) ? file : null;
+        return /^(?!\s*#).*GOOGLE_WORKSPACE_/m.test(readFileSync(file, "utf8")) ? file : null;
     } catch (error) {
       if (!absent(error))
         return file;
@@ -5327,20 +5327,26 @@ var GWS_VALUE_OPTIONS = new Set(["--api-version", "--format", "--sanitize"]);
 var GMAIL_READ_HELPERS = new Set(["+read", "+triage", "+watch"]);
 var FILLED_IN = /[$`{}*?[\]]/;
 var NAMES_A_SEND = /(?<!\w)\+(?:send|reply|forward)\b|\b(?:messages|drafts)[\s'",]+send\b/;
+var READS_WORDS = new Set(["grep", "egrep", "fgrep", "rg", "ag", "cat", "echo", "printf", "sed", "awk", "head", "tail", "less", "ls", "find", "git", "gh", "wc", "diff"]);
 var LOOSE_WORDS_MAX = 32;
 function gwsSends(words, lineNamesSend) {
-  const named = [];
-  for (let i = 0;i < words.length && named.length < 4; i++) {
-    if (!words[i].startsWith("-"))
-      named.push(words[i]);
-    else if (GWS_VALUE_OPTIONS.has(words[i]))
-      i++;
-  }
-  const [service = "", first = "", second = "", third = ""] = named;
-  if (/^(?:[$*{]|`\w)/.test(service))
+  let at = 0;
+  while (words[at]?.startsWith("--"))
+    at += words[at] === "--api-version" ? 2 : 1;
+  const service = words[at] ?? "";
+  if (/^(?:[${]|[`*]\w)/.test(service))
     return lineNamesSend ? "send" : null;
   if (service.split(":")[0] !== "gmail")
     return null;
+  const rest = words.filter((_, i) => i !== at);
+  const named = [];
+  for (let i = 0;i < rest.length && named.length < 3; i++) {
+    if (!rest[i].startsWith("-"))
+      named.push(rest[i]);
+    else if (GWS_VALUE_OPTIONS.has(rest[i]))
+      i++;
+  }
+  const [first = "", second = "", third = ""] = named;
   if (first.startsWith("+"))
     return SEND_VERB.test(first) ? "send" : GMAIL_READ_HELPERS.has(first) ? null : "unread";
   for (const [word, sends] of [[first, /^users$/], [second, /^(?:messages|drafts)$/], [third, /^send$/]]) {
@@ -5359,18 +5365,22 @@ function mayGwsSend(text) {
   const lineNamesSend = NAMES_A_SEND.test(text);
   const view = viewShell(text);
   for (const c of view.commands) {
+    if (READS_WORDS.has(c.name))
+      continue;
     const words = [c.name, ...c.argTexts].map((t) => evalWord(t, view, c.pos).value);
     const at = words.findIndex((w) => /(?:^|\/)gws$/.test(w));
     if (at >= 0 && gwsSends(words.slice(at + 1), lineNamesSend) !== null)
       return true;
   }
-  for (const m of text.matchAll(/\bgws\b/g)) {
-    const word = /(?:[^\s'",[\]()\\]|\\(?![\s'"\\]))+/g;
+  for (const m of text.matchAll(/\bgws(?=[\s'",)])/g)) {
+    const word = /(?:[^\s'",[\]()\\]|\\(?![\s'"\\])){1,256}/g;
     word.lastIndex = m.index + 3;
     const words = [];
     for (let w = word.exec(text);w && words.length < LOOSE_WORDS_MAX; w = word.exec(text))
       words.push(w[0]);
-    if (gwsSends(words, lineNamesSend) === "send")
+    const runs = /(?:^|[;&|({\n'"])[ \t]*$/.test(text.slice(Math.max(0, m.index - 16), m.index));
+    const spread = /^['"]\s*,/.test(text.slice(m.index + 3, m.index + 8));
+    if (gwsSends(words, lineNamesSend && runs && (spread || !words[0]?.startsWith("*"))) === "send")
       return true;
   }
   return false;
@@ -6111,7 +6121,7 @@ function leftOffRefusal(addresses, replyAll) {
   const list = addresses.join(",");
   return `Email reply refused: gws would leave off ${addresses.join(", ")}. The original message names ${addresses.length === 1 ? "that address" : "them"} ` + `in a ${replyAll ? "To, Cc or Reply-To" : "Reply-To"} header spelled another way (such as CC), which gws does not read. Run the send again ` + `with --cc ${list} added${replyAll ? `, or --remove ${list} if ${addresses.length === 1 ? "they should" : "they should all"} be left off` : ""}.`;
 }
-var SEND_ALONE = "Email send refused: run it as its own Bash command. That command may hold only the gws gmail call, with " + "GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE and, beside it when needed, GOOGLE_WORKSPACE_CLI_CONFIG_DIR (an absolute " + "path that does not exist yet) each set on it or exported on the line before, and, for the text, one " + "BODY=$(cat <<'EOF' \u2026 EOF) or BODY='\u2026' line before it. Make any folder, draft file or other step in a separate " + "Bash call first. Write values plainly: no globs, ~, $'\u2026', escapes, command substitution or other variables. " + "Put +send, +reply, +reply-all or +forward right after gws gmail, before any option. It may end with " + "2>&1 | tail -N or | head -N.";
+var SEND_ALONE = "Email send refused: run it as its own Bash command. That command may hold only the gws gmail call, with " + "GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE and, beside it when needed, GOOGLE_WORKSPACE_CLI_CONFIG_DIR (an absolute " + "path that does not exist yet) each set on it or exported on the line before, and, for the text, one " + "BODY=$(cat <<'EOF' \u2026 EOF) or BODY='\u2026' line before it. Make any folder, draft file or other step in a separate " + "Bash call first. Write values plainly: no globs, ~, $'\u2026', escapes, command substitution or other variables. " + "Write out the word after gws gmail (+send, +reply, +triage, users \u2026) with no option or variable before it, even " + "when the call only reads mail, since the gate refuses one it can't tell from a send. It may end with " + "2>&1 | tail -N or | head -N.";
 var FRESH_CONFIG_DIR = "an absolute path with no symlink in it that does not exist yet, a new one for each send, " + "so gws creates it empty and writes its token cache there";
 function accountRefusal(binding, credentials = gwsCredentials(binding.credentialsFile)) {
   if (process.env.GOOGLE_WORKSPACE_CLI_TOKEN) {
@@ -8043,12 +8053,9 @@ function withOptionValue(a) {
 function sqlAsRun(client, text) {
   if (client === "snow" && /\S\/\*|->>/.test(text))
     return snowStatementLines(text)[0];
-  const hidesStatement = (line) => {
-    const at = line.search(/--[^\s\x00-\x1f]/);
-    return at >= 0 && line.includes(";", at);
-  };
-  return client === "mysql" && text.split(`
-`).some(hidesStatement) ? text.replace(/-(?=-[^\s\x00-\x1f])/g, "- ") : null;
+  if (client === "mysql" && /--[^\s\x00-\x1f]/.test(text))
+    return text.replace(/-(?=-[^\s\x00-\x1f])/g, "- ");
+  return null;
 }
 function sqlInputOf(cmd) {
   const client = cmd.name === "snow" ? "snow" : cmd.name;

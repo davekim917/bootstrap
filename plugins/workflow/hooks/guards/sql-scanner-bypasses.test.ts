@@ -209,6 +209,7 @@ describe('MySQL starts a -- comment only before a blank', () => {
     test.each([
         ['a drop after a subtraction', 'SELECT 1--1; DROP TABLE orders'],
         ['a drop after a run of dashes', 'SELECT 1---1; DROP TABLE orders'],
+        ['a drop after a subtraction beside a literal that spans lines', "SELECT 1--1 AS 'a\nb'; DROP TABLE orders"],
     ])('%s is held', (_name, sql) => {
         const result = run(sql);
         expect(result.action).toBe('gate');

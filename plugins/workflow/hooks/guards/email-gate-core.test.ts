@@ -846,7 +846,7 @@ describe('evaluateEmailSend — the send goes from the account its credentials f
         const work = dir('work', []);
         const inner = dir('work/inner', []);
         const from = (cwd: string) => withEnv({}, () => evaluateEmailSend(`${CREDS} ${SEND}`, { isScheduledTask: false, gwsConfigDir: containerDefault, signaturesDir, cwd }));
-        writeFileSync(join(work, '.env'), 'APP_PORT=8080\n');
+        writeFileSync(join(work, '.env'), 'APP_PORT=8080\n# GOOGLE_WORKSPACE_CLI_TOKEN=\n');
         const carded = from(inner);
         expect(carded.deny).toBeUndefined();
         writeFileSync(join(work, '.env'), 'APP_PORT=8080\nexport GOOGLE_WORKSPACE_CLI_TOKEN=ya29.example-token\n');
@@ -981,6 +981,7 @@ describe('evaluateEmailSend — a gws call is read word by word, as gws reads it
         ['an option before the verb', `gws gmail --format json +send ${TO}`],
         ['an option with = before the verb', `gws gmail --format=json +reply --message-id 18f0aa --body hi`],
         ['an option before the service', `gws --api-version v1 gmail +send ${TO}`],
+        ['an option that takes the service for its value', `gws --format gmail json +send ${TO}`],
         ['a versioned service', `gws gmail:v1 +send ${TO}`],
         ['an option among the raw words', `gws gmail users --format json messages send ${RAW}`],
         ['an option before the raw send', `gws gmail users drafts --sanitize projects/p/locations/l/templates/t send ${RAW}`],
@@ -1017,10 +1018,21 @@ describe('evaluateEmailSend — a gws call is read word by word, as gws reads it
         ['a Python argument list that reads', `python3 -c "import subprocess; subprocess.run(['gws','gmail','users','messages','get','--params',p])"`],
         ['a dry run with an option before the verb', `gws gmail --format json +send ${TO} --dry-run`],
         ['a search for the words', 'grep -rn "gws gmail" docs/ | head'],
+        ['a search of files named for gws', "cat gws*.md | grep '+send'"],
+        ['a search with a pattern for the words', 'grep -nE "gws *gmail *\\+send" notes.md'],
+        ['a search for gws in a file the shell names', "grep -n gws $F | grep '+send'"],
+        ['a loop over files named for gws', "for f in gws*; do grep -l 'messages send' \"$f\"; done"],
         ['prose about gws', 'git commit -m "docs: say how gws gmail reads mail, and how to send a reply"'],
     ])('%s passes', (_name, command) => {
         expect(evaluateEmailSend(command, INTERACTIVE)).toEqual({ action: 'allow' });
     });
+});
+
+test('a long unbroken word naming gws many times is read once', () => {
+    const started = performance.now();
+    expect(evaluateEmailSend(`echo ${'gws-'.repeat(40_000)}`, INTERACTIVE)).toEqual({ action: 'allow' });
+    expect(evaluateEmailSend(`echo ${"gws'".repeat(40_000)}`, INTERACTIVE)).toEqual({ action: 'allow' });
+    expect(performance.now() - started).toBeLessThan(3000);
 });
 
 describe('evaluateEmailSend — a quoted heredoc saved as a note is data', () => {

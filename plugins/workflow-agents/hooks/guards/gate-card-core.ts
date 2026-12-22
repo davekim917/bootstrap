@@ -1482,7 +1482,7 @@ export function gwsDotenv(cwd: string): string | null {
     for (let dir = start; ; dir = dirname(dir)) {
         const file = join(dir, '.env');
         try {
-            if (statSync(file).isFile()) return /GOOGLE_WORKSPACE_/.test(readFileSync(file, 'utf8')) ? file : null;
+            if (statSync(file).isFile()) return /^(?!\s*#).*GOOGLE_WORKSPACE_/m.test(readFileSync(file, 'utf8')) ? file : null;
         } catch (error) {
             if (!absent(error)) return file;
         }

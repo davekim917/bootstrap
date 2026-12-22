@@ -57,23 +57,30 @@ const GMAIL_READ_HELPERS = new Set(['+read', '+triage', '+watch']);
 // A word the shell fills in, or a Python argument list spreads.
 const FILLED_IN = /[$`{}*?[\]]/;
 const NAMES_A_SEND = /(?<!\w)\+(?:send|reply|forward)\b|\b(?:messages|drafts)[\s'",]+send\b/;
+// Programs whose words are text to them, not a command they run.
+const READS_WORDS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'cat', 'echo', 'printf', 'sed', 'awk', 'head', 'tail', 'less', 'ls', 'find', 'git', 'gh', 'wc', 'diff']);
 const LOOSE_WORDS_MAX = 32;
 
 /**
- * Whether the gws call made with `words` (those after `gws`) sends mail, read as gws reads them: its options may stand
- * between the words that name the call, and the service may carry a version (`gmail:v1`). 'unread' when a word naming a
- * gmail call is filled in as the line runs, or is a helper not known to send nothing. A service filled in that way
- * counts as a send when the line names one anywhere (`lineNamesSend`).
+ * Whether the gws call made with `words` (those after `gws`) sends mail, read as gws 0.22.5 reads them: the service is
+ * the first word that is no option, where only --api-version takes a value, and may carry a version (`gmail:v1`); its
+ * other options may stand between the words that name the call. 'unread' when a word naming a gmail call is filled in as
+ * the line runs, or is a helper not known to send nothing. A service filled in that way counts as a send when the line
+ * names one anywhere (`lineNamesSend`).
  */
 function gwsSends(words: string[], lineNamesSend: boolean): 'send' | 'unread' | null {
-    const named: string[] = [];
-    for (let i = 0; i < words.length && named.length < 4; i++) {
-        if (!words[i].startsWith('-')) named.push(words[i]);
-        else if (GWS_VALUE_OPTIONS.has(words[i])) i++;
-    }
-    const [service = '', first = '', second = '', third = ''] = named;
-    if (/^(?:[$*{]|`\w)/.test(service)) return lineNamesSend ? 'send' : null;
+    let at = 0;
+    while (words[at]?.startsWith('--')) at += words[at] === '--api-version' ? 2 : 1;
+    const service = words[at] ?? '';
+    if (/^(?:[${]|[`*]\w)/.test(service)) return lineNamesSend ? 'send' : null;
     if (service.split(':')[0] !== 'gmail') return null;
+    const rest = words.filter((_, i) => i !== at);
+    const named: string[] = [];
+    for (let i = 0; i < rest.length && named.length < 3; i++) {
+        if (!rest[i].startsWith('-')) named.push(rest[i]);
+        else if (GWS_VALUE_OPTIONS.has(rest[i])) i++;
+    }
+    const [first = '', second = '', third = ''] = named;
     if (first.startsWith('+')) return SEND_VERB.test(first) ? 'send' : GMAIL_READ_HELPERS.has(first) ? null : 'unread';
     for (const [word, sends] of [[first, /^users$/], [second, /^(?:messages|drafts)$/], [third, /^send$/]] as const) {
         if (FILLED_IN.test(word)) return 'unread';
@@ -89,18 +96,22 @@ function mayGwsSend(text: string): boolean {
     const lineNamesSend = NAMES_A_SEND.test(text);
     const view = viewShell(text);
     for (const c of view.commands) {
+        if (READS_WORDS.has(c.name)) continue;
         const words = [c.name, ...c.argTexts].map(t => evalWord(t, view, c.pos).value);
         const at = words.findIndex(w => /(?:^|\/)gws$/.test(w));
         if (at >= 0 && gwsSends(words.slice(at + 1), lineNamesSend) !== null) return true;
     }
     // Text another program runs (`bash -c`, a Python argument list), or a line the parser can't read: only words that
     // name a send count there, since prose about gws is text too.
-    for (const m of text.matchAll(/\bgws\b/g)) {
-        const word = /(?:[^\s'",[\]()\\]|\\(?![\s'"\\]))+/g;
+    for (const m of text.matchAll(/\bgws(?=[\s'",)])/g)) {
+        const word = /(?:[^\s'",[\]()\\]|\\(?![\s'"\\])){1,256}/g;
         word.lastIndex = m.index + 3;
         const words: string[] = [];
         for (let w = word.exec(text); w && words.length < LOOSE_WORDS_MAX; w = word.exec(text)) words.push(w[0]);
-        if (gwsSends(words, lineNamesSend) === 'send') return true;
+        // A service filled in counts only where gws is a command or heads an argument list, not where a search names it.
+        const runs = /(?:^|[;&|({\n'"])[ \t]*$/.test(text.slice(Math.max(0, m.index - 16), m.index));
+        const spread = /^['"]\s*,/.test(text.slice(m.index + 3, m.index + 8));
+        if (gwsSends(words, lineNamesSend && runs && (spread || !words[0]?.startsWith('*'))) === 'send') return true;
     }
     return false;
 }
@@ -1067,7 +1078,8 @@ export const SEND_ALONE =
     'path that does not exist yet) each set on it or exported on the line before, and, for the text, one ' +
     "BODY=$(cat <<'EOF' … EOF) or BODY='…' line before it. Make any folder, draft file or other step in a separate " +
     'Bash call first. Write values plainly: no globs, ~, $\'…\', escapes, command substitution or other variables. ' +
-    'Put +send, +reply, +reply-all or +forward right after gws gmail, before any option. It may end with ' +
+    'Write out the word after gws gmail (+send, +reply, +triage, users …) with no option or variable before it, even ' +
+    'when the call only reads mail, since the gate refuses one it can\'t tell from a send. It may end with ' +
     '2>&1 | tail -N or | head -N.';
 
 const FRESH_CONFIG_DIR = 'an absolute path with no symlink in it that does not exist yet, a new one for each send, ' +
