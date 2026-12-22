@@ -1,17 +1,12 @@
 ---
 name: analytics-verify
 description: >
-  Verification loop for analytics and research deliverables: a claim ledger, a
-  mechanical check script, an independent verifier on a fresh context, a re-check
-  of every fix, and a receipt tied to the exact file sent. Load BEFORE sending a
-  figure or factual finding you derived from data or research (a query result, a
-  metric, a count from a dataset, a sourced external fact) that someone will use to
-  decide or will pass on, in a report, deck, PDF, CSV, dashboard, a draft for
-  someone else, or a chat answer. Not for reporting the state of your own work
-  (changes, build/test/deploy output, PR/CI/deploy status, file or test counts)
-  or relaying someone else's number unchanged; a query result is in scope however
-  it is framed. Also load it when asked to validate, verify,
-  cross-check or cross-examine an analysis, and when you are the verifier.
+  Check loop for figures and findings: claim ledger, mechanical check, independent
+  verifier, receipt. Load BEFORE sending a figure or factual finding you derived from
+  data or research that someone will use or pass on, chat answers included, when asked
+  to validate, verify or cross-check an analysis, and when you are the verifier. Not for
+  the state of your own work (changes, tests, PRs, deploys) or someone else's number
+  relayed unchanged; a query result is in scope however it is framed.
 ---
 
 # Analytics verify
