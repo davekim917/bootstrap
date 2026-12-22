@@ -70,7 +70,7 @@ export function quoteBlock(text: string): string {
 // The card reaches the approver as chat Markdown. A code block shows the body literally; a line that opens or closes a
 // fence would end it early, so such a body is shown quoted instead and never stands in for the command.
 // Slack's mrkdwn also ends a block at backticks mid-line, and the adapter rewrites `{{emoji:…}}` placeholders anywhere.
-export const BREAKS_CODE_BLOCK = /(?<=^\s*)~{3,}|`{3,}|\{\{emoji:/im;
+export const BREAKS_CODE_BLOCK = /(?=~)(?<=^\s*)~{3,}|`{3,}|\{\{emoji:/im;
 
 /** Untrusted multi-line text as the card shows a message: in a code block, so chat reads every character literally. */
 export function messageBlock(text: string): string {
