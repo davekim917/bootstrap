@@ -14,11 +14,11 @@ def _pairs: "(?:;\\s*[\\w.-]+=[^\\s;\"'`]*)*";
 def _marker_only: "(?!\\\\*[\"'`]?\\[REDACTED:[a-z-]+\\](?:[\\s\"'`\\\\,;)}\\]&]|\\z))";
 
 def _bool_cred_flag:
-  test("^--?(?:(?:no|skip|without|disable|enable|use|force|with|any|proxy-any|ask|prompt)-?[a-z-]*?(?:auth|pass(?:w(?:or)?d)?|token|secret|key|cookie)s?(?:-warning|-stdin|-pass)?|(?:store|key)passwd|(?:basic|digest|ntlm|negotiate|aws|iam|oauth2?)-?auth)$"; "i");
+  test("^--?(?:(?:no|skip|without|disable|enable|use|force|with|any|proxy-any|ask|prompt)-?[a-z-]*?(?:auth|pass(?:w(?:or)?d)?|token|secret|key|cookie)s?(?:-warning|-stdin|-pass)?|password-stdin|(?:store|key)passwd|(?:basic|digest|ntlm|negotiate|aws|iam|oauth2?)-?auth)$"; "i");
 
 # Tokenizes shell segments while preserving every character verbatim so non-CLI text passes through unchanged.
 def _cli_tokens:
-  [scan("\\\\\\r?\\n|&&|\\|\\||[|;&]|\\r\\n|\\r|\\n|[ \\t]+|(?:\\\\(?:[^\\r\\n]|\\z)|(?<=[A-Za-z0-9])'(?=[A-Za-z])|'[^']*(?:'|\\z)|\"(?:\\\\[\\s\\S]|[^\"\\\\])*(?:\"|\\z)|`(?:\\\\[\\s\\S]|[^`\\\\])*(?:`|\\z)|[^ \\t\\r\\n|;&'\"`\\\\])+")]
+  [scan("\\\\\\r?\\n|&&|\\|\\||[|;&]|\\r\\n|\\r|\\n|[ \\t]+|(?:\\\\(?:[^\\r\\n]|\\z)|\\$\\([^)\\r\\n]*(?:\\)|\\z)|(?<=[A-Za-z0-9]{2})'|'[^']*(?:'|\\z)|\"(?:\\\\[\\s\\S]|[^\"\\\\])*(?:\"|\\z)|`(?:\\\\[\\s\\S]|[^`\\\\])*(?:`|\\z)|[^ \\t\\r\\n|;&'\"`\\\\])+")]
   | map(
       if test("^(?:&&|\\|\\||[|;&]|\\r\\n|\\r|\\n)$") then {k: "sep", v: .}
       elif test("^(?:[ \\t]|\\\\\\r?\\n)+$") then {k: "ws", v: .}
@@ -29,28 +29,33 @@ def redact_cli_flags:
   def flush:
     if (.semi | length) > 0 then .out += .semi | .semi = [] | .cmd = null | .expect = null | .cookie = false
     else . end;
-  def redact_quoted_word:
-    (capture("^(?<p>[^\"'`]*)(?<q>[\"'`])(?<b>[\\s\\S]+)\\k<q>$")? // null) as $m
-    | if $m != null and ($m.b | test("[ \t]")) and ($m.b | contains("-")) then
-        $m.p + $m.q + ($m.b | redact_cli_flags) + $m.q
-      else . end;
+  def next_expect($w):
+    if $w == "--cookie" or (.cmd == "curl" and $w == "-b") then "cookie"
+    elif ($w | test("^(?:-[uU]|--(?:proxy-)?user)$")) then "user"
+    elif (.cmd == "p_secret" and $w == "-p") or (.cmd == "redis-cli" and $w == "-a") then "secret"
+    elif ($w | test("^(?:--[a-z][a-z0-9-]*|-(?:password|storepass|keypass))$")) and ($w | _bool_cred_flag | not) and ($w | test(_keyword)) then "secret"
+    else null end;
+  def redact_embedded:
+    gsub("(?<q>\"|'|`|\\$\\()(?<b>(?:\\\\[\\s\\S]|[^\"'`\\\\)])+)(?<e>\"|'|`|\\)|\\z)";
+      if (.q == "$(" and (.e == ")" or .e == "")) or (.q != "$(" and (.e == .q or .e == "")) then
+        if (.b | test("[ \\t]")) and (.b | contains("-")) then .q + (.b | redact_cli_flags) + .e
+        else .q + .b + .e end
+      else .q + .b + .e end);
   def handle_word($w):
     if .expect != null then
       if .expect == "user" then
         if ($w | contains(":")) then .out += ["[REDACTED:user-credentials]"] | .expect = null
         else .expect = null | handle_word($w) end
       elif .expect == "cookie" then
-        .out += ["[REDACTED:cookie]"] | .expect = null | .cookie = true
+        .out += ["[REDACTED:cookie]"] | .expect = next_expect($w) | .cookie = (.expect == null)
       else
-        .out += ["[REDACTED:secret]"] | .expect = null
+        .out += ["[REDACTED:secret]"] | .expect = next_expect($w)
       end
     else
-      ($w | sub("^[\"']"; "") | sub("[\"']$"; "") | sub("^.*/"; "")) as $base
-      | (if .cmd == null then
-           if ($w | test("^[A-Za-z_][A-Za-z0-9_]*=")) or ($w | test("^-"))
-              or ($base | test("^(?:sudo|env|command|exec|time|nohup|nice|ionice|if|then|else|elif|do|!)$")) then .
-           else .cmd = $base end
-         elif (.cmd | test("^(?:docker|podman|helm|nerdctl|npm)$")) and $base == "login" then .cmd = "login"
+      ($w | sub("^[A-Za-z_][A-Za-z0-9_]*="; "") | sub("^\\$\\("; "") | sub("^[(]+"; "") | sub("^[\"']"; "") | sub("[\"']$"; "") | sub("^.*/"; "")) as $base
+      | (if $base == "curl" then .cmd = "curl"
+         elif ($base | test("^(?:mysql\\w*|mariadb\\w*|sshpass|login)$")) then .cmd = "p_secret"
+         elif $base == "redis-cli" then .cmd = "redis-cli"
          else . end)
       | if ($w | _bool_cred_flag) then .out += [$w]
         elif $w == "--cookie" then .out += [$w] | .expect = "cookie"
@@ -63,22 +68,17 @@ def redact_cli_flags:
         elif .cmd == "curl" and ($w | test("^-[A-Za-z]*b$")) then .out += [$w] | .expect = "cookie"
         elif .cmd == "curl" and ($w | test("^-[A-Za-z]*b.+")) then
           .out += [($w | capture("^(?<f>-[A-Za-z]*b)") | "\(.f) [REDACTED:cookie]")] | .cookie = true
-        elif (.cmd != null and (.cmd | test("^(?:mysql\\w*|mariadb\\w*|sshpass|login)$"))) and $w == "-p" then
-          .out += [$w] | .expect = "secret"
-        elif (.cmd != null and (.cmd | test("^(?:mysql\\w*|mariadb\\w*|sshpass|login)$"))) and ($w | test("^-p.+")) then
-          .out += ["-p [REDACTED:secret]"]
+        elif .cmd == "p_secret" and $w == "-p" then .out += [$w] | .expect = "secret"
+        elif .cmd == "p_secret" and ($w | test("^-p.+")) then .out += ["-p [REDACTED:secret]"]
         elif .cmd == "redis-cli" and $w == "-a" then .out += [$w] | .expect = "secret"
         elif .cmd == "redis-cli" and ($w | test("^-a.+")) then .out += ["-a [REDACTED:secret]"]
         elif ($w | test("^-{1,2}[A-Za-z0-9_-]+=.+")) then
           ($w | capture("^(?<f>-{1,2}[A-Za-z0-9_-]+)=(?<v>[\\s\\S]+)$")) as $m
           | if ($m.f | _bool_cred_flag | not) and ($m.f | test(_keyword; "i")) then .out += ["\($m.f)=[REDACTED:secret]"]
-            else .out += [$w | redact_quoted_word] end
+            else .out += [$w | redact_embedded] end
         elif ($w | test("^-{1,2}[A-Za-z0-9_-]+$")) and ($w | test(_keyword; "i")) then
           .out += [$w] | .expect = "secret"
-        else
-          (if (.cmd != null and (.cmd | test("^(?:(?:ba|z|da|k)?sh|pwsh|powershell)(?:\\.exe)?$")) and ($w | test("^-(?:[a-z]*c|Command)$"))) then .cmd = null else . end)
-          | .out += [$w | redact_quoted_word]
-        end
+        else .out += [$w | redact_embedded] end
     end;
   reduce _cli_tokens[] as $t ({out: [], cmd: null, expect: null, cookie: false, semi: []};
     if $t.k == "sep" then
