@@ -9125,8 +9125,8 @@ function launchesOutside(code: string, spans: ReadonlyArray<readonly [number, nu
 }
 
 /**
- * Whether interpreter code imports a database driver. In JavaScript an import spelled in a comment doesn't count; one
- * spelled in a string does, unless stringsNothingRuns proves the string inert.
+ * Whether interpreter code imports a database driver. In JavaScript one spelled in a string or a comment counts too,
+ * unless stringsNothingRuns proves that nothing in the program loads a driver or runs its text.
  */
 function importsDbDriver(name: string, code: string): boolean {
     if (/^(?:python|pypy)/.test(name)) {
@@ -9140,10 +9140,8 @@ function importsDbDriver(name: string, code: string): boolean {
         return false;
     }
     // In JavaScript the module is a string, so only one in import or require position names a module.
-    const named = [...code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"`])([^'"`\n]+)\1/g)].filter(m => JS_DRIVERS.test(m[2]));
-    if (!named.length || !JS_INTERPRETERS.test(name)) return named.length > 0;
-    const js = readJsTokens(code);
-    return !js || mayLoadDriver(js.tokens) || named.some(m => !inSpans(js.comments, m.index!));
+    for (const m of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"`])([^'"`\n]+)\1/g)) if (JS_DRIVERS.test(m[2])) return true;
+    return false;
 }
 
 /** The interpreter a step runs, past a runner such as §uv run§; null for any other step. */
@@ -9301,18 +9299,19 @@ type JsToken = {
     end: number;
     newline: boolean;           // whether a line break comes before it
     open?: number;              // a closing bracket's opening token; for any other token, the bracket it is inside
+    close?: number;             // an opening bracket's closing token
     nested: boolean;            // inside a template's placeholder
 };
 
 /**
- * The tokens and comments of JavaScript or TypeScript code, or null when they can't be told apart with certainty. Only a parser knows
+ * The tokens of JavaScript or TypeScript code, or null when they can't be told apart with certainty. Only a parser knows
  * whether some `/` divides or starts a regular expression, and some `<` compares or starts JSX, so those are null.
  */
-function readJsTokens(code: string): { tokens: JsToken[]; comments: Array<[number, number]> } | null {
+function readJsTokens(code: string): JsToken[] | null {
     if (/[\u{2028}\u{2029}]|<!--|-->/u.test(code)) return null;
     const tokens: JsToken[] = [];
-    const comments: Array<[number, number]> = [];
     const brackets: number[] = [];
+    let placeholders = 0;
     let newline = false;
     let at = code.startsWith('#!') ? endOfLine(code, 0) : 0;
     const match = (re: RegExp) => {
@@ -9320,7 +9319,7 @@ function readJsTokens(code: string): { tokens: JsToken[]; comments: Array<[numbe
         return re.exec(code)?.[0];
     };
     const push = (kind: JsToken['kind'], text: string, start: number, end: number) => {
-        tokens.push({ kind, text, start, end, newline, open: brackets.at(-1), nested: brackets.some(b => tokens[b].text === JS_PLACEHOLDER) });
+        tokens.push({ kind, text, start, end, newline, open: brackets.at(-1), nested: placeholders > 0 });
         newline = false;
         at = end;
     };
@@ -9354,6 +9353,7 @@ function readJsTokens(code: string): { tokens: JsToken[]; comments: Array<[numbe
             } else if (code.startsWith(JS_PLACEHOLDER, i)) {
                 push('mark', JS_PLACEHOLDER, i, i + 2);
                 brackets.push(tokens.length - 1);
+                placeholders++;
                 return true;
             }
         }
@@ -9365,14 +9365,11 @@ function readJsTokens(code: string): { tokens: JsToken[]; comments: Array<[numbe
             if (c === '\n' || c === '\r') newline = true;
             at++;
         } else if (code.startsWith('//', at)) {
-            const end = endOfLine(code, at);
-            comments.push([at, end]);
-            at = end;
+            at = endOfLine(code, at);
         } else if (code.startsWith('/*', at)) {
             const end = code.indexOf('*/', at + 2);
             if (end < 0) return null;
             if (/[\n\r]/.test(code.slice(at, end))) newline = true;
-            comments.push([at, end + 2]);
             at = end + 2;
         } else if (c === '"' || c === "'") {
             let i = at + 1;
@@ -9416,15 +9413,17 @@ function readJsTokens(code: string): { tokens: JsToken[]; comments: Array<[numbe
             const open = brackets.pop();
             if (open === undefined) return null;
             if (mark === '}' && tokens[open].text === JS_PLACEHOLDER) {
+                placeholders--;
                 if (!template(at++)) return null;
                 continue;
             }
             if (tokens[open].text !== JS_CLOSERS[mark]) return null;
             push('mark', mark, at, at + 1);
             tokens.at(-1)!.open = open;
+            tokens[open].close = tokens.length - 1;
         }
     }
-    return brackets.length ? null : { tokens, comments };
+    return brackets.length ? null : tokens;
 }
 
 function endOfLine(code: string, from: number): number {
@@ -9440,26 +9439,6 @@ function isMember(tokens: JsToken[], i: number): boolean {
     return before.text === '?.' || (before.text === '.' && !(tokens[i - 2]?.text === '.' && tokens[i - 3]?.text === '.'));
 }
 
-/** Whether a module name is written out: a string or a template with no placeholder, and no escape. */
-function isPlainModuleName(t: JsToken | undefined): t is JsToken {
-    return (t?.kind === 'string' || t?.kind === 'template') && !t.text.includes('\\');
-}
-
-/** Whether the code loads a driver, or a module whose name isn't written out where it is loaded. */
-function mayLoadDriver(tokens: JsToken[]): boolean {
-    return tokens.some((t, i) => {
-        if (t.kind !== 'name') return false;
-        if (/^(?:createRequire|getBuiltinModule|_load)$/.test(t.text)) return true;
-        if (!/^(?:import|from|require)$/.test(t.text)) return false;
-        const next = tokens[i + 1];
-        if (next?.kind === 'string') return !isPlainModuleName(next) || JS_DRIVERS.test(next.text);
-        // `require` handed on under another name can load anything.
-        if (t.text === 'from' || next?.kind !== 'mark' || next.text !== '(') return t.text === 'require';
-        const name = tokens[i + 2];
-        return !isPlainModuleName(name) || !/^[),]$/.test(tokens[i + 3]?.text ?? '') || JS_DRIVERS.test(name.text);
-    });
-}
-
 /** Whether the value ending at token `i` is written as a regular expression: a literal, or RegExp(…). */
 function isRegexValue(tokens: JsToken[], i: number): boolean {
     const t = tokens[i];
@@ -9467,21 +9446,20 @@ function isRegexValue(tokens: JsToken[], i: number): boolean {
     return t?.kind === 'mark' && t.text === ')' && tokens[t.open! - 1]?.text === 'RegExp' && !isMember(tokens, t.open! - 1);
 }
 
-/** Whether the file binds `name` once, to a regular expression, and does nothing that could bind it again. */
-function boundToRegex(tokens: JsToken[], name: string): boolean {
+/**
+ * Whether the tokens at `uses`, every place the file uses a name, bind it once, to a regular expression, and do nothing
+ * that could bind it again.
+ */
+function boundToRegex(tokens: JsToken[], uses: number[]): boolean {
     let bound = false;
-    for (let k = 0; k < tokens.length; k++) {
-        if (tokens[k].kind !== 'name' || tokens[k].text !== name || isMember(tokens, k)) continue;
+    for (const k of uses) {
         const before = tokens[k - 1];
         const after = tokens[k + 1];
         if (before?.kind === 'name' && /^(?:const|let|var)$/.test(before.text)) {
             const equals = after?.text === ':' && tokens[k + 2]?.text === 'RegExp' ? k + 3 : k + 1;
             if (bound || tokens[equals]?.text !== '=') return false;
             let value = tokens[equals + 1]?.text === 'new' ? equals + 2 : equals + 1;
-            if (tokens[value]?.text === 'RegExp' && tokens[value + 1]?.text === '(') {
-                const open = value + 1;
-                value = tokens.findIndex((c, n) => n > open && c.text === ')' && c.open === open);
-            }
+            if (tokens[value]?.text === 'RegExp' && tokens[value + 1]?.close !== undefined) value = tokens[value + 1].close!;
             // The value has to end there: `/x/.exec(s)` and `/x/ ? a : b` bind something else.
             const next = tokens[value + 1];
             const ends = next === undefined || next.text === ';' || next.text === ',' || (next.newline && next.kind === 'name');
@@ -9504,12 +9482,18 @@ function boundToRegex(tokens: JsToken[], name: string): boolean {
  * modules it loads. Null when something can, or when that isn't certain.
  */
 function inertJs(code: string): { strings: Array<[number, number]>; modules: string[] } | null {
-    const tokens = readJsTokens(code)?.tokens;
+    const tokens = readJsTokens(code);
     if (!tokens) return null;
     const modules: string[] = [];
+    const uses = new Map<string, number[]>();
+    tokens.forEach((t, i) => {
+        if (t.kind !== 'name' || isMember(tokens, i)) return;
+        if (!uses.has(t.text)) uses.set(t.text, []);
+        uses.get(t.text)!.push(i);
+    });
     const regexNames = new Map<string, boolean>();
     const loads = (t: JsToken | undefined): boolean => {
-        if (!isPlainModuleName(t)) return false;
+        if (!t || (t.kind !== 'string' && t.kind !== 'template') || t.text.includes('\\')) return false;
         if (/^\.\.?\//.test(t.text)) {
             modules.push(t.text);
             return true;
@@ -9519,7 +9503,7 @@ function inertJs(code: string): { strings: Array<[number, number]>; modules: str
     const holdsRegex = (i: number): boolean => {
         const t = tokens[i];
         if (t?.kind !== 'name' || isMember(tokens, i)) return isRegexValue(tokens, i);
-        if (!regexNames.has(t.text)) regexNames.set(t.text, boundToRegex(tokens, t.text));
+        if (!regexNames.has(t.text)) regexNames.set(t.text, boundToRegex(tokens, uses.get(t.text)!));
         return regexNames.get(t.text)!;
     };
     for (let i = 0; i < tokens.length; i++) {
@@ -9548,6 +9532,10 @@ function inertJs(code: string): { strings: Array<[number, number]>; modules: str
             if (!loads(tokens[i + 2]) || tokens[i + 3]?.text !== ')') return null;
         } else if (t.text === 'constructor' && !member && called) {
             continue;
+        } else if (t.text === 'RegExp') {
+            // Built with, tested against or named as a type; anything else could replace it or its methods.
+            const before = tokens[i - 1]?.text ?? '';
+            if (member || (before !== ':' && before !== 'instanceof' && !(called && !/^(?:function|class)$/.test(before)))) return null;
         } else if (t.text === 'exec' && member && called) {
             if (!holdsRegex(i - 2)) return null;
         } else if (JS_RUNS_TEXT.has(t.text) || (called && (t.text === 'compile' || t.text === 'with'))) {
@@ -9565,10 +9553,20 @@ function inertJs(code: string): { strings: Array<[number, number]>; modules: str
 const JS_MODULES_MAX = 64;
 const LINE_STEPS_MAX = 64;
 // Options that load another module before the script.
+const JS_PRELOAD_VARIABLES = ['NODE_OPTIONS', 'BUN_OPTIONS'];
 const JS_PRELOAD_OPTION = /^(?:-r|--require|--import|--preload|--loader|--experimental-loader|--experimental-config-file|--config|-c)(?:=|$)/;
 // Commands that treat what they read as text, or read nothing.
 const TEXT_FILTERS = new Set(['cat', 'tail', 'head', 'grep', 'egrep', 'fgrep', 'rg', 'cut', 'sort', 'uniq', 'wc', 'tr', 'jq', 'tee', 'nl', 'column', 'ls', 'rm', 'stat', 'echo', 'test', '[']);
 const LOG_FILE = /^(?:\/dev\/(?:null|stdout|stderr)|&[12]|[^*?]*\.(?:log|out|txt|json|tap))$/;
+
+/** Whether an option, the environment or bun's own config could load another module before a JavaScript step's program. */
+function mayPreload(cmd: ResolvedCommand, run: { name: string; args: string[] }): boolean {
+    if (run.args.some(a => JS_PRELOAD_OPTION.test(a))) return true;
+    if (JS_PRELOAD_VARIABLES.some(name => process.env[name] || cmd.script?.command.includes(name))) return true;
+    if (cmd.env?.some(e => INTERPRETER_ENVIRONMENT_NAME.test(e.split('=')[0]))) return true;
+    if (run.name === 'bun' && readSqlFiles('bunfig.toml', cmd).some(f => typeof f.content !== 'string' || f.content.includes('preload'))) return true;
+    return cmd.script === undefined || !stepEnvironmentProven(cmd.script.command, cmd, INTERPRETER_ENVIRONMENT_NAME, true);
+}
 
 /** Where a step's output is saved: its redirects, and the files tee writes. */
 function savedTo(cmd: ResolvedCommand): string[] {
@@ -9579,8 +9577,8 @@ function savedTo(cmd: ResolvedCommand): string[] {
 function outputStaysText(cmd: ResolvedCommand): boolean {
     const script = cmd.script;
     if (!script || cmd.pos === undefined || cmd.argsAreValues) return false;
-    // A redirect on a group, a loop or the shell itself isn't on the step, and a preload can come from the environment.
-    if (/(?:[)}]|\b(?:done|fi|esac|exec))\s*\d*(?:>|&>)|\b(?:NODE|BUN)_OPTIONS\b/.test(script.command)) return false;
+    // A redirect on a group, a loop or the shell itself isn't on the step.
+    if (/(?:[)}]|\b(?:done|fi|esac|exec))\s*\d*(?:>|&>)/.test(script.command)) return false;
     const logs = new Map<string, number>();
     const occurrences = (text: string, part: string) => text.split(part).length - 1;
     // Notes the logs a step saves and the times its own words name one; false when it saves to any other file.
@@ -9617,7 +9615,7 @@ function shellFillsIn(cmd: ResolvedCommand): boolean {
  * own it loads, or the rest of the line can run what they hold. Null when that isn't proven.
  */
 function stringsNothingRuns(cmd: ResolvedCommand, run: { name: string; args: string[] }, read: InterpreterCode): Array<Array<[number, number]>> | null {
-    if (!JS_INTERPRETERS.test(run.name) || read.unread || run.args.some(a => JS_PRELOAD_OPTION.test(a))) return null;
+    if (!JS_INTERPRETERS.test(run.name) || read.unread || mayPreload(cmd, run)) return null;
     if (read.sources.some(s => s.path === undefined) && [cmd, ...(cmd.script?.writes ?? []).map(w => w.writer)].some(shellFillsIn)) return null;
     // Code piped in can hold what a program printed, which isn't read.
     if (cmd.pipedInput || cmd.script?.pipedInto.has(cmd.pos ?? -1) || !outputStaysText(cmd)) return null;

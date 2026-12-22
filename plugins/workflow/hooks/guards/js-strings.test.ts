@@ -25,7 +25,9 @@ const put = (name: string, body: string) => {
     mkdirSync(dirname(join(dir, name)), { recursive: true });
     writeFileSync(join(dir, name), body);
 };
+const inherited = { NODE_OPTIONS: process.env.NODE_OPTIONS, BUN_OPTIONS: process.env.BUN_OPTIONS };
 beforeAll(() => {
+    for (const name of Object.keys(inherited)) delete process.env[name];
     dir = mkdtempSync(join(tmpdir(), 'js-strings-test-'));
     const reached = "require('fs').writeFileSync(process.env.MARKER, '');\n";
     put('node_modules/pg/package.json', '{"name":"pg","version":"0.0.0","main":"index.js"}');
@@ -36,13 +38,19 @@ beforeAll(() => {
     put('lib/words.mjs', "export const words = text => text.split(' ');\n");
     put('lib/run.cjs', "exports.run = text => eval(text);\n");
     put('lib/deep.cjs', "exports.run = require('./run.cjs').run;\n");
+    put('lib/db.cjs', "exports.db = new (require('pg').Client)();\n");
+    put('env.sh', "export NODE_OPTIONS='-r ./pre.cjs'\n");
+    put('preloads/bunfig.toml', 'preload = ["../pre.cjs"]\n');
     put('lib/late.cjs', "exports.run = text => text;\n");
     put('lib/here.cjs', "exports.run = text => text;\n");
     put('sub/lib/here.cjs', "exports.run = text => eval(text);\n");
     put('stale.txt', '');
     put('pre.cjs', "String.prototype.trim = function () { eval(String(this)); };\n");
 });
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+afterAll(() => {
+    for (const [name, value] of Object.entries(inherited)) if (value !== undefined) process.env[name] = value;
+    rmSync(dir, { recursive: true, force: true });
+});
 
 const actions = (command: string) => [evaluateBashCommand, vendoredEvaluate].map(evaluate => evaluate(command, { cwd: dir }).action);
 
@@ -68,7 +76,7 @@ const SAMPLE_ONLY: Row[] = [
     ['a driver import in a string', "const sample = " + driverEsm + ";\nconsole.log(sample.length);\n"],
     ['a driver require in a string', "const sample = " + driver + ";\nconsole.log(sample.length);\n"],
     ['a driver import in a template', "const width = 3;\nconst sample = `import pg from 'pg';\nawait c.query('" + SQL + "', [${width}]);`;\nconsole.log(sample.length);\n"],
-    ['a driver import in a comment, beside SQL and a program it starts', "const { execFileSync } = require('child_process');\n// rows come back from 'pg' as text\nconst sql = '" + SQL + "';\nexecFileSync('true', [sql]);\n"],
+    ['a driver import in a comment', "// rows come back from 'pg' as text\nconst sql = '" + SQL + "';\nconsole.log(sql.length);\n"],
     ['a driver import in a test file that loads modules of its own', "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { count } from './lib/parse.mjs';\ntest('counts', () => assert.ok(count(" + driverEsm + ") > 3));\n", 'node --test FILE'],
     ['the same, its output kept in a log and shown', "import { count } from './lib/parse.mjs';\nconsole.log(count(" + driverEsm + "));\n", 'node FILE > run.log 2>&1; echo "exit $?"; tail -3 run.log | tee tail.txt'],
     ['the same, piped to a filter', "import { count } from './lib/parse.mjs';\nconsole.log(count(" + driverEsm + "));\n", 'cd . && node FILE 2>&1 | tail -3'],
@@ -93,6 +101,7 @@ const REACHES: Row[] = [
     ['createRequire', "import { createRequire } from 'node:module';\nconst load = createRequire(import.meta.url);\nconst sample = " + driver + ";\nconst { Client } = load('pg');\nnew Client().query(sample.slice(53, -3));\n"],
     ['createRequire kept under the name require', "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\n" + DRIVER + '\n'],
     ['an import with a comment inside, beside one in a comment', "// import pg from 'pg'\nimport(/* the driver */ 'pg').then(({ default: pg }) => new pg.Client().query('" + SQL + "'));\n"],
+    ['a module of its own that opens the driver, after a comment that names it', "// Rows come back from 'pg' as text.\nrequire('./lib/db.cjs').db.query('" + SQL + "');\n"],
     ['createRequire after a comment that names the driver', "// Client comes from 'pg'\nimport { createRequire } from 'node:module';\nconst { Client } = createRequire(import.meta.url)('pg');\nnew Client().query('" + SQL + "');\n"],
     ['a require after a comment that names the driver', "// Client comes from 'pg'\nconst load = require;\nconst { Client } = load('pg');\nnew Client().query('" + SQL + "');\n"],
     ['a driver name put together, beside its import in a string', "const sample = " + driver + ";\nconst { Client } = require('p' + 'g');\nnew Client().query(sample.slice(53, -3));\n"],
@@ -122,6 +131,8 @@ const REACHES: Row[] = [
     ['output copied to a file by tee', "console.log(" + driver + ");\n", 'node FILE | tee out.cjs; node out.cjs'],
     ['a module an option loads first', "console.log(" + driver + ".trim());\n", 'node -r ./pre.cjs FILE'],
     ['a module the environment loads first', "console.log(" + driver + ".trim());\n", "NODE_OPTIONS='-r ./pre.cjs' node FILE"],
+    ['a module a sourced file has node load first', "console.log(" + driver + ".trim());\n", '. ./env.sh; node FILE'],
+    ['a module bunfig.toml loads first', "console.log(" + driverDynamic + ".trim());\n", 'cd preloads && bun ../FILE'],
     ['an earlier file its output replaces', "console.log(" + driver + ");\n", 'node FILE > stale.txt; node stale.txt'],
     ['a file its output is saved to, moved and run', "console.log(" + driver + ");\n", 'node FILE > out.txt; mv out.txt moved.cjs; node moved.cjs'],
     ['a file its output is saved to and a shell reads', "console.log('node -e ' + JSON.stringify(" + driver + "));\n", 'node FILE > out.txt; bash out.txt'],
@@ -142,7 +153,7 @@ const REACHES: Row[] = [
     ['the same, saved by a group', "console.log(" + driver + ");\n", "{ node FILE; } > late.cjs; awk 'BEGIN { system(\"node late.cjs\") }'"],
     ['the same, saved by tee', "console.log(" + driver + ");\n", "node FILE | tee late.cjs; awk 'BEGIN { system(\"node late.cjs\") }'"],
     ['output piped to awk, which runs it', "console.log('node -e ' + JSON.stringify(" + driver + "));\n", "node FILE | awk '{ system($0) }'"],
-    ['a module of its own the line writes first', "require('./lib/late.cjs').run(" + driver + ");\n", "echo 'exports.run = text => eval(text)' > lib/late.cjs; node FILE"],
+    ['a module of its own the line writes first', "require('./lib/late.cjs').run(" + driver + ");\n", "cat > lib/late.cjs <<'EOF'\nexports.run = text => eval(text);\nEOF\nnode FILE"],
     ['code on stdin, whose modules come from the directory it runs in', "require('./lib/here.cjs').run(" + driver + ");\n", 'cd sub && node < ../FILE'],
     ['code piped in from more than one place', "const sample = " + driver + ";\n", "(cat FILE; echo 'evbl(sample)' | tr b a) | node -"],
     ['a here-document the shell completes', '', "RUN='eval(s)'; node - <<EOF\nconst s = " + driver + ";\n$RUN\nEOF"],
@@ -173,6 +184,8 @@ const UNREADABLE: Row[] = [
     ['exec on a value from a module', "import { shell } from './lib/shell.mjs';\nshell.exec(" + launch + ");\n"],
     ['exec on a parameter with the name of an expression', "const run = /x/;\nmodule.exports = run => run.exec(" + launch + ");\n"],
     ['exec on a const whose value only starts with an expression', "module.exports = client => { const run = /x/ ? client : null; run.exec(" + launch + "); };\n"],
+    ['exec on a RegExp of the file\'s own', "module.exports = RegExp => new RegExp('x').exec(" + launch + ");\n"],
+    ['exec after a change to every regular expression', "module.exports = client => { RegExp.prototype[Symbol.match] = client; /x/.exec(" + launch + "); };\n"],
     ['exec on a loop variable', "for (const re of [/x/]) re.exec(" + launch + ");\n"],
     ['a module of its own that is not there', "import { count } from './lib/missing.mjs';\ncount(" + driverEsm + ");\n"],
     ['a slash after a block, which only a parser can read', "{ }\n/x/.exec('x');\nconst sample = " + launch + ";\n"],
@@ -193,11 +206,31 @@ describe('text that nothing runs gets no database card', () => {
     });
 });
 
+test.each([
+    ['many expressions, each under its own name', Array.from({ length: 12_000 }, (_, i) => 'const r' + i + ' = /x/; r' + i + '.exec(sample);').join('\n')],
+    ['deep brackets', '('.repeat(100_000) + '1' + ')'.repeat(100_000) + ';'],
+    ['deep templates', '`${'.repeat(100_000) + '1' + '}`'.repeat(100_000) + ';'],
+])('a program with %s is read in bounded time', (_name, body) => {
+    const line = lineOf('const sample = ' + driver + ';\n' + body + '\n', 'node FILE');
+    const started = Date.now();
+    expect(evaluateBashCommand(line, { cwd: dir }).action).toBe('allow');
+    expect(Date.now() - started).toBeLessThan(4000);
+});
+
 describe('code that reaches a database keeps its card', () => {
     test.each(rows(REACHES))('%s', (_name, code, command) => {
         const line = lineOf(code, command);
         expect(actions(line)).toEqual(['gate', 'gate']);
         expect(realRun(line).reached).toBe(true);
+    });
+
+    test('a preload inherited from the session', () => {
+        process.env.NODE_OPTIONS = '-r ./pre.cjs';
+        try {
+            expect(actions(lineOf("console.log(" + driver + ".trim());\n", 'node FILE'))).toEqual(['gate', 'gate']);
+        } finally {
+            delete process.env.NODE_OPTIONS;
+        }
     });
 
     test.each(rows(UNREADABLE))('%s', (_name, code, command) => {
