@@ -161,8 +161,10 @@ describe("the agent's working directory cannot configure the guard", () => {
         writeFileSync(join(cwd, '.env'), `${name}=planted\n`);
         const guard = `process.stdout.write(JSON.stringify({ value: process.env[${JSON.stringify(name)}] ?? 'unset' }));`;
         const wrapper = withStandIn(guard);
-        expect(JSON.parse((await run(wrapper, '{}', { cwd, env: { ...without(name), [name]: cwd } })).stdout)).toEqual({ value: cwd });
-        expect(JSON.parse((await run(wrapper, '{}', { cwd, env: without(name) })).stdout)).toEqual({ value: 'unset' });
+        // The wrapper finds bun on PATH, so PATH keeps its entries and is never unset.
+        const [value, base, kept] = name === 'PATH' ? [`${process.env.PATH}:${cwd}`, process.env, process.env.PATH] : [cwd, without(name), 'unset'];
+        expect(JSON.parse((await run(wrapper, '{}', { cwd, env: { ...base, [name]: value } })).stdout)).toEqual({ value });
+        expect(JSON.parse((await run(wrapper, '{}', { cwd, env: base })).stdout)).toEqual({ value: kept });
     });
 
     test('the shipped guard loads its own dependencies from a cwd with no package.json', async () => {
