@@ -4572,8 +4572,9 @@ export const LAB_INSTRUCTIONS_PROFILE = 'lab';
 // `lab-scope.local.json` — `{"org": "<github-org>", "extraRepos": ["<REPO>"]}` —
 // read from BOOTSTRAP_LAB_SCOPE_FILE when that is set (and then ONLY from there),
 // else from the plugin repo root this module sits under (a runtime running the
-// repo in place), else from the NanoClaw container mount of that repo (a runtime
-// running a cached copy of the plugin, which has no repo root above it).
+// repo in place), else from the NanoClaw container mount of that repo, else from
+// the checkout an installed copy of the plugin came from, as the runtime that
+// installed it records it (a copy has no repo root above it).
 //
 // No readable, valid file means no lab org: no repo reference is then a lab
 // target, and every such command stays gated. A missing or malformed file can
@@ -4612,7 +4613,9 @@ export function parseLabScope(text: string): LabScope | null {
 /**
  * Where an untracked deployment file lives: the path in `envVar` when that is set
  * (and then only there), else the plugin repo root above this module, else the
- * NanoClaw container mount of that repo.
+ * NanoClaw container mount of that repo, else the checkout this copy was installed
+ * from. When the record of that checkout can't be used, a path that reads as
+ * unreadable: a file the guard can't find is not one that isn't there.
  */
 function deploymentFilePath(fileName: string, envVar: string): string | null {
     const explicit = process.env[envVar];
@@ -4623,10 +4626,12 @@ function deploymentFilePath(fileName: string, envVar: string): string | null {
     } catch {
         repoRoot = null;
     }
-    for (const candidate of [repoRoot, `/workspace/plugins/bootstrap/${fileName}`]) {
+    const installedFrom = GUARD_ROOTS.roots.map(root => join(root, fileName));
+    for (const candidate of [repoRoot, `/workspace/plugins/bootstrap/${fileName}`, ...installedFrom]) {
         if (candidate && mayExist(candidate)) return candidate;
     }
-    return null;
+    // Nothing can be opened below a file, so this never reads as absent.
+    return GUARD_ROOTS.unread === undefined ? null : join(fileURLToPath(import.meta.url), fileName);
 }
 
 /** False only when a lookup finds nothing there: a path that can't be looked up may still hold a file. */

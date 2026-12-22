@@ -11074,11 +11074,12 @@ function deploymentFilePath(fileName, envVar) {
   } catch {
     repoRoot = null;
   }
-  for (const candidate of [repoRoot, `/workspace/plugins/bootstrap/${fileName}`]) {
+  const installedFrom = GUARD_ROOTS.roots.map((root) => join4(root, fileName));
+  for (const candidate of [repoRoot, `/workspace/plugins/bootstrap/${fileName}`, ...installedFrom]) {
     if (candidate && mayExist(candidate))
       return candidate;
   }
-  return null;
+  return GUARD_ROOTS.unread === undefined ? null : join4(fileURLToPath2(import.meta.url), fileName);
 }
 function mayExist(path) {
   try {
