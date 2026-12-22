@@ -550,3 +550,15 @@ test('both pass on USAGE alone and under their exact names', () => {
   assert.deepEqual(featureProblems({ agent: g('USAGE', 'CORTEX_AGENT', 'CORTEX_CODE.CONFIG.OTHER') }), ['USAGE on CORTEX_AGENT CORTEX_CODE.CONFIG.OTHER']);
   assert.deepEqual(featureProblems({ integration: g('USAGE', 'INTEGRATION', 'OTHER_SLACK_APP') }), ['USAGE on INTEGRATION OTHER_SLACK_APP']);
 });
+
+test("the login's own personal database counts as a dev database; another user's does not, and an agent in it is still checked", () => {
+  const check = (direct, extra = {}) => verifyEntry({ connection: 'c', databases: ['DEV_DB'], login: { user: 'AGENT', account: 'ORG-A' } }, sql => {
+    if (sql.startsWith('select current_user()')) return [{ U: 'AGENT', A: 'ORG-A', R: 'DEV_ROLE' }];
+    return fixture({ 'show grants to user "AGENT"': [{ role: 'DEV_ROLE' }, ...direct], 'show grants to role "DEV_ROLE"': [], 'show grants to role "PUBLIC"': [], [SANDBOX_SQL]: sandbox('false'), ...extra })(sql);
+  });
+  const personal = user => [g('CREATE SCHEMA', 'DATABASE', `USER$${user}`), g('OWNERSHIP', 'SCHEMA', `USER$${user}.PUBLIC`), g('OWNERSHIP', 'WORKSPACE', `USER$${user}.PUBLIC.DEFAULT$`)];
+  assert.equal(check(personal('AGENT')), null);
+  assert.match(check(personal('OTHER')), /CREATE SCHEMA on DATABASE USER\$OTHER; OWNERSHIP on SCHEMA USER\$OTHER\.PUBLIC; OWNERSHIP on WORKSPACE USER\$OTHER\.PUBLIC\.DEFAULT\$/);
+  const helper = g('OWNERSHIP', 'CORTEX_AGENT', 'USER$AGENT.PUBLIC.HELPER');
+  assert.match(check([helper], { 'show versions in agent USER$AGENT.PUBLIC.HELPER': [version(CODE_EXECUTION)] }), /OWNERSHIP on CORTEX_AGENT USER\$AGENT\.PUBLIC\.HELPER/);
+});

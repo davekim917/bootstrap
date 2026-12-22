@@ -306,7 +306,9 @@ export function verifyEntry(entry, rows) {
   if (String(me.A).toUpperCase() !== entry.login.account.toUpperCase()) return `connection signs in to ${me.A}, not ${entry.login.account}`;
   // The grants walked are the signed-in user's, as Snowflake names it, never the configured spelling.
   if (!me.R) return 'connection has no current role';
-  const problems = writeGrantsOutside(collectGrants(String(me.U), rows, String(me.R)), entry.databases);
+  // Snowflake gives a user a personal database the first time it needs one, and no admin can drop it. It holds no table
+  // data and only its user can create in it, so the signed-in user's own counts as one of its dev databases.
+  const problems = writeGrantsOutside(collectGrants(String(me.U), rows, String(me.R)), [...entry.databases, `USER$${me.U}`]);
   if (process.env.VERIFY_DEV_LOGINS_VERBOSE) for (const p of problems) console.error(`  ${entry.connection}: ${p}`);
   return problems.length ? `can write outside ${entry.databases.join('/')}: ${problems.slice(0, 5).join('; ')}${problems.length > 5 ? ` (+${problems.length - 5} more)` : ''}` : null;
 }
