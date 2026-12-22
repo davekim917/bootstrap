@@ -5139,7 +5139,7 @@ function gwsDotenv(cwd) {
     try {
       if (statSync(file).isFile()) {
         const text = boundedRead(file);
-        return text === null || /^(?!\s*#).*GOOGLE_WORKSPACE_/m.test(text) ? file : null;
+        return text === null || /^(?![ \t]*#).*GOOGLE_WORKSPACE_/m.test(text) ? file : null;
       }
     } catch (error) {
       if (!absent(error))
@@ -11180,11 +11180,12 @@ function deploymentFilePath(fileName, envVar) {
   } catch {
     repoRoot = null;
   }
-  for (const candidate of [repoRoot, `/workspace/plugins/bootstrap/${fileName}`]) {
+  const installedFrom = GUARD_ROOTS.roots.map((root) => join4(root, fileName));
+  for (const candidate of [repoRoot, `/workspace/plugins/bootstrap/${fileName}`, ...installedFrom]) {
     if (candidate && mayExist(candidate))
       return candidate;
   }
-  return null;
+  return GUARD_ROOTS.unread === undefined ? null : join4(fileURLToPath2(import.meta.url), fileName);
 }
 function mayExist(path) {
   try {

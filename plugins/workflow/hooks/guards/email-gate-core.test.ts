@@ -856,6 +856,14 @@ describe('evaluateEmailSend — the send goes from the account its credentials f
         // One too large to read is taken to name a setting.
         writeFileSync(join(work, '.env'), `APP_NOTE=${'x'.repeat(300 * 1024)}\n`);
         expect(from(inner).deny).toStartWith(`Email send refused: ${why}`);
+        // Blank lines up to the size limit are read once, and a commented-out setting after them is still a comment.
+        const blank = '\n'.repeat(250 * 1024);
+        const started = performance.now();
+        for (const [text, refused] of [[blank, false], [`${blank}\t # GOOGLE_WORKSPACE_CLI_TOKEN=x\n`, false], [`${blank}\tGOOGLE_WORKSPACE_CLI_TOKEN=x\n`, true]] as const) {
+            writeFileSync(join(work, '.env'), text);
+            expect(from(inner).deny !== undefined).toBe(refused);
+        }
+        expect(performance.now() - started).toBeLessThan(2000);
         // gws reads the nearest .env and no other.
         writeFileSync(join(inner, '.env'), 'APP_PORT=9090\n');
         expect(from(inner).deny).toBeUndefined();

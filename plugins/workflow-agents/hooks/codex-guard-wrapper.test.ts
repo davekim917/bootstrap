@@ -133,6 +133,69 @@ describe("the guard's own decision passes through", () => {
 });
 
 
+describe('an installed copy reads the deployment files of the checkout it was installed from', () => {
+    // Each command starts the shipped guard once, which takes seconds on a busy host.
+    const STARTS_MS = 30_000;
+    const LOCAL = (source: string) => `[marketplaces.shop]\nsource_type = "local"\nsource = "${source}"\n`;
+
+    /** The shipped guard as Codex installs it, away from its checkout, with `config` as the record of where it came from. */
+    function installed(config: (source: string) => string) {
+        const home = scratch('codex-guard-installed-');
+        const source = join(home, 'source');
+        const hooks = join(home, 'plugins/cache/shop/bootstrap-workflow-agents/1.0.0/hooks');
+        mkdirSync(join(source, '.claude-plugin'), { recursive: true });
+        mkdirSync(join(hooks, 'guards'), { recursive: true });
+        for (const file of ['codex-guard.sh', 'guards/workflow-guard.mjs']) writeFileSync(join(hooks, file), readFileSync(join(import.meta.dir, file)));
+        for (const [file, value] of Object.entries({
+            '.claude-plugin/marketplace.json': {},
+            'merge-scope.local.json': { noMerge: { 'example-org/app': ['main'] } },
+            'dev-scope.local.json': { snowflake: [{ connection: 'example_dev', databases: ['dev_db'] }] },
+            'lab-scope.local.json': { org: 'example-org' },
+            'response-secrets.local.json': { hosts: ['secrets.example.com'] },
+            'send-scope.local.json': { slack: { onecliAgents: ['example-agent'] } },
+        })) writeFileSync(join(source, file), JSON.stringify(value));
+        writeFileSync(join(home, 'config.toml'), config(source));
+        const decide = async (command: string, env: Record<string, string> = {}) => {
+            const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'exec_command', tool_input: { command } });
+            const { stdout } = await run(join(hooks, 'codex-guard.sh'), input, { cwd: home, env: { HOME: home, PATH: process.env.PATH, ...env } });
+            return JSON.parse(stdout).continue === true ? 'runs' : denyReason(stdout);
+        };
+        return { decide, source };
+    }
+
+    test('its merge, response, send, dev and lab limits hold', async () => {
+        const { decide } = installed(LOCAL);
+        expect(await Promise.all([
+            decide('gh pr merge 7 --repo example-org/app --squash'),
+            decide('gh pr merge 7 --repo example-org/other --squash'),
+            decide('curl -s https://secrets.example.com/v1/keys -o keys.json'),
+            decide(`onecli run --agent example-agent -- curl https://slack.com/api/chat.postMessage --json '{"channel":"C1","text":"Numbers are in."}'`),
+            decide('snow sql -c example_dev -q "DROP TABLE dev_db.core.orders"'),
+            decide('snow sql -c example_dev -q "DROP TABLE prod_db.core.orders"'),
+            decide('gh repo delete example-org/LAB-APP --yes', { NANOCLAW_INSTRUCTIONS_PROFILE: 'lab' }),
+        ])).toEqual([
+            expect.stringMatching(/example-org\/app/),
+            'runs',
+            expect.stringMatching(/secrets\.example\.com/),
+            expect.stringMatching(/Slack/),
+            'runs',
+            expect.stringMatching(/Destructive Snowflake SQL/),
+            'runs',
+        ]);
+    }, STARTS_MS);
+
+    test('a record that names no usable checkout refuses merges instead of running with no limits', async () => {
+        const { decide } = installed(source => LOCAL(`${source}-moved`));
+        expect(await Promise.all([decide('gh pr merge 7 --repo example-org/other --squash'), decide('git status')]))
+            .toEqual([expect.stringMatching(/merge-scope\.local\.json can't be read/), 'runs']);
+    }, STARTS_MS);
+
+    test('a copy installed from a remote repository has no deployment files to find', async () => {
+        const { decide } = installed(() => '[marketplaces.shop]\nsource_type = "git"\nsource = "https://example.test/shop.git"\n');
+        expect(await decide('gh pr merge 7 --repo example-org/app --squash')).toBe('runs');
+    }, STARTS_MS);
+});
+
 describe("the agent's working directory cannot configure the guard", () => {
     const patchEnv = JSON.stringify({
         hook_event_name: 'PreToolUse', tool_name: 'apply_patch',

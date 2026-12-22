@@ -1484,7 +1484,7 @@ export function gwsDotenv(cwd: string): string | null {
         try {
             if (statSync(file).isFile()) {
                 const text = boundedRead(file);
-                return text === null || /^(?!\s*#).*GOOGLE_WORKSPACE_/m.test(text) ? file : null;
+                return text === null || /^(?![ \t]*#).*GOOGLE_WORKSPACE_/m.test(text) ? file : null;
             }
         } catch (error) {
             if (!absent(error)) return file;
