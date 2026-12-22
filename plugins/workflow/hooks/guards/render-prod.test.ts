@@ -497,6 +497,8 @@ describe('changing a Render resource not listed as dev is a production change', 
         ['a deploy', `render deploys create ${PROD} --wait`],
         ['a service update', `render services update ${PROD} --plan pro`],
         ['an auto-deploy switch', `render services update ${PROD} --auto-deploy=false --confirm`],
+        ['a bare auto-deploy flag', `render services update ${PROD} --auto-deploy --confirm`],
+        ['a repeated auto-deploy flag', `render services update ${PROD} --auto-deploy=false --auto-deploy=true --confirm`],
         ['another setting on a dev service', `render services update ${DEV} --plan pro`],
         ['another setting beside a dev auto-deploy switch', `render services update ${DEV} --auto-deploy=false --plan pro`],
         ['a dev auto-deploy switch with a spaced value, which the CLI reads as on', `render services update ${DEV} --auto-deploy false`],
@@ -571,6 +573,8 @@ describe('a Render resource listed as dev changes freely', () => {
         `render jobs create --start-command "node job.js" ${DEV}`,
         `render services update ${DEV} --auto-deploy=false --confirm -o json`,
         `render services update ${DEV} --auto-deploy=true --confirm -o json`,
+        `render services update ${DEV} --auto-deploy --confirm`,
+        `render services update ${DEV} --auto-deploy=false --auto-deploy=true --confirm`,
     ])('%s', (command) => {
         expect(verdict(command)).toBe('allow');
     });
