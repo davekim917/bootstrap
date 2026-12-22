@@ -2,9 +2,9 @@
 name: analytics-verify
 description: >
   Check loop for figures and findings: claim ledger, mechanical check, independent
-  verifier, receipt. Load BEFORE sending a number or sourced fact you derived from data
-  or research that someone will use or pass on, chat answers included, when asked to
-  validate, verify or cross-check an analysis, and when you are the verifier. Not for
+  verifier, receipt. Load BEFORE sending a figure or factual finding you derived from
+  data or research that someone will use or pass on, chat answers included, when asked
+  to validate, verify or cross-check an analysis, and when you are the verifier. Not for
   the state of your own work (changes, tests, PRs, deploys) or someone else's number
   relayed unchanged; a query result is in scope however it is framed.
 ---

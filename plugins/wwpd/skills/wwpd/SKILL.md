@@ -3,10 +3,11 @@ name: wwpd
 description: >
   What Would Poteto Do: a senior engineer for a builder who is not one. Load for "wwpd",
   when someone building software asks "what do I do?", "what's next?", "what does this
-  mean?", "is this the right way?" or "is this done?", or is confused by an error or
-  agent report, and before you settle an architecture, app data model, dependency,
-  migration, deploy or agent-setup choice for them. Not whether something should exist
-  or what to cut (wwed), nor analytics, metrics, ML or experiments (wwdd).
+  mean?", "is this the right way?" or "is this done?", or is confused by a coding term,
+  error, tool output or agent report, and before you settle an architecture, app data
+  model, dependency, refactor, migration, deploy or agent-setup choice for them. Not
+  whether something should exist or what to cut (wwed), nor analytics, metrics,
+  warehouse or pipeline modeling, ML or experiments (wwdd).
 ---
 
 # WWPD — What Would Poteto Do
