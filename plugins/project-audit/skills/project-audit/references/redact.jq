@@ -18,7 +18,7 @@ def _bool_cred_flag:
 
 # Tokenizes shell segments while preserving every character verbatim so non-CLI text passes through unchanged.
 def _cli_tokens:
-  [scan("\\\\\\r?\\n|&&|\\|\\||[|;&]|\\r\\n|\\r|\\n|[ \\t]+|(?:\\\\(?:[^\\r\\n]|\\z)|'[^']*(?:'|\\z)|\"(?:\\\\[\\s\\S]|[^\"\\\\])*(?:\"|\\z)|`(?:\\\\[\\s\\S]|[^`\\\\])*(?:`|\\z)|[^ \\t\\r\\n|;&'\"`\\\\])+")]
+  [scan("\\\\\\r?\\n|&&|\\|\\||[|;&]|\\r\\n|\\r|\\n|[ \\t]+|(?:\\\\(?:[^\\r\\n]|\\z)|(?<=[A-Za-z0-9])'(?=[A-Za-z])|'[^']*(?:'|\\z)|\"(?:\\\\[\\s\\S]|[^\"\\\\])*(?:\"|\\z)|`(?:\\\\[\\s\\S]|[^`\\\\])*(?:`|\\z)|[^ \\t\\r\\n|;&'\"`\\\\])+")]
   | map(
       if test("^(?:&&|\\|\\||[|;&]|\\r\\n|\\r|\\n)$") then {k: "sep", v: .}
       elif test("^(?:[ \\t]|\\\\\\r?\\n)+$") then {k: "ws", v: .}
@@ -30,7 +30,7 @@ def redact_cli_flags:
     if (.semi | length) > 0 then .out += .semi | .semi = [] | .cmd = null | .expect = null | .cookie = false
     else . end;
   def redact_quoted_word:
-    (capture("^(?<p>[^\"']*)(?<q>[\"'])(?<b>[\\s\\S]+)\\k<q>$")? // null) as $m
+    (capture("^(?<p>[^\"'`]*)(?<q>[\"'`])(?<b>[\\s\\S]+)\\k<q>$")? // null) as $m
     | if $m != null and ($m.b | test("[ \t]")) and ($m.b | contains("-")) then
         $m.p + $m.q + ($m.b | redact_cli_flags) + $m.q
       else . end;
@@ -75,7 +75,10 @@ def redact_cli_flags:
             else .out += [$w | redact_quoted_word] end
         elif ($w | test("^-{1,2}[A-Za-z0-9_-]+$")) and ($w | test(_keyword; "i")) then
           .out += [$w] | .expect = "secret"
-        else .out += [$w | redact_quoted_word] end
+        else
+          (if (.cmd != null and (.cmd | test("^(?:(?:ba|z|da|k)?sh|pwsh|powershell)(?:\\.exe)?$")) and ($w | test("^-(?:[a-z]*c|Command)$"))) then .cmd = null else . end)
+          | .out += [$w | redact_quoted_word]
+        end
     end;
   reduce _cli_tokens[] as $t ({out: [], cmd: null, expect: null, cookie: false, semi: []};
     if $t.k == "sep" then

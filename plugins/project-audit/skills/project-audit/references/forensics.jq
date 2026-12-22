@@ -41,7 +41,7 @@ def error_class:
 # after a flag or NAME= prefix. The script handed to `sh -c` stays as written, and so does a word that is itself a
 # run of flags, unless its first flag names a credential.
 def argv_word:
-  if test("[\\s\"'`]") then capture("^(?<p>--?[\\w-]+=|[A-Za-z_][\\w.-]*=|-[A-Za-z](?=[^\\s-]))?(?<v>[\\s\\S]*)$") | "\(.p // "")\(.v | tojson)" else . end;
+  if test("[\\s\"'`|;&]") then capture("^(?<p>--?[\\w-]+=|[A-Za-z_][\\w.-]*=|-[A-Za-z](?=[^\\s-]))?(?<v>[\\s\\S]*)$") | "\(.p // "")\(.v | tojson)" else . end;
 def argv_text:
   map(tostring) as $a
   | [range($a | length) as $i
@@ -197,7 +197,7 @@ def local_excerpt: safe_excerpt("output"; 300) | .text // "(withheld: \(.withhel
 # $offset ("Z", "+01:00" or "") applies to times written without one.
 def line_time($offset):
   def text_time:
-    (capture("^(?:(?:\\[(?![0-9])[^\\]\\n]{0,30}\\][ \\t]{0,3}){1,2}(?:(?i:trace|debug|info|notice|warn|warning|error|err|fatal|critical|crit):?[ \\t]{0,3})?|[A-Za-z][A-Za-z0-9_./-]{0,30}(?::|[ \\t]*\\|)?[ \\t]{0,3}(?:\\[(?![0-9])[^\\]\\n]{0,30}\\][ \\t]{0,3})?)?\\[?(?<d>\\d{4}-\\d\\d-\\d\\d)[Tt ](?<t>\\d\\d:\\d\\d:\\d\\d)(?:[.,](?<f>\\d+))?(?: ?(?<z>[Zz]\\b|UTC|GMT|[+-]\\d\\d:?\\d\\d))?") // null) as $m
+    (capture("^(?:(?:\\[(?![0-9])[^\\]\\n]{0,30}\\][ \\t]{0,3}){1,2}(?:(?i:trace|debug|info|notice|warn|warning|error|err|fatal|critical|crit):?[ \\t]{0,3})?|(?:(?i:trace|debug|info|notice|warn|warning|error|err|fatal|critical|crit)):?[ \\t]{0,3}(?:\\[(?![0-9])[^\\]\\n]{0,30}\\][ \\t]{0,3})?|[A-Za-z][A-Za-z0-9_./-]*[-_./0-9][A-Za-z0-9_./-]{0,29}(?:[ \\t]*\\|)?[ \\t]{1,3}(?:\\[(?![0-9])[^\\]\\n]{0,30}\\][ \\t]{0,3})?)?[ \\t]{0,3}\\[?(?<d>\\d{4}-\\d\\d-\\d\\d)[Tt ](?<t>\\d\\d:\\d\\d:\\d\\d)(?:[.,](?<f>\\d+))?(?: ?(?<z>[Zz]\\b|UTC|GMT|[+-]\\d\\d:?\\d\\d))?") // null) as $m
     | if $m == null then null
       else {ms: ("\($m.d)T\($m.t).\($m.f // "0")\(if $m.z == null then $offset elif $m.z | test("^[+-]") then $m.z else "Z" end)" | to_ms)} end;
   . as $line

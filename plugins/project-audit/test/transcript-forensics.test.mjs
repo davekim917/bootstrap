@@ -142,6 +142,8 @@ test('a credential-like flag without a value does not hide the credential flag a
     'curl --cookie "a=' + S + '1; b=' + S + '2" \\\n  -b session=' + S + '3 https://example.com',
     'curl --cookie a=' + S + '1; b=' + S + '2 \\\n  -b session=' + S + '3 https://example.com',
     "bash -c 'curl -b session=" + S + " https://example.com'",
+    "Don't run tool --token " + S + ", and don't leak",
+    'run `tool --token ' + S + '` now',
   ]) {
     const out = jq('redact', text);
     assert.ok(!out.includes(S), out);
@@ -179,6 +181,9 @@ const argvSecrets = {
   'mysql -p': [['mysql', `-pa ${S}`, 'next'], 'mysql -p [REDACTED:secret] next'],
   'redis-cli -a': [['redis-cli', '-a', `a ${S}`, 'next'], 'redis-cli -a [REDACTED:secret] next'],
   'shell script': [['bash', '-lc', `tool --password "a ${S}" next`], 'bash -lc tool --password [REDACTED:secret] next'],
+  'shell script curl -b': [['bash', '-lc', `curl -b session=${S} https://example.com`], 'bash -lc curl -b [REDACTED:cookie] https://example.com'],
+  'shell script redis-cli -a': [['bash', '-lc', `redis-cli -a ${S} ping`], 'bash -lc redis-cli -a [REDACTED:secret] ping'],
+  'value with shell separator': [['tool', '--token', `abc&${S}`, 'next'], 'tool --token [REDACTED:secret] next'],
 };
 for (const [name, [argv, expected]] of Object.entries(argvSecrets)) {
   test(`redacts a multiword argv value: ${name}`, () => {
@@ -430,13 +435,15 @@ test('project-local logs are capped, windowed and redacted', () => {
     '[worker-1] 2026-01-03T00:00:02Z bracketed worker prefix', 'next retry: 2026-01-02T10:00:00Z prose inside the old entry',
     'worker-1 2026-01-03T00:00:03Z bare worker prefix',
     '[INFO] [worker] 2026-01-03T00:00:04Z double bracket prefix',
+    '  2026-01-03T00:00:05Z indented timestamp after window',
+    'retry: 2026-01-02T10:00:00Z prose label inside old entry',
     JSON.stringify({ timestamp: IN, message: 'json entry' }),
     '[2026-01-02 05:00:00,250-05:00] offset entry',
     '2026-01-02 11:00:00 no offset',
     '2026-01-03T00:00:00Z at the upper bound',
   ]);
   const [counts, ...entries] = body();
-  assert.match(counts, /^ {2}3 entries in the window, last 3 shown · 7 outside it · 1 not shown because their time has no offset/);
+  assert.match(counts, /^ {2}3 entries in the window, last 3 shown · 8 outside it · 1 not shown because their time has no offset/);
   assert.deepEqual(entries, [
     '2026-01-02T10:00:00Z 2026-01-02T10:00:00Z login --password [REDACTED:secret] ⏎   its continuation',
     `2026-01-02T10:00:00Z ${JSON.stringify({ timestamp: IN, message: 'json entry' })}`,
