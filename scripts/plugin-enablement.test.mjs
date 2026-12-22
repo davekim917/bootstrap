@@ -417,8 +417,11 @@ net.Socket.prototype.connect = function (...args) { note('socket'); return conne
       { subagent_type: 'general-purpose', prompt: 'rename a variable' },
       { subagent_type: 'general-purpose', model: 'sonnet', effort: 'high', prompt: 'review this change' },
     ]) {
+      const input = path.join(root, 'input.json');
+      fs.writeFileSync(input, JSON.stringify({ tool_name: 'Agent', tool_input }));
+      const stdin = fs.openSync(input);
       const r = spawnSync(process.execPath, [hook], {
-        input: JSON.stringify({ tool_name: 'Agent', tool_input }),
+        stdio: [stdin, 'pipe', 'pipe'],
         encoding: 'utf8',
         timeout: 15000,
         env: {
@@ -429,6 +432,7 @@ net.Socket.prototype.connect = function (...args) { note('socket'); return conne
           ...env,
         },
       });
+      fs.closeSync(stdin);
       assert.equal(r.status, 0, r.stderr);
       const seen = fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : '';
       assert.equal(seen, '', JSON.stringify(env));
