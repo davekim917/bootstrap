@@ -254,7 +254,7 @@ const issued = (prefix: string) => prefix.startsWith('xoxe') ? `${prefix}1-${ran
     : prefix === 'github_pat_' ? `${prefix}${random(22)}_${random(59)}` : prefix === 'glpat-' ? prefix + random(20) : prefix + random(36);
 
 describe('a call whose Slack API method the guard cannot read', () => {
-    const REFUSAL = "Refused: the guard can't read whether this calls the Slack API, or which method. If it does, write the method in the URL, as in https://slack.com/api/conversations.history; if not, write its URL out. Either way: no -K/--config file, curl flags written out, variables only inside quoted data, search text with -G --data-urlencode. Never write a secret or a proxy password into the line: the gateway adds the Authorization header. If the URL is a webhook or anything else secret, or the line already does all this, stop and ask.";
+    const REFUSAL = "Refused: the guard can't read whether this calls the Slack API, or which method. If it does, write the method in the URL, as in https://slack.com/api/conversations.history, and its parameters in the line, one call per command; if not, write its URL out. Either way: no -K/--config file, curl flags written out, variables only inside quoted data, search text with -G --data-urlencode. Never write a secret or a proxy password into the line: the gateway adds the Authorization header. If the URL is a webhook or anything else secret, or the line already does all this, stop and ask.";
     test.each([
         ['a method held in a variable', 'acme', `curl -s "https://slack.com/api/$M" -H "X-Note: private" -d text=private`],
         ['a function called with a method the shell fills in', undefined, `${FN}; S "$M" --data-urlencode channel=CEXAMPLE1`],
@@ -264,6 +264,8 @@ describe('a call whose Slack API method the guard cannot read', () => {
         ['a readable send, then a method held in a variable', 'acme', `${POST}; curl "https://slack.com/api/$M" -d text=hi`],
         ['a method held in a variable, then a readable send', 'acme', `curl "https://slack.com/api/$M" -d text=hi; ${POST}`],
         ['a second Slack host in a readable read\'s query', 'acme', 'curl "https://slack.com/api/search.messages?query=https://${SLACK_HOST}/docs"'],
+        ['reads a loop fills in, beside a pattern that only mentions a hook', 'acme', `grep -v 'hook:' run.log; for u in "history?channel=CEXAMPLE1" "replies?channel=CEXAMPLE1&ts=1.2"; do curl -s "https://slack.com/api/conversations.$u&limit=40"; done`],
+        ['a method held in a variable, beside a file whose name ends in the word', 'acme', `cat notes/shook.md; curl -s "https://slack.com/api/$M"`],
     ] as Array<[string, string | undefined, string]>)('%s is refused, with no card', (_label, workgroup, command) => {
         expect(evaluateSlackPost(command, workgroup, { nanoclaw: true })).toEqual({ action: 'gate', label: expect.any(String), deny: REFUSAL });
     });
@@ -271,10 +273,12 @@ describe('a call whose Slack API method the guard cannot read', () => {
     test.each([
         ['a webhook variable', `curl -X POST "$SLACK_WEBHOOK_URL" -d @payload.json`],
         ['a variable in a webhook URL', `curl "https://hooks.slack.com/services/$SLACK_PATH" -d @payload.json`],
+        ['a webhook URL in more than one quoted piece', `curl "https://hooks.sl"'ack.com/services/'"$SLACK_PATH" -d @payload.json`],
         ['a webhook URL with no scheme', `curl --proto-default https "hooks.slack.com/services/$SLACK_PATH" --json @payload.json`],
         ['a webhook variable beside a URL whose base is in its form data', 'curl --data-urlencode SLACK_BASE=https://slack.com/api "$SLACK_WEBHOOK" "${SLACK_BASE}?x=1"'],
         ['a webhook variable before a call to another host', `curl "$SLACK_WEBHOOK" --json @payload.json; curl https://example.com --request-target "$PATH_INFO"`],
         ['a webhook variable beside a method held in a variable', `curl "$SLACK_WEBHOOK" -d x; curl "https://slack.com/api/$M"`],
+        ['a webhook held in a variable with another name', `curl -X POST "$HOOK_URL" -d @payload.json; curl "https://slack.com/api/$M" -d x`],
         ['a method held in a variable beside a webhook variable', `curl "https://slack.com/api/$M"; curl "$SLACK_WEBHOOK" -d x`],
     ])('%s keeps its card in NanoClaw, which says the message text is not shown, and is asked about with its command at a terminal', (_label, command) => {
         const v = evaluateSlackPost(command, 'acme', { nanoclaw: true });
