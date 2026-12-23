@@ -13,8 +13,7 @@ project is of that kind:
 |---|---|
 | pipelines, dbt, notebooks, experiments, ML or event tracking | [fields/data.md](../fields/data.md) |
 | an LLM agent, CLI, MCP server, plugin, skill or hook | [fields/agents.md](../fields/agents.md) |
-| a web app, API or site | [fields/web.md](../fields/web.md) |
-| Terraform, Kubernetes, containers or a deploy pipeline | [fields/infra.md](../fields/infra.md) |
+| a web app, API, site or its deploys | [fields/web.md](../fields/web.md) |
 | an iOS or Android app | [fields/mobile.md](../fields/mobile.md) |
 | backtests, signals or orders | [fields/trading.md](../fields/trading.md) |
 

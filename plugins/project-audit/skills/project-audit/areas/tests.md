@@ -38,23 +38,17 @@ assertions into one generic contract. Prefer removing production code to adding 
 seams. Add no replacement test that restates the same implementation. An uncertain candidate stays
 unknown; it never becomes a deletion to raise a count.
 
-1. No edits while a test watcher runs in the checkout.
-2. Run the smallest owner and sibling tests on the final head.
-3. For a removed source-inspection or plan assertion, run the script or dry run that owns the contract.
-4. Formatter and linter on the touched files, then `git diff --check`.
-5. The repository's changed-file gate, and the full suite when preservation calls for it.
-6. Heavy coverage and mutation runs stay off shared and production hosts; throttle local runs.
-7. An independent review of the final diff.
-
-Work in repositories you own; elsewhere the owner approves. After a pull request lands, refresh from
-main and rediscover: a decision made against an older main doesn't carry over, and a file that changed
-is classified again.
+Validate as `test-audit`'s "Preservation" says. No edits while a test watcher runs in the checkout.
+Heavy coverage and mutation runs stay off shared and production hosts. After a pull request lands,
+refresh from main and rediscover: a decision made against an older main doesn't carry over, and a
+file that changed is classified again.
 
 # In the report
 
-Declarations classified out of the total, unknowns listed; containment and accepted exceptions; each
-category's root cause; false positives kept, and why. After changes: the faults and their red results,
-the proof you ran, production lines apart from test lines, untested risks and follow-ups.
+Declarations classified out of the total, unknowns listed; tests reviewed for containment, and
+accepted exceptions; each category's root cause; false positives kept, and why. After changes: the faults and their red results,
+the proof you ran, production code simplified, production lines apart from test lines, pull request
+state, untested risks and follow-ups.
 
 Adapted from the `test-audit` skill in OpenClaw, © 2026 OpenClaw Foundation, MIT License. See
 [NOTICE.md](../../../NOTICE.md).

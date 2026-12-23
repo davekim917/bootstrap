@@ -12,9 +12,10 @@ Easy to miss:
 - **Release builds** that are debuggable, allow cleartext, expose a test menu or ship debug libraries.
 - **Signing material in git** (`.jks`, `.keystore`, `.p12`, `.mobileprovision`), or its passwords in
   `gradle.properties`. Name the file, never the value.
-- **Layout.** Content under the system bars (Android 15 enforces edge-to-edge at SDK 35); large font scale.
+- **Layout.** Content under the system bars (Android 15 enforces edge-to-edge at SDK 35); large font
+  scale.
 
 `./gradlew` writes into the checkout and can download: only in a copy.
 
-Not a finding: cleartext limited to debug builds or local hosts; public client keys made to ship; code for
-OS versions still supported.
+Not a finding: cleartext limited to debug builds or local hosts; public client keys made to ship;
+code for OS versions still supported.

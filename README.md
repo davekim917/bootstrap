@@ -378,9 +378,11 @@ skills or agent definitions into a user home.
 existing Codex install does not pick up `bootstrap-orchestrate` when the marketplace gains
 it — run the `add` above (or add the stanza by hand) once per host.
 
-**Upgrading from `instruction-audit`:** Claude Code moves the setting to `project-audit` on its own, through the
-marketplace's `renames`. On Codex run `codex plugin add project-audit@davekim917-bootstrap`, then `codex plugin remove
-instruction-audit@davekim917-bootstrap`.
+**Upgrading to `project-audit`.** It replaces the `instruction-audit` plugin, `ci-audit` (in `test-audit`) and
+`comment-audit` (in `comment-rule`). On Claude Code, `instruction-audit` turns into it through the marketplace's `renames`;
+without that plugin, install `project-audit`. On Codex run `codex plugin add project-audit@davekim917-bootstrap`, then
+`codex plugin remove instruction-audit@davekim917-bootstrap`. Codex 0.176 and later lists skills by name only; to have
+it pick this one from a plain question, set `omit_skill_descriptions = false` under `[features]` in `~/.codex/config.toml`.
 
 ### agy (Antigravity CLI)
 

@@ -653,16 +653,17 @@ for (const [script, sections] of [
   ['comment-rule.mjs', []],
   ['read-sessions.mjs', ['Read the sessions', 'Classify', 'Choose the highest level that works']],
 ]) {
-  const [found] = findFiles(path.join(repoRoot, 'plugins'), (fullPath, entry) => entry.isFile() && entry.name === script);
-  if (!found) {
-    fail(`project-audit runs ${script}, which no plugin ships`);
-    continue;
-  }
-  const beside = findFiles(path.resolve(found, '../..'), (fullPath, entry) => entry.isFile() && fullPath.endsWith('.md'))
-    .map((file) => fs.readFileSync(file, 'utf8'))
-    .join('\n');
-  for (const section of sections) {
-    if (!new RegExp(`^#+ ${section}$`, 'm').test(beside)) fail(`project-audit follows "${section}" beside ${script}, which has no such heading`);
+  const copies = findFiles(path.join(repoRoot, 'plugins'), (fullPath, entry) => entry.isFile() && entry.name === script);
+  if (copies.length === 0) fail(`project-audit runs ${script}, which no plugin ships`);
+  for (const copy of copies) {
+    const beside = findFiles(path.resolve(copy, '../..'), (fullPath, entry) => entry.isFile() && fullPath.endsWith('.md'))
+      .map((file) => fs.readFileSync(file, 'utf8'))
+      .join('\n');
+    for (const section of sections) {
+      if (!new RegExp(`^#+ ${section}$`, 'm').test(beside)) {
+        fail(`project-audit follows "${section}" beside ${path.relative(repoRoot, copy)}, which has no such heading`);
+      }
+    }
   }
 }
 

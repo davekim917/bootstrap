@@ -6,9 +6,10 @@ selection), take the baseline it needs, then its check.
 
 The owner decides only: spend above their spend line, changes that can block a merge (a required
 check added, removed or moved, test selection's trade), a runner or provider move, closing a CI
-vendor or runner pool, and product calls. The spend line is the owner's standing rule, say "under $20 a
-month with no new gate is the agent's call"; with none, any cost rise goes to the owner. Measurement is yours: choose the window, the sample, the cutoff and
-whether a sample is enough, state them in the report, and never put them to the owner as a decision.
+vendor or runner pool, and product calls. The spend line is the owner's standing rule, say "under
+$20 a month with no new gate is the agent's call"; with none, any cost rise goes to the owner.
+Measurement is yours: choose the window, the sample, the cutoff and whether a sample is enough,
+state them in the report, and never put them to the owner as a decision.
 
 # Audit
 
@@ -47,7 +48,8 @@ counts as not green against its side, never as a fast run.
 - **Attempts per head:** attempts started before the cutoff, failed and cancelled included, over
   heads in the cohort. An attempt is one trigger event's set of gate runs; each job rerun is another.
 - **Cost:** billed minutes and spend, where CI is billed. Without the invoice, recorded minutes at
-  list price under the provider's billing rules, labelled an estimate; a spend call uses its upper bound.
+  list price under the provider's billing rules, labelled an estimate; a spend call uses its upper
+  bound.
 
 PASS: every figure comes from those records (a labelled cost estimate excepted). No baseline, no change.
 
@@ -134,10 +136,11 @@ Anything else is a miss. Screening past failures by file name is not a backtest.
 PASS: the full pre-merge run is required, and the replay catches every reproduced regression or the
 owner accepts each named miss. No reproduced regressions means inconclusive.
 
-**Scheduled full suite:** a small pull request lane and no full run before merge.
-PASS: the owner chose this trade, authors run the affected tests before merging, every scheduled run
-due in the window finished by a deadline set in advance from its due time (skipped, cancelled, never
-started or unfinished fails; not yet due means pending), and every red one was fixed forward the same day.
+**Scheduled full suite:** a small pull request lane and no full run before merge. PASS: the owner
+chose this trade, authors run the affected tests before merging, every scheduled run due in the
+window finished by a deadline set in advance from its due time (before it, pending; after it,
+skipped, cancelled, never started or unfinished fails), and every red one was fixed forward the same
+day.
 
 ## Flaky CI
 
@@ -188,16 +191,19 @@ is named with what happens to it.
 
 ## CI on shared hardware
 
-When self-hosted runners share a machine with production, cap all runners together on CPU, memory and
-IO. Jobs that execute branch code run as a separate user that holds no secrets and can't read
-production's or the trusted lane's files. Keep the pull request lane small (typecheck, lint on changed
-files, targeted tests); where the full suite then runs decides which test selection trade applies.
-Throttle local test runs and cap how many run at once. CI is not the author's test run.
+When self-hosted runners share a machine with production, cap all runners together on CPU, memory
+and IO so production keeps its headroom. Jobs that execute branch code run as a separate user that
+holds no secrets and can't read production files, credentials or the trusted lane's files. Keep the
+pull request lane small (typecheck, lint on changed files, targeted tests); where the full suite
+then runs decides which test selection trade applies. Throttle local test runs and cap how many run
+at once. CI is not the author's test run.
 
-Never poll a project's CI from an agent host; triggers live in the project's own infrastructure.
+Never poll a project's CI from an agent host; triggers live in the project's own infrastructure and
+fire on events.
 
 # In the report
 
-The baseline, the thresholds and the size, each candidate's estimated cut, and what was not measured.
-Recompute each figure once from the raw records; an audit needs no second model for this. After a change: the measured effect with its window and sample, keep or revert, and the cost change.
+The baseline, the thresholds and the size, each candidate's estimated cut, and what was not
+measured. Recompute each figure once from the raw records; an audit needs no second model for this.
+After a change: the measured effect with its window and sample, keep or revert, and the cost change.
 Those figures pass the `analytics-verify` skill with a verifier from another model family.

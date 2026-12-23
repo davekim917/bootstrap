@@ -187,6 +187,13 @@ not ready for deletion or consolidation.
 - If a deletion touches a shared harness or retires a whole test layer, run
   the full suite before merge, not only the suites a PR run selects.
 - Name the operational risks that are still untested after the change.
+- Before it lands: the smallest owner and sibling tests on the final head; for a
+  removed source-inspection or plan assertion, the script or dry run that owns
+  the contract; formatter, linter and `git diff --check`; the repository's
+  changed-file gate; an independent review of the final diff.
+
+This skill doesn't authorize pushing or merging, installing a CI gate, deleting
+tests in a repository you don't own, or touching production data.
 
 ---
 

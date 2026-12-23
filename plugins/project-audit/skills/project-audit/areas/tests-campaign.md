@@ -14,9 +14,9 @@ accepted exceptions. No deletion or line target; a CI-time target only after pro
    *Done when every test file in scope has a recorded result.*
 2. **Lanes.** Split the surface along production owner boundaries, not file name prefixes, including
    the subsystem's cases at shared boundaries and its end-to-end harness tests. A lane is a unit of
-   review, not of staffing. *Done when every test file belongs to exactly one lane.* A truncated
-   listing is not an inventory: rerun it in smaller pieces.
-3. **Containment.** Review every test for external side effects; contain each or record it as an
+   review, not of staffing. *Done when every test file and scenario belongs to exactly one lane.* A
+   truncated listing is not an inventory: rerun it in smaller pieces.
+3. **Containment.** Review every test for external side effects; list each with its fix, or as an
    accepted exception with its reason and lane. *Done when every test has a reviewed status.* A lower
    escape count is not one: an allowlist can hide an escape.
 4. **Ledger per lane.** Read every test in full with its parameter tables, fixtures and shared setup,
@@ -38,20 +38,22 @@ accepted exceptions. No deletion or line target; a CI-time target only after pro
    - Before deleting a `C`, or a `D` that cites remaining proof, run the representative-fault check
      on its keeper and record the red result. A `D` with no contract needs its written reason and the
      preservation reviewer's agreement.
-   - Register moved suites in CI routing and inventories. Keep every coverage floor.
-   - Run the full suite if a shared harness is touched or a layer retired. One owner at a time changes
-     shared harnesses.
-   - Write the test-ownership rules this campaign's mistakes showed were missing into the subsystem's
-     contributor or agent instructions.
-7. **Preservation review.** Independent reviewers compare the complete diff's deleted coverage with the
-   keepers, one per boundary group; split it where a tool truncates the file list. For each gap, restore
-   the contract and repeat the fault check. *Done when every gap is restored or rejected with source evidence.*
+   - Register moved suites in CI routing and inventories. One owner at a time changes shared harnesses
+     and support files.
+   - Write the test-ownership rules its mistakes showed were missing into the contributor instructions.
+   *Done when each lane's keepers pass on main.*
+7. **Preservation review.** Independent reviewers compare the complete diff's deleted coverage with
+   the keepers, one per boundary group; split it where a tool truncates the file list. For each gap,
+   restore the contract and repeat the fault check. *Done when every gap is restored or rejected
+   with source evidence.*
 8. **Product defects.** A baseline failure that survives into a keeper is a bug: fix it at its owner in
-   its own commit and prove it through the real flow, with a control run that shows the old behaviour.
+   its own commit and prove it through the real flow, with a control run on the same harness that shows
+   the old behaviour.
    Unrelated discrepancies are follow-ups.
-9. **When main moves.** A decision on a file main has changed lapses: reread and decide again, whichever
-   edit came first. A deletion is never kept automatically. Give every test main added a mark, and
-   rerun the lane's suites on the updated head.
+9. **When main moves.** A decision on a file main has changed lapses: reread and decide again,
+   whichever edit came first. A deletion is never kept automatically. Give every test main added a
+   mark and, where needed, a keeper, and rerun the lane's suites on the updated head.
 
-Report as tests.md says, plus baseline and final counts and CI duration measured the same way, retired
-layers, keepers with the faults that proved them, and defects with both proofs.
+Report as tests.md says, plus baseline and final counts and CI duration measured the same way,
+retired layers, keepers with the faults that proved them, and defects with both proofs. List the
+preservation gaps found.

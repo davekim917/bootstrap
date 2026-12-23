@@ -32,7 +32,7 @@
     "websiteURL": "https://github.com/davekim917/bootstrap",
     "brandColor": "#0f766e",
     "defaultPrompt": [
-      "Set up the comment ratchet for this repository."
+      "Check the comments this branch adds."
     ]
   }
 }

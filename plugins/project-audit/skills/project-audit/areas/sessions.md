@@ -1,7 +1,7 @@
 # sessions: mistakes agents keep repeating
 
-What agents get wrong across this project's sessions, over weeks and not one delivery. A look back at
-one feature is a retro, not this area.
+What agents get wrong across this project's sessions over weeks. A look back at one feature is a
+retro.
 
 The retro skill owns both the reader and the rules for judging what it prints. Find
 `read-sessions.mjs` (SKILL.md, "Scripts from sibling plugins"), then read the retro instructions in the
@@ -12,9 +12,9 @@ them here with these differences:
   minutes. `--cwd` takes the repository's name; add the other names its worktrees use.
 - **Window:** the last 14 days unless the person names one. Too slow, or files over the limit: ask for
   fewer days, never a higher limit, and say what that leaves out. Name the harnesses with no sessions.
-- **Output:** no `retro.md` and no `/team` requests. Each class that happened in two or more sessions is one
-  numbered finding: how often, in how many sessions, one short quote the script printed, the cause,
-  and the fix at the highest level that works.
+- **Output:** no `retro.md` and no `/team` requests. Each class that happened in two or more
+  sessions is one numbered finding: how often, in how many sessions, one short quote the script
+  printed with nothing private in it, the cause, and the fix at the highest level that works.
 - **Verify the cause in the repository.** A log shows that something went wrong, not why. Read the
   rule, script or check the finding blames before you list it, and drop classes already fixed since.
 
