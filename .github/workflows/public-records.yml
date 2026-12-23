@@ -2,7 +2,7 @@
 # describe the operator's own deployment and stay local; .gitignore keeps them out
 # and this check fails a branch that force-adds one. It also runs the scan the
 # host's git hooks run, without the operator's private name list: that list never
-# leaves the host, so only patterns (IDs, email addresses, keys) are checked here.
+# leaves the host, so only patterns (email addresses, chat and tenant IDs) are checked here.
 name: public-records
 
 on:
@@ -18,7 +18,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          path: repo
       - name: No docs/specs files are tracked
+        working-directory: repo
         run: |
           tracked=$(git ls-files -- docs/specs)
           if [ -n "$tracked" ]; then
@@ -30,17 +33,15 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: davekim917/axisclaw
-          path: .axisclaw
+          path: scanner
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
-          package_json_file: .axisclaw/package.json
+          package_json_file: scanner/package.json
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - name: No tracked file holds a private identifier pattern
+        working-directory: scanner
         run: |
-          root=$PWD
-          cd .axisclaw
           pnpm install --frozen-lockfile --ignore-scripts
-          pnpm exec tsx scripts/check-public-boundary.ts --root "$root" --index --portable \
-            --allowlist "$root/.public-boundary-allowlist.json"
+          pnpm exec tsx scripts/check-public-boundary.ts --root "$GITHUB_WORKSPACE/repo" --index --portable
