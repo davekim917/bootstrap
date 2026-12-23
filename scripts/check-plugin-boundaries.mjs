@@ -298,7 +298,7 @@ const codexRoster = new Map([
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
-  ['instruction-audit', './plugins/instruction-audit'],
+  ['project-audit', './plugins/project-audit'],
 ]);
 for (const entry of codexEntries) {
   const entrySource = normalizeSource(sourcePath(entry));
@@ -387,7 +387,7 @@ const claudeRoster = new Map([
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
-  ['instruction-audit', './plugins/instruction-audit'],
+  ['project-audit', './plugins/project-audit'],
 ]);
 for (const entry of claudeEntries) {
   const entrySource = normalizeSource(sourcePath(entry));
@@ -558,9 +558,7 @@ if (testAuditClaudeManifest?.version !== testAuditCodexManifest?.version) {
 }
 for (const file of [
   'skills/test-audit/SKILL.md',
-  'skills/test-audit/references/campaign.md',
   'skills/test-audit/references/stacks.md',
-  'skills/ci-audit/SKILL.md',
   'always-on.md',
   'NOTICE.md',
   'LICENSE-OPENCLAW',
@@ -618,7 +616,6 @@ for (const file of [
   'lib/lang/python_ranges.py',
   'lib/ratchet.mjs',
   'review/lost-constraint.md',
-  'skills/comment-audit/SKILL.md',
   'package-lock.json',
 ]) {
   if (!exists(`plugins/comment-rule/${file}`)) fail(`plugins/comment-rule must ship ${file}`);
@@ -630,6 +627,36 @@ requireTextTokens('plugins/comment-rule/hooks/comment-rule-hooks.json', ['${CLAU
 requireTextTokens('plugins/comment-rule/hooks/comment-rule-codex-hooks.json', ['${PLUGIN_ROOT}/hooks/post-edit.mjs', 'apply_patch'], 'the Codex post-edit hook');
 if (readText('plugins/comment-rule/hooks/comment-rule-codex-hooks.json')?.includes('CLAUDE_PLUGIN_ROOT')) {
   fail('plugins/comment-rule/hooks/comment-rule-codex-hooks.json must not reference CLAUDE_PLUGIN_ROOT');
+}
+
+const projectAuditManifests = ['.claude-plugin', '.codex-plugin'].map((dir) => readJson(`plugins/project-audit/${dir}/plugin.json`));
+for (const [label, manifest, entries] of [
+  ['.claude-plugin', projectAuditManifests[0], claudeEntries],
+  ['.agents', projectAuditManifests[1], codexEntries],
+]) {
+  const entry = entries.find((candidate) => candidate.name === 'project-audit');
+  if (manifest?.name !== 'project-audit') fail(`plugins/project-audit ${label} manifest name must be project-audit`);
+  if (!entry) fail(`${label} marketplace must register project-audit`);
+  else if (entry.version !== manifest?.version) {
+    fail(`project-audit version must match between the ${label} marketplace and its manifest (${entry.version} !== ${manifest?.version})`);
+  }
+}
+if (projectAuditManifests[0]?.version !== projectAuditManifests[1]?.version) fail('project-audit Claude and Codex manifests must share one version');
+requireTextTokens(
+  'plugins/project-audit/LICENSE-OPENCLAW',
+  ['Copyright (c) 2026 OpenClaw Foundation', 'Permission is hereby granted, free of charge'],
+  'the adapted-material license notice',
+);
+// project-audit names where other plugins keep these scripts, and its sessions area follows sections of the retro
+// instructions. No link checker reads either.
+const projectAuditSkill = 'plugins/project-audit/skills/project-audit';
+for (const place of ['comment-rule/bin/comment-rule.mjs', 'workflow/skills/team/scripts/read-sessions.mjs']) {
+  requireTextTokens(`${projectAuditSkill}/SKILL.md`, [`../../../${path.dirname(place)}/`], 'the place of a sibling script');
+  if (!exists(path.join(projectAuditSkill, '../../..', place))) fail(`project-audit runs plugins/${place}, which does not exist`);
+}
+for (const plugin of ['workflow', 'workflow-agents']) {
+  const retro = `plugins/${plugin}/skills/team/steps/retro.md`;
+  requireTextTokens(retro, ['### Read the sessions\n', '## Classify\n', '## Choose the highest level that works\n'], 'a section project-audit follows');
 }
 
 // analytics-verify and test-audit are the plugins that ship a standing directive, and each reaches
@@ -754,11 +781,11 @@ for (const retiredScript of [
 if (claudeManifest?.name !== 'bootstrap-workflow') {
   fail('plugins/workflow/.claude-plugin/plugin.json name must be bootstrap-workflow');
 }
-if (claudeManifest?.version !== '6.0.2') {
-  fail(`bootstrap-workflow release must be version 6.0.2 (found ${claudeManifest?.version})`);
+if (claudeManifest?.version !== '6.1.0') {
+  fail(`bootstrap-workflow release must be version 6.0.1 (found ${claudeManifest?.version})`);
 }
-if (codexManifest?.version !== '3.0.1') {
-  fail(`bootstrap-workflow-agents release must be version 3.0.1 (found ${codexManifest?.version})`);
+if (codexManifest?.version !== '3.1.0') {
+  fail(`bootstrap-workflow-agents release must be version 3.0.0 (found ${codexManifest?.version})`);
 }
 // One directory, two manifests: the version is pinned on both and they must agree.
 if (orchestrateClaudeManifest?.version !== '3.8.3') {
@@ -1371,6 +1398,7 @@ checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwpd/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwed/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwdd/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/test-audit/skills'));
+checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/project-audit/skills'));
 checkSkillMarkdownLinks(claudeSkillsRoot);
 
 for (const skillName of codexSkills) {

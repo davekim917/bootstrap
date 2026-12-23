@@ -5,14 +5,15 @@
     "name": "David Kim"
   },
   "renames": {
-    "concise": null
+    "concise": null,
+    "instruction-audit": "project-audit"
   },
   "plugins": [
     {
       "name": "bootstrap-workflow",
       "source": "./plugins/workflow",
       "description": "One team delivery skill with seven steps, proportional independent review, and bounded safe publication.",
-      "version": "6.0.2"
+      "version": "6.1.0"
     },
     {
       "name": "bootstrap-orchestrate",
@@ -27,10 +28,10 @@
       "version": "1.2.2"
     },
     {
-      "name": "instruction-audit",
-      "source": "./plugins/instruction-audit",
-      "description": "Read-only audit of the always-on instruction surface — host and container — for context waste, dead rules, cross-layer contradictions, and unclear authority.",
-      "version": "1.1.0"
+      "name": "project-audit",
+      "source": "./plugins/project-audit",
+      "description": "One audit skill for a whole project or one part of it: code, tests, CI, comments, agent instructions and past sessions. Findings come first in one numbered list, and nothing changes until they are approved.",
+      "version": "1.0.0"
     },
     {
       "name": "wwed",
@@ -53,14 +54,14 @@
     {
       "name": "test-audit",
       "source": "./plugins/test-audit",
-      "description": "Authoring gate and evidence-first audit workflow for tests, with an always-on nudge to run the gate and never weaken an existing test. Adapted from OpenClaw (MIT). Plus ci-audit, a measured round for slow, flaky or costly CI.",
-      "version": "1.4.0"
+      "description": "Authoring gate for tests and the rules that protect an existing one, with an always-on nudge to run the gate and never weaken an existing test. Adapted from OpenClaw (MIT).",
+      "version": "1.5.0"
     },
     {
       "name": "comment-rule",
       "source": "./plugins/comment-rule",
-      "description": "One comment checker for every repo: blocks file:line citations and PR/issue/ticket history in comments, lists every new comment line for a reviewer to judge, and ratchets chosen paths so their comment count only falls. CLI for CI and merge gates, write-time feedback after each edit, and the comment-audit skill for batched comment sweeps.",
-      "version": "2.1.0"
+      "description": "One comment checker for every repo: blocks file:line citations and PR/issue/ticket history in comments, lists every new comment line for a reviewer to judge, and ratchets chosen paths so their comment count only falls. CLI for CI and merge gates, and write-time feedback after each edit.",
+      "version": "2.2.0"
     }
   ]
 }
