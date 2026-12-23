@@ -93,7 +93,7 @@ included.
 
    Give it the deliverable, the ledger and the original request with its source material, never your
    research or conclusions. Run `verify` in the foreground, never in the background or polled with
-   `sleep` or `pgrep`. Exit 3 is no report, 4 a timeout, above 128 a signal: none is a pass. Process
+   `sleep`, `pgrep` or a loop. Exit 3 is no report, 4 a timeout, above 128 a signal: none is a pass. Process
    cleanup, sessions, sandboxes and drafts: [references/ledger.md](references/ledger.md#verifier-runs).
    A report written by hand or by a subagent run outside `verify` gets no receipt.
 
@@ -133,17 +133,18 @@ included.
    > model> at high effort in a Codex session, CLEAR in round 2 of 4. Not checked: store shelf stock.
 
    Below the stamp, paste the receipt's Notes word for word under "Notes from the check (not
-   blocking):". The message carries the verified file, the stamp and those Notes, nothing new. A
+   blocking):". The message carries the verified file, the stamp and those Notes, nothing new; with a
+   facts file, go to step 8 instead. A
    deliverable for someone else holds only what they receive; notes for the requester alone go in a
    second verified file you paste. After the receipt you may paste a verified file, point at one, or
    ask for a decision it raises; any other figure or finding from the analysis goes back to step 6.
-8. **From a facts file (at END, its verified core), write the message last, with the skill that owns the
-   wording.** It may leave a fact out unless that changes what the reader concludes, and no sentence of the
-   verifier's goes in. Then copy the ledger, change only `anchors` and `omit` to fit the message (and
-   `reference` to `{"none": "in the facts file"}` if that number is left out), and run `check` and
-   `labels` on the copy and the message: `check` passes, and each `labels` entry means what its fact
-   means. A new figure or claim, or a changed meaning, goes back to step 6; wording never does. The stamp
-   and Notes go to whoever asked for the draft.
+8. **From a facts file (or its verified core), write the message now, with the skill that owns the
+   wording.** Leave out what the reader doesn't need, claim no more than the file does, and use none of the
+   verifier's sentences. Copy the ledger, change only `anchors` and `omit` to fit (and `reference` to
+   `{"none": "in the facts file"}` if that number is left out), and run `check` and `labels` on both.
+   They see only numbers, so after the last wording edit, read each sentence against the file too. A new or
+   changed claim goes into the file and back to step 4; wording never does. The stamp and Notes go to
+   whoever asked for the draft.
 
 ## END and the verified core
 
