@@ -28,6 +28,13 @@ the out dir for inspection.
 Hard gates must pass **every** trial at every tier. `ENV_ERROR`/`TIMEOUT` trials
 are infra outcomes, never counted as behavioral quality.
 
+## OpenCode targets run only where the 1.x CLI is
+
+The OpenCode adapter drives `opencode run` and scores from the session database that run leaves. A NanoClaw agent
+container has only OpenCode 2, behind a headless command that denies MCP servers the host did not admit and deletes
+its session database when it ends. There, an OpenCode target stops at preflight with `ENV_ERROR` and says so. Run it
+on a host that has the 1.x CLI, or use a `claude` or `codex` target.
+
 ## ⚠️ OpenCode adapter: warm-template requirement (operational)
 
 A **fresh** opencode XDG dir triggers a one-time SQLite migration ("Performing one

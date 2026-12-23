@@ -24,6 +24,10 @@ import { emptyTranscript, researchToolKind } from '../transcript.mjs';
 const HARNESS_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CACHE = process.env.OPENCODE_EVAL_TEMPLATE || path.join(HARNESS_DIR, '.cache', 'opencode-template');
 const NO_PROXY = '127.0.0.1,localhost,opencode.ai';
+const NO_CLI =
+  'the OpenCode 1.x CLI (`opencode`) on PATH. OpenCode targets run only on a host that has it. An agent container has ' +
+  "OpenCode 2 alone, and its headless command cannot run them: its policy denies the target's MCP servers, and it deletes " +
+  'the session database that scoring reads. Use a claude or codex target there';
 
 /** Ensure a warm (migrated) opencode XDG template exists; create once if not. */
 async function ensureWarmTemplate(authPath, model) {
@@ -159,8 +163,8 @@ const adapter = {
   id: 'opencode',
 
   async preflight(target) {
+    if (!hasBinary('opencode')) return { ok: false, missing: [NO_CLI], detail: 'env not provisionable' };
     const missing = [];
-    if (!hasBinary('opencode')) missing.push('opencode CLI not on PATH');
     if (!target.env.auth || !fs.existsSync(target.env.auth)) missing.push('auth.json');
     // Verify every declared MCP server resolves from ~/.codex/config.toml now, so an
     // env gap surfaces as ENV_ERROR before we spend a run. Smoke declares none.
