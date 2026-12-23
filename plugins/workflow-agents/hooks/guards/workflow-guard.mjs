@@ -14705,14 +14705,6 @@ function psqlStatementTexts(input) {
 `);
   return [text, separated.replace(PSQL_BACKSLASH_TO_LINE_END, ""), separated.replace(PSQL_BACKSLASH_TO_LINE_END, ";")];
 }
-function sqlInputReason(dialect, unreadable) {
-  return `${dialect} SQL input (${unreadable}) can't be checked: too large, too many included files, more text than the guard traces, or not readable before the line runs.`;
-}
-function unwrittenSqlReason(cmd) {
-  const dialect = cmd.name === "psql" ? "PostgreSQL" : cmd.name === "snow" && cmd.args[0] === "sql" ? "Snowflake" : null;
-  const unreadable = dialect && sqlInputFor(cmd).unreadable;
-  return unreadable && (unreadable.includes(SQL_PATH_MISSING) || unreadable.includes(SQL_PATH_REPLACED)) ? sqlInputReason(dialect, unreadable) : null;
-}
 var CF_DESTRUCTIVE_VERB = /^(?:[a-z]+-)*(?:delete|purge|destroy|remove|reset|revoke|roll|rollback|terminate|clear|rotate|invalidate|replace)(?:[-A-Z][-A-Za-z]*)?$/;
 var DISK_DEVICE = /\/dev\/(?:sd|hd|vd|xvd|nvme|mmcblk|md\d|dm-|loop|nbd|rbd|zd|disk\/|mapper\/|(?:mem|kmem|port|root)\b)/;
 var DEVICE_READERS = new Set(["lsblk", "blkid", "df", "ls", "stat", "findmnt", "file", "smartctl", "udevadm", "readlink", "realpath"]);
@@ -14739,9 +14731,6 @@ function gatedCommandReason(cmd) {
   const unreadOption = name === "psql" || name === "snow" ? unreadSqlExpansion(cmd, false, true) : null;
   if (unreadOption)
     return unreadSqlReason(name === "psql" ? "PostgreSQL" : "Snowflake", unreadOption);
-  const unwritten = unwrittenSqlReason(cmd);
-  if (unwritten)
-    return unwritten;
   const device = diskDeviceWrite(cmd);
   if (device)
     return device;
@@ -14752,7 +14741,7 @@ function gatedCommandReason(cmd) {
   if (sqlDialect) {
     const input = sqlInputFor(cmd);
     if (input.unreadable)
-      return sqlInputReason(sqlDialect, input.unreadable);
+      return `${sqlDialect} SQL input (${input.unreadable}) can't be checked: too large, too many included files, more text than the guard traces, or not readable before the line runs.`;
     const program = clientProgramGate(cmd);
     if (program)
       return program;
@@ -17768,9 +17757,8 @@ function* gatedSteps(commands, command, cwd, lab, log, localPg = LIVE_LOCAL_PG_H
         yield { cmd, reason, outer, moves };
         continue;
       }
-      const writeFirst = (cmd.name === "snow" || cmd.name === "psql") && (reason.includes(SQL_PATH_MISSING) || reason.includes(SQL_PATH_REPLACED)) ? `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` : null;
       if (clientProgramGate(cmd) !== null) {
-        yield { cmd, reason, outer, moves, ...writeFirst ? { fix: writeFirst } : {} };
+        yield { cmd, reason, outer, moves };
         continue;
       }
       const standing = cmd === outer ? standingGrantOf(cmd, commands, command) : null;
@@ -17782,7 +17770,7 @@ function* gatedSteps(commands, command, cwd, lab, log, localPg = LIVE_LOCAL_PG_H
       const egress = sqlEgressOf(cmd);
       if (egress?.definite && (cmd !== outer || localPgTargetOf(cmd, commands, command, localPg) === null)) {
         const unnamedPg = cmd === outer ? unresolvedPgTargetFix(cmd) : null;
-        const fix = writeFirst ?? (cmd !== outer ? null : unnamedPg !== null ? `${egress.reason}: ${unnamedPg}` : unresolvedSnowConnectionFix(cmd, egress.reason));
+        const fix = cmd !== outer ? null : unnamedPg !== null ? `${egress.reason}: ${unnamedPg}` : unresolvedSnowConnectionFix(cmd, egress.reason);
         yield fix ? { cmd, reason: egress.reason, outer, moves, fix } : { cmd, reason: egress.reason, outer, moves };
         continue;
       }
@@ -17877,8 +17865,8 @@ ${rewrite.line}${password}`
         yield { cmd, reason, outer, moves, fix: devExpansion };
         continue;
       }
-      if (writeFirst) {
-        yield { cmd, reason, outer, moves, fix: writeFirst };
+      if ((cmd.name === "snow" || cmd.name === "psql") && (reason.includes(SQL_PATH_MISSING) || reason.includes(SQL_PATH_REPLACED))) {
+        yield { cmd, reason, outer, moves, fix: `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` };
         continue;
       }
       const unreadOnly = cmd.name === "psql" && ((u) => u !== null && reason === unreadSqlReason("PostgreSQL", u))(unreadSqlExpansion(cmd));

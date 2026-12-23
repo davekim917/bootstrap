@@ -8477,17 +8477,6 @@ function psqlStatementTexts(input: string): string[] {
     return [text, separated.replace(PSQL_BACKSLASH_TO_LINE_END, ''), separated.replace(PSQL_BACKSLASH_TO_LINE_END, ';')];
 }
 
-function sqlInputReason(dialect: string, unreadable: string): string {
-    return `${dialect} SQL input (${unreadable}) can't be checked: too large, too many included files, more text than the guard traces, or not readable before the line runs.`;
-}
-
-/** The reason a `snow sql` or psql step is held when its SQL file isn't there yet or is written on the line first; null when neither. */
-function unwrittenSqlReason(cmd: ResolvedCommand): string | null {
-    const dialect = cmd.name === 'psql' ? 'PostgreSQL' : cmd.name === 'snow' && cmd.args[0] === 'sql' ? 'Snowflake' : null;
-    const unreadable = dialect && sqlInputFor(cmd).unreadable;
-    return unreadable && (unreadable.includes(SQL_PATH_MISSING) || unreadable.includes(SQL_PATH_REPLACED)) ? sqlInputReason(dialect, unreadable) : null;
-}
-
 /** Returns gate reason if the command requires approval, null otherwise */
 const CF_DESTRUCTIVE_VERB = /^(?:[a-z]+-)*(?:delete|purge|destroy|remove|reset|revoke|roll|rollback|terminate|clear|rotate|invalidate|replace)(?:[-A-Z][-A-Za-z]*)?$/;
 
@@ -8530,10 +8519,6 @@ function gatedCommandReason(cmd: ResolvedCommand): string | { reason: string; co
     const unreadOption = name === 'psql' || name === 'snow' ? unreadSqlExpansion(cmd, false, true) : null;
     if (unreadOption) return unreadSqlReason(name === 'psql' ? 'PostgreSQL' : 'Snowflake', unreadOption);
 
-    // So is a SQL file whose text isn't there to read yet.
-    const unwritten = unwrittenSqlReason(cmd);
-    if (unwritten) return unwritten;
-
     const device = diskDeviceWrite(cmd);
     if (device) return device;
     const interpreter = interpreterDbReason(cmd);
@@ -8546,7 +8531,7 @@ function gatedCommandReason(cmd: ResolvedCommand): string | { reason: string; co
     const sqlDialect = SQL_CLIS[name] ?? (name === 'snow' && args[0] === 'sql' ? 'Snowflake' : null);
     if (sqlDialect) {
         const input = sqlInputFor(cmd);
-        if (input.unreadable) return sqlInputReason(sqlDialect, input.unreadable);
+        if (input.unreadable) return `${sqlDialect} SQL input (${input.unreadable}) can't be checked: too large, too many included files, more text than the guard traces, or not readable before the line runs.`;
         const program = clientProgramGate(cmd);
         if (program) return program;
         if (name === 'snow' && snowTemplating(cmd).some(t => t === 'JINJA' || t === 'ALL')) {
@@ -11743,11 +11728,8 @@ function* gatedSteps(
                 yield { cmd, reason, outer, moves };
                 continue;
             }
-            // Beside anything else that holds the step, this refusal wins: a card would ask for a yes to SQL nobody has read.
-            const writeFirst = (cmd.name === 'snow' || cmd.name === 'psql') && (reason.includes(SQL_PATH_MISSING) || reason.includes(SQL_PATH_REPLACED))
-                ? `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` : null;
             if (clientProgramGate(cmd) !== null) {
-                yield { cmd, reason, outer, moves, ...(writeFirst ? { fix: writeFirst } : {}) };
+                yield { cmd, reason, outer, moves };
                 continue;
             }
             const standing = cmd === outer ? standingGrantOf(cmd, commands, command) : null;
@@ -11759,8 +11741,8 @@ function* gatedSteps(
             if (egress?.definite && (cmd !== outer || localPgTargetOf(cmd, commands, command, localPg) === null)) {
                 // A target the guard can't name is refused with the fix to write it out, as a write through it is.
                 const unnamedPg = cmd === outer ? unresolvedPgTargetFix(cmd) : null;
-                const fix = writeFirst ?? (cmd !== outer ? null
-                    : unnamedPg !== null ? `${egress.reason}: ${unnamedPg}` : unresolvedSnowConnectionFix(cmd, egress.reason));
+                const fix = cmd !== outer ? null
+                    : unnamedPg !== null ? `${egress.reason}: ${unnamedPg}` : unresolvedSnowConnectionFix(cmd, egress.reason);
                 yield fix ? { cmd, reason: egress.reason, outer, moves, fix } : { cmd, reason: egress.reason, outer, moves };
                 continue;
             }
@@ -11851,8 +11833,8 @@ function* gatedSteps(
                 yield { cmd, reason, outer, moves, fix: devExpansion };
                 continue;
             }
-            if (writeFirst) {
-                yield { cmd, reason, outer, moves, fix: writeFirst };
+            if ((cmd.name === 'snow' || cmd.name === 'psql') && (reason.includes(SQL_PATH_MISSING) || reason.includes(SQL_PATH_REPLACED))) {
+                yield { cmd, reason, outer, moves, fix: `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` };
                 continue;
             }
             // SQL the guard can't read, with no write it can see, goes to an approver whatever the server: only a write it

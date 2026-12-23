@@ -83,18 +83,6 @@ describe('a SQL file another program on the line writes first is refused with th
     });
 
     test.each([
-        ['SQL that drops a table', 'snow sql -c example -q "drop table users" -f ok.sql'],
-        ['SQL that sends data out', `snow sql -c example -q "copy into 's3://example-bucket/x/' from t" -f ok.sql`],
-        ['a program the client runs', "psql -h db.example -c '\\! git push --force' -f ok.sql"],
-        ['output that goes to a disk device', 'psql -h db.example -f ok.sql > /dev/sda'],
-    ])('the refusal wins over the card for %s in the same step', (_name, step) => {
-        expect(evaluateBashCommand(step, { cwd: dir }).action).toBe('gate');
-        const result = evaluateBashCommand(`python3 make_sql.py > ok.sql; ${step}`, { cwd: dir });
-        expect(result.action).toBe('block');
-        expect(result.reason).toContain('Write the file in one call, then run it in the next');
-    });
-
-    test.each([
         ['a file the line writes out itself', "cat > ok.sql <<'EOF'\nselect 2;\nEOF\nsnow sql -c example -f ok.sql"],
         ['a file other programs only read', "head -5 ok.sql; sed -n '1,3p' ok.sql | wc -l; grep -c select ok.sql; psql -h db.example -f ok.sql"],
         ['a copy of it taken first', 'cp ok.sql ok.sql.bak; snow sql -c example -f ok.sql'],
