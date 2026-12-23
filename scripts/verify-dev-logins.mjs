@@ -5,13 +5,11 @@
 // A check that times out withdraws trust at once like any other error, and is retried in the same run once every entry
 // has had its first check: a retry that finishes clean restores it, so a passing timeout costs minutes rather than the
 // 12 hours until the next run.
-//
-// Usage: node scripts/verify-dev-logins.mjs [--file <dev-scope.local.json>] [--hours 48]
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 
 // Privileges that read or describe and never write, on objects outside the dev databases.
 const READ_PRIVILEGES = new Set(['SELECT', 'REFERENCES', 'MONITOR', 'READ', 'REFERENCE_USAGE', 'USAGE', 'IMPORTED PRIVILEGES']);
@@ -421,17 +419,29 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+const USAGE = 'Usage: node scripts/verify-dev-logins.mjs [--file <dev-scope.local.json>] [--hours 48]';
+
 function main() {
   const args = process.argv.slice(2);
-  const arg = (flag, fallback) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : fallback);
   if (args[0] === '--publish-entry') {
-    publishLocked(args[1], JSON.parse(fs.readFileSync(0, 'utf-8')), Number(arg('--hold-ms', '0')));
+    publishLocked(args[1], JSON.parse(fs.readFileSync(0, 'utf-8')), Number(args[3] ?? '0'));
+    return;
+  }
+  let options;
+  try {
+    options = parseArgs({ args, options: { file: { type: 'string' }, hours: { type: 'string', default: '48' }, help: { type: 'boolean', short: 'h' } } }).values;
+  } catch (err) {
+    console.error(`${err.message}\n${USAGE}`);
+    process.exit(2);
+  }
+  if (options.help) {
+    console.log(USAGE);
     return;
   }
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const file = arg('--file', process.env.BOOTSTRAP_DEV_SCOPE_FILE || path.join(repoRoot, 'dev-scope.local.json'));
-  const hours = Number(arg('--hours', '48'));
-  if (!Number.isFinite(hours) || hours <= 0 || hours > 72) throw new Error(`--hours must be between 0 and 72, not ${arg('--hours')}`);
+  const file = options.file ?? (process.env.BOOTSTRAP_DEV_SCOPE_FILE || path.join(repoRoot, 'dev-scope.local.json'));
+  const hours = Number(options.hours);
+  if (!Number.isFinite(hours) || hours <= 0 || hours > 72) throw new Error(`--hours must be between 0 and 72, not ${options.hours}`);
   const scope = JSON.parse(fs.readFileSync(file, 'utf-8'));
   const twice = duplicateConnections(scope);
   if (twice.length) {

@@ -405,6 +405,26 @@ test('a connection listed twice: nothing is checked or published', () => {
   }
 });
 
+test('--help and an unknown option print the usage and check nothing', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-usage-'));
+  try {
+    const file = path.join(dir, 'dev-scope.local.json');
+    const text = JSON.stringify({ snowflake: [entryFor('a')] });
+    fs.writeFileSync(file, text);
+    fs.writeFileSync(path.join(dir, 'snow'), `#!/bin/sh\ntouch "${dir}/snow-ran"\nexit 1\n`, { mode: 0o755 });
+    const env = { ...process.env, BOOTSTRAP_DEV_SCOPE_FILE: file, PATH: `${dir}:${process.env.PATH}` };
+    for (const [args, status, stream] of [[['--help'], 0, 'stdout'], [['--file', file, '--dry-run'], 2, 'stderr'], [['--hours'], 2, 'stderr'], [['check'], 2, 'stderr']]) {
+      const run = spawnSync(process.execPath, [MODULE, ...args], { encoding: 'utf-8', env });
+      assert.equal(run.status, status, args.join(' '));
+      assert.match(run[stream], /^Usage: node scripts\/verify-dev-logins\.mjs/m, args.join(' '));
+      assert.equal(fs.existsSync(path.join(dir, 'snow-ran')), false, args.join(' '));
+      assert.equal(fs.readFileSync(file, 'utf-8'), text, args.join(' '));
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 const BARE_AGENT = { models: { orchestration: 'auto' }, orchestration: {}, instructions: { sample_questions: [] }, tools: [], skills: [], tool_resources: {} };
 const version = (spec, name = null) => ({ name, agent_spec: typeof spec === 'string' ? spec : JSON.stringify(spec) });
 const CODE_EXECUTION = { ...BARE_AGENT, tools: [{ tool_spec: { type: 'code_execution', name: 'code_execution' } }] };
