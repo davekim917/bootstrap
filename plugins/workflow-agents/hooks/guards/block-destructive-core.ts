@@ -124,7 +124,7 @@ interface FileWrite {
 interface Replacement {
     writer: ResolvedCommand;
     target: string;             // the path as the writer spells it
-    under?: true;               // it may write any file below `target` too
+    below?: string;             // it may write any file below `target` whose path ends so
 }
 
 interface PipedInput {
@@ -2121,12 +2121,12 @@ function writesTo(file: string, reader: ResolvedCommand): PipedInput[] | null {
 /** Whether a program whose output the guard doesn't follow writes the file `reader` names as `file` before it runs. */
 function replacedBefore(file: string, reader: ResolvedCommand): boolean {
     const all = reader.script?.replaced ?? [];
-    if (all.length > SQL_PATH_STEPS_MAX) return true;
-    const paths = sqlPathCandidates(file, reader) ?? [];
+    const paths = all.length > SQL_PATH_STEPS_MAX ? null : sqlPathCandidates(file, reader);
     return all.some(w => {
         if (w.writer.pos !== undefined && reader.pos !== undefined && w.writer.pos >= reader.pos) return false;
-        return samePath(w.target) === samePath(file) || (sqlPathCandidates(w.target, w.writer) ?? [])
-            .some(t => paths.some(p => p === t || (w.under && p.startsWith(t.replace(/\/?$/, '/')))));
+        const targets = paths && sqlPathCandidates(w.target, w.writer);
+        if (!paths || !targets) return samePath(w.target) === samePath(file);
+        return targets.some(t => paths.some(p => p === t || (w.below !== undefined && p.startsWith(t.replace(/\/?$/, '/')) && p.endsWith(w.below))));
     });
 }
 
@@ -4391,11 +4391,10 @@ function scriptContextOf(ast: any, commands: ResolvedCommand[], command: string)
         const sources = cmd.args.filter(a => !a.startsWith('-') && a !== into);
         const target = into ?? sources.pop();
         if (target === undefined) return redirected;
-        // A copied directory, or a source the line doesn't spell out, can put a file of any name there.
-        if (cmd.args.some(a => /^-\w*[rRa]|^--(?:recursive|archive)$/.test(a)) || sources.some(s => /[*?[{$`]/.test(basename(s)))) {
-            return [...redirected, { writer: cmd, target, under: true }];
-        }
-        return [...redirected, { writer: cmd, target }, ...sources.map(s => ({ writer: cmd, target: join(target, basename(s)), under: true as const }))];
+        // Into a directory a source keeps its name, and may be a directory itself; a glob or a variable can be any name with its ending.
+        return [...redirected, { writer: cmd, target }, ...sources.map(s => basename(s)).map(name => /[*?\]}$`]/.test(name)
+            ? { writer: cmd, target, below: name.replace(/^.*[*?\]}$`]\w*/, '') }
+            : { writer: cmd, target: join(target, name), below: '' })];
     });
     const childEnds = childShellEnds(ast);
     const cds = commands

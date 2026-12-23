@@ -8580,13 +8580,14 @@ function writesTo(file, reader) {
 }
 function replacedBefore(file, reader) {
   const all = reader.script?.replaced ?? [];
-  if (all.length > SQL_PATH_STEPS_MAX)
-    return true;
-  const paths = sqlPathCandidates(file, reader) ?? [];
+  const paths = all.length > SQL_PATH_STEPS_MAX ? null : sqlPathCandidates(file, reader);
   return all.some((w) => {
     if (w.writer.pos !== undefined && reader.pos !== undefined && w.writer.pos >= reader.pos)
       return false;
-    return samePath(w.target) === samePath(file) || (sqlPathCandidates(w.target, w.writer) ?? []).some((t) => paths.some((p) => p === t || w.under && p.startsWith(t.replace(/\/?$/, "/"))));
+    const targets = paths && sqlPathCandidates(w.target, w.writer);
+    if (!paths || !targets)
+      return samePath(w.target) === samePath(file);
+    return targets.some((t) => paths.some((p) => p === t || w.below !== undefined && p.startsWith(t.replace(/\/?$/, "/")) && p.endsWith(w.below)));
   });
 }
 var metaSkeletons = new Map;
@@ -11024,10 +11025,7 @@ function scriptContextOf(ast, commands, command) {
     const target = into ?? sources.pop();
     if (target === undefined)
       return redirected;
-    if (cmd.args.some((a) => /^-\w*[rRa]|^--(?:recursive|archive)$/.test(a)) || sources.some((s) => /[*?[{$`]/.test(basename2(s)))) {
-      return [...redirected, { writer: cmd, target, under: true }];
-    }
-    return [...redirected, { writer: cmd, target }, ...sources.map((s) => ({ writer: cmd, target: join4(target, basename2(s)), under: true }))];
+    return [...redirected, { writer: cmd, target }, ...sources.map((s) => basename2(s)).map((name) => /[*?\]}$`]/.test(name) ? { writer: cmd, target, below: name.replace(/^.*[*?\]}$`]\w*/, "") } : { writer: cmd, target: join4(target, name), below: "" })];
   });
   const childEnds = childShellEnds(ast);
   const cds = commands.filter((c) => c.name === "cd" || c.name === "pushd" || c.name === "popd").map((c) => ({
