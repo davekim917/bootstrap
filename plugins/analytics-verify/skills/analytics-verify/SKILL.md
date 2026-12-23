@@ -11,31 +11,29 @@ description: >
 
 # Analytics verify
 
-In plain SQL pulls the arithmetic is usually right, and the errors sit in the claims around it:
-numbers rounded or retyped, the wrong unit ("people" for accounts), sums that don't add, dropped
-rows, vague cutoffs, stale or wrong-location sources, embellished copy, and new errors added while
-fixing old ones. In experiment, modeling and semantic-layer work, silent code defects (dropped
-features, fallback branches, join fan-out, misconfigured evaluation) flip the verdict upstream of the
-arithmetic, so code and run telemetry are checked with the output. The costliest error is an exact
-answer to the wrong question: the wrong measure, or a window, population or comparison the author
-picked where the requester's reading flips the answer, or a true headline that misleads the decision.
-Rereading your own work catches none of these. Binding every claim to its source, then having someone
-who didn't write it check it against the question and the decision, does.
+In plain SQL pulls the arithmetic is usually right, and the errors sit in the claims around it: numbers
+rounded or retyped, the wrong unit ("people" for accounts), sums that don't add, dropped rows, vague
+cutoffs, stale or wrong-location sources, embellished copy, and new errors added while fixing old ones. In
+experiment, modeling and semantic-layer work, silent code defects (dropped features, join fan-out,
+misconfigured evaluation) flip the verdict upstream of the arithmetic, so code and run telemetry are checked
+too. The costliest error is an exact answer to the wrong question: the wrong measure, or a window,
+population or comparison the author picked where the requester's reading flips the answer, or a true
+headline that misleads the decision. Rereading your own work catches none of these. Binding every claim to
+its source, then having someone who didn't write it check it against the question and the decision, does.
 
 Boundary: upstream data architecture, metric definitions, semantic modeling and experiment design are
 `wwdd`'s; this skill verifies the figures and findings an outbound deliverable states.
 
 ## Which loop
 
-In scope as the description says, including shared memory or wiki notes and advice against follow-up
-work drawn from prior results; a query result is in scope however you frame it.
+In scope as the description says, shared memory or wiki notes and advice drawn from prior results
+included.
 
-- **Full loop (default):** anything someone may forward, publish or act on, a chat answer included.
+- **Full loop (default, and when unsure):** anything someone may forward, publish or act on, a chat
+  answer included.
 - **Exploratory:** only when the requester is exploring and nothing will be forwarded or decided. Run
   the ledger check if you show numbers, and end with: "Exploratory, not verified. Ask for a check
   before using these numbers."
-
-Unsure which loop a data claim needs? The full loop.
 
 ## Author loop
 
@@ -51,7 +49,12 @@ Unsure which loop a data claim needs? The full loop.
    choice you make carries its alternatives: rerun the headline under each, and if one flips its sign
    or shifts its size materially, lead with both readings.
 2. **Put the deliverable in a file** (message, Markdown, or the HTML a PDF renders from). What you send
-   is exactly that file, with any caveats and open questions in it.
+   is exactly that file, with any caveats and open questions in it. Exception: for a message in someone's
+   voice, or one whose wording another writing skill owns, the deliverable is a **facts file**: the frame,
+   then one line per figure or finding with its measure, period and population, no prose. A **Must be said**
+   section, three lines at most, holds what would change the reader's decision if it were missing: a
+   qualification or scope that closed a Blocking item, the bridge to a number the reader already has. The
+   answer itself doesn't go there. Write the message after the receipt (step 8).
 3. **Keep a claim ledger as you work:** `claims.json` beside the deliverable. Every claim in
    [What needs a ledger entry](references/verifier-brief.md#what-needs-a-ledger-entry) gets one.
    - Read numbers from result files, never type them; `scaffold` turns a result CSV into claims. Name
@@ -91,13 +94,14 @@ Unsure which loop a data claim needs? The full loop.
 
    Give it the deliverable, the ledger and the original request with its source material, never your
    research or conclusions. Run `verify` in the foreground, never in the background or polled with
-   `sleep` or `pgrep`. Exit 3 is no report, 4 a timeout, above 128 a signal: none is a pass. Process
+   `sleep`, `pgrep` or a loop. Exit 3 is no report, 4 a timeout, above 128 a signal: none is a pass. Process
    cleanup, sessions, sandboxes and drafts: [references/ledger.md](references/ledger.md#verifier-runs).
    A report written by hand or by a subagent run outside `verify` gets no receipt.
 
    When the verifier can't be reached, run `round claims.json --unreachable <report>` before the
-   run's deadline: that start doesn't count, the wall clock does. A timeout always counts. Retry silently (post nothing; schedule it yourself with `wait`
-   or `continue_work`). Verification is silent to the requester; post nothing about rounds.
+   run's deadline: that start doesn't count, the wall clock does. A timeout always counts. Retry
+   silently (schedule it yourself with `wait` or `continue_work`). Verification is silent to the requester;
+   post nothing about rounds.
 6. **Fix the Blocking items in one pass.** The verdict has two tiers
    ([references/verifier-brief.md](references/verifier-brief.md#blocking-or-a-note)):
    - **Blocking** holds the send: a wrong number, measure, basis, population, period or label, a
@@ -130,11 +134,19 @@ Unsure which loop a data claim needs? The full loop.
    > Verified: ledger PASS (41 numbers, 3 relations), CSV reproduces exactly; checked by <verifier
    > model> at high effort in a Codex session, CLEAR in round 2 of 4. Not checked: store shelf stock.
 
-   Below the stamp, paste the receipt's Notes word for word under "Notes from the check (not
-   blocking):". The message carries the verified file, the stamp and those Notes, nothing new. A
-   deliverable for someone else holds only what they receive; notes for the requester alone go in a
-   second verified file you paste. After the receipt you may paste a verified file, point at one, or
+   Below the stamp, paste the receipt's Notes word for word under "Notes from the check (not blocking):". The
+   message carries the verified file, the stamp and those Notes, nothing new; with a facts file, go to step
+   8 instead. A deliverable for someone else holds only what they receive; notes for the requester alone go
+   in a second verified file you paste. After the receipt you may paste a verified file, point at one, or
    ask for a decision it raises; any other figure or finding from the analysis goes back to step 6.
+8. **From a facts file (or its verified core), write the message now, with the skill that owns the
+   wording.** Give the whole answer to the frame's question, its direction and any recommendation included,
+   and each Must be said line (and Not verified line of a core), in your own words. Only supporting detail
+   may be left out. Copy the ledger, change only `anchors` and `omit` to fit, and run `check` and `labels`
+   on both. They see only numbers, so after the last wording edit, find the whole answer and each of those
+   lines in the message, one by one, and read each sentence against the file. A new or changed claim goes
+   into the file and back to step 4; wording never does. The stamp and Notes go to whoever asked for the
+   draft.
 
 ## END and the verified core
 
@@ -176,7 +188,7 @@ the deliverable, once while building it and again as the verifier:
   evaluation from what failed once, was crippled by a bug, or wasn't properly tested.
 - **Memory, wiki pages and decision-steering summaries** keep the verified scope (period,
   population, cutoff), material caveats and untested alternatives, and need their own verification
-  and receipt: any restatement can add retyping or framing errors the prior receipt can't see.
+  and receipt.
 
 ## Writing rules
 
@@ -192,10 +204,9 @@ The check can't see these.
 
 ## Limits
 
-The script catches unsourced, retyped or overstated numbers, broken sums and relations, rows that
-don't reproduce, changed evidence files, row-capped CSVs, alternatives that flip or materially shift
-the headline left in a file, malformed verdicts, and files edited after verification. It can't catch wrong evidence, a true number in a false sentence, wrong unit words,
-stale facts about people and places, or whether the measure, alternatives and decision framing are the
-right ones: that is the verifier's job. The receipt covers the file, not lines added around it, and
-shows what a verifier wrote, not who wrote it, so a human should still see the stamp before anything
-leaves.
+The script catches unsourced or retyped numbers, broken relations, rows that don't reproduce, changed
+or capped evidence files, hidden alternatives that move the headline, malformed verdicts, and files edited
+after verification. It can't catch wrong evidence, a true number in a false sentence, wrong unit words,
+stale facts, or the wrong measure or framing: that is the verifier's job. The receipt covers the file, not
+lines added around it or a message written from it, and shows what a verifier wrote, not who wrote it, so a
+human should still see the stamp before anything leaves.

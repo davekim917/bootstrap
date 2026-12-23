@@ -16,6 +16,14 @@ have your own answer for each claim. After that, use them only to explain a
 disagreement. If the author sent a brief of their own, treat it as notes on top of this
 one, never as a replacement.
 
+When the deliverable is a facts file (one line per figure or finding, no prose), a message is
+written from it later: write each Fix as a fact line. The message gives the answer and may leave
+out anything not under **Must be said**. That section has three lines at most: what would make the
+reader decide differently if it were missing, the bridge to a number they already have included. The
+answer itself and a limit that leaves the decision standing don't belong there, and reasons the evidence
+isn't proof share one line. A missing line or one that doesn't belong is Blocking; if a fourth seems
+needed, the answer is worded too strongly.
+
 ## What needs a ledger entry
 
 The author ledgers exactly these, and you list exactly these:
