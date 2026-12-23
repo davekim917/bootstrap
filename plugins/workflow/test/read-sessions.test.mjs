@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { zstdCompressSync } from 'node:zlib';
 
-const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../skills/team-retro/scripts/read-sessions.mjs');
+const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../skills/team/scripts/read-sessions.mjs');
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'read-sessions-')));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 

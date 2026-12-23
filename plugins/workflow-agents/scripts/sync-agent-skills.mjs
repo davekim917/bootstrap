@@ -5,7 +5,7 @@
  *
  *   bootstrap-workflow (plugins/workflow) → bootstrap-workflow-agents (plugins/workflow-agents)
  *
- * The seven `team-*` skills and the shared contracts are authored once in
+ * The `team` skill, its steps and the shared contracts are authored once in
  * `plugins/workflow/skills/` and copied here with only schema/path
  * substitutions. `skills/shared/` is copied rather than referenced across the
  * plugin boundary: an installed marketplace cache materializes only the plugin's
@@ -28,17 +28,16 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 export const CANONICAL_SHARED = path.join(REPO, 'plugins/workflow/skills/shared');
 
 export const TEAM_SKILLS = [
-  'team-plan',
-  'team-build',
-  'team-review',
-  'team-auto',
-  'team-debug',
-  'team-ship',
-  'team-retro',
+  'team',
 ];
 
+/** The files `team` reads one at a time, transformed like its SKILL.md. */
+const TEAM_STEPS = ['plan', 'build', 'debug', 'review', 'ship', 'auto', 'retro'].map(
+  (step) => `team/steps/${step}.md`,
+);
+
 /** Scripts a skill runs, copied byte for byte. */
-const SKILL_SCRIPTS = ['team-retro/scripts/read-sessions.mjs'];
+const SKILL_SCRIPTS = ['team/scripts/read-sessions.mjs'];
 
 const SHARED = [
   'workflow-contract.md',
@@ -63,7 +62,7 @@ export function transformSkill(text) {
 
 /**
  * What the generated skills tree must contain, keyed by path relative to its
- * `skills/` root. `transform` is applied to SKILL.md only; the shared contracts
+ * `skills/` root. `transformSkill` is applied to SKILL.md and its steps only; the shared contracts
  * stay byte-identical, which is exactly what parity-lint checks.
  */
 function expectedFiles() {
@@ -73,6 +72,7 @@ function expectedFiles() {
     if (!fs.existsSync(source)) throw new Error(`missing canonical skill: ${source}`);
     files.set(path.join(skill, 'SKILL.md'), transformSkill(fs.readFileSync(source, 'utf8')));
   }
+  for (const name of TEAM_STEPS) files.set(name, transformSkill(fs.readFileSync(path.join(CLAUDE_SKILLS, name), 'utf8')));
   for (const name of SKILL_SCRIPTS) files.set(name, fs.readFileSync(path.join(CLAUDE_SKILLS, name), 'utf8'));
   for (const name of SHARED) {
     const source = path.join(CANONICAL_SHARED, name);

@@ -8,10 +8,10 @@
  *       The shared destructive-guard + file-protection cores are authored once
  *       (workflow/hooks/guards/*-core.ts) and vendored into workflow-agents.
  *   - WORKFLOW CONTRACT → evals/harness/parity-lint.mjs --all
- *       Both workflow plugins expose the seven team skills and mirror the shared
+ *       Both workflow plugins expose the team skill and mirror the shared
  *       contracts; the orchestrate plugin exposes its one skill and the five
  *       effort shims it dispatches to; both explicit cross-model review lanes
- *       survive and auto stops at team-ship's second tier.
+ *       survive and auto stops at `/team ship`'s second tier.
  *   - BOUNDARIES → scripts/check-plugin-boundaries.mjs
  *       Plugin boundary invariants (user-facing skill-name parity, real SKILL.md).
  *   - AGY → scripts/sync-agy-plugins.mjs --check
@@ -20,7 +20,7 @@
  *   - ORCHESTRATE SPLIT → scripts/plugin-enablement.test.mjs
  *       Resolves and RUNS the session composition with bootstrap-orchestrate
  *       enabled and disabled. The disabled state must let a coordinator read
- *       implementation source directly while every team-* skill still loads;
+ *       implementation source directly while the team skill still loads;
  *       the enabled state must reproduce the pre-split guard chain exactly.
  *
  * There is no WORKER POLICY row any more. The `worker-frontier` model/effort

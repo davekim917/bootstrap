@@ -146,7 +146,7 @@ satisfy a flawed rule. A new round budget needs an explicit grounded decision.
 
 ## Shipping
 
-Preserve `/team-ship` authority and exact-target checks. `/team-auto` carries work through merge on
-readiness with an FYI, and stops at `/team-ship`'s second tier (scheduled production release,
+Preserve `/team ship` authority and exact-target checks. `/team auto` carries work through merge on
+readiness with an FYI, and stops at `/team ship`'s second tier (scheduled production release,
 irreversible data, credentials, external publishing, spend, direction); it cannot silently widen it.
 Destructive, protected-file, outbound-email and self-approval controls remain in force.

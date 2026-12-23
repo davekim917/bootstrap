@@ -43,9 +43,7 @@ const ORCHESTRATE = PLUGINS.get('bootstrap-orchestrate');
 const ENABLED = [WORKFLOW, ORCHESTRATE];
 const DISABLED = [WORKFLOW];
 
-const TEAM_SKILLS = [
-  'team-auto', 'team-build', 'team-debug', 'team-plan', 'team-retro', 'team-review', 'team-ship',
-];
+const TEAM_SKILLS = ['team'];
 
 /** The five effort shims the orchestrate plugin ships, in sorted order. */
 const WORKER_SHIMS = [
@@ -119,7 +117,7 @@ function blockedOne(results) {
   return results.find((r) => r.exitCode === 2 || /BLOCKED:|GATED:/.test(`${r.stdout}${r.stderr}`));
 }
 
-test('enabled: the orchestrate skill is offered alongside all seven team skills', () => {
+test('enabled: the orchestrate skill is offered alongside the team skill', () => {
   assert.deepEqual(resolveSkills(ENABLED), ['orchestrate', ...TEAM_SKILLS]);
 });
 
@@ -278,16 +276,16 @@ function assertDelegationContract(text) {
   assert.doesNotMatch(text, /worker-frontier/, 'the named worker role is retired');
 }
 
-test('an invoked team-* skill still loads a contract that mandates delegation', () => {
+test('the invoked team skill still loads a contract that mandates delegation', () => {
   // What was removed is AUTOMATIC pressure, and now also the named worker ROLE
-  // and its model/effort policy. `/team-build` is still an explicit request for
+  // and its model/effort policy. `/team build` is still an explicit request for
   // the delegated workflow, so invoking it must still delegate — otherwise
   // dropping the role has quietly removed delegation altogether.
   const workflowSkills = resolveSkills(DISABLED);
-  assert.ok(workflowSkills.includes('team-build'));
+  assert.ok(workflowSkills.includes('team'));
 
   const contract = path.join(WORKFLOW, 'skills', 'shared', 'workflow-contract.md');
-  assert.ok(fs.existsSync(contract), 'team-* skills must still reach their shared contract');
+  assert.ok(fs.existsSync(contract), 'the team skill must still reach their shared contract');
   assertDelegationContract(fs.readFileSync(contract, 'utf8'));
 });
 

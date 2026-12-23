@@ -6,8 +6,8 @@
   "plugins": [
     {
       "name": "bootstrap-workflow-agents",
-      "version": "2.83.0",
-      "description": "Seven team delivery skills, proportional independent review, and bounded safe publication.",
+      "version": "3.0.0",
+      "description": "One team delivery skill with seven steps, proportional independent review, and bounded safe publication.",
       "source": {
         "source": "local",
         "path": "./plugins/workflow-agents"
@@ -34,7 +34,7 @@
     },
     {
       "name": "wwpd",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "description": "What Would Poteto Do — the WW*D lens for building software. The senior engineer beside a non-engineer builder answers 'what do I do?' with one plain-language call, the next step and the proof, held to a professional standard (root causes, real verification, no silent shortcuts).",
       "source": {
         "source": "local",
@@ -62,7 +62,7 @@
     },
     {
       "name": "wwed",
-      "version": "1.4.1",
+      "version": "1.4.2",
       "description": "What Would Elon Do — the WW*D lens for subtraction and cycle time. Runs Musk's five-step algorithm (question the requirement, delete, simplify, accelerate, automate) to decide whether something should exist and what can be cut, fenced off from human gates and irreversible surfaces.",
       "source": {
         "source": "local",
@@ -76,7 +76,7 @@
     },
     {
       "name": "wwdd",
-      "version": "1.1.1",
+      "version": "1.1.2",
       "description": "What Would Dave Do — the WW*D lens for data trust. The principal data, analytics & AI architect decides whether data, metrics, models and experiments are trustworthy, with one clear call, BuilderLexicon-precise vocabulary, and reconciliation or eval proof.",
       "source": {
         "source": "local",

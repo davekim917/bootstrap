@@ -788,11 +788,11 @@ for (const retiredScript of [
 if (claudeManifest?.name !== 'bootstrap-workflow') {
   fail('plugins/workflow/.claude-plugin/plugin.json name must be bootstrap-workflow');
 }
-if (claudeManifest?.version !== '5.80.0') {
-  fail(`bootstrap-workflow release must be version 5.80.0 (found ${claudeManifest?.version})`);
+if (claudeManifest?.version !== '6.0.0') {
+  fail(`bootstrap-workflow release must be version 6.0.0 (found ${claudeManifest?.version})`);
 }
-if (codexManifest?.version !== '2.83.0') {
-  fail(`bootstrap-workflow-agents release must be version 2.83.0 (found ${codexManifest?.version})`);
+if (codexManifest?.version !== '3.0.0') {
+  fail(`bootstrap-workflow-agents release must be version 3.0.0 (found ${codexManifest?.version})`);
 }
 // One directory, two manifests: the version is pinned on both and they must agree.
 if (orchestrateClaudeManifest?.version !== '3.8.3') {
@@ -910,18 +910,12 @@ const orchestrateSkillsRoot = path.join(repoRoot, 'plugins/orchestrate/skills');
 const codexSkills = skillNames(codexSkillsRoot);
 const claudeSkills = skillNames(claudeSkillsRoot);
 
-// The split: the workflow pair keeps the seven explicitly-invoked team skills,
+// The split: the workflow pair keeps the explicitly-invoked team skill,
 // the orchestrate plugin owns the one delegation skill. `orchestrate` appearing
 // in a workflow tree would put it back where disabling bootstrap-orchestrate
 // cannot remove it.
 const expectedSkills = [
-  'team-auto',
-  'team-build',
-  'team-debug',
-  'team-plan',
-  'team-retro',
-  'team-review',
-  'team-ship',
+  'team',
 ];
 const expectedOrchestrateSkills = ['orchestrate'];
 const retiredSkillNames = [
@@ -936,13 +930,15 @@ const retiredSkillNames = [
   'team-verification-before-completion',
   'workflow-routing',
 ];
+/** Now steps of `team`. A leftover copy would still be found, with obsolete instructions. */
+const foldedSkillNames = ['auto', 'build', 'debug', 'plan', 'retro', 'review', 'ship'].map((step) => `team-${step}`);
 for (const [label, inventory] of [
   ['Claude', claudeSkills],
   ['Codex/OpenCode', codexSkills],
 ]) {
   const actual = [...inventory].sort();
   if (JSON.stringify(actual) !== JSON.stringify(expectedSkills)) {
-    fail(`${label} workflow plugin must expose exactly the seven team skills: ${expectedSkills.join(', ')} (found ${actual.join(', ')})`);
+    fail(`${label} workflow plugin must expose exactly: ${expectedSkills.join(', ')} (found ${actual.join(', ')})`);
   }
 }
 {
@@ -955,7 +951,7 @@ for (const [label, root] of [
   ['Claude', claudeSkillsRoot],
   ['Codex/OpenCode', codexSkillsRoot],
 ]) {
-  for (const retired of retiredSkillNames) {
+  for (const retired of [...retiredSkillNames, ...foldedSkillNames]) {
     if (fs.existsSync(path.join(root, retired))) {
       fail(`${label} plugin still contains retired skill directory ${retired}`);
     }
@@ -1076,18 +1072,18 @@ for (const contractPath of [
 
 for (const root of ['plugins/workflow/skills', 'plugins/workflow-agents/skills']) {
   requireTextTokens(
-    `${root}/team-plan/SKILL.md`,
+    `${root}/team/steps/plan.md`,
     ['plan.md', 'cross-model', 'consequential', 'approval'],
     'the consequential plan review contract',
   );
   requireTextTokens(
-    `${root}/team-review/SKILL.md`,
+    `${root}/team/steps/review.md`,
     ['--implementation', 'approved plan', 'implementation diff', 'cross-model', 'run.md'],
     'the consequential implementation review contract',
   );
   requireTextTokens(
-    `${root}/team-auto/SKILL.md`,
-    ['stops at the second tier of `/team-ship`', '.team-auto-active', 'run.md'],
+    `${root}/team/steps/auto.md`,
+    ['stops at the second tier of `/team ship`', '.team-auto-active', 'run.md'],
     'the bounded auto-runner contract',
   );
 }
@@ -1129,6 +1125,9 @@ for (const filePath of activeContractFiles) {
       fail(`${path.relative(repoRoot, filePath)}: active contract references retired stage ${token}`);
     }
   }
+  // `.team-auto-active` is the sentinel's file name, not the skill.
+  const folded = foldedSkillNames.find((name) => new RegExp(`(?<!\\.)${name}\\b`).test(content));
+  if (folded) fail(`${path.relative(repoRoot, filePath)}: ${folded} is now a step, /team ${folded.slice(5)}`);
 }
 
 
@@ -1423,7 +1422,8 @@ if (sharedSkillNames.length === 0) {
 }
 
 const repoAgentsSkillsRoot = path.join(repoRoot, '.agents/skills');
-const repoShadowSkills = sharedSkillNames.filter((skillName) =>
+const shadowNames = [...sharedSkillNames, ...foldedSkillNames];
+const repoShadowSkills = shadowNames.filter((skillName) =>
   fs.existsSync(path.join(repoAgentsSkillsRoot, skillName, 'SKILL.md')),
 );
 if (repoShadowSkills.length > 0) {
@@ -1431,7 +1431,7 @@ if (repoShadowSkills.length > 0) {
 }
 
 const homeAgentsSkillsRoot = path.join(os.homedir(), '.agents/skills');
-const homeShadowSkills = sharedSkillNames.filter((skillName) =>
+const homeShadowSkills = shadowNames.filter((skillName) =>
   fs.existsSync(path.join(homeAgentsSkillsRoot, skillName, 'SKILL.md')),
 );
 if (homeShadowSkills.length > 0) {

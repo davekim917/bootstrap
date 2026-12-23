@@ -4,19 +4,13 @@
 `plugins/workflow-agents/skills/` is the generated Codex/OpenCode/agy distribution.
 
 `orchestrate` is NOT in this inventory. It ships in its own plugin (`plugins/orchestrate`, one
-directory with both manifests) so the operator can disable delegation while these seven skills keep
+directory with both manifests) so the operator can disable delegation while this skill keeps
 working; see `README.md`. Nothing about that plugin is generated: it is a skill plus five effort
 shims, with no code and no copied contract.
 
 The user-facing inventory here is exactly:
 
-- `team-plan`
-- `team-build`
-- `team-review`
-- `team-auto`
-- `team-debug`
-- `team-ship`
-- `team-retro`
+- `team`, with its steps `plan`, `build`, `review`, `auto`, `debug`, `ship` and `retro` in `team/steps/`
 
 The generator also mirrors these shared contracts byte-for-byte:
 
