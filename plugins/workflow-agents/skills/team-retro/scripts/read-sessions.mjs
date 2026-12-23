@@ -194,7 +194,7 @@ async function* codex(file, stats, opts) {
     const item = payload.item ?? {};
     if (item.type === 'UserMessage' || payload.type === 'user_message') {
       const said = string(payload.message ?? textOf(item.content));
-      yield { ...base, at, key: /[0-9a-f]{8}-[0-9a-f]{4}-/.test(item.id) ? item.id : at + said, said };
+      yield { ...base, at, key: item.id ? unique(item.id) : at + said, said };
     }
     count++;
     const run = item.type === 'CommandExecution' ? item : payload.type === 'exec_command_end' ? payload : null;

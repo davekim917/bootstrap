@@ -69,7 +69,7 @@ const stores = {
     const id = uuid(name);
     const body = jsonl([
       { type: 'session_meta', timestamp: time, payload: { id, cwd, source: sub ? { subagent: 'review' } : 'cli' } },
-      { type: 'event_msg', timestamp: time, payload: { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text: say }] } } },
+      { type: 'event_msg', timestamp: time, payload: { type: 'item_completed', item: { type: 'UserMessage', id: id + 1, content: [{ type: 'text', text: say }] } } },
       { type: 'event_msg', timestamp: time, payload: { type: 'item_started', item: { type: 'CommandExecution', command: ['/bin/bash', '-lc', run.command], cwd, status: 'inProgress' } } },
       { type: 'event_msg', timestamp: time, payload: { type: 'item_completed', item: { type: 'CommandExecution', command: ['/bin/bash', '-lc', run.command], cwd, status: 'failed', exit_code: 1, aggregated_output: run.error } } },
     ]);
