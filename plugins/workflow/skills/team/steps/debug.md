@@ -1,11 +1,6 @@
----
-name: team-debug
-description: Diagnose failures and verify a bounded root-cause fix.
----
+# /team debug — Reproduce, explain, fix
 
-# /team-debug — Reproduce, explain, fix
-
-Read `../shared/workflow-contract.md` first.
+Read `../../shared/workflow-contract.md` first.
 
 ## Process
 

@@ -1,11 +1,6 @@
----
-name: team-retro
-description: Run a retrospective on agent work. Find the mistakes agents repeat and the friction they work around, and rank how to turn each into a check. Run when the user asks, after a delivery or ad hoc for a session, time window or PR range.
----
+# /team retro — Turn repeat mistakes into checks
 
-# /team-retro — Turn repeat mistakes into checks
-
-Read `../shared/workflow-contract.md` first. Run only when the user asks.
+Read `../../shared/workflow-contract.md` first. Run only when the user asks.
 
 ## Scope
 
@@ -82,7 +77,7 @@ occurred".
 Beyond `retro.md` the retro changes nothing. Edits to skills, policy or agent instructions,
 including deleting enforced rules, are recommendations for a separate decision.
 
-End with the one to three most frequent classes fixable at level 1 or 2, each as a `/team-plan`
+End with the one to three most frequent classes fixable at level 1 or 2, each as a `/team plan`
 request whose acceptance criterion reproduces the cited past mistake and shows the fix rejects it:
-the new check fails on it, or the change leaves no way to write it. Do not start `/team-plan`,
-`/team-build` or `/team-auto` yourself.
+the new check fails on it, or the change leaves no way to write it. Do not start `/team plan`,
+`/team build` or `/team auto` yourself.

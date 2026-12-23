@@ -26,7 +26,7 @@ export const PLUGINS =
  * error rather than quietly comparing a port against itself.
  */
 export function resolveSkillDir(name, prefer = 'workflow-agents') {
-  // One runtime family now spans TWO plugins: the team-* skills in workflow/,
+  // One runtime family now spans TWO plugins: the team skill in workflow/,
   // and `orchestrate` in orchestrate/ since it was split out so it can be
   // disabled on its own. Searching both is NOT the cross-family fallback the
   // note above forbids — both directories belong to the SAME runtime, so a

@@ -1,11 +1,6 @@
----
-name: team-ship
-description: Validate evidence and publish within existing authority and safety gates.
----
+# /team ship — Shipping boundary
 
-# /team-ship — Shipping boundary
-
-Read `../shared/workflow-contract.md` first. Never auto-trigger: the user, or an upstream stage of
+Read `../../shared/workflow-contract.md` first. Never auto-trigger: the user, or an upstream stage of
 this workflow, must invoke it.
 
 ## Preflight

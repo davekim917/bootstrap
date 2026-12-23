@@ -1,8 +1,8 @@
 {
   "name": "bootstrap-workflow-agents",
-  "version": "2.83.0",
+  "version": "3.0.0",
   "displayName": "Bootstrap Agent Workflow",
-  "description": "Seven team delivery skills, proportional independent review, and bounded safe publication.",
+  "description": "One team delivery skill with seven steps, proportional independent review, and bounded safe publication.",
   "author": {
     "name": "David Kim"
   },

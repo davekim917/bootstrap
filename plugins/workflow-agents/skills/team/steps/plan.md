@@ -1,11 +1,6 @@
----
-name: team-plan
-description: Ground a technical plan and review consequential decisions.
----
+# /team plan — Ground the outcome
 
-# /team-plan — Ground the outcome
-
-Read `../shared/workflow-contract.md` and `../shared/cross-model-review.md` first.
+Read `../../shared/workflow-contract.md` and `../../shared/cross-model-review.md` first.
 The retained sub-agent investigates and designs; the coordinator carries logistics and status.
 
 1. Read the relevant source and instructions in full. Ground outcome, scope, existing approval,

@@ -48,7 +48,7 @@ An eval is `(target, case) → verdict`. Four nouns:
   "env": {                          // the FULL capability surface — all provisioned, none assumed
     "auth": "~/.local/share/opencode/auth.json",   // EVAL_TARGET_AUTH overrides
     "mcp": ["exa", "context7", "deepwiki"],
-    "skills": ["team-plan"],        // skill files materialized into the runtime's skill path
+    "skills": ["team"],             // skill files materialized into the runtime's skill path
     "subagents": ["security-reviewer", "..."],  // agent defs materialized into the agent path
     "systemPromptAppend": null,
     "repo": null                    // optional working-tree fixture
