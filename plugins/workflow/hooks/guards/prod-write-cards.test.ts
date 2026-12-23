@@ -968,6 +968,14 @@ describe('dbt targets read the way dbt reads them', () => {
         ['a runner env file', 'cd PROJECT && uv run --env-file prod.env dbt build'],
         ['a runner directory after run', 'cd PROJECT && uv run --directory PROJECT dbt build'],
         ['dbt retry where the project moves its target path', 'cd __DIR__/retrypath && dbt retry'],
+        ['a function called again after a copy that could place a project', 'cd PROJECT; t(){ dbt build; }; t; cp -r PROJECT/local/. .; t'],
+        ['a function called through a variable after a copy', 'cd PROJECT; t(){ dbt build; }; f=t; cp -r PROJECT/local/. .; $f'],
+        ['a function another one calls after a copy', 'cd PROJECT; t(){ dbt build; }; u(){ t; }; t; cp -r PROJECT/local/. .; u'],
+        ['a loop that copies after each run', 'cd PROJECT; for i in 1 2; do dbt build; cp -r PROJECT/local/. .; done'],
+        ['a run in the background beside a copy', 'cd PROJECT; dbt build & cp -r PROJECT/local/. .'],
+        ['a prod run before a copy', 'cd PROJECT; dbt build --target prod; cp -r . __DIR__/copy'],
+        ['a function called again in another project', 'cd PROJECT; t(){ dbt build; }; t; cd __DIR__/farproject; t'],
+        ['a loop that moves to another project after a run', 'cd PROJECT; for i in 1 2; do dbt build; cd __DIR__/farproject; done'],
     ])('%s keeps its card', (_name, command) => {
         expect(evaluate(command.replaceAll('__DIR__', dir)).action).toBe('gate');
     });
@@ -990,6 +998,10 @@ describe('dbt targets read the way dbt reads them', () => {
     test.each([
         ['a runner that starts dbt on the dev target', 'cd PROJECT && uv run dbt build'],
         ['a subdirectory of the project, whose project dbt finds above it', 'cd PROJECT/models && dbt build'],
+        ['a copy of the project made after the run', 'cd PROJECT; dbt build; cp -r . __DIR__/copy'],
+        ['a function whose calls all come before a copy and a cd into it', 'cd PROJECT; t(){ dbt test -s "$1" 2>&1 | tail -3; }; t orders; cp -r . __DIR__/copy; cd __DIR__/copy && ls'],
+        ['a loop that ends before a checkout', 'cd PROJECT; for m in a b; do dbt build -s $m; done; git checkout main'],
+        ['a function called again after a cd in a subshell', 'cd PROJECT; t(){ dbt build; }; t; (cd __DIR__/farproject; ls); t'],
         ['dbt test that stores failures in the dev target', 'cd PROJECT && dbt test --store-failures'],
         ['dbt retry of a dev run', 'cd __DIR__/retrydev && dbt retry'],
         ['a macro that only reads', 'cd PROJECT && dbt run-operation count_orders'],

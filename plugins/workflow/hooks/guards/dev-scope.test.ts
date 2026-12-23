@@ -106,7 +106,7 @@ describe('everything else stays gated', () => {
         ['an export with a quoted name', 'export SNOW"FLAKE_CONNECTIONS_ACME_DEV_ACCOUNT"=prod; snow sql -c acme_dev -q "drop table dev_db.a.b"'],
         ['an export with an escaped name', 'export SNOWFLAKE\\_HOME=/tmp/h; snow sql -c acme_dev -q "drop table dev_db.a.b"'],
         ['a sourced env file', 'set -a; . /tmp/vars; snow sql -c acme_dev -q "drop table dev_db.a.b"'],
-        ['an assignment anywhere in the command', 'X=1; snow sql -c acme_dev -q "drop table dev_db.a.b"'],
+        ['an assignment on the step itself', 'X=1 snow sql -c acme_dev -q "drop table dev_db.a.b"'],
         ['a glued --query= with a prod target beside a dev one', 'snow sql -c acme_dev -q "drop table dev_db.a.b" --query="drop table prod_db.a.b"'],
         ['SQL also arriving on stdin', 'snow sql -c acme_dev -q "drop table dev_db.a.b" <<EOF\ndrop table prod_db.a.b;\nEOF'],
         ['a task swapping a dev table with prod', 'snow sql -c acme_dev -q "create task dev_db.s.t as alter table dev_db.s.a swap with prod_db.s.b"'],
@@ -417,14 +417,47 @@ describe('transaction control and plain path variables keep a dev step exempt', 
         ['a variable set twice', (f: string) => `F=${f}; F=${f}; snow sql -c acme_dev -f $F`, 'gate'],
         ['a variable set in an && chain', (f: string) => `F=${f} && snow sql -c acme_dev -f $F`, 'gate'],
         ['a variable set in the background', (f: string) => `F=${f} &\nsnow sql -c acme_dev -f $F`, 'block'],
-        ['a variable also used by another command', (f: string) => `F=${f}; echo $F; snow sql -c acme_dev -f $F`, 'gate'],
-        ['a variable the step does not use', (f: string) => `X=1; snow sql -c acme_dev -f ${f}`, 'gate'],
         ['a variable used as another option', (f: string) => `F=json; snow sql -c acme_dev -f ${f} --format $F`, 'gate'],
         ['a single-quoted -f word, which bash passes as it stands', (f: string) => `F=${f}; snow sql -c acme_dev -f '$F'`, 'gate'],
-        ['a single-quoted output file, which uses no variable', (f: string) => `F=out; snow sql -c acme_dev -f ${f} > '$F.out'`, 'gate'],
-        ['an escaped output file, which uses no variable', (f: string) => `F=out; snow sql -c acme_dev -f ${f} > \\$F.out`, 'gate'],
     ])('%s keeps its card or refusal', (_name, line, action) => {
         expect(verdict(line(write))).toBe(action);
+    });
+
+    const DROP = 'snow sql -c acme_dev -q "drop table dev_db.a.b"';
+    test.each([
+        ['that nothing uses', (f: string) => `X=1; snow sql -c acme_dev -f ${f}`],
+        ['that only a single-quoted output file names', (f: string) => `F=out; snow sql -c acme_dev -f ${f} > '$F.out'`],
+        ['that only an escaped output file names', (f: string) => `F=out; snow sql -c acme_dev -f ${f} > \\$F.out`],
+        ['that another command also reads', (f: string) => `F=${f}; echo $F; snow sql -c acme_dev -f $F`],
+        ['that only other commands use, before a piped step', () => `cat > /tmp/note.txt <<'E'\nhello\nE\nS=/opt/tools/check.py\npython3 $S --strict < /tmp/note.txt; wc -c /tmp/note.txt\n${DROP} | tail -3`],
+        ['that another stage of the step\'s pipeline uses', () => `L=/tmp/drop.log; ${DROP} | tee $L`],
+    ])('a plain variable %s costs the step nothing', (_name, line) => {
+        expect(verdict(line(write))).toBe('allow');
+    });
+
+    test.each([
+        ['PATH', `PATH=/tmp/x; ${DROP}`],
+        ['a shell startup file', `BASH_ENV=/tmp/x; ${DROP}`],
+        ['a Python path', `PYTHONPATH=/tmp/x; ${DROP}`],
+        ['a variable exported afterwards', `X=1; export X; ${DROP}`],
+        ['a variable in the SQL', 'X=b; snow sql -c acme_dev -q "drop table dev_db.a.$X"'],
+        ['a variable run as a command', `X=export; $X HOME=/tmp/h; ${DROP}`],
+        ['a variable a builtin takes as a file to run', `X=/tmp/x; . $X; ${DROP}`],
+        ['a variable that repoints snow', `X=/tmp/x; hash -p $X snow; ${DROP}`],
+        ['a variable naming snow\'s config, which another command writes', `X=/srv/u/.snowflake/connections.toml; cp /tmp/x $X; ${DROP}`],
+        ['a variable naming a program on PATH, which another command writes', `X=/usr/bin/snow; cp /tmp/x $X; ${DROP}`],
+        ['a value from a command substitution', `X=$(cat /tmp/x); ${DROP}`],
+        ['a variable copied into another', `X=1; Y=$X; ${DROP}`],
+        ['a variable beside a drop outside the dev databases', 'X=1; snow sql -c acme_dev -q "drop table prod_db.a.b"'],
+        ['a variable beside a drop on a connection not listed', 'X=1; snow sql -c acme_other -q "drop table dev_db.a.b"'],
+    ])('%s still gates', (_name, command) => {
+        expect(verdict(command)).toBe('gate');
+    });
+
+    test('a file a variable names is read as it is written on the line, whoever wrote it', () => {
+        const line = (sql: string) => `F=/tmp/dev-scope-written.sql; printf '${sql}' > $F; snow sql -c acme_dev -f $F`;
+        expect(verdict(line('insert into dev_db.s.t select 1;'))).toBe('allow');
+        expect(verdict(line('insert into prod_db.s.t select 1;'))).toBe('gate');
     });
 
     test('a name this environment already holds keeps its card, since a plain assignment to it reaches snow', () => {
@@ -449,8 +482,8 @@ describe('a dev step held only for how it is written says so, and how to write i
         return { reason: v.reason!, summary: describeGate(command, v.reason!, '/tmp').summary };
     };
 
-    test('a variable the step does not use', () => {
-        const { reason, summary } = held(`X=1; snow sql -c acme_dev -f ${write}`);
+    test('a variable the step uses as another option', () => {
+        const { reason, summary } = held(`X=json; snow sql -c acme_dev -f ${write} --format $X`);
         expect(reason).toStartWith('Held on dev Snowflake connection acme_dev: the line sets `X`');
         expect(reason).toContain('snow sql -c acme_dev -f "$F"');
         expect(summary).toContain('Drop the assignment, write the value out');
@@ -473,7 +506,7 @@ describe('a dev step held only for how it is written says so, and how to write i
 
     test.each([
         ['a disk device the line names', `X=1; snow sql -c acme_dev -q "insert into dev_db.s.t select '/dev/disk/x'"`, 'names a disk device'],
-        ['SQL text the production route reads', `X=1; snow sql -c acme_dev -q "insert into dev_db.s.t select 'Production change on Render'"`, 'not proven dev'],
+        ['SQL text the production route reads', `X=json; snow sql -c acme_dev --format $X -q "insert into dev_db.s.t select 'Production change on Render'"`, 'not proven dev'],
     ])('%s keeps its own reason', (_name, command, kept) => {
         expect(held(command).reason).toContain(kept);
     });

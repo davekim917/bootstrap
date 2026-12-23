@@ -6238,6 +6238,17 @@ function staysOneWord(word: string): boolean {
     return true;
 }
 
+/**
+ * Whether a file a redirect at `at` writes is one snow neither reads nor runs: every path it can name is outside a hidden
+ * directory, where snow's config and the shell's startup files are, and outside the directories on PATH.
+ */
+function unreadBySnow(target: string, at: ResolvedCommand): boolean {
+    if (/['\\]/.test(target) && /[$`]/.test(target)) return false;
+    const paths = sqlPathCandidates(shellUnquote(target), at);
+    const programs = new Set((process.env.PATH ?? '').split(':').map(physicalPath));
+    return !!paths && paths.map(physicalPath).every(p => !/\/\./.test(p) && !programs.has(dirname(p)));
+}
+
 /** Whether a plain assignment to `name` stays in this shell: the environment doesn't hold it, `steering` doesn't match it, and bash gives it no meaning of its own. */
 function assignableName(name: unknown, steering: RegExp): name is string {
     return typeof name === 'string' && /^[A-Za-z_]\w*$/.test(name)
@@ -6273,8 +6284,11 @@ function stepEnvironmentProven(command: string, step: ResolvedCommand, steering 
         return assignsNothing(text) && !/\$\(|`|[<>]\(/.test(text);
     };
     const nameOf = (n: Node) => (n.name as { text?: string } | undefined)?.text;
+    // A file echo or printf writes changes no environment, as cat's doesn't, unless the snow step could read or run it.
+    const writesAside = (n: Node) => quiet({ redirects: ((n as { redirects?: Array<Redirect & { operator?: string }> }).redirects ?? []).filter(r =>
+        step.name !== 'snow' || !['>', '>>', '>|', '&>', '&>>'].includes(r.operator ?? '') || !unreadBySnow(String(r.target?.text ?? ''), { ...step, pos: n.pos })) } as Node);
     // printf is not here: its `-v NAME` and `%n` both assign.
-    const printing = (n: Node): boolean => n.type === 'Command' && nameOf(n) === 'echo' && !(n.prefix ?? []).length && quiet(n)
+    const printing = (n: Node): boolean => n.type === 'Command' && nameOf(n) === 'echo' && !(n.prefix ?? []).length && writesAside(n)
         && (n.suffix ?? []).every(w => runsNothing(w?.text));
     const plainCommand = (n: Node): boolean => {
         const name = nameOf(n);
@@ -6285,7 +6299,7 @@ function stepEnvironmentProven(command: string, step: ResolvedCommand, steering 
         const n = st.command as Node & { wordlist?: Node[]; body?: Node };
         return n?.type === 'For' && quiet(st) && variableSafe((n.name as { text?: string } | undefined)?.text)
             && Array.isArray(n.wordlist) && n.wordlist.length > 0 && n.wordlist.every(w => runsNothing(w?.text))
-            && n.body?.type === 'CompoundList' && (n.body.commands ?? []).every(b => quiet(b) && !!b.command && (printing(b.command) || plainCommand(b.command)));
+            && n.body?.type === 'CompoundList' && (n.body.commands ?? []).every(b => quiet(b) && !!b.command && quiet(b.command) && (printing(b.command) || plainCommand(b.command)));
     };
     const neutral = (n: Node): boolean => {
         if (n.type === 'Pipeline') return (n.commands?.length ?? 0) > 1;
@@ -6301,10 +6315,10 @@ function stepEnvironmentProven(command: string, step: ResolvedCommand, steering 
         // A login-less or Render step reads only its own line, as on main, so there an output command's words may hold a
         // $(…), which runs in a subshell; nothing it prints assigns.
         const data = (a: string) => (compounds ? assignsNothing(withoutSingleQuoted(a)) : runsNothing(a));
-        if (name === 'echo' && compounds) return !(n.prefix ?? []).length && quiet(n) && args.every(data);
+        if (name === 'echo' && compounds) return !(n.prefix ?? []).length && writesAside(n) && args.every(data);
         // printf takes `-v NAME` only first, and `%n` only from its format; the words after a literal format are data.
         if (name === 'printf') {
-            return !(n.prefix ?? []).length && quiet(n) && args.length > 0 && literal(args[0])
+            return !(n.prefix ?? []).length && writesAside(n) && args.length > 0 && literal(args[0])
                 && !shellUnquote(args[0]).startsWith('-') && !/%[^a-zA-Z%]*n/.test(shellUnquote(args[0])) && args.slice(1).every(data);
         }
         // `-v` reads a subscript as arithmetic, which can assign; the other tests only compare.
@@ -6478,9 +6492,10 @@ function shellExpandable(text: string): string {
 /**
  * The variables the line may set around a dev `snow sql` step: each set once, by an assignment that is a statement of its
  * own before the step, to a value that can't split, glob or expand, under a name the environment doesn't hold and snow
- * doesn't read, and used only as the step's -f path or as a file its output goes to. The shell exports none of them, so
- * none reaches snow, and the guard reads the -f path through the same assignment. Null when the line sets any other.
- * `anyUse` also takes a variable used elsewhere or not at all, to tell when that use is all that holds the step.
+ * doesn't read, and used in the step itself only as its -f path or as a file its output goes to. The shell exports none
+ * of them, so none reaches snow, and the guard reads the -f path through the same assignment. What another command does
+ * with one is stepEnvironmentProven's to judge. Null when the line sets any other.
+ * `anyUse` also takes a variable the step uses some other way, to tell when that use is all that holds it.
  */
 function snowLineVariables(step: ResolvedCommand, command: string, anyUse = false): Set<string> | null {
     type Node = { type?: string; pos?: number; end?: number; command?: Node; commands?: Node[]; prefix?: Node[]; suffix?: Node[]; name?: unknown;
@@ -6499,7 +6514,8 @@ function snowLineVariables(step: ResolvedCommand, command: string, anyUse = fals
     const names = new Set<string>();
     const checked = () => changesShellState(command, name => names.has(name), after) ? null : names;
     if (!assignments.length) return checked();
-    const own = statements.find(st => st.command?.type === 'Command' && st.command.pos === step.pos)?.command;
+    const own = statements.flatMap(st => st.command?.type === 'Pipeline' ? (st.command.commands ?? []).map(s => s.command ?? s) : [st.command])
+        .find(c => c?.type === 'Command' && c.pos === step.pos);
     if (!own || step.pos === undefined) return null;
     const suffix = own.suffix ?? [];
     const paths = suffix.filter((_, i) => /^(?:-f|--filename)$/.test(suffix[i - 1]?.text ?? ''));
@@ -6516,8 +6532,9 @@ function snowLineVariables(step: ResolvedCommand, command: string, anyUse = fals
         const set = holder?.command;
         if (!holder || holder.background || holder.end! > own.pos! || set?.type !== 'Command' || set.name !== undefined || (set.suffix ?? []).length
             || !(set.prefix ?? []).includes(a)) return null;
-        const value = String(a.text ?? '').slice(name.length + 1);
-        if (!/^[\w./@%+,:=-]+$/.test(/^(['"])(.*)\1$/.exec(value)?.[2] ?? value)) return null;
+        const written = String(a.text ?? '').slice(name.length + 1);
+        const value = /^(['"])(.*)\1$/.exec(written)?.[2] ?? written;
+        if (!/^[\w./@%+,:=-]+$/.test(value)) return null;
         // A -f word is read through the variable only when it is that expansion alone; written any other way, the guard
         // still reads it through the assignment while bash may pass other text, so the variable can't be cleared.
         const mention = new RegExp('\\$\\{?[#!]?' + name + '(?!\\w)');
@@ -6525,8 +6542,13 @@ function snowLineVariables(step: ResolvedCommand, command: string, anyUse = fals
         if (paths.some(w => mention.test(String(w.text ?? '')) && !exact(w))) return null;
         if (anyUse) continue;
         const spans = [...read, ...paths.filter(exact).map((w): [number, number] => [w.pos!, w.end!])];
+        const within = (at: number, [start, end]: [number, number]) => start <= at && at < end;
+        const ownSpans: Array<[number, number]> = [[own.pos!, own.end!], ...(own.redirects ?? []).map((r): [number, number] => [r.pos!, r.end!])];
         const uses = [...expandable.matchAll(new RegExp(mention.source, 'g'))];
-        if (!uses.length || uses.some(u => !spans.some(([start, end]) => start <= u.index! && u.index! < end))) return null;
+        const inStep = uses.filter(u => ownSpans.some(s => within(u.index!, s)));
+        if (inStep.some(u => !spans.some(s => within(u.index!, s)))) return null;
+        // Another command may write or replace the file the variable names.
+        if (uses.length > inStep.length && !unreadBySnow(value, step)) return null;
     }
     return checked();
 }
@@ -6698,7 +6720,7 @@ function snowSqlReason(reason: string): boolean {
 
 /**
  * The reason a `snow sql` write on a listed dev connection gives when only how the line is written holds it: a variable
- * the line sets and uses elsewhere or not at all, or a bare BEGIN. It names that and how to write the step so it runs
+ * the line sets and the step uses other than as a path, or a bare BEGIN. It names that and how to write the step so it runs
  * without approval. Anything else that holds it (a target, the environment, an export, a name snow reads) leaves
  * `reason` as it is. Wording only: the verdict is devScopeTargetOf's.
  */
@@ -6712,8 +6734,8 @@ function snowDevHoldReason(cmd: ResolvedCommand, commands: ResolvedCommand[], co
     const variables = snowLineVariables(cmd, command) === null ? [...snowLineVariables(cmd, command, true) ?? []] : [];
     const held = [];
     if (variables.length) {
-        held.push(`the line sets ${variables.map(code).join(', ')}, and a dev step runs without approval only when each variable the line sets `
-            + 'is used just as its -f path or the file its output goes to. Drop the assignment, write the value out, '
+        held.push(`the line sets ${variables.map(code).join(', ')}, and a dev step runs without approval only when it uses each variable the line sets `
+            + 'just as its -f path or the file its output goes to. Drop the assignment, write the value out, '
             + `or use the variable only there (F=/path/query.sql; snow sql -c ${plain.connection} -f "$F" > "$F.out.json")`);
     }
     if (snowBlockBegin(plain.texts)) {
@@ -10308,17 +10330,56 @@ function snowConnectionAccount(name: string): string | null {
 const accountKey = (a: string) => a.trim().toUpperCase().replace(/\.SNOWFLAKECOMPUTING\.COM$/, '');
 
 /**
+ * The places on the line a step runs: where it is written, the end of each loop around it, and each call of a function
+ * that holds it, or Infinity for a place that can't be told, such as a call through a variable. `last` is the point past
+ * which no run can still be going: Infinity for one in the background.
+ */
+function runsOf(step: ResolvedCommand): { runs: number[]; last: number } {
+    const line = step.script?.command;
+    const unknown = { runs: [Infinity], last: Infinity };
+    if (line === undefined || step.pos === undefined) return unknown;
+    type Span = { pos: number; end: number };
+    const loops: Span[] = [];
+    const background: Span[] = [];
+    const collect = (node: any): void => {
+        if (!node || typeof node !== 'object') return;
+        if (/^(?:For|While|Select|ArithmeticFor)$/.test(node.type) && typeof node.pos === 'number') loops.push(node);
+        if (node.background || node.type === 'Coproc') background.push(node);
+        for (const [key, child] of Object.entries(node)) if (key !== 'parent') collect(child);
+    };
+    try {
+        collect(parseShell(line));
+    } catch {
+        return unknown;
+    }
+    const functions = lineFunctions(line);
+    const holding = <T extends Span>(spans: T[], at: number) => spans.filter(s => s.pos <= at && at < s.end);
+    const from = (at: number, depth: number): number[] => depth > functions.length ? [Infinity] : [
+        at, ...holding(loops, at).map(l => l.end),
+        ...holding(functions, at).flatMap(f => f.placed ? f.calls.flatMap(c => from(c.at, depth + 1)) : [Infinity]),
+    ];
+    const runs = from(step.pos, 0);
+    return { runs, last: runs.some(at => holding(background, at).length) ? Infinity : Math.max(...runs) };
+}
+
+/**
  * The listed dev database a dbt step builds in, when every directory it may run from resolves its target to one.
  * dbt writes each model into the target's database unless the project sends it elsewhere, which this doesn't read.
+ * `outer` is the step of the line that runs it.
  */
-function dbtDevTarget(cmd: ResolvedCommand, dirs: string[] | null, steps: ResolvedCommand[] = []): string | null {
+function dbtDevTarget(cmd: ResolvedCommand, dirs: string[] | null, outer: ResolvedCommand, steps: ResolvedCommand[]): string | null {
     const scope = currentDevScope();
     if (!scope || !dirs?.length) return null;
+    const line = outer.script;
+    const { runs, last } = runsOf(outer);
+    // A function or a loop runs the step again wherever a later cd left the shell, which `dirs` doesn't hold.
+    if (outer.pos !== undefined && line?.cds.some(c => c.pos > outer.pos! && runs.some(r => c.pos < r && (r === Infinity || r < (c.scopeEnd ?? Infinity))))) return null;
     const dev = new Set(scope.snowflake.flatMap(e => e.databases.map(d => d.toUpperCase())));
     // dbt refuses to run outside a project, so a directory the step may run in that holds none writes nothing, unless
-    // the line could put a project there first.
+    // the line could put a project there before the step's last run.
     const projectFile = /(?:^|\/)(?:dbt_project|profiles)\.yml$/;
-    const mayPlaceProject = steps.some(s => (/^(?:mv|ln|rsync|tar|bsdtar|unzip|7z)$/.test(s.name))
+    const before = steps.filter(s => s.pos === undefined || s.pos <= last);
+    const mayPlaceProject = before.some(s => (/^(?:mv|ln|rsync|tar|bsdtar|unzip|7z)$/.test(s.name))
         || (/^(?:cp|install)$/.test(s.name) && s.args.some(a => /^-[A-Za-z]*[rRa]|^--(?:recursive|archive)$/.test(a)))
         || (s.name === 'git' && s.args.some(a => /^(?:clone|worktree|checkout|switch|restore|reset|pull|merge|stash|rebase|cherry-pick|am|apply)$/.test(a)))
         || (s.name === 'dbt' && s.args[0] === 'init')
@@ -11726,7 +11787,7 @@ function* gatedSteps(
             const dev = egress ? (scoped?.includes(DEV_ONLY_LOGIN) ? scoped : null)
                 : scoped
                 ?? (listedDb ? `dev database ${listedDb.join(', ')}` : null)
-                ?? (dbtStepOf?.bare && reason === `dbt ${dbtSubcommand(dbtStepOf.args)} ${DBT_WRITE}.` ? dbtDevTarget(dbtStepOf, cmd === outer ? sqlPathCandidates('.', cmd) : stepDirs, commands) : null);
+                ?? (dbtStepOf?.bare && reason === `dbt ${dbtSubcommand(dbtStepOf.args)} ${DBT_WRITE}.` ? dbtDevTarget(dbtStepOf, cmd === outer ? sqlPathCandidates('.', cmd) : stepDirs, outer, commands) : null);
             if (dev !== null) {
                 if (log) console.error(`dev-scope: allowed ${cmd.name} against ${dev}`);
                 continue;
@@ -14937,6 +14998,8 @@ interface LineFunction {
     methods(n: number): string[] | null;
     /** The arguments of each call the line makes, as the shell passes them and as written, and where the call is. */
     calls: Array<{ args: string[]; words: string[]; at: number }>;
+    /** Whether `calls` is every way the line runs the function. */
+    placed: boolean;
 }
 
 /** The functions a line defines, each with the calls the line makes to it. */
@@ -14973,6 +15036,7 @@ function lineFunctions(command: string): LineFunction[] {
             ...def,
             callSpans,
             calls: calls.map(c => ({ args: c.args, words: argumentWords(c).map(w => w.word), at: c.pos ?? offsetsOf(command, c.raw).find(outside) ?? def.pos })),
+            placed: named === calls.length + 1,
             methods: (n: number) => {
                 if (named !== calls.length + 1) return null;
                 const given = calls.map(c => c.args[n - 1]);

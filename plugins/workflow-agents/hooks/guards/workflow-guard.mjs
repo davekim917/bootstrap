@@ -12566,6 +12566,13 @@ function staysOneWord(word) {
   }
   return true;
 }
+function unreadBySnow(target, at) {
+  if (/['\\]/.test(target) && /[$`]/.test(target))
+    return false;
+  const paths = sqlPathCandidates(shellUnquote(target), at);
+  const programs = new Set((process.env.PATH ?? "").split(":").map(physicalPath2));
+  return !!paths && paths.map(physicalPath2).every((p) => !/\/\./.test(p) && !programs.has(dirname4(p)));
+}
 function assignableName(name, steering) {
   return typeof name === "string" && /^[A-Za-z_]\w*$/.test(name) && !(name in process.env) && !steering.test(name) && !BASH_SPECIAL_NAME.test(name);
 }
@@ -12585,14 +12592,15 @@ function stepEnvironmentProven(command, step, steering = SNOW_ENVIRONMENT_NAME, 
     return assignsNothing(text) && !/\$\(|`|[<>]\(/.test(text);
   };
   const nameOf = (n) => n.name?.text;
-  const printing = (n) => n.type === "Command" && nameOf(n) === "echo" && !(n.prefix ?? []).length && quiet(n) && (n.suffix ?? []).every((w) => runsNothing(w?.text));
+  const writesAside = (n) => quiet({ redirects: (n.redirects ?? []).filter((r) => step.name !== "snow" || ![">", ">>", ">|", "&>", "&>>"].includes(r.operator ?? "") || !unreadBySnow(String(r.target?.text ?? ""), { ...step, pos: n.pos })) });
+  const printing = (n) => n.type === "Command" && nameOf(n) === "echo" && !(n.prefix ?? []).length && writesAside(n) && (n.suffix ?? []).every((w) => runsNothing(w?.text));
   const plainCommand = (n) => {
     const name = nameOf(n);
     return n.type === "Command" && !(n.prefix ?? []).length && quiet(n) && (n.suffix ?? []).every((w) => runsNothing(w?.text)) && !!name && /^[A-Za-z0-9_./+@%:,-]+$/.test(name) && (!BASH_BUILTINS2.has(name) || name === "true" || name === ":");
   };
   const loop = (st) => {
     const n = st.command;
-    return n?.type === "For" && quiet(st) && variableSafe(n.name?.text) && Array.isArray(n.wordlist) && n.wordlist.length > 0 && n.wordlist.every((w) => runsNothing(w?.text)) && n.body?.type === "CompoundList" && (n.body.commands ?? []).every((b) => quiet(b) && !!b.command && (printing(b.command) || plainCommand(b.command)));
+    return n?.type === "For" && quiet(st) && variableSafe(n.name?.text) && Array.isArray(n.wordlist) && n.wordlist.length > 0 && n.wordlist.every((w) => runsNothing(w?.text)) && n.body?.type === "CompoundList" && (n.body.commands ?? []).every((b) => quiet(b) && !!b.command && quiet(b.command) && (printing(b.command) || plainCommand(b.command)));
   };
   const neutral = (n) => {
     if (n.type === "Pipeline")
@@ -12610,9 +12618,9 @@ function stepEnvironmentProven(command, step, steering = SNOW_ENVIRONMENT_NAME, 
     const literal = (a) => staysOneWord(a) && !/[$`]/.test(withoutSingleQuoted(a));
     const data = (a) => compounds ? assignsNothing(withoutSingleQuoted(a)) : runsNothing(a);
     if (name === "echo" && compounds)
-      return !(n.prefix ?? []).length && quiet(n) && args.every(data);
+      return !(n.prefix ?? []).length && writesAside(n) && args.every(data);
     if (name === "printf") {
-      return !(n.prefix ?? []).length && quiet(n) && args.length > 0 && literal(args[0]) && !shellUnquote(args[0]).startsWith("-") && !/%[^a-zA-Z%]*n/.test(shellUnquote(args[0])) && args.slice(1).every(data);
+      return !(n.prefix ?? []).length && writesAside(n) && args.length > 0 && literal(args[0]) && !shellUnquote(args[0]).startsWith("-") && !/%[^a-zA-Z%]*n/.test(shellUnquote(args[0])) && args.slice(1).every(data);
     }
     if (name === "[" || name === "test") {
       if ((n.prefix ?? []).length || !quiet(n))
@@ -12778,7 +12786,7 @@ function snowLineVariables(step, command, anyUse = false) {
   const checked = () => changesShellState(command, (name) => names.has(name), after) ? null : names;
   if (!assignments.length)
     return checked();
-  const own = statements.find((st) => st.command?.type === "Command" && st.command.pos === step.pos)?.command;
+  const own = statements.flatMap((st) => st.command?.type === "Pipeline" ? (st.command.commands ?? []).map((s) => s.command ?? s) : [st.command]).find((c) => c?.type === "Command" && c.pos === step.pos);
   if (!own || step.pos === undefined)
     return null;
   const suffix = own.suffix ?? [];
@@ -12798,8 +12806,9 @@ function snowLineVariables(step, command, anyUse = false) {
     const set = holder?.command;
     if (!holder || holder.background || holder.end > own.pos || set?.type !== "Command" || set.name !== undefined || (set.suffix ?? []).length || !(set.prefix ?? []).includes(a))
       return null;
-    const value = String(a.text ?? "").slice(name.length + 1);
-    if (!/^[\w./@%+,:=-]+$/.test(/^(['"])(.*)\1$/.exec(value)?.[2] ?? value))
+    const written = String(a.text ?? "").slice(name.length + 1);
+    const value = /^(['"])(.*)\1$/.exec(written)?.[2] ?? written;
+    if (!/^[\w./@%+,:=-]+$/.test(value))
       return null;
     const mention = new RegExp("\\$\\{?[#!]?" + name + "(?!\\w)");
     const exact = (w) => ["$" + name, "${" + name + "}"].some((e) => w.text === e || w.text === `"${e}"`);
@@ -12808,8 +12817,13 @@ function snowLineVariables(step, command, anyUse = false) {
     if (anyUse)
       continue;
     const spans = [...read, ...paths.filter(exact).map((w) => [w.pos, w.end])];
+    const within = (at, [start, end]) => start <= at && at < end;
+    const ownSpans = [[own.pos, own.end], ...(own.redirects ?? []).map((r) => [r.pos, r.end])];
     const uses = [...expandable.matchAll(new RegExp(mention.source, "g"))];
-    if (!uses.length || uses.some((u) => !spans.some(([start, end]) => start <= u.index && u.index < end)))
+    const inStep = uses.filter((u) => ownSpans.some((s) => within(u.index, s)));
+    if (inStep.some((u) => !spans.some((s) => within(u.index, s))))
+      return null;
+    if (uses.length > inStep.length && !unreadBySnow(value, step))
       return null;
   }
   return checked();
@@ -13000,7 +13014,7 @@ function snowDevHoldReason(cmd, commands, command, reason) {
   const variables = snowLineVariables(cmd, command) === null ? [...snowLineVariables(cmd, command, true) ?? []] : [];
   const held = [];
   if (variables.length) {
-    held.push(`the line sets ${variables.map(code).join(", ")}, and a dev step runs without approval only when each variable the line sets ` + "is used just as its -f path or the file its output goes to. Drop the assignment, write the value out, " + `or use the variable only there (F=/path/query.sql; snow sql -c ${plain.connection} -f "$F" > "$F.out.json")`);
+    held.push(`the line sets ${variables.map(code).join(", ")}, and a dev step runs without approval only when it uses each variable the line sets ` + "just as its -f path or the file its output goes to. Drop the assignment, write the value out, " + `or use the variable only there (F=/path/query.sql; snow sql -c ${plain.connection} -f "$F" > "$F.out.json")`);
   }
   if (snowBlockBegin(plain.texts)) {
     held.push("its SQL has a bare BEGIN, which can open a Snowflake Scripting block, and a block always needs approval. " + "If the statements need no block, open the transaction with BEGIN TRANSACTION (or START TRANSACTION) and end it with COMMIT; " + "then it runs without approval when every write is in a listed dev database");
@@ -16493,13 +16507,51 @@ function snowConnectionAccount(name) {
   return typeof account === "string" ? account : null;
 }
 var accountKey = (a) => a.trim().toUpperCase().replace(/\.SNOWFLAKECOMPUTING\.COM$/, "");
-function dbtDevTarget(cmd, dirs, steps = []) {
+function runsOf(step) {
+  const line = step.script?.command;
+  const unknown = { runs: [Infinity], last: Infinity };
+  if (line === undefined || step.pos === undefined)
+    return unknown;
+  const loops = [];
+  const background = [];
+  const collect = (node) => {
+    if (!node || typeof node !== "object")
+      return;
+    if (/^(?:For|While|Select|ArithmeticFor)$/.test(node.type) && typeof node.pos === "number")
+      loops.push(node);
+    if (node.background || node.type === "Coproc")
+      background.push(node);
+    for (const [key, child] of Object.entries(node))
+      if (key !== "parent")
+        collect(child);
+  };
+  try {
+    collect(parseShell(line));
+  } catch {
+    return unknown;
+  }
+  const functions = lineFunctions(line);
+  const holding = (spans, at) => spans.filter((s) => s.pos <= at && at < s.end);
+  const from = (at, depth) => depth > functions.length ? [Infinity] : [
+    at,
+    ...holding(loops, at).map((l) => l.end),
+    ...holding(functions, at).flatMap((f) => f.placed ? f.calls.flatMap((c) => from(c.at, depth + 1)) : [Infinity])
+  ];
+  const runs = from(step.pos, 0);
+  return { runs, last: runs.some((at) => holding(background, at).length) ? Infinity : Math.max(...runs) };
+}
+function dbtDevTarget(cmd, dirs, outer, steps) {
   const scope = currentDevScope();
   if (!scope || !dirs?.length)
     return null;
+  const line = outer.script;
+  const { runs, last } = runsOf(outer);
+  if (outer.pos !== undefined && line?.cds.some((c) => c.pos > outer.pos && runs.some((r) => c.pos < r && (r === Infinity || r < (c.scopeEnd ?? Infinity)))))
+    return null;
   const dev = new Set(scope.snowflake.flatMap((e) => e.databases.map((d) => d.toUpperCase())));
   const projectFile = /(?:^|\/)(?:dbt_project|profiles)\.yml$/;
-  const mayPlaceProject = steps.some((s) => /^(?:mv|ln|rsync|tar|bsdtar|unzip|7z)$/.test(s.name) || /^(?:cp|install)$/.test(s.name) && s.args.some((a) => /^-[A-Za-z]*[rRa]|^--(?:recursive|archive)$/.test(a)) || s.name === "git" && s.args.some((a) => /^(?:clone|worktree|checkout|switch|restore|reset|pull|merge|stash|rebase|cherry-pick|am|apply)$/.test(a)) || s.name === "dbt" && s.args[0] === "init" || s.args.some((a) => projectFile.test(a))) || (cmd.script?.writes ?? []).some((w) => projectFile.test(w.target));
+  const before = steps.filter((s) => s.pos === undefined || s.pos <= last);
+  const mayPlaceProject = before.some((s) => /^(?:mv|ln|rsync|tar|bsdtar|unzip|7z)$/.test(s.name) || /^(?:cp|install)$/.test(s.name) && s.args.some((a) => /^-[A-Za-z]*[rRa]|^--(?:recursive|archive)$/.test(a)) || s.name === "git" && s.args.some((a) => /^(?:clone|worktree|checkout|switch|restore|reset|pull|merge|stash|rebase|cherry-pick|am|apply)$/.test(a)) || s.name === "dbt" && s.args[0] === "init" || s.args.some((a) => projectFile.test(a))) || (cmd.script?.writes ?? []).some((w) => projectFile.test(w.target));
   const projectFlag = lastFlag(cmd.args, ["--project-dir"]) ?? process.env.DBT_PROJECT_DIR;
   const live = projectFlag || mayPlaceProject ? dirs : dirs.filter((d) => dbtProjectRoot(d) !== null);
   if (!live.length)
@@ -17755,7 +17807,7 @@ function* gatedSteps(commands, command, cwd, lab, log, localPg = LIVE_LOCAL_PG_H
       const listed = devScopeTargetOf(cmd, commands, command, cmd === outer);
       const scoped = listed !== null && cmd.name === "snow" && !listed.includes(DEV_ONLY_LOGIN) && !snowSqlReason(reason) ? null : listed;
       const dbtStepOf = dbtCommandOf(cmd);
-      const dev = egress ? scoped?.includes(DEV_ONLY_LOGIN) ? scoped : null : scoped ?? (listedDb ? `dev database ${listedDb.join(", ")}` : null) ?? (dbtStepOf?.bare && reason === `dbt ${dbtSubcommand(dbtStepOf.args)} ${DBT_WRITE}.` ? dbtDevTarget(dbtStepOf, cmd === outer ? sqlPathCandidates(".", cmd) : stepDirs, commands) : null);
+      const dev = egress ? scoped?.includes(DEV_ONLY_LOGIN) ? scoped : null : scoped ?? (listedDb ? `dev database ${listedDb.join(", ")}` : null) ?? (dbtStepOf?.bare && reason === `dbt ${dbtSubcommand(dbtStepOf.args)} ${DBT_WRITE}.` ? dbtDevTarget(dbtStepOf, cmd === outer ? sqlPathCandidates(".", cmd) : stepDirs, outer, commands) : null);
       if (dev !== null) {
         if (log)
           console.error(`dev-scope: allowed ${cmd.name} against ${dev}`);
@@ -20297,6 +20349,7 @@ function lineFunctions(command) {
       ...def,
       callSpans,
       calls: calls.map((c) => ({ args: c.args, words: argumentWords(c).map((w) => w.word), at: c.pos ?? offsetsOf(command, c.raw).find(outside) ?? def.pos })),
+      placed: named === calls.length + 1,
       methods: (n) => {
         if (named !== calls.length + 1)
           return null;
