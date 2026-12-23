@@ -140,11 +140,13 @@ included.
    in a second verified file you paste. After the receipt you may paste a verified file, point at one, or
    ask for a decision it raises; any other figure or finding from the analysis goes back to step 6.
 8. **From a facts file (or its verified core), write the message now, with the skill that owns the
-   wording.** Say each Must be said line, and each Not verified line of a core, in your own words. Anything
-   else may be left out. Copy the ledger, change only `anchors` and `omit` to fit, and run `check` and
-   `labels` on both. They see only numbers, so after the last wording edit, find each of those lines in the
-   message, one by one, and read each sentence against the file. A new or changed claim goes into the file and
-   back to step 4; wording never does. The stamp and Notes go to whoever asked for the draft.
+   wording.** Give the whole answer to the frame's question, its direction and any recommendation included,
+   and each Must be said line (and Not verified line of a core), in your own words. Only supporting detail
+   may be left out. Copy the ledger, change only `anchors` and `omit` to fit, and run `check` and `labels`
+   on both. They see only numbers, so after the last wording edit, find the whole answer and each of those
+   lines in the message, one by one, and read each sentence against the file. A new or changed claim goes
+   into the file and back to step 4; wording never does. The stamp and Notes go to whoever asked for the
+   draft.
 
 ## END and the verified core
 
