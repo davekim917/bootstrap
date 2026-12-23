@@ -16385,12 +16385,13 @@ function dbtTargetFlag(args) {
   let target;
   for (let i = 0;i < args.length; i++) {
     const a = args[i];
-    if ((a === "--target" || a === "-t") && i + 1 < args.length)
+    const short = /^-[dfhqvVx]*t(.*)$/.exec(a);
+    if ((a === "--target" || short?.[1] === "") && i + 1 < args.length)
       target = args[++i];
     else if (a.startsWith("--target="))
       target = a.slice("--target=".length);
-    else if (/^-t[^-]/.test(a))
-      target = a.slice(2);
+    else if (short?.[1])
+      target = short[1];
   }
   return target;
 }

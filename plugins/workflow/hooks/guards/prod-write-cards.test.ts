@@ -953,6 +953,8 @@ describe('dbt targets read the way dbt reads them', () => {
     test.each([
         ['a target before the subcommand', 'cd PROJECT && dbt --target prod build'],
         ['an attached -t', 'cd PROJECT && dbt build -tprod'],
+        ['a -t joined to another short option', 'cd PROJECT && dbt build -xt prod'],
+        ['a joined -t with its value attached', 'cd PROJECT && dbt build -xtprod'],
         ['a later --target', 'cd PROJECT && dbt build --target dev --target prod'],
         ['an exported DBT_TARGET earlier on the line', 'cd PROJECT && export DBT_TARGET=prod; dbt build'],
         ['a runner that starts dbt', 'cd PROJECT && uv run dbt build --target prod'],
@@ -993,6 +995,7 @@ describe('dbt targets read the way dbt reads them', () => {
         ['dbt test that stores failures in the dev target', 'cd PROJECT && dbt test --store-failures'],
         ['dbt retry of a dev run', 'cd __DIR__/retrydev && dbt retry'],
         ['a macro that only reads', 'cd PROJECT && dbt run-operation count_orders'],
+        ['a joined -t that names the dev target after another target', 'cd PROJECT && dbt build --target prod -xt dev'],
         ['a macro that writes into the dev database', 'cd PROJECT && dbt run-operation fill_dev'],
         ['a macro that writes into the dev database, after a cd that may fail from a start directory with no project', 'cd PROJECT; dbt run-operation fill_dev'],
         ['dbt seed --full-refresh on the dev target, as on main', 'cd PROJECT && dbt seed --full-refresh'],
