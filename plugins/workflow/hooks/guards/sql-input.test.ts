@@ -74,6 +74,25 @@ test('a SQL file too large to check gates', () => {
     expect(verdict(`snow sql -c example -f ${dir}/huge.sql`)).toBe('gate');
 });
 
+test.each([['LF', '\n'], ['CRLF', '\r\n']])('a SQL file with a long run of blank %s lines is read in bounded time, and what follows them still counts', (_name, end) => {
+    const blank = end.repeat(100_000);
+    writeFileSync(join(dir, 'blank-ok.sql'), `${blank}select 1;\n`);
+    writeFileSync(join(dir, 'blank-drop.sql'), `${blank}  drop table users;\n`);
+    writeFileSync(join(dir, 'blank-snow.sql'), `${blank}\t!source ${join(dir, 'bad.sql')}\n`);
+    writeFileSync(join(dir, 'blank-psql.sql'), `${blank}\t\\i ${join(dir, 'bad.sql')}\n`);
+    const started = process.cpuUsage();
+    for (const [command, action] of [
+        ['snow sql -c example -f blank-ok.sql', 'allow'], ['psql -h db.example -f blank-ok.sql', 'allow'], ['mysql -h db.example < blank-ok.sql', 'allow'],
+        ['snow sql -c example -f blank-drop.sql', 'gate'], ['psql -h db.example -f blank-drop.sql', 'gate'], ['mysql -h db.example < blank-drop.sql', 'gate'],
+        ['snow sql -c example -f blank-snow.sql', 'gate'], ['psql -h db.example -f blank-psql.sql', 'gate'],
+    ]) {
+        expect([command, verdict(command)]).toEqual([command, action]);
+    }
+    // CPU time, since a busy host stretches the clock.
+    const { user, system } = process.cpuUsage(started);
+    expect((user + system) / 1000).toBeLessThan(20_000);
+}, 120_000);
+
 test('a file path the command proves is read: a variable with a known value, or a plain top-level cd', () => {
     expect(verdict(`f=${dir}/bad.sql; psql -h db.example -f "$f"`)).toBe('gate');
     expect(verdict(`cd ${dir} && snow sql -c example -f bad.sql`)).toBe('gate');

@@ -3750,7 +3750,7 @@ function quoteBlock(text) {
 `).map((line) => `> ${line}`).join(`
 `);
 }
-var BREAKS_CODE_BLOCK = /^\s*(?:`{3,}|~{3,})|`{3,}|\{\{emoji:/im;
+var BREAKS_CODE_BLOCK = /(?=~)(?<=^\s*)~{3,}|`{3,}|\{\{emoji:/im;
 function messageBlock(text) {
   return BREAKS_CODE_BLOCK.test(text) ? quoteBlock(text) : ["```", defuse(text), "```"].join(`
 `);
@@ -7911,7 +7911,7 @@ var SQL_TEXT_OPTIONS = {
   mysql: ["-e", "--execute"],
   duckdb: ["-c", "-s"]
 };
-var SQL_INCLUDE = /^\s*(!(?:source|load)|\\(?:ir|include_relative|i|include)|\.read|source)\s+('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s;]+)/gim;
+var SQL_INCLUDE = /(?=[!\\.s])(?<=^\s*)(!(?:source|load)|\\(?:ir|include_relative|i|include)|\.read|source)\s+('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s;]+)/gim;
 var SQL_INCLUDE_RELATIVE = new Set(["\\ir", "\\include_relative"]);
 function sqlIncludes(text, includingFile, snow = false) {
   const files = snow ? snowIncludes(text).files : [];
@@ -11012,7 +11012,7 @@ function scriptContextOf(ast, commands, command) {
   }));
   return { writes, pipedInto, cds, links, command };
 }
-var SQL_CLIENT_FILE_WRITE = /\\(?:(?:o|out|w|write|g|gx|copy|lo_export)\b|!)|\bGET\b|\bCOPY\b[\s\S]*?\bTO\b|\bINTO\s+(?:OUT|DUMP)FILE\b|^\s*\.(?:output|once|save|backup)\b/im;
+var SQL_CLIENT_FILE_WRITE = /\\(?:(?:o|out|w|write|g|gx|copy|lo_export)\b|!)|\bGET\b|\bCOPY\b[\s\S]*?\bTO\b|\bINTO\s+(?:OUT|DUMP)FILE\b|(?=\.)(?<=^\s*)\.(?:output|once|save|backup)\b/im;
 var SQL_CLIENT_OUTPUT_OPTION = /^(?:-o|--output|-L|--log-file|--tee)(?:=|$)/;
 function writesOwnOutput(cmd) {
   return cmd.args.some((a) => SQL_CLIENT_OUTPUT_OPTION.test(a) || cmd.name === "psql" && /^-[a-zA-Z]*[oL]/.test(a));
@@ -11091,7 +11091,7 @@ function hasPotentialVariableMutation(fragment, variable) {
     new RegExp(`\\bprintf\\b[^\\n;]*\\s-v\\s+${escaped}\\b`),
     new RegExp(`\\bfor\\s+${escaped}\\b`),
     new RegExp(`\\$\\{${escaped}(?::?=)`),
-    /(?:^|[;&|]\s*|\n\s*)(?:source|\.)\s+/m
+    /(?=[s.])(?<=^|[;&|]\s*|\n\s*)(?:source|\.)\s+/m
   ].some((rx) => rx.test(fragment));
 }
 function findEphemeralMktempVariables(command) {
@@ -12428,7 +12428,7 @@ function unfilledSnowTemplate(text, cmd, read = (sql) => sql) {
 }
 function snowTemplateReadings(text, cmd) {
   const spliced = snowLexed(text, true);
-  const exact = spliced.exact && !text.includes("://") && !/(?:^|;)\s*!/m.test(spliced.text) && !cmd.args.some((a) => a.startsWith("--retain-comments"));
+  const exact = spliced.exact && !text.includes("://") && !/(?=!)(?<=(?:^|;)\s*)!/m.test(spliced.text) && !cmd.args.some((a) => a.startsWith("--retain-comments"));
   return exact ? [spliced.text] : [text, spliced.text];
 }
 var SNOW_SQL_NO_VALUE_FLAGS = new Set([...SNOW_SQL_BARE_FLAGS, "-i", "--stdin", "-v", "-x", "--temporary-connection", "--retain-comments", "--single-transaction", "--local-only", "--no-prompt-exit-repl"]);
@@ -12729,7 +12729,7 @@ function trustedLoginConnection(cmd) {
 var DEV_ONLY_LOGIN = "dev-only login";
 var SNOW_TRANSACTION_BEGIN = /^BEGIN\s+(?:TRANSACTION|WORK)(?:\s+NAME\s*(?:[A-Za-z_][\w$]*|"[^"\n]*"))?$/i;
 var SNOW_BLOCK_BEGIN = /\bBEGIN\b/i;
-var SNOW_INDIRECT_SQL = /[$&]|<%|\{#|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bDECLARE\b|\bCALL\b|^\s*DO\b|[!\\]\w/im;
+var SNOW_INDIRECT_SQL = /[$&]|<%|\{#|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bDECLARE\b|\bCALL\b|(?=D)(?<=^\s*)DO\b|[!\\]\w/im;
 function snowBlockBegin(texts) {
   return texts.some((text) => {
     const { skeleton, openAt } = sqlSkeleton(text);
@@ -15017,7 +15017,7 @@ function ddWritesOnlyHere(cmd) {
 }
 var STATEMENT_MAX_CHARS = 4000;
 function splitsLikeSnow(sql) {
-  return !/[$`\\\u0085\x1c-\x1f]|\r(?!\n)|\/\/|\/\*|;\s*>|->>|^\s*!/m.test(sql);
+  return !/[$`\\\u0085\x1c-\x1f]|\r(?!\n)|\/\/|\/\*|;\s*>|->>|(?=!)(?<=^\s*)!/m.test(sql);
 }
 var SNOWFLAKE_TEMP_TABLE_REPLACE = /\bCREATE[ \t]+OR[ \t]+REPLACE[ \t]+TEMP(?:ORARY)?[ \t]+TABLE\b/gi;
 function snowTempTablesAsSelect(sql) {
@@ -15049,7 +15049,7 @@ function keywordAnywhereIn(sql) {
   return null;
 }
 function snowLexed(sql, spliced = false, verbatim = false) {
-  let exact = !/[\u0085\x1c-\x1f]|\r(?!\n)|;\s*>|^\s*!/m.test(sql);
+  let exact = !/[\u0085\x1c-\x1f]|\r(?!\n)|;\s*>|(?=!)(?<=^\s*)!/m.test(sql);
   let out = "";
   let i = 0;
   while (i < sql.length) {
@@ -17244,7 +17244,7 @@ function defaultDbtTarget(cwd, cmd, profileOverride) {
   if (!profile || !profiles)
     return null;
   const block = profiles.split(new RegExp(`^${profile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:\\s*$`, "m"))[1];
-  return block?.split(/^\S/m)[0].match(/^\s+target:\s*['"]?([\w.-]+)/m)?.[1] ?? null;
+  return block?.split(/^\S/m)[0].match(/(?=t)(?<=^\s+)target:\s*['"]?([\w.-]+)/m)?.[1] ?? null;
 }
 var DBT_MACRO_MISSING = "a macro that isn't there yet";
 var DBT_VALUE_FLAGS = new Set(["--args", "--vars", "--target", "-t", "--profile", "--profiles-dir", "--project-dir", "--target-path", "--log-path"]);
@@ -18782,7 +18782,7 @@ function checkoutRemoteRepo(dir, remote = "origin") {
     return null;
   }
   const section = new RegExp(String.raw`^\[remote\s+"${remote.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\]([^[]*)`, "m").exec(config);
-  const url = section ? /^\s*url\s*=\s*(.+)$/m.exec(section[1])?.[1].trim() : undefined;
+  const url = section ? /(?=u)(?<=^\s*)url\s*=\s*(.+)$/m.exec(section[1])?.[1].trim() : undefined;
   return url ? githubRepoOf(url) : null;
 }
 function checkoutRemoteRepos(dir) {
@@ -18796,7 +18796,7 @@ function checkoutRemoteRepos(dir) {
     return [null];
   }
   const names = [...config.matchAll(/^\[remote\s+"([^"]+)"\]/gm)].map((m) => m[1]);
-  const pushUrls = [...config.matchAll(/^\s*(?:pushRemote|pushDefault)\s*=\s*(.+)$/gim)].map((m) => m[1].trim()).filter((v) => !names.includes(v));
+  const pushUrls = [...config.matchAll(/(?=p)(?<=^\s*)(?:pushRemote|pushDefault)\s*=\s*(.+)$/gim)].map((m) => m[1].trim()).filter((v) => !names.includes(v));
   const repos = [...names.map((name) => checkoutRemoteRepo(dir, name)), ...pushUrls.map(githubRepoOf)];
   return repos.length ? repos : [null];
 }
@@ -18813,7 +18813,7 @@ function pushedSubmoduleRepos(args, dir) {
     return mode === "on-demand" || mode === "only" ? [null] : [];
   if (mode === undefined) {
     try {
-      mode = /^\[push\]([^[]*)/m.exec(readFileSync3(join4(dirs.commonDir, "config"), "utf-8"))?.[1].match(/^\s*recurseSubmodules\s*=\s*(\S+)/im)?.[1].toLowerCase();
+      mode = /^\[push\]([^[]*)/m.exec(readFileSync3(join4(dirs.commonDir, "config"), "utf-8"))?.[1].match(/(?=r)(?<=^\s*)recurseSubmodules\s*=\s*(\S+)/im)?.[1].toLowerCase();
     } catch {
       mode = undefined;
     }
@@ -18830,7 +18830,7 @@ function pushedSubmoduleRepos(args, dir) {
     return [];
   }
   const owners = checkoutRemoteRepos(dir).map((r) => r?.split("/")[0] ?? null);
-  return [...modules.matchAll(/^\s*url\s*=\s*(.+)$/gm)].flatMap((m) => {
+  return [...modules.matchAll(/(?=u)(?<=^\s*)url\s*=\s*(.+)$/gm)].flatMap((m) => {
     const url = m[1].trim();
     const sibling = /^\.\.\/([\w.-]+?)(?:\.git)?\/?$/.exec(url)?.[1];
     if (url.startsWith("."))
