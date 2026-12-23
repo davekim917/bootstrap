@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { normalize as normalizeCodex } from './adapters/codex.mjs';
 import { normalize as normalizeClaude } from './adapters/claude.mjs';
-import { normalizeFromDb, mcpConfigObject } from './adapters/opencode.mjs';
+import opencode, { normalizeFromDb, mcpConfigObject } from './adapters/opencode.mjs';
 import { isReadTool } from './transcript.mjs';
 
 // ── opencode: MCP config mapping from `codex mcp list --json` shape (servers injected) ──
@@ -62,6 +62,26 @@ test('mcpConfigObject: remote resolves bearer + env_http_headers; stdio carries 
     delete process.env.TEST_MCP_TOKEN;
     delete process.env.TEST_HDR;
     delete process.env.TEST_EVAR;
+  }
+});
+
+test('opencode preflight: no 1.x CLI names OpenCode 2 and the way out; with the CLI the other gaps are listed', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-path-'));
+  const prevPath = process.env.PATH;
+  const target = { env: { auth: path.join(dir, 'no-auth.json') } };
+  try {
+    fs.symlinkSync('/bin/sh', path.join(dir, 'sh'));
+    process.env.PATH = dir;
+    const without = await opencode.preflight(target);
+    assert.equal(without.ok, false);
+    assert.equal(without.missing.length, 1);
+    assert.match(without.missing[0], /OpenCode 1\.x CLI.*OpenCode 2.*claude or codex target/);
+
+    fs.writeFileSync(path.join(dir, 'opencode'), '#!/bin/sh\n', { mode: 0o755 });
+    assert.deepEqual((await opencode.preflight(target)).missing, ['auth.json']);
+  } finally {
+    process.env.PATH = prevPath;
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
