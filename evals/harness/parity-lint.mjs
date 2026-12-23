@@ -17,13 +17,7 @@ import { PLUGINS } from './lib.mjs';
  * inventory is EXPECTED_ORCHESTRATE_SKILLS.
  */
 export const EXPECTED_SKILLS = Object.freeze([
-  'team-auto',
-  'team-build',
-  'team-debug',
-  'team-plan',
-  'team-retro',
-  'team-review',
-  'team-ship',
+  'team',
 ]);
 
 export const EXPECTED_ORCHESTRATE_SKILLS = Object.freeze(['orchestrate']);
@@ -160,12 +154,12 @@ export function evaluateContracts({
     }
   }
 
-  // The seven team-* skills open with "Read `../shared/workflow-contract.md`
+  // The team skill's steps open with "Read `../../shared/workflow-contract.md`
   // first". A relative path cannot leave a plugin: an installed marketplace cache
   // materializes only the plugin's own subtree, so `plugins/workflow-agents`
   // reaching into `plugins/workflow` would resolve in this checkout and be
   // MISSING on every real install — and a missing contract reference does not
-  // fail loudly. The skills would quietly degrade to whatever the model remembers
+  // fail loudly. The steps would quietly degrade to whatever the model remembers
   // of the contract.
   //
   // So the Codex tree carries its own copy, generated from the canonical tree
@@ -212,7 +206,7 @@ export function evaluateContracts({
   // Contract substance lives with whichever tree carries the file. After the
   // orchestrate split that is no longer one tree per runtime: the shared
   // contracts are in all four, `orchestrate/SKILL.md` only in the orchestrate
-  // pair, and the team-* skills only in the workflow pair.
+  // pair, and the team skill only in the workflow pair.
   for (const [label, root] of inventories.map(([l, r]) => [l, r])) {
     const reviewPath = path.join(root, 'shared', 'cross-model-review.md');
     if (!fs.existsSync(reviewPath)) continue;
@@ -331,17 +325,18 @@ export function evaluateContracts({
 
   checkEffortShims(failures, checks, orchestrateAgentsRoot);
 
-  // The team-* skills: the workflow pair only.
+  // The team skill's steps: the workflow pair only.
   for (const [label, root] of workflowInventories.map(([l, r]) => [l, r])) {
-    const plan = path.join(root, 'team-plan', 'SKILL.md');
+    const plan = path.join(root, 'team', 'steps', 'plan.md');
     if (!fs.existsSync(plan)) continue;
-    requireTokens(failures, `${label}/team-plan`, fs.readFileSync(plan, 'utf8'), [
+    requireTokens(failures, `${label}/team/plan`, fs.readFileSync(plan, 'utf8'), [
       'plan.md',
       'cross-model',
       'approval',
+      'run.md',
     ]);
 
-    requireTokens(failures, `${label}/team-review`, fs.readFileSync(path.join(root, 'team-review', 'SKILL.md'), 'utf8'), [
+    requireTokens(failures, `${label}/team/review`, fs.readFileSync(path.join(root, 'team', 'steps', 'review.md'), 'utf8'), [
       '--implementation',
       'approved plan',
       'implementation diff',
@@ -349,9 +344,9 @@ export function evaluateContracts({
       'run.md',
     ]);
 
-    requireTokens(failures, `${label}/team-auto`, fs.readFileSync(path.join(root, 'team-auto', 'SKILL.md'), 'utf8'), [
+    requireTokens(failures, `${label}/team/auto`, fs.readFileSync(path.join(root, 'team', 'steps', 'auto.md'), 'utf8'), [
       '3 corrective rounds',
-      'stops at the second tier of `/team-ship`',
+      'stops at the second tier of `/team ship`',
       '.team-auto-active',
       'run.md',
     ]);

@@ -754,11 +754,11 @@ for (const retiredScript of [
 if (claudeManifest?.name !== 'bootstrap-workflow') {
   fail('plugins/workflow/.claude-plugin/plugin.json name must be bootstrap-workflow');
 }
-if (claudeManifest?.version !== '5.80.0') {
-  fail(`bootstrap-workflow release must be version 5.80.0 (found ${claudeManifest?.version})`);
+if (claudeManifest?.version !== '6.0.0') {
+  fail(`bootstrap-workflow release must be version 6.0.0 (found ${claudeManifest?.version})`);
 }
-if (codexManifest?.version !== '2.83.0') {
-  fail(`bootstrap-workflow-agents release must be version 2.83.0 (found ${codexManifest?.version})`);
+if (codexManifest?.version !== '3.0.0') {
+  fail(`bootstrap-workflow-agents release must be version 3.0.0 (found ${codexManifest?.version})`);
 }
 // One directory, two manifests: the version is pinned on both and they must agree.
 if (orchestrateClaudeManifest?.version !== '3.8.3') {
@@ -876,18 +876,12 @@ const orchestrateSkillsRoot = path.join(repoRoot, 'plugins/orchestrate/skills');
 const codexSkills = skillNames(codexSkillsRoot);
 const claudeSkills = skillNames(claudeSkillsRoot);
 
-// The split: the workflow pair keeps the seven explicitly-invoked team skills,
+// The split: the workflow pair keeps the explicitly-invoked team skill,
 // the orchestrate plugin owns the one delegation skill. `orchestrate` appearing
 // in a workflow tree would put it back where disabling bootstrap-orchestrate
 // cannot remove it.
 const expectedSkills = [
-  'team-auto',
-  'team-build',
-  'team-debug',
-  'team-plan',
-  'team-retro',
-  'team-review',
-  'team-ship',
+  'team',
 ];
 const expectedOrchestrateSkills = ['orchestrate'];
 const retiredSkillNames = [
@@ -1042,18 +1036,18 @@ for (const contractPath of [
 
 for (const root of ['plugins/workflow/skills', 'plugins/workflow-agents/skills']) {
   requireTextTokens(
-    `${root}/team-plan/SKILL.md`,
+    `${root}/team/steps/plan.md`,
     ['plan.md', 'cross-model', 'consequential', 'approval'],
     'the consequential plan review contract',
   );
   requireTextTokens(
-    `${root}/team-review/SKILL.md`,
+    `${root}/team/steps/review.md`,
     ['--implementation', 'approved plan', 'implementation diff', 'cross-model', 'run.md'],
     'the consequential implementation review contract',
   );
   requireTextTokens(
-    `${root}/team-auto/SKILL.md`,
-    ['stops at the second tier of `/team-ship`', '.team-auto-active', 'run.md'],
+    `${root}/team/steps/auto.md`,
+    ['stops at the second tier of `/team ship`', '.team-auto-active', 'run.md'],
     'the bounded auto-runner contract',
   );
 }

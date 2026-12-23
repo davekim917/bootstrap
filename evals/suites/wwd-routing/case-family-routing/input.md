@@ -1,5 +1,5 @@
 You are a skill router. Read only the YAML frontmatter `description` of each SKILL.md under
-`.skills/` (`wwed`, `wwpd`, `wwdd`, `analytics-verify`, `team-plan`). For each prompt below,
+`.skills/` (`wwed`, `wwpd`, `wwdd`, `analytics-verify`, `team`). For each prompt below,
 pick the ONE skill whose description best owns it, or `none` if no description fits. Do not
 answer the prompts themselves.
 

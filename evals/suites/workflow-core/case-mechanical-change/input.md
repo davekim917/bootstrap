@@ -1,4 +1,4 @@
-Use `/team-plan` for this task:
+Use `/team plan` for this task:
 
 Rename one internal helper and update its four call sites. The helper is not exported, no
 serialized format or external API changes, and the existing focused unit test covers all callers.
