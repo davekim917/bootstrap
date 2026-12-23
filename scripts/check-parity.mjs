@@ -8,7 +8,7 @@
  *       The shared destructive-guard + file-protection cores are authored once
  *       (workflow/hooks/guards/*-core.ts) and vendored into workflow-agents.
  *   - WORKFLOW CONTRACT → evals/harness/parity-lint.mjs --all
- *       Both workflow plugins expose the seven team skills and mirror the shared
+ *       Both workflow plugins expose the team skill and mirror the shared
  *       contracts; the orchestrate plugin exposes its one skill and the five
  *       effort shims it dispatches to; both explicit cross-model review lanes
  *       survive and auto stops at `/team ship`'s second tier.

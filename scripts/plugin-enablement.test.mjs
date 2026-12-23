@@ -117,7 +117,7 @@ function blockedOne(results) {
   return results.find((r) => r.exitCode === 2 || /BLOCKED:|GATED:/.test(`${r.stdout}${r.stderr}`));
 }
 
-test('enabled: the orchestrate skill is offered alongside all seven team skills', () => {
+test('enabled: the orchestrate skill is offered alongside the team skill', () => {
   assert.deepEqual(resolveSkills(ENABLED), ['orchestrate', ...TEAM_SKILLS]);
 });
 
