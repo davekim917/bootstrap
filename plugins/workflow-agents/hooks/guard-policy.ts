@@ -47,7 +47,7 @@ function isUserInputTool(toolName: unknown): boolean {
 }
 
 /**
- * Find an active /team-auto sentinel from the hook cwd or one of its parents.
+ * Find an active /team auto sentinel from the hook cwd or one of its parents.
  * Walking upward keeps the guard effective when a tool runs from a
  * package subdirectory instead of the repository root.
  */
@@ -146,10 +146,10 @@ function decide(input: ToolCall, handoff: string): Verdict {
             );
             if (sentinel) {
                 return deny(
-                    `request_user_input is disabled while /team-auto is active (${sentinel}). `
+                    `request_user_input is disabled while /team auto is active (${sentinel}). `
                     + 'Remove the sentinel, record one evidenced blocker in '
                     + 'docs/specs/<feature>/run.md, and stop.',
-                    'User input is disabled while /team-auto is active.',
+                    'User input is disabled while /team auto is active.',
                 );
             }
         }

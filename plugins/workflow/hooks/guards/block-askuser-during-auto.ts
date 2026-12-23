@@ -1,20 +1,20 @@
 #!/usr/bin/env bun
 /**
- * PreToolUse hook: Blocks AskUserQuestion while /team-auto is active.
+ * PreToolUse hook: Blocks AskUserQuestion while /team auto is active.
  *
- * /team-auto runs autonomously from an approved plan through review. This
+ * /team auto runs autonomously from an approved plan through review. This
  * guard prevents an active run from silently turning into an interactive one.
  *
  * Activation:
  *   A sentinel file `docs/specs/<feature>/.team-auto-active` (mtime within
- *   the last two hours) means /team-auto is in flight. The skill refreshes
+ *   the last two hours) means /team auto is in flight. The skill refreshes
  *   the sentinel at stage transitions and around long-running commands.
  *
  * Behavior:
  *   - tool_name === "AskUserQuestion" and a fresh sentinel exists → block
  *     with exit code 2 and the single recovery path.
  *   - Stale sentinel (mtime > 2 hours) → ignored; this prevents a crashed
- *     /team-auto from permanently disabling AskUserQuestion.
+ *     /team auto from permanently disabling AskUserQuestion.
  *   - SKIP_TEAM_AUTO_ASKBLOCK=1 → bypass (debug only).
  *
  * Fail-open for the hook itself: any error in our logic exits 0 (the hook
@@ -74,9 +74,9 @@ function main(): void {
         }
 
         console.error(`
-BLOCKED: AskUserQuestion during /team-auto
+BLOCKED: AskUserQuestion during /team auto
 
-/team-auto is in flight (sentinel: ${sentinel}).
+/team auto is in flight (sentinel: ${sentinel}).
 AskUserQuestion is forbidden inside the autonomous flow — it defeats the
 purpose of the workflow.
 

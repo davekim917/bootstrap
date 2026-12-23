@@ -272,7 +272,7 @@ describe('Codex team-auto input guard', () => {
       cwd: root,
     });
 
-    expectDecision(result, 'deny', /team-auto/i);
+    expectDecision(result, 'deny', /\/team auto is active/);
   });
 
   test('allows user-input requests only after the sentinel is stale for two hours', async () => {

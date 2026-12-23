@@ -39,7 +39,7 @@ describe('agy tool calls reach the shared policy under the names the cores read'
         ['a source write', call('write_file', { Path: 'src/app.ts', Content: 'x' }, tmpdir())],
         ['an MCP call that sends nothing', call('call_mcp_tool', { ServerName: 'docs', ToolName: 'search', Arguments: { q: 'x' } })],
         ['a read-only tool', call('read_file', { Path: 'README.md' })],
-        ['a question with no /team-auto run active', call('ask_question', { Question: 'Which branch?' }, tmpdir())],
+        ['a question with no /team auto run active', call('ask_question', { Question: 'Which branch?' }, tmpdir())],
         ['a subagent with no workspace of its own', call('invoke_subagent', { Prompt: 'p', Role: 'r', TypeName: 'self' })],
         ['an image saved under a plain name', call('generate_image', { Prompt: 'a red circle', ImageName: 'red_circle', AspectRatio: '1:1' })],
     ])('%s is allowed', (_name, payload) => {
@@ -163,13 +163,13 @@ describe('calls agy could otherwise use to step around the guard are denied', ()
         expect(decideAgyCall(call('define_subagent', { Workspace: root }, root))).toEqual({ action: 'allow' });
     });
 
-    test('a question while a /team-auto run is active, as the shared policy refuses user input then', () => {
+    test('a question while a /team auto run is active, as the shared policy refuses user input then', () => {
         const root = scratch();
         mkdirSync(join(root, 'docs', 'specs', 'demo'), { recursive: true });
         writeFileSync(join(root, 'docs', 'specs', 'demo', '.team-auto-active'), '');
-        expect(reasonOf(call('ask_question', { Question: 'Which branch?' }, root))).toMatch(/team-auto is active/);
+        expect(reasonOf(call('ask_question', { Question: 'Which branch?' }, root))).toMatch(/team auto is active/);
         const second = { ...(call('ask_question', { Question: 'Which branch?' }) as object), workspacePaths: [scratch(), root] };
-        expect(reasonOf(second)).toMatch(/team-auto is active/);
+        expect(reasonOf(second)).toMatch(/team auto is active/);
     });
 
     test.each([
