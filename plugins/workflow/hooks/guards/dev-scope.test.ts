@@ -457,7 +457,7 @@ describe('transaction control and plain path variables keep a dev step exempt', 
         expect(verdict(command)).toBe('gate');
     });
 
-    test('a file a variable names is read as it is written on the line, whoever wrote it', () => {
+    test('SQL printf writes to a file a variable names is read before the step runs it', () => {
         const line = (sql: string) => `F=/tmp/dev-scope-written.sql; printf '${sql}' > $F; snow sql -c acme_dev -f $F`;
         expect(verdict(line('insert into dev_db.s.t select 1;'))).toBe('allow');
         expect(verdict(line('insert into prod_db.s.t select 1;'))).toBe('gate');
