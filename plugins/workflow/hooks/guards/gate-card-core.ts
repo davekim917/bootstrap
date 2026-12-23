@@ -66,7 +66,7 @@ export function quoteBlock(text: string): string {
 // The card reaches the approver as chat Markdown. A code block shows the body literally; a line that opens or closes a
 // fence would end it early, so such a body is shown quoted instead and never stands in for the command.
 // Slack's mrkdwn also ends a block at backticks mid-line, and the adapter rewrites `{{emoji:…}}` placeholders anywhere.
-export const BREAKS_CODE_BLOCK = /^\s*(?:`{3,}|~{3,})|`{3,}|\{\{emoji:/im;
+export const BREAKS_CODE_BLOCK = /(?=~)(?<=^\s*)~{3,}|`{3,}|\{\{emoji:/im;
 
 /** Untrusted multi-line text as the card shows a message: in a code block, so chat reads every character literally. */
 export function messageBlock(text: string): string {
@@ -1460,6 +1460,32 @@ export function freshDirProblem(dir: string): 'exists' | 'indirect' | 'unreadabl
         } catch (error) {
             if ((error as { code?: string }).code !== 'ENOENT') return 'unreadable';
         }
+    }
+}
+
+/**
+ * The `.env` file gws would load a setting of its own from when run in `cwd`: the nearest one there or above, when it
+ * names one, is too large to read here, or can't be read. A token in it outranks the credentials file the command names.
+ */
+export function gwsDotenv(cwd: string): string | null {
+    // gws climbs from the directory the kernel names, so a symlinked one is followed first; nothing runs in one that is gone.
+    let start = pathResolve(cwd);
+    try {
+        start = realpathSync(start);
+    } catch (error) {
+        if (!absent(error)) return join(start, '.env');
+    }
+    for (let dir = start; ; dir = dirname(dir)) {
+        const file = join(dir, '.env');
+        try {
+            if (statSync(file).isFile()) {
+                const text = boundedRead(file);
+                return text === null || /^(?![ \t]*#).*GOOGLE_WORKSPACE_/m.test(text) ? file : null;
+            }
+        } catch (error) {
+            if (!absent(error)) return file;
+        }
+        if (dir === dirname(dir)) return null;
     }
 }
 

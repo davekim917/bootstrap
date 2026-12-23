@@ -38,13 +38,79 @@
  */
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
-import { BREAKS_CODE_BLOCK, CARD_SUMMARY_MAX_CHARS, HTML_MAX_CHARS, clip, code, defaultGwsConfigDir, defuse, evalWord, fitLines, freshDirProblem, gwsCachesFor, gwsCredentials, gwsProxySet, type GwsCredentials, htmlToText, inEmptyDir, inline, messageBlock, quoteBlock, readBodyFile, senderOnFile, signatureOnFile, soleVariable, viewShell, type ShellView, withoutStoredHeredocs } from './gate-card-core';
+import { BREAKS_CODE_BLOCK, CARD_SUMMARY_MAX_CHARS, HTML_MAX_CHARS, clip, code, defaultGwsConfigDir, defuse, evalWord, fitLines, freshDirProblem, gwsCachesFor, gwsCredentials, gwsDotenv, gwsProxySet, type GwsCredentials, htmlToText, inEmptyDir, inline, messageBlock, quoteBlock, readBodyFile, senderOnFile, signatureOnFile, soleVariable, viewShell, type ShellView, withoutStoredHeredocs } from './gate-card-core';
 import { readAttachments } from './gws-attachments-core';
 
 // `gws gmail +send|+reply|+reply-all|+forward` (helper verbs) OR
 // `gws gmail users (messages|drafts) send` (raw API form).
 export const GWS_EMAIL_SEND_RE =
     /\bgws\s+gmail\s+(?:\+(?:send|reply|reply-all|forward)|users\s+(?:messages|drafts)\s+send)\b/;
+
+// The gws options that take the next word as their value and may stand among the words that name a call.
+const GWS_VALUE_OPTIONS = new Set(['--api-version', '--format', '--sanitize']);
+// The gmail helpers of gws 0.22.5 that send nothing.
+const GMAIL_READ_HELPERS = new Set(['+read', '+triage', '+watch']);
+// A word the shell fills in, or a Python argument list spreads.
+const FILLED_IN = /[$`{}*?[\]]/;
+const NAMES_A_SEND = /(?<!\w)\+(?:send|reply|forward)\b|\b(?:messages|drafts)[\s'",]+send\b/;
+// Programs whose words are text to them, not a command they run.
+const READS_WORDS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'cat', 'echo', 'printf', 'sed', 'awk', 'head', 'tail', 'less', 'ls', 'git', 'gh', 'wc', 'diff']);
+const LOOSE_WORDS_MAX = 32;
+
+/**
+ * Whether the gws call made with `words` (those after `gws`) sends mail, read as gws 0.22.5 reads them: the service is
+ * the first word that is no option, where only --api-version takes a value, and may carry a version (`gmail:v1`); its
+ * other options may stand between the words that name the call. 'unread' when a word naming a gmail call is filled in as
+ * the line runs, or is a helper not known to send nothing. A service filled in that way counts as a send when the line
+ * names one anywhere (`lineNamesSend`).
+ */
+function gwsSends(words: string[], lineNamesSend: boolean): 'send' | 'unread' | null {
+    let at = 0;
+    while (words[at]?.startsWith('--')) at += words[at] === '--api-version' ? 2 : 1;
+    const service = words[at] ?? '';
+    if (/^(?:[${]|[`*]\w)/.test(service)) return lineNamesSend ? 'send' : null;
+    if (service.split(':')[0] !== 'gmail') return null;
+    const rest = words.filter((_, i) => i !== at);
+    const named: string[] = [];
+    for (let i = 0; i < rest.length && named.length < 3; i++) {
+        if (!rest[i].startsWith('-')) named.push(rest[i]);
+        else if (GWS_VALUE_OPTIONS.has(rest[i])) i++;
+    }
+    const [first = '', second = '', third = ''] = named;
+    if (first.startsWith('+')) return SEND_VERB.test(first) ? 'send' : GMAIL_READ_HELPERS.has(first) ? null : 'unread';
+    for (const [word, sends] of [[first, /^users$/], [second, /^(?:messages|drafts)$/], [third, /^send$/]] as const) {
+        if (FILLED_IN.test(word)) return 'unread';
+        if (!sends.test(word)) return null;
+    }
+    return 'send';
+}
+
+/** Whether `text` holds a gws call that sends mail, or a gws gmail call the gate can't tell from one. */
+function mayGwsSend(text: string): boolean {
+    if (GWS_EMAIL_SEND_RE.test(text)) return true;
+    if (!/\bgws\b/.test(text)) return false;
+    const lineNamesSend = NAMES_A_SEND.test(text);
+    const view = viewShell(text);
+    for (const c of view.commands) {
+        if (READS_WORDS.has(c.name)) continue;
+        const words = [c.name, ...c.argTexts].map(t => evalWord(t, view, c.pos).value);
+        const at = words.findIndex(w => /(?:^|\/)gws$/.test(w));
+        if (at >= 0 && gwsSends(words.slice(at + 1), lineNamesSend) !== null) return true;
+    }
+    // Text another program runs (`bash -c`, a Python argument list), or a line the parser can't read: only words that
+    // name a send count there, since prose about gws is text too.
+    for (const m of text.matchAll(/\bgws(?=[\s'",)\\])/g)) {
+        const word = /(?:[^\s'",[\]()\\]|\\(?![\s'"\\])){1,256}/g;
+        word.lastIndex = m.index + 3;
+        const words: string[] = [];
+        for (let w = word.exec(text); w && words.length < LOOSE_WORDS_MAX; w = word.exec(text)) words.push(w[0]);
+        // A service filled in counts unless a search or a print names it, and a `*` one only in an argument list.
+        const step = text.slice(Math.max(0, m.index - 256), m.index).split(/[;&|({\n]/).at(-1)!.trim().split(/\s/)[0];
+        const listed = /^\\?['"]\s*,/.test(text.slice(m.index + 3, m.index + 10));
+        if (gwsSends(words, lineNamesSend && !READS_WORDS.has(step) && (listed || !words[0]?.startsWith('*'))) === 'send') return true;
+    }
+    return false;
+}
 
 // The flags that make gws send nothing, as whole argv tokens; a send carrying one is still described with a warning.
 export const EMAIL_BYPASS_FLAGS = new Set(['--dry-run', '--draft', '--help', '-h']);
@@ -350,7 +416,8 @@ export function envelopeFromJsonRaw(segment: string): {
  * on the command string and the env snapshot.
  *
  * Decision ordering:
- *   1. Not an email send (GWS_EMAIL_SEND_RE miss once stored heredoc bodies are removed) → allow.
+ *   1. No gws call that sends mail, or that the gate can't tell from one (mayGwsSend, once stored heredoc bodies are
+ *      removed) → allow.
  *   2. The command is one gws call with literal words and a real --dry-run, --draft,
  *      --help or -h option (sendsNothing) → allow; in NanoClaw a --draft is weighed with its account first.
  *   3. Scheduled task (env.isScheduledTask) → allow (v1 parity bypass).
@@ -358,15 +425,13 @@ export function envelopeFromJsonRaw(segment: string): {
  *
  * SCOPE — what this layer can and cannot do (read before "fixing" step 1):
  * This is a best-effort shell-text gate. It reliably gates the email sends an
- * agent constructs NORMALLY (`gws gmail +send …`). It CANNOT detect a send whose
- * verb/command an adversary deliberately OBFUSCATES so the regex can't see it —
- * `gws gmail +se''nd …`, `+s$(true)end`, `gw''s gma''il …`, `eval`, base64-decode
+ * agent constructs NORMALLY (`gws gmail +send …`), with gws's own options and
+ * quoting anywhere in it. It CANNOT detect a send whose command an adversary
+ * deliberately OBFUSCATES — `gw''s`, `eval` of built text, base64-decode
  * pipes, or a direct REST/SMTP/SDK call. Those evade DETECTION (step 1 returns
- * allow because GWS_EMAIL_SEND_RE never matches), and no regex over shell text
- * can close that — bash applies quote-removal and expansion we cannot replay
- * statically. The SOUND boundary for a determined adversary is the egress proxy
- * (see the "Out of scope" note at the top of this file). What this layer DOES
- * guarantee: once a send IS detected, no decoy/quoting trick lets it skip the
+ * allow), and no reading of shell text can close that. The SOUND boundary for a
+ * determined adversary is the egress proxy (see the "Out of scope" note at the
+ * top of this file). What this layer DOES guarantee: once a send IS detected, no decoy/quoting trick lets it skip the
  * gate (step 2 is fail-closed by construction).
  *
  * The GWS creds account is parsed from the COMMAND string
@@ -394,7 +459,7 @@ function noSendOption(command: string): string | undefined {
 }
 
 function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
-    if (!command || !GWS_EMAIL_SEND_RE.test(withoutStoredHeredocs(command))) return { action: 'allow' };
+    if (!command || !mayGwsSend(withoutStoredHeredocs(command))) return { action: 'allow' };
 
     if (sendsNothing(command) !== null) return { action: 'allow' };
 
@@ -436,6 +501,7 @@ function gateEmailSend(command: string, env: EnvSnapshot): EmailGateVerdict {
         credentials: gwsCredentials(credentialsFile),
         configDir: shape.configDir,
         defaultConfigDir: env.gwsConfigDir ?? defaultGwsConfigDir(env.cwd),
+        cwd: env.cwd,
     } : null;
     const refusedAccount = account ? accountRefusal(account, account.credentials) : null;
     // --dry-run, --help and -h make no request. --draft does, to the address gws reads from its cached API description,
@@ -1008,7 +1074,9 @@ export const SEND_ALONE =
     'path that does not exist yet) each set on it or exported on the line before, and, for the text, one ' +
     "BODY=$(cat <<'EOF' … EOF) or BODY='…' line before it. Make any folder, draft file or other step in a separate " +
     'Bash call first. Write values plainly: no globs, ~, $\'…\', escapes, command substitution or other variables. ' +
-    'It may end with 2>&1 | tail -N or | head -N.';
+    'Write out the word after gws gmail (+send, +reply, +triage, users …) with no option or variable before it, even ' +
+    'when the call only reads mail, since the gate refuses one it can\'t tell from a send. It may end with ' +
+    '2>&1 | tail -N or | head -N.';
 
 const FRESH_CONFIG_DIR = 'an absolute path with no symlink in it that does not exist yet, a new one for each send, ' +
     'so gws creates it empty and writes its token cache there';
@@ -1020,6 +1088,8 @@ export interface AccountBinding {
     credentials: GwsCredentials;
     configDir: string | null;
     defaultConfigDir: string;
+    /** Where the send runs, so gws loads the `.env` there or above; the hook's own directory when not given. */
+    cwd?: string;
 }
 
 /** Why gws would send from another account than `binding`'s credentials file; null when it would not. */
@@ -1029,6 +1099,11 @@ export function accountRefusal(binding: AccountBinding, credentials: GwsCredenti
         return 'Email send refused: GOOGLE_WORKSPACE_CLI_TOKEN is set in the environment this command inherits, and gws ' +
             'sends with that access token ahead of GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE, from a mailbox the approval card ' +
             'does not name. Run the send from an environment without it.';
+    }
+    const dotenv = gwsDotenv(binding.cwd ?? '.');
+    if (dotenv !== null) {
+        return `Email send refused: gws loads ${dotenv}, which names a GOOGLE_WORKSPACE_ setting or is too large or unreadable here, so it may send ` +
+            'from a mailbox the approval card does not name. Run the send from a directory with no such file in it or above it.';
     }
     const { defaultConfigDir, credentialsFile } = binding;
     // Naming the directory gws would use anyway changes nothing, so it is weighed as that directory.

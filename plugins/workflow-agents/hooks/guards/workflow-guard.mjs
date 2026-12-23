@@ -3750,7 +3750,7 @@ function quoteBlock(text) {
 `).map((line) => `> ${line}`).join(`
 `);
 }
-var BREAKS_CODE_BLOCK = /^\s*(?:`{3,}|~{3,})|`{3,}|\{\{emoji:/im;
+var BREAKS_CODE_BLOCK = /(?=~)(?<=^\s*)~{3,}|`{3,}|\{\{emoji:/im;
 function messageBlock(text) {
   return BREAKS_CODE_BLOCK.test(text) ? quoteBlock(text) : ["```", defuse(text), "```"].join(`
 `);
@@ -5133,6 +5133,29 @@ function freshDirProblem(dir) {
     }
   }
 }
+function gwsDotenv(cwd) {
+  let start = pathResolve(cwd);
+  try {
+    start = realpathSync(start);
+  } catch (error) {
+    if (!absent(error))
+      return join(start, ".env");
+  }
+  for (let dir = start;; dir = dirname(dir)) {
+    const file = join(dir, ".env");
+    try {
+      if (statSync(file).isFile()) {
+        const text = boundedRead(file);
+        return text === null || /^(?![ \t]*#).*GOOGLE_WORKSPACE_/m.test(text) ? file : null;
+      }
+    } catch (error) {
+      if (!absent(error))
+        return file;
+    }
+    if (dir === dirname(dir))
+      return null;
+  }
+}
 function inEmptyDir(run) {
   const dir = mkdtempSync(join(tmpdir(), "gws-read-"));
   try {
@@ -5302,6 +5325,68 @@ function shellQuoted(text) {
 
 // plugins/workflow-agents/hooks/guards/email-gate-core.ts
 var GWS_EMAIL_SEND_RE = /\bgws\s+gmail\s+(?:\+(?:send|reply|reply-all|forward)|users\s+(?:messages|drafts)\s+send)\b/;
+var GWS_VALUE_OPTIONS = new Set(["--api-version", "--format", "--sanitize"]);
+var GMAIL_READ_HELPERS = new Set(["+read", "+triage", "+watch"]);
+var FILLED_IN = /[$`{}*?[\]]/;
+var NAMES_A_SEND = /(?<!\w)\+(?:send|reply|forward)\b|\b(?:messages|drafts)[\s'",]+send\b/;
+var READS_WORDS = new Set(["grep", "egrep", "fgrep", "rg", "ag", "cat", "echo", "printf", "sed", "awk", "head", "tail", "less", "ls", "git", "gh", "wc", "diff"]);
+var LOOSE_WORDS_MAX = 32;
+function gwsSends(words, lineNamesSend) {
+  let at = 0;
+  while (words[at]?.startsWith("--"))
+    at += words[at] === "--api-version" ? 2 : 1;
+  const service = words[at] ?? "";
+  if (/^(?:[${]|[`*]\w)/.test(service))
+    return lineNamesSend ? "send" : null;
+  if (service.split(":")[0] !== "gmail")
+    return null;
+  const rest = words.filter((_, i) => i !== at);
+  const named = [];
+  for (let i = 0;i < rest.length && named.length < 3; i++) {
+    if (!rest[i].startsWith("-"))
+      named.push(rest[i]);
+    else if (GWS_VALUE_OPTIONS.has(rest[i]))
+      i++;
+  }
+  const [first = "", second = "", third = ""] = named;
+  if (first.startsWith("+"))
+    return SEND_VERB.test(first) ? "send" : GMAIL_READ_HELPERS.has(first) ? null : "unread";
+  for (const [word, sends] of [[first, /^users$/], [second, /^(?:messages|drafts)$/], [third, /^send$/]]) {
+    if (FILLED_IN.test(word))
+      return "unread";
+    if (!sends.test(word))
+      return null;
+  }
+  return "send";
+}
+function mayGwsSend(text) {
+  if (GWS_EMAIL_SEND_RE.test(text))
+    return true;
+  if (!/\bgws\b/.test(text))
+    return false;
+  const lineNamesSend = NAMES_A_SEND.test(text);
+  const view = viewShell(text);
+  for (const c of view.commands) {
+    if (READS_WORDS.has(c.name))
+      continue;
+    const words = [c.name, ...c.argTexts].map((t) => evalWord(t, view, c.pos).value);
+    const at = words.findIndex((w) => /(?:^|\/)gws$/.test(w));
+    if (at >= 0 && gwsSends(words.slice(at + 1), lineNamesSend) !== null)
+      return true;
+  }
+  for (const m of text.matchAll(/\bgws(?=[\s'",)\\])/g)) {
+    const word = /(?:[^\s'",[\]()\\]|\\(?![\s'"\\])){1,256}/g;
+    word.lastIndex = m.index + 3;
+    const words = [];
+    for (let w = word.exec(text);w && words.length < LOOSE_WORDS_MAX; w = word.exec(text))
+      words.push(w[0]);
+    const step = text.slice(Math.max(0, m.index - 256), m.index).split(/[;&|({\n]/).at(-1).trim().split(/\s/)[0];
+    const listed = /^\\?['"]\s*,/.test(text.slice(m.index + 3, m.index + 10));
+    if (gwsSends(words, lineNamesSend && !READS_WORDS.has(step) && (listed || !words[0]?.startsWith("*"))) === "send")
+      return true;
+  }
+  return false;
+}
 var EMAIL_BYPASS_FLAGS = new Set(["--dry-run", "--draft", "--help", "-h"]);
 var NOT_A_PLAIN_COMMAND = /[;&|`$()<>{}\[\]*?!~#\\\n\t\r\0]/;
 var GWS_BOOLEAN_OPTIONS = new Set(["--html", "--dry-run", "--draft", "--help", "-h", "--no-original-attachments"]);
@@ -5518,7 +5603,7 @@ function noSendOption(command) {
   return named.length ? named.join(" and ") : undefined;
 }
 function gateEmailSend(command, env) {
-  if (!command || !GWS_EMAIL_SEND_RE.test(withoutStoredHeredocs(command)))
+  if (!command || !mayGwsSend(withoutStoredHeredocs(command)))
     return { action: "allow" };
   if (sendsNothing(command) !== null)
     return { action: "allow" };
@@ -5551,7 +5636,8 @@ function gateEmailSend(command, env) {
     credentialsFile,
     credentials: gwsCredentials(credentialsFile),
     configDir: shape.configDir,
-    defaultConfigDir: env.gwsConfigDir ?? defaultGwsConfigDir(env.cwd)
+    defaultConfigDir: env.gwsConfigDir ?? defaultGwsConfigDir(env.cwd),
+    cwd: env.cwd
   } : null;
   const refusedAccount = account ? accountRefusal(account, account.credentials) : null;
   if (shape?.sendsNothing && shape.verb !== null && shape.namesNoSend.some((w) => w !== "--draft"))
@@ -6037,11 +6123,15 @@ function leftOffRefusal(addresses, replyAll) {
   const list = addresses.join(",");
   return `Email reply refused: gws would leave off ${addresses.join(", ")}. The original message names ${addresses.length === 1 ? "that address" : "them"} ` + `in a ${replyAll ? "To, Cc or Reply-To" : "Reply-To"} header spelled another way (such as CC), which gws does not read. Run the send again ` + `with --cc ${list} added${replyAll ? `, or --remove ${list} if ${addresses.length === 1 ? "they should" : "they should all"} be left off` : ""}.`;
 }
-var SEND_ALONE = "Email send refused: run it as its own Bash command. That command may hold only the gws gmail call, with " + "GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE and, beside it when needed, GOOGLE_WORKSPACE_CLI_CONFIG_DIR (an absolute " + "path that does not exist yet) each set on it or exported on the line before, and, for the text, one " + "BODY=$(cat <<'EOF' \u2026 EOF) or BODY='\u2026' line before it. Make any folder, draft file or other step in a separate " + "Bash call first. Write values plainly: no globs, ~, $'\u2026', escapes, command substitution or other variables. " + "It may end with 2>&1 | tail -N or | head -N.";
+var SEND_ALONE = "Email send refused: run it as its own Bash command. That command may hold only the gws gmail call, with " + "GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE and, beside it when needed, GOOGLE_WORKSPACE_CLI_CONFIG_DIR (an absolute " + "path that does not exist yet) each set on it or exported on the line before, and, for the text, one " + "BODY=$(cat <<'EOF' \u2026 EOF) or BODY='\u2026' line before it. Make any folder, draft file or other step in a separate " + "Bash call first. Write values plainly: no globs, ~, $'\u2026', escapes, command substitution or other variables. " + "Write out the word after gws gmail (+send, +reply, +triage, users \u2026) with no option or variable before it, even " + "when the call only reads mail, since the gate refuses one it can't tell from a send. It may end with " + "2>&1 | tail -N or | head -N.";
 var FRESH_CONFIG_DIR = "an absolute path with no symlink in it that does not exist yet, a new one for each send, " + "so gws creates it empty and writes its token cache there";
 function accountRefusal(binding, credentials = gwsCredentials(binding.credentialsFile)) {
   if (process.env.GOOGLE_WORKSPACE_CLI_TOKEN) {
     return "Email send refused: GOOGLE_WORKSPACE_CLI_TOKEN is set in the environment this command inherits, and gws " + "sends with that access token ahead of GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE, from a mailbox the approval card " + "does not name. Run the send from an environment without it.";
+  }
+  const dotenv = gwsDotenv(binding.cwd ?? ".");
+  if (dotenv !== null) {
+    return `Email send refused: gws loads ${dotenv}, which names a GOOGLE_WORKSPACE_ setting or is too large or unreadable here, so it may send ` + "from a mailbox the approval card does not name. Run the send from a directory with no such file in it or above it.";
   }
   const { defaultConfigDir, credentialsFile } = binding;
   const configDir = binding.configDir === defaultConfigDir ? null : binding.configDir;
@@ -7821,7 +7911,7 @@ var SQL_TEXT_OPTIONS = {
   mysql: ["-e", "--execute"],
   duckdb: ["-c", "-s"]
 };
-var SQL_INCLUDE = /^\s*(!(?:source|load)|\\(?:ir|include_relative|i|include)|\.read|source)\s+('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s;]+)/gim;
+var SQL_INCLUDE = /(?=[!\\.s])(?<=^\s*)(!(?:source|load)|\\(?:ir|include_relative|i|include)|\.read|source)\s+('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s;]+)/gim;
 var SQL_INCLUDE_RELATIVE = new Set(["\\ir", "\\include_relative"]);
 function sqlIncludes(text, includingFile, snow = false) {
   const files = snow ? snowIncludes(text).files : [];
@@ -7879,6 +7969,10 @@ function snowStatementLines(text) {
       out += `;>
 `;
       i++;
+    } else if (to < 0 && spliced.startsWith("->>", i)) {
+      out += `;
+`;
+      i += 2;
     } else if (to < 0) {
       out += spliced[i] === ";" ? `;
 ` : spliced[i];
@@ -7957,6 +8051,13 @@ function withOptionValue(a) {
   if (a.startsWith("--") && a.includes("="))
     return [a, a.slice(a.indexOf("=") + 1)];
   return [a];
+}
+function sqlAsRun(client, text) {
+  if (client === "snow" && /\S\/\*|->>/.test(text))
+    return snowStatementLines(text)[0];
+  if (client === "mysql" && /--[^\s\x00-\x1f]/.test(text))
+    return text.replace(/-(?=-[^\s\x00-\x1f])/g, "- ");
+  return null;
 }
 function sqlInputOf(cmd) {
   const client = cmd.name === "snow" ? "snow" : cmd.name;
@@ -8052,6 +8153,9 @@ function sqlInputOf(cmd) {
   const fileReadsStdin = files.some((f) => f === "-" || namesStdin(f));
   if (fileReadsStdin)
     readsStdin = true;
+  const catFiles = [];
+  const isThere = (f) => !!sqlPathCandidates(f, cmd)?.some((path) => existsSync2(path));
+  const catReads = (f) => catFiles.includes(f) && catFiles.some((o) => basename2(o) === basename2(f) && isThere(o));
   if (readsStdin && (fileReadsStdin || !files.length) && !cmd.stdinTexts?.length) {
     const piped = flattenInput(cmd.pipedInput ?? (cmd.pos === undefined ? undefined : cmd.script?.pipedInto.get(cmd.pos)), cmd.script);
     if (piped.over || !spendTrace(cmd.script, textSize(piped.texts) + piped.catFiles.length))
@@ -8059,6 +8163,7 @@ function sqlInputOf(cmd) {
     else {
       texts.push(...piped.texts);
       files.push(...piped.catFiles);
+      catFiles.push(...piped.catFiles);
     }
   }
   if (client === "psql")
@@ -8087,8 +8192,8 @@ function sqlInputOf(cmd) {
       unreadable ??= f;
       continue;
     }
-    const named = /[$`]/.test(f);
-    if (candidates && !writes.length && (named || cmd.name === "snow" && commandFiles.has(f)) && !candidates.some((path) => existsSync2(path))) {
+    const named = /[$`]/.test(f) || commandFiles.has(f) && (cmd.name === "snow" || cmd.name === "psql" && f !== "-" && !catReads(f));
+    if (candidates && !writes.length && named && !isThere(f)) {
       unreadable ??= `${f}, ${SQL_PATH_MISSING}`;
     }
     for (const written of writes.map((w) => flattenInput(w, cmd.script))) {
@@ -8128,6 +8233,7 @@ function sqlInputOf(cmd) {
     unreadable ??= `${unclearInclude}, an include path the guard can't read as snow does`;
   if (pending.length)
     unreadable ??= pending[0];
+  texts.push(...texts.map((t) => sqlAsRun(client, t)).filter((t) => t !== null));
   return { texts, unreadable, argCounts, templatedInclude };
 }
 var sqlInputs = new WeakMap;
@@ -8623,6 +8729,7 @@ var RENDER_COMMANDS = new Map([
   ["workflows versions list", menu()],
   ["blueprints", read()],
   ["blueprints validate", read({ "--workspace": "value" })],
+  ["services update", proof({ "--auto-deploy": "switch" })],
   ["restart", proof()],
   ["deploys create", proof({ "--clear-cache": "switch", "--commit": "value", "--image": "value", "--wait": "switch" })],
   ["deploys cancel", proof()],
@@ -10905,7 +11012,7 @@ function scriptContextOf(ast, commands, command) {
   }));
   return { writes, pipedInto, cds, links, command };
 }
-var SQL_CLIENT_FILE_WRITE = /\\(?:(?:o|out|w|write|g|gx|copy|lo_export)\b|!)|\bGET\b|\bCOPY\b[\s\S]*?\bTO\b|\bINTO\s+(?:OUT|DUMP)FILE\b|^\s*\.(?:output|once|save|backup)\b/im;
+var SQL_CLIENT_FILE_WRITE = /\\(?:(?:o|out|w|write|g|gx|copy|lo_export)\b|!)|\bGET\b|\bCOPY\b[\s\S]*?\bTO\b|\bINTO\s+(?:OUT|DUMP)FILE\b|(?=\.)(?<=^\s*)\.(?:output|once|save|backup)\b/im;
 var SQL_CLIENT_OUTPUT_OPTION = /^(?:-o|--output|-L|--log-file|--tee)(?:=|$)/;
 function writesOwnOutput(cmd) {
   return cmd.args.some((a) => SQL_CLIENT_OUTPUT_OPTION.test(a) || cmd.name === "psql" && /^-[a-zA-Z]*[oL]/.test(a));
@@ -10984,7 +11091,7 @@ function hasPotentialVariableMutation(fragment, variable) {
     new RegExp(`\\bprintf\\b[^\\n;]*\\s-v\\s+${escaped}\\b`),
     new RegExp(`\\bfor\\s+${escaped}\\b`),
     new RegExp(`\\$\\{${escaped}(?::?=)`),
-    /(?:^|[;&|]\s*|\n\s*)(?:source|\.)\s+/m
+    /(?=[s.])(?<=^|[;&|]\s*|\n\s*)(?:source|\.)\s+/m
   ].some((rx) => rx.test(fragment));
 }
 function findEphemeralMktempVariables(command) {
@@ -12321,7 +12428,7 @@ function unfilledSnowTemplate(text, cmd, read = (sql) => sql) {
 }
 function snowTemplateReadings(text, cmd) {
   const spliced = snowLexed(text, true);
-  const exact = spliced.exact && !text.includes("://") && !/(?:^|;)\s*!/m.test(spliced.text) && !cmd.args.some((a) => a.startsWith("--retain-comments"));
+  const exact = spliced.exact && !text.includes("://") && !/(?=!)(?<=(?:^|;)\s*)!/m.test(spliced.text) && !cmd.args.some((a) => a.startsWith("--retain-comments"));
   return exact ? [spliced.text] : [text, spliced.text];
 }
 var SNOW_SQL_NO_VALUE_FLAGS = new Set([...SNOW_SQL_BARE_FLAGS, "-i", "--stdin", "-v", "-x", "--temporary-connection", "--retain-comments", "--single-transaction", "--local-only", "--no-prompt-exit-repl"]);
@@ -12622,7 +12729,7 @@ function trustedLoginConnection(cmd) {
 var DEV_ONLY_LOGIN = "dev-only login";
 var SNOW_TRANSACTION_BEGIN = /^BEGIN\s+(?:TRANSACTION|WORK)(?:\s+NAME\s*(?:[A-Za-z_][\w$]*|"[^"\n]*"))?$/i;
 var SNOW_BLOCK_BEGIN = /\bBEGIN\b/i;
-var SNOW_INDIRECT_SQL = /[$&]|<%|\{#|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bDECLARE\b|\bCALL\b|^\s*DO\b|[!\\]\w/im;
+var SNOW_INDIRECT_SQL = /[$&]|<%|\{#|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bDECLARE\b|\bCALL\b|(?=D)(?<=^\s*)DO\b|[!\\]\w/im;
 function snowBlockBegin(texts) {
   return texts.some((text) => {
     const { skeleton, openAt } = sqlSkeleton(text);
@@ -14910,7 +15017,7 @@ function ddWritesOnlyHere(cmd) {
 }
 var STATEMENT_MAX_CHARS = 4000;
 function splitsLikeSnow(sql) {
-  return !/[$`\\\u0085\x1c-\x1f]|\r(?!\n)|\/\/|\/\*|;\s*>|^\s*!/m.test(sql);
+  return !/[$`\\\u0085\x1c-\x1f]|\r(?!\n)|\/\/|\/\*|;\s*>|->>|(?=!)(?<=^\s*)!/m.test(sql);
 }
 var SNOWFLAKE_TEMP_TABLE_REPLACE = /\bCREATE[ \t]+OR[ \t]+REPLACE[ \t]+TEMP(?:ORARY)?[ \t]+TABLE\b/gi;
 function snowTempTablesAsSelect(sql) {
@@ -14942,7 +15049,7 @@ function keywordAnywhereIn(sql) {
   return null;
 }
 function snowLexed(sql, spliced = false, verbatim = false) {
-  let exact = !/[\u0085\x1c-\x1f]|\r(?!\n)|;\s*>|^\s*!/m.test(sql);
+  let exact = !/[\u0085\x1c-\x1f]|\r(?!\n)|;\s*>|(?=!)(?<=^\s*)!/m.test(sql);
   let out = "";
   let i = 0;
   while (i < sql.length) {
@@ -17137,7 +17244,7 @@ function defaultDbtTarget(cwd, cmd, profileOverride) {
   if (!profile || !profiles)
     return null;
   const block = profiles.split(new RegExp(`^${profile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:\\s*$`, "m"))[1];
-  return block?.split(/^\S/m)[0].match(/^\s+target:\s*['"]?([\w.-]+)/m)?.[1] ?? null;
+  return block?.split(/^\S/m)[0].match(/(?=t)(?<=^\s+)target:\s*['"]?([\w.-]+)/m)?.[1] ?? null;
 }
 var DBT_MACRO_MISSING = "a macro that isn't there yet";
 var DBT_VALUE_FLAGS = new Set(["--args", "--vars", "--target", "-t", "--profile", "--profiles-dir", "--project-dir", "--target-path", "--log-path"]);
@@ -17732,6 +17839,10 @@ ${rewrite.line}${password}`
         yield { cmd, reason, outer, moves, fix: devExpansion };
         continue;
       }
+      if ((cmd.name === "snow" || cmd.name === "psql") && reason.includes(SQL_PATH_MISSING)) {
+        yield { cmd, reason, outer, moves, fix: `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` };
+        continue;
+      }
       const unreadOnly = cmd.name === "psql" && ((u) => u !== null && reason === unreadSqlReason("PostgreSQL", u))(unreadSqlExpansion(cmd));
       const unresolved = cmd === outer && !unreadOnly ? unresolvedPgTargetFix(cmd) : null;
       if (unresolved !== null) {
@@ -17754,10 +17865,6 @@ ${rewrite.line}${password}`
       }
       if (dbtCommandOf(cmd) && reason.includes(DBT_MACRO_MISSING)) {
         yield { cmd, reason, outer, moves, fix: `${reason} Write the macro in one call, then run it in the next, and the guard reads it first.` };
-        continue;
-      }
-      if (cmd.name === "snow" && reason.includes(SQL_PATH_MISSING)) {
-        yield { cmd, reason, outer, moves, fix: `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` };
         continue;
       }
       const fix = !unreadOptionSql(cmd, reason) ? undefined : cmd.name === "psql" ? "psql SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -c. Write the SQL in -c with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: psql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask." : "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: snow sql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask.";
@@ -18675,7 +18782,7 @@ function checkoutRemoteRepo(dir, remote = "origin") {
     return null;
   }
   const section = new RegExp(String.raw`^\[remote\s+"${remote.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\]([^[]*)`, "m").exec(config);
-  const url = section ? /^\s*url\s*=\s*(.+)$/m.exec(section[1])?.[1].trim() : undefined;
+  const url = section ? /(?=u)(?<=^\s*)url\s*=\s*(.+)$/m.exec(section[1])?.[1].trim() : undefined;
   return url ? githubRepoOf(url) : null;
 }
 function checkoutRemoteRepos(dir) {
@@ -18689,7 +18796,7 @@ function checkoutRemoteRepos(dir) {
     return [null];
   }
   const names = [...config.matchAll(/^\[remote\s+"([^"]+)"\]/gm)].map((m) => m[1]);
-  const pushUrls = [...config.matchAll(/^\s*(?:pushRemote|pushDefault)\s*=\s*(.+)$/gim)].map((m) => m[1].trim()).filter((v) => !names.includes(v));
+  const pushUrls = [...config.matchAll(/(?=p)(?<=^\s*)(?:pushRemote|pushDefault)\s*=\s*(.+)$/gim)].map((m) => m[1].trim()).filter((v) => !names.includes(v));
   const repos = [...names.map((name) => checkoutRemoteRepo(dir, name)), ...pushUrls.map(githubRepoOf)];
   return repos.length ? repos : [null];
 }
@@ -18706,7 +18813,7 @@ function pushedSubmoduleRepos(args, dir) {
     return mode === "on-demand" || mode === "only" ? [null] : [];
   if (mode === undefined) {
     try {
-      mode = /^\[push\]([^[]*)/m.exec(readFileSync3(join4(dirs.commonDir, "config"), "utf-8"))?.[1].match(/^\s*recurseSubmodules\s*=\s*(\S+)/im)?.[1].toLowerCase();
+      mode = /^\[push\]([^[]*)/m.exec(readFileSync3(join4(dirs.commonDir, "config"), "utf-8"))?.[1].match(/(?=r)(?<=^\s*)recurseSubmodules\s*=\s*(\S+)/im)?.[1].toLowerCase();
     } catch {
       mode = undefined;
     }
@@ -18723,7 +18830,7 @@ function pushedSubmoduleRepos(args, dir) {
     return [];
   }
   const owners = checkoutRemoteRepos(dir).map((r) => r?.split("/")[0] ?? null);
-  return [...modules.matchAll(/^\s*url\s*=\s*(.+)$/gm)].flatMap((m) => {
+  return [...modules.matchAll(/(?=u)(?<=^\s*)url\s*=\s*(.+)$/gm)].flatMap((m) => {
     const url = m[1].trim();
     const sibling = /^\.\.\/([\w.-]+?)(?:\.git)?\/?$/.exec(url)?.[1];
     if (url.startsWith("."))

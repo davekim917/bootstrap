@@ -37,6 +37,9 @@ export const TEAM_SKILLS = [
   'team-retro',
 ];
 
+/** Scripts a skill runs, copied byte for byte. */
+const SKILL_SCRIPTS = ['team-retro/scripts/read-sessions.mjs'];
+
 const SHARED = [
   'workflow-contract.md',
   'cross-model-review.md',
@@ -70,6 +73,7 @@ function expectedFiles() {
     if (!fs.existsSync(source)) throw new Error(`missing canonical skill: ${source}`);
     files.set(path.join(skill, 'SKILL.md'), transformSkill(fs.readFileSync(source, 'utf8')));
   }
+  for (const name of SKILL_SCRIPTS) files.set(name, fs.readFileSync(path.join(CLAUDE_SKILLS, name), 'utf8'));
   for (const name of SHARED) {
     const source = path.join(CANONICAL_SHARED, name);
     if (!fs.existsSync(source)) throw new Error(`missing canonical shared contract: ${source}`);

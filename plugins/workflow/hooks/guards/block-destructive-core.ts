@@ -1306,7 +1306,7 @@ const SQL_TEXT_OPTIONS: Record<string, string[]> = {
 };
 // Client commands inside SQL text that run another file: snow `!source`/`!load`,
 // psql `\i`/`\ir`/`\include`, sqlite `.read`, mysql `source`.
-const SQL_INCLUDE = /^\s*(!(?:source|load)|\\(?:ir|include_relative|i|include)|\.read|source)\s+('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s;]+)/gim;
+const SQL_INCLUDE = /(?=[!\\.s])(?<=^\s*)(!(?:source|load)|\\(?:ir|include_relative|i|include)|\.read|source)\s+('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s;]+)/gim;
 // psql's \ir and \include_relative resolve a relative name against the including file's directory.
 const SQL_INCLUDE_RELATIVE = new Set(['\\ir', '\\include_relative']);
 
@@ -1380,6 +1380,10 @@ function snowStatementLines(text: string): string[] {
             // `;>` ends a statement snow runs asynchronously; the next one starts after it.
             out += ';>\n';
             i++;
+        } else if (to < 0 && spliced.startsWith('->>', i)) {
+            // Snowflake runs what follows the flow operator as a statement of its own.
+            out += ';\n';
+            i += 2;
         } else if (to < 0) {
             out += spliced[i] === ';' ? ';\n' : spliced[i];
         } else {
@@ -1468,6 +1472,18 @@ function withOptionValue(a: string): string[] {
     }
     if (a.startsWith('--') && a.includes('=')) return [a, a.slice(a.indexOf('=') + 1)];
     return [a];
+}
+
+/**
+ * `text` with its statements where the client or server puts them, when the scanner would read them elsewhere; null when
+ * it reads the same ones. It is scanned beside the text as written, never in place of it.
+ */
+function sqlAsRun(client: string, text: string): string | null {
+    // The connector drops a block comment, which joins the words around it, and Snowflake runs both sides of `->>`.
+    if (client === 'snow' && /\S\/\*|->>/.test(text)) return snowStatementLines(text)[0];
+    // MySQL starts a `--` comment only before a blank; anywhere else it is two minus signs, and the line goes on.
+    if (client === 'mysql' && /--[^\s\x00-\x1f]/.test(text)) return text.replace(/-(?=-[^\s\x00-\x1f])/g, '- ');
+    return null;
 }
 
 /**
@@ -1568,6 +1584,10 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
     };
     const fileReadsStdin = files.some(f => f === '-' || namesStdin(f));
     if (fileReadsStdin) readsStdin = true;
+    // A cat in a directory the line leaves open is listed once for each it may run in; one of those files is enough.
+    const catFiles: string[] = [];
+    const isThere = (f: string) => !!sqlPathCandidates(f, cmd)?.some(path => existsSync(path));
+    const catReads = (f: string) => catFiles.includes(f) && catFiles.some(o => basename(o) === basename(f) && isThere(o));
     // Other files beside the one naming stdin don't stop the client reading it.
     if (readsStdin && (fileReadsStdin || !files.length) && !(cmd.stdinTexts?.length)) {
         const piped = flattenInput(cmd.pipedInput ?? (cmd.pos === undefined ? undefined : cmd.script?.pipedInto.get(cmd.pos)), cmd.script);
@@ -1575,6 +1595,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
         else {
             texts.push(...piped.texts);
             files.push(...piped.catFiles);
+            catFiles.push(...piped.catFiles);
         }
     }
 
@@ -1605,9 +1626,9 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
             continue;
         }
         // A file that isn't there may be generated on the line by a writer the guard doesn't model (cp, curl, a script).
-        // A written-out path keeps running on every client but snow.
-        const named = /[$`]/.test(f);
-        if (candidates && !writes.length && (named || (cmd.name === 'snow' && commandFiles.has(f))) && !candidates.some(path => existsSync(path))) {
+        // A written-out path keeps running on every client but snow and psql, where `-` is psql's own stdin.
+        const named = /[$`]/.test(f) || (commandFiles.has(f) && (cmd.name === 'snow' || (cmd.name === 'psql' && f !== '-' && !catReads(f))));
+        if (candidates && !writes.length && named && !isThere(f)) {
             unreadable ??= `${f}, ${SQL_PATH_MISSING}`;
         }
         for (const written of writes.map(w => flattenInput(w, cmd.script))) {
@@ -1648,6 +1669,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
     const unclearInclude = client === 'snow' ? texts.map(t => snowIncludes(t).unclear).find(u => u !== null) : undefined;
     if (unclearInclude) unreadable ??= `${unclearInclude}, an include path the guard can't read as snow does`;
     if (pending.length) unreadable ??= pending[0];
+    texts.push(...texts.map(t => sqlAsRun(client, t)).filter(t => t !== null));
     return { texts, unreadable, argCounts, templatedInclude };
 }
 const sqlInputs = new WeakMap<ResolvedCommand, SqlInput>();
@@ -2200,6 +2222,7 @@ const RENDER_COMMANDS = new Map<string, RenderEntry>([
     ['workflows tasks runs', menu()], ['workflows tasks runs list', read({ ...LOCAL_WORKFLOW_FLAGS, '--task': 'value' })],
     ['workflows tasks runs show', read(LOCAL_WORKFLOW_FLAGS)], ['workflows versions', menu()], ['workflows versions list', menu()],
     ['blueprints', read()], ['blueprints validate', read({ '--workspace': 'value' })],
+    ['services update', proof({ '--auto-deploy': 'switch' })],
     ['restart', proof()], ['deploys create', proof({ '--clear-cache': 'switch', '--commit': 'value', '--image': 'value', '--wait': 'switch' })],
     ['deploys cancel', proof()], ['jobs create', proof({ '--plan-id': 'value', '--start-command': 'value' })], ['jobs cancel', proof()],
     ['services delete', proof()], ['postgres delete', proof()], ['postgres suspend', proof()], ['postgres resume', proof()],
@@ -4349,7 +4372,7 @@ function scriptContextOf(ast: any, commands: ResolvedCommand[], command: string)
 
 // A SQL client's own ways of writing a file: psql's \o, \w, \g, \copy, \lo_export and a \! shell command; snow's GET; COPY … TO and INTO OUTFILE,
 // which a database on this host writes where the client can read; sqlite3's .output, .once, .save and .backup.
-const SQL_CLIENT_FILE_WRITE = /\\(?:(?:o|out|w|write|g|gx|copy|lo_export)\b|!)|\bGET\b|\bCOPY\b[\s\S]*?\bTO\b|\bINTO\s+(?:OUT|DUMP)FILE\b|^\s*\.(?:output|once|save|backup)\b/im;
+const SQL_CLIENT_FILE_WRITE = /\\(?:(?:o|out|w|write|g|gx|copy|lo_export)\b|!)|\bGET\b|\bCOPY\b[\s\S]*?\bTO\b|\bINTO\s+(?:OUT|DUMP)FILE\b|(?=\.)(?<=^\s*)\.(?:output|once|save|backup)\b/im;
 const SQL_CLIENT_OUTPUT_OPTION = /^(?:-o|--output|-L|--log-file|--tee)(?:=|$)/;
 
 /** True when a SQL client's options name a file it writes its output or a log to. */
@@ -4455,7 +4478,7 @@ function hasPotentialVariableMutation(fragment: string, variable: string): boole
         new RegExp(`\\bprintf\\b[^\\n;]*\\s-v\\s+${escaped}\\b`),
         new RegExp(`\\bfor\\s+${escaped}\\b`),
         new RegExp(`\\$\\{${escaped}(?::?=)`),
-        /(?:^|[;&|]\s*|\n\s*)(?:source|\.)\s+/m,
+        /(?=[s.])(?<=^|[;&|]\s*|\n\s*)(?:source|\.)\s+/m,
     ].some(rx => rx.test(fragment));
 }
 
@@ -6016,7 +6039,7 @@ function unfilledSnowTemplate(text: string, cmd: ResolvedCommand, read: (sql: st
  */
 function snowTemplateReadings(text: string, cmd: ResolvedCommand): string[] {
     const spliced = snowLexed(text, true);
-    const exact = spliced.exact && !text.includes('://') && !/(?:^|;)\s*!/m.test(spliced.text)
+    const exact = spliced.exact && !text.includes('://') && !/(?=!)(?<=(?:^|;)\s*)!/m.test(spliced.text)
         && !cmd.args.some(a => a.startsWith('--retain-comments'));
     return exact ? [spliced.text] : [text, spliced.text];
 }
@@ -6410,7 +6433,7 @@ export const DEV_ONLY_LOGIN = 'dev-only login';
 // Read on the statement's skeleton, where a quoted name is blanked.
 const SNOW_TRANSACTION_BEGIN = /^BEGIN\s+(?:TRANSACTION|WORK)(?:\s+NAME\s*(?:[A-Za-z_][\w$]*|"[^"\n]*"))?$/i;
 const SNOW_BLOCK_BEGIN = /\bBEGIN\b/i;
-const SNOW_INDIRECT_SQL = /[$&]|<%|\{#|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bDECLARE\b|\bCALL\b|^\s*DO\b|[!\\]\w/im;
+const SNOW_INDIRECT_SQL = /[$&]|<%|\{#|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bDECLARE\b|\bCALL\b|(?=D)(?<=^\s*)DO\b|[!\\]\w/im;
 
 /**
  * Whether a `snow sql` step's SQL has a BEGIN that can open a Snowflake Scripting block: one outside literals and comments
@@ -8872,12 +8895,12 @@ const STATEMENT_MAX_CHARS = 4000;
  * True when Snowflake's connector splits `sql` into the statements the guard's scanner sees. The connector treats `//`
  * as a comment (except in a word holding `://`), `\\` as an escape in quotes, a line starting with `!` as a client
  * command that ends the statement before it, and `;>` as an async statement end; neither it nor Snowflake treats
- * `$tag$` or a backtick as a quote. A lone carriage return ends a line when snow reads a file but not in the scanner,
+ * `$tag$` or a backtick as a quote. Snowflake runs each side of a `->>` as a statement. A lone carriage return ends a line when snow reads a file but not in the scanner,
  * and the connector strips U+0085 and U+001C–U+001F as whitespace the scanner keeps.
  * Text holding any of them can hide a statement from the scanner.
  */
 function splitsLikeSnow(sql: string): boolean {
-    return !/[$`\\\u0085\x1c-\x1f]|\r(?!\n)|\/\/|\/\*|;\s*>|^\s*!/m.test(sql);
+    return !/[$`\\\u0085\x1c-\x1f]|\r(?!\n)|\/\/|\/\*|;\s*>|->>|(?=!)(?<=^\s*)!/m.test(sql);
 }
 
 // Only spaces and tabs may sit between the words. A comment, literal or line end between them could put part of the
@@ -8939,7 +8962,7 @@ function keywordAnywhereIn(sql: string): DestructiveMatch | null {
  * carriage return, U+0085 or U+001C–U+001F, `;>`, a line starting with `!`).
  */
 function snowLexed(sql: string, spliced = false, verbatim = false): { text: string; exact: boolean } {
-    let exact = !/[\u0085\x1c-\x1f]|\r(?!\n)|;\s*>|^\s*!/m.test(sql);
+    let exact = !/[\u0085\x1c-\x1f]|\r(?!\n)|;\s*>|(?=!)(?<=^\s*)!/m.test(sql);
     let out = '';
     let i = 0;
     while (i < sql.length) {
@@ -11104,7 +11127,7 @@ function defaultDbtTarget(cwd: string | undefined, cmd: ResolvedCommand, profile
     const profiles = readConfigFile(dbtProfilesFile(cmd, cwd));
     if (!profile || !profiles) return null;
     const block = profiles.split(new RegExp(`^${profile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\s*$`, 'm'))[1];
-    return block?.split(/^\S/m)[0].match(/^\s+target:\s*['"]?([\w.-]+)/m)?.[1] ?? null;
+    return block?.split(/^\S/m)[0].match(/(?=t)(?<=^\s+)target:\s*['"]?([\w.-]+)/m)?.[1] ?? null;
 }
 
 const DBT_MACRO_MISSING = "a macro that isn't there yet";
@@ -11776,6 +11799,10 @@ function* gatedSteps(
                 yield { cmd, reason, outer, moves, fix: devExpansion };
                 continue;
             }
+            if ((cmd.name === 'snow' || cmd.name === 'psql') && reason.includes(SQL_PATH_MISSING)) {
+                yield { cmd, reason, outer, moves, fix: `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` };
+                continue;
+            }
             // SQL the guard can't read, with no write it can see, goes to an approver whatever the server: only a write it
             // found is refused for a server it can't name.
             const unreadOnly = cmd.name === 'psql' && ((u) => u !== null && reason === unreadSqlReason('PostgreSQL', u))(unreadSqlExpansion(cmd));
@@ -11800,10 +11827,6 @@ function* gatedSteps(
             }
             if (dbtCommandOf(cmd) && reason.includes(DBT_MACRO_MISSING)) {
                 yield { cmd, reason, outer, moves, fix: `${reason} Write the macro in one call, then run it in the next, and the guard reads it first.` };
-                continue;
-            }
-            if (cmd.name === 'snow' && reason.includes(SQL_PATH_MISSING)) {
-                yield { cmd, reason, outer, moves, fix: `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` };
                 continue;
             }
             const fix = !unreadOptionSql(cmd, reason) ? undefined
@@ -13377,7 +13400,7 @@ function checkoutRemoteRepo(dir: string, remote = 'origin'): string | null {
         return null;
     }
     const section = new RegExp(String.raw`^\[remote\s+"${remote.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\]([^[]*)`, 'm').exec(config);
-    const url = section ? /^\s*url\s*=\s*(.+)$/m.exec(section[1])?.[1].trim() : undefined;
+    const url = section ? /(?=u)(?<=^\s*)url\s*=\s*(.+)$/m.exec(section[1])?.[1].trim() : undefined;
     return url ? githubRepoOf(url) : null;
 }
 
@@ -13396,7 +13419,7 @@ function checkoutRemoteRepos(dir: string): Array<string | null> {
     }
     const names = [...config.matchAll(/^\[remote\s+"([^"]+)"\]/gm)].map(m => m[1]);
     // A branch's pushRemote or the remote.pushDefault may be a URL no named remote holds (gh pr checkout sets one).
-    const pushUrls = [...config.matchAll(/^\s*(?:pushRemote|pushDefault)\s*=\s*(.+)$/gim)].map(m => m[1].trim()).filter(v => !names.includes(v));
+    const pushUrls = [...config.matchAll(/(?=p)(?<=^\s*)(?:pushRemote|pushDefault)\s*=\s*(.+)$/gim)].map(m => m[1].trim()).filter(v => !names.includes(v));
     const repos = [...names.map(name => checkoutRemoteRepo(dir, name)), ...pushUrls.map(githubRepoOf)];
     return repos.length ? repos : [null];
 }
@@ -13417,7 +13440,7 @@ function pushedSubmoduleRepos(args: string[], dir: string): Array<string | null>
     if (mode === undefined) {
         try {
             mode = /^\[push\]([^[]*)/m.exec(readFileSync(join(dirs.commonDir, 'config'), 'utf-8'))?.[1]
-                .match(/^\s*recurseSubmodules\s*=\s*(\S+)/im)?.[1].toLowerCase();
+                .match(/(?=r)(?<=^\s*)recurseSubmodules\s*=\s*(\S+)/im)?.[1].toLowerCase();
         } catch {
             mode = undefined;
         }
@@ -13433,7 +13456,7 @@ function pushedSubmoduleRepos(args: string[], dir: string): Array<string | null>
     }
     // A relative URL (`../core.git`) names a sibling of the parent's own repository on the same owner.
     const owners = checkoutRemoteRepos(dir).map(r => r?.split('/')[0] ?? null);
-    return [...modules.matchAll(/^\s*url\s*=\s*(.+)$/gm)].flatMap(m => {
+    return [...modules.matchAll(/(?=u)(?<=^\s*)url\s*=\s*(.+)$/gm)].flatMap(m => {
         const url = m[1].trim();
         const sibling = /^\.\.\/([\w.-]+?)(?:\.git)?\/?$/.exec(url)?.[1];
         if (url.startsWith('.')) return sibling ? owners.map(o => (o ? `${o}/${sibling}`.toLowerCase() : null)) : [null];

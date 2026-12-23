@@ -77,13 +77,16 @@ function linksIn(repo) {
   return links;
 }
 
-/** Each YAML text as { value } or { error }, parsed by bun, the YAML parser this repository already runs on. */
+/**
+ * Each YAML text as { value } or { error }, parsed by bun, the YAML parser this repository already runs on. The texts
+ * are arguments because in a Codex sandbox a child that Node's spawnSync feeds never sees the end of its stdin.
+ */
 function parseYaml(texts) {
-  const program = `const texts = JSON.parse(await Bun.stdin.text());
-    console.log(JSON.stringify(texts.map((text) => {
-      try { return { value: Bun.YAML.parse(text) }; } catch (error) { return { error: error.message }; }
+  const program = `console.log(JSON.stringify(process.argv.slice(1).map((arg) => {
+      try { return { value: Bun.YAML.parse(JSON.parse(arg)) }; } catch (error) { return { error: error.message }; }
     })));`;
-  const run = spawnSync('bun', ['-e', program], { input: JSON.stringify(texts), encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  const args = ['-e', program, ...texts.map((text) => JSON.stringify(text))];
+  const run = spawnSync('bun', args, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   if (run.status !== 0) throw new Error(`bun, which parses the skill frontmatter, failed: ${run.error?.message ?? run.stderr}`);
   return JSON.parse(run.stdout);
 }
