@@ -520,11 +520,10 @@ describe('a dbt step that signs in as the verified dev login', () => {
         expect(run('dbt build --select orders')).toBe('allow');
     });
 
-    test('an account the scope entry names for dbt counts as the login\'s', () => {
+    test('only the account the login was checked on counts, not one the scope entry names for dbt', () => {
         writeProfiles(PROFILES.replace('account: ACME-DEV1', 'account: acme'));
-        expect(run(`${PINNED()} --full-refresh`)).toBe('gate');
         writeFileSync(scopeFile, JSON.stringify({ snowflake: [{ connection: 'acme_dev', databases: ['dev_db'], dbtAccounts: ['acme'], login: { user: 'AGENT_DEV_USER', account: 'ACME-DEV1', verifiedUntil: hours(24) } }] }));
-        expect(run(`${PINNED()} --full-refresh`)).toBe('allow');
+        expect(run(`${PINNED()} --full-refresh`)).toBe('gate');
     });
 
     test.each([
@@ -537,6 +536,8 @@ describe('a dbt step that signs in as the verified dev login', () => {
         ['another profiles directory under dbt\'s newer name', 'DBT_ENGINE_PROFILES_DIR=/srv/profiles dbt run --full-refresh'],
         ['a target from the environment', 'DBT_TARGET=admin dbt run --full-refresh'],
         ['a target exported first', 'export DBT_TARGET=admin; dbt run --full-refresh'],
+        ['a folder the line does not spell out', 'cd /srv/dbt*/ && dbt run --full-refresh --target dev'],
+        ['a folder in a variable the line does not set', 'cd "$P" && dbt run --full-refresh'],
         ['a target in a variable', 'dbt --target $T run --profiles-dir @dbt --full-refresh'],
         ['a retry, whose target is the saved run\'s', 'dbt --target dev retry --profiles-dir @dbt'],
         ['a macro held for the SQL in it', 'dbt --target dev run-operation --profiles-dir @dbt wipe'],

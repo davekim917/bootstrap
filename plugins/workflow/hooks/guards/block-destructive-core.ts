@@ -6171,11 +6171,11 @@ function configLocked(file: string): boolean {
 export const devLoginTestHooks = { configLocked };
 
 /**
- * True when `section`, a connection or dbt output read from the locked `file` in HOME, signs in as `login` on one of
- * `accounts` with a key pair, and a check of that login's grants vouched for it recently. Snowflake then refuses every
+ * True when `section`, a connection or dbt output read from the locked `file` in HOME, signs in as `login`, on its
+ * account, with a key pair, and a check of that login's grants vouched for it recently. Snowflake then refuses every
  * statement this guard gates outside the dev databases, so no SQL needs reading.
  */
-function trustedDevLogin(section: unknown, file: string, login: DevLogin | undefined, accounts: string[]): boolean {
+function trustedDevLogin(section: unknown, file: string, login: DevLogin | undefined): boolean {
     if (!login?.verifiedUntil || !section || typeof section !== 'object' || Array.isArray(section)) return false;
     const until = Date.parse(login.verifiedUntil);
     if (!Number.isFinite(until) || until <= Date.now() || until > Date.now() + DEV_LOGIN_MAX_HORIZON_MS) return false;
@@ -6188,7 +6188,7 @@ function trustedDevLogin(section: unknown, file: string, login: DevLogin | undef
     if (!Object.entries(section).every(([k, v]) => trustedConnectionEntry(k, v))) return false;
     const get = (k: string) => (section as Record<string, string>)[k];
     return get('user')?.toUpperCase() === login.user.toUpperCase()
-        && accounts.some(a => a.toUpperCase() === get('account')?.toUpperCase())
+        && get('account')?.toUpperCase() === login.account.toUpperCase()
         && get('authenticator')?.toUpperCase() === 'SNOWFLAKE_JWT'
         && Boolean(get('private_key_path') ?? get('private_key_file'));
 }
@@ -6676,7 +6676,7 @@ export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand
     const trusted = topLevel ? trustedLoginConnection(cmd) : null;
     const trustedEntry = trusted === null ? undefined : scope.snowflake.find(e => e.connection === trusted);
     if (trustedEntry && !trustedEntry.connection.includes('.') && stepEnvironmentProven(command, cmd)
-        && trustedDevLogin(snowConnectionSection(trustedEntry.connection), snowConnectionsFile(), trustedEntry.login, [trustedEntry.login?.account ?? ''])) {
+        && trustedDevLogin(snowConnectionSection(trustedEntry.connection), snowConnectionsFile(), trustedEntry.login)) {
         return `snowflake connection ${trustedEntry.connection}, ${DEV_ONLY_LOGIN} ${trustedEntry.login!.user}`;
     }
     const plain = plainSnowSql(cmd, commands, command, true, true, waive);
@@ -10328,8 +10328,7 @@ function dbtDevLogin(cmd: ResolvedCommand): { user: string; words: string[]; pin
     const target = flag ?? profiles[0]?.target;
     const users = new Set(profiles.map(p => p?.outputs?.[target]).filter(o => o !== undefined).map(output => {
         const { type, threads, query_tag, ...connection } = output ?? {};
-        return scope.snowflake.find(e => type === 'snowflake'
-            && trustedDevLogin(connection, file, e.login, [e.login?.account ?? '', ...(e.dbtAccounts ?? [])]))?.login?.user;
+        return scope.snowflake.find(e => type === 'snowflake' && trustedDevLogin(connection, file, e.login))?.login?.user;
     }));
     const [user] = users;
     if (users.size !== 1 || user === undefined) return null;
@@ -10340,7 +10339,8 @@ function dbtDevLogin(cmd: ResolvedCommand): { user: string; words: string[]; pin
     const pinned = words.every((w, i) => cmd.args[i] === w) && !rest.some(a => /^-(?:-[^=]*)?[$`]/.test(a))
         && [...flagValues(rest, ['--profiles-dir']), ...others].every(d => d === dirname(file));
     const steers = /^(?:HOME|DBT_(?:ENGINE_)?(?:TARGET|PROFILES_DIR))$/;
-    const meant = (sqlPathCandidates('.', cmd) ?? ['/']).every(d => dbtProfilesFile(cmd, d) === file)
+    // A folder the line doesn't show may hold a project that signs in with a profiles file of its own.
+    const meant = !!sqlPathCandidates('.', cmd)?.every(d => dbtProfilesFile(cmd, d) === file)
         && (flag !== undefined || (process.env.DBT_TARGET === undefined && profiles.every(p => p?.target === target)))
         && !cmd.env?.some(e => steers.test(e.split('=')[0])) && !exportsOnLine(cmd, steers);
     return { user, words, pinned, meant };

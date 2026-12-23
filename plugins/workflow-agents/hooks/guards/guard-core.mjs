@@ -12517,7 +12517,7 @@ function configLocked(file) {
   }
 }
 var devLoginTestHooks = { configLocked };
-function trustedDevLogin(section, file, login, accounts) {
+function trustedDevLogin(section, file, login) {
   if (!login?.verifiedUntil || !section || typeof section !== "object" || Array.isArray(section))
     return false;
   const until = Date.parse(login.verifiedUntil);
@@ -12532,7 +12532,7 @@ function trustedDevLogin(section, file, login, accounts) {
   if (!Object.entries(section).every(([k, v]) => trustedConnectionEntry(k, v)))
     return false;
   const get = (k) => section[k];
-  return get("user")?.toUpperCase() === login.user.toUpperCase() && accounts.some((a) => a.toUpperCase() === get("account")?.toUpperCase()) && get("authenticator")?.toUpperCase() === "SNOWFLAKE_JWT" && Boolean(get("private_key_path") ?? get("private_key_file"));
+  return get("user")?.toUpperCase() === login.user.toUpperCase() && get("account")?.toUpperCase() === login.account.toUpperCase() && get("authenticator")?.toUpperCase() === "SNOWFLAKE_JWT" && Boolean(get("private_key_path") ?? get("private_key_file"));
 }
 var SNOW_ENVIRONMENT_NAME = /^(?:HOME|PATH|EXECIGNORE|SNOWFLAKE_\w*|PYTHON\w*|LD_\w+)$/;
 var SNOW_CONNECTOR_NAME = /^(?:TMPDIR|NETRC|VIRTUAL_ENV|EDITOR|_?SNOW\w*|SF_\w*|CORTEX_\w+|PRIVATE_KEY\w*|XDG_\w+|SSL\w*|REQUESTS_\w+|CURL_\w+|AWS_\w+|AZURE_\w+|IDENTITY_\w+|MANAGED_IDENTITY\w*|GOOGLE_\w+|PIP_\w+|CONDA_\w+|ARROW_\w+|[A-Za-z]+_[Pp][Rr][Oo][Xx][Yy])$/;
@@ -12961,7 +12961,7 @@ function devScopeTargetOf(cmd, commands, command, topLevel = true, waive = {}) {
     return null;
   const trusted = topLevel ? trustedLoginConnection(cmd) : null;
   const trustedEntry = trusted === null ? undefined : scope.snowflake.find((e) => e.connection === trusted);
-  if (trustedEntry && !trustedEntry.connection.includes(".") && stepEnvironmentProven(command, cmd) && trustedDevLogin(snowConnectionSection(trustedEntry.connection), snowConnectionsFile(), trustedEntry.login, [trustedEntry.login?.account ?? ""])) {
+  if (trustedEntry && !trustedEntry.connection.includes(".") && stepEnvironmentProven(command, cmd) && trustedDevLogin(snowConnectionSection(trustedEntry.connection), snowConnectionsFile(), trustedEntry.login)) {
     return `snowflake connection ${trustedEntry.connection}, ${DEV_ONLY_LOGIN} ${trustedEntry.login.user}`;
   }
   const plain = plainSnowSql(cmd, commands, command, true, true, waive);
@@ -16506,7 +16506,7 @@ function dbtDevLogin(cmd) {
   const target = flag ?? profiles[0]?.target;
   const users = new Set(profiles.map((p) => p?.outputs?.[target]).filter((o) => o !== undefined).map((output) => {
     const { type, threads, query_tag, ...connection } = output ?? {};
-    return scope.snowflake.find((e) => type === "snowflake" && trustedDevLogin(connection, file, e.login, [e.login?.account ?? "", ...e.dbtAccounts ?? []]))?.login?.user;
+    return scope.snowflake.find((e) => type === "snowflake" && trustedDevLogin(connection, file, e.login))?.login?.user;
   }));
   const [user] = users;
   if (users.size !== 1 || user === undefined)
@@ -16516,7 +16516,7 @@ function dbtDevLogin(cmd) {
   const others = rest.some((a) => /[$`]/.test(a)) ? [...(cmd.script?.command ?? cmd.raw).matchAll(/--profiles-dir[ =]?["']?([^\s;&|()<>"']*)/g)].map((m) => m[1]) : [];
   const pinned = words.every((w, i) => cmd.args[i] === w) && !rest.some((a) => /^-(?:-[^=]*)?[$`]/.test(a)) && [...flagValues(rest, ["--profiles-dir"]), ...others].every((d) => d === dirname4(file));
   const steers = /^(?:HOME|DBT_(?:ENGINE_)?(?:TARGET|PROFILES_DIR))$/;
-  const meant = (sqlPathCandidates(".", cmd) ?? ["/"]).every((d) => dbtProfilesFile(cmd, d) === file) && (flag !== undefined || process.env.DBT_TARGET === undefined && profiles.every((p) => p?.target === target)) && !cmd.env?.some((e) => steers.test(e.split("=")[0])) && !exportsOnLine(cmd, steers);
+  const meant = !!sqlPathCandidates(".", cmd)?.every((d) => dbtProfilesFile(cmd, d) === file) && (flag !== undefined || process.env.DBT_TARGET === undefined && profiles.every((p) => p?.target === target)) && !cmd.env?.some((e) => steers.test(e.split("=")[0])) && !exportsOnLine(cmd, steers);
   return { user, words, pinned, meant };
 }
 function dbtSavedRun(cmd, project) {
