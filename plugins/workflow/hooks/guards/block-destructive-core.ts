@@ -6239,18 +6239,18 @@ function staysOneWord(word: string): boolean {
 }
 
 /**
- * Whether the file `target` names at `at` is one snow neither reads nor runs: every path it can be is outside a hidden
- * directory, where snow's config and the shell's startup files are, the directories on PATH and the one snow is
- * installed in. A link the line makes could lead to any of them.
+ * Whether the file `target` names at `at` is outside what configures or runs snow: a hidden directory, where its config
+ * and the shell's startup files are, the directories on PATH and the one snow is installed in. A link `ln` makes on the
+ * line, or a path under /proc, could lead to any of them.
  */
-function unreadBySnow(target: string, at: ResolvedCommand): boolean {
+function outsideSnowSetup(target: string, at: ResolvedCommand): boolean {
     if ((/['\\]/.test(target) && /[$`]/.test(target)) || /\bln\b/.test(at.script?.command ?? '')) return false;
     const programs = (process.env.PATH ?? '').split(':');
     if (!programs.every(d => d.startsWith('/'))) return false;
     const snow = programs.map(d => join(d, 'snow')).find(p => existsSync(p));
     const kept = [...programs.map(physicalPath), ...(snow ? [dirname(dirname(physicalPath(snow)))] : [])];
-    const paths = sqlPathCandidates(shellUnquote(target), at)?.map(physicalPath);
-    return !!paths && paths.every(p => !/\/\./.test(p) && !kept.some(k => p.startsWith(k.replace(/\/?$/, '/'))));
+    const paths = sqlPathCandidates(shellUnquote(target), at)?.flatMap(p => [p, physicalPath(p)]);
+    return !!paths && paths.every(p => !/\/\.|^\/proc\//.test(p) && !kept.some(k => p.startsWith(k.replace(/\/?$/, '/'))));
 }
 
 /** Whether a plain assignment to `name` stays in this shell: the environment doesn't hold it, `steering` doesn't match it, and bash gives it no meaning of its own. */
@@ -6290,9 +6290,11 @@ function stepEnvironmentProven(command: string, step: ResolvedCommand, steering 
         return assignsNothing(text) && !/\$\(|`|[<>]\(/.test(text);
     };
     const nameOf = (n: Node) => (n.name as { text?: string } | undefined)?.text;
-    // A file echo or printf writes changes no environment, as cat's doesn't, unless the snow step could read or run it.
+    // A file echo or printf writes changes no environment, as cat's doesn't. It counts only before a snow step that reads
+    // no SQL file or stdin, which could be that file under another name.
+    const readsNoFile = step.name === 'snow' && !step.args.some(a => /^(?:-f|-i|--filename|--stdin)/.test(a));
     const writesAside = (n: Node) => outputs(n).every(r => discards(r)
-        || (step.name === 'snow' && ['>', '>>', '>|', '&>', '&>>'].includes(r.operator ?? '') && unreadBySnow(String(r.target?.text ?? ''), { ...step, pos: n.pos })));
+        || (readsNoFile && ['>', '>>', '>|', '&>', '&>>'].includes(r.operator ?? '') && outsideSnowSetup(String(r.target?.text ?? ''), { ...step, pos: n.pos })));
     // printf is not here: its `-v NAME` and `%n` both assign.
     const printing = (n: Node): boolean => n.type === 'Command' && nameOf(n) === 'echo' && !(n.prefix ?? []).length && writesAside(n)
         && (n.suffix ?? []).every(w => runsNothing(w?.text));
@@ -6547,7 +6549,7 @@ function snowLineVariables(step: ResolvedCommand, command: string, anyUse = fals
         if (paths.some(w => mention.test(String(w.text ?? '')) && !exact(w))) return null;
         const all = new RegExp(mention.source, 'g');
         // Another command may write or replace the file the variable names.
-        if ([...command.matchAll(all)].some(u => !ownSpans.some(s => within(u.index!, s))) && !unreadBySnow(value, step)) return null;
+        if ([...command.matchAll(all)].some(u => !ownSpans.some(s => within(u.index!, s))) && !outsideSnowSetup(value, step)) return null;
         if (anyUse) continue;
         const spans = [...read, ...paths.filter(exact).map(spanOf)];
         const inStep = ownSpans.flatMap(([start, end]) => [...shellExpandable(command.slice(start, end)).matchAll(all)].map(u => start + u.index!));
@@ -10356,9 +10358,9 @@ function lastRunEnd(step: ResolvedCommand, commands: ResolvedCommand[]): number 
         found.forEach(f => callers.add(f.name));
         grew = found.length > 0;
     }
-    if (callers.size && commands.some(c => /[$`]/.test(c.name) || ['eval', 'source', '.', 'alias'].includes(c.name) || (callers.has(c.name) && !names(c.raw)))) return Infinity;
+    if (callers.size && commands.some(c => /[$`*?{]|.\[/.test(c.name) || ['eval', 'source', '.', 'alias'].includes(c.name) || (callers.has(c.name) && !names(c.raw)))) return Infinity;
     const involved = statements.filter(st => runs(st.pos, st.end));
-    const detached = (st: any) => st.background || st.command?.type === 'Coproc' || /&(?![&>])/.test(line.slice(st.pos, st.end).replace(/[<>|]&|&&/g, ''));
+    const detached = (st: any) => st.background || /&(?!>)|\bcoproc\b|[<>]\(/.test(line.slice(st.pos, st.end).replace(/[<>|]&|&&/g, ''));
     return !involved.length || involved.some(detached) ? Infinity : Math.max(step.pos, ...involved.filter(st => st.command?.type !== 'Function').map(st => st.end));
 }
 

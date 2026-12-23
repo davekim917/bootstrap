@@ -12566,7 +12566,7 @@ function staysOneWord(word) {
   }
   return true;
 }
-function unreadBySnow(target, at) {
+function outsideSnowSetup(target, at) {
   if (/['\\]/.test(target) && /[$`]/.test(target) || /\bln\b/.test(at.script?.command ?? ""))
     return false;
   const programs = (process.env.PATH ?? "").split(":");
@@ -12574,8 +12574,8 @@ function unreadBySnow(target, at) {
     return false;
   const snow = programs.map((d) => join4(d, "snow")).find((p) => existsSync2(p));
   const kept = [...programs.map(physicalPath2), ...snow ? [dirname4(dirname4(physicalPath2(snow)))] : []];
-  const paths = sqlPathCandidates(shellUnquote(target), at)?.map(physicalPath2);
-  return !!paths && paths.every((p) => !/\/\./.test(p) && !kept.some((k) => p.startsWith(k.replace(/\/?$/, "/"))));
+  const paths = sqlPathCandidates(shellUnquote(target), at)?.flatMap((p) => [p, physicalPath2(p)]);
+  return !!paths && paths.every((p) => !/\/\.|^\/proc\//.test(p) && !kept.some((k) => p.startsWith(k.replace(/\/?$/, "/"))));
 }
 function assignableName(name, steering) {
   return typeof name === "string" && /^[A-Za-z_]\w*$/.test(name) && !(name in process.env) && !steering.test(name) && !BASH_SPECIAL_NAME.test(name);
@@ -12598,7 +12598,8 @@ function stepEnvironmentProven(command, step, steering = SNOW_ENVIRONMENT_NAME, 
     return assignsNothing(text) && !/\$\(|`|[<>]\(/.test(text);
   };
   const nameOf = (n) => n.name?.text;
-  const writesAside = (n) => outputs(n).every((r) => discards(r) || step.name === "snow" && [">", ">>", ">|", "&>", "&>>"].includes(r.operator ?? "") && unreadBySnow(String(r.target?.text ?? ""), { ...step, pos: n.pos }));
+  const readsNoFile = step.name === "snow" && !step.args.some((a) => /^(?:-f|-i|--filename|--stdin)/.test(a));
+  const writesAside = (n) => outputs(n).every((r) => discards(r) || readsNoFile && [">", ">>", ">|", "&>", "&>>"].includes(r.operator ?? "") && outsideSnowSetup(String(r.target?.text ?? ""), { ...step, pos: n.pos }));
   const printing = (n) => n.type === "Command" && nameOf(n) === "echo" && !(n.prefix ?? []).length && writesAside(n) && (n.suffix ?? []).every((w) => runsNothing(w?.text));
   const plainCommand = (n) => {
     const name = nameOf(n);
@@ -12820,7 +12821,7 @@ function snowLineVariables(step, command, anyUse = false) {
     if (paths.some((w) => mention.test(String(w.text ?? "")) && !exact(w)))
       return null;
     const all = new RegExp(mention.source, "g");
-    if ([...command.matchAll(all)].some((u) => !ownSpans.some((s) => within(u.index, s))) && !unreadBySnow(value, step))
+    if ([...command.matchAll(all)].some((u) => !ownSpans.some((s) => within(u.index, s))) && !outsideSnowSetup(value, step))
       return null;
     if (anyUse)
       continue;
@@ -16529,10 +16530,10 @@ function lastRunEnd(step, commands) {
     found.forEach((f) => callers.add(f.name));
     grew = found.length > 0;
   }
-  if (callers.size && commands.some((c) => /[$`]/.test(c.name) || ["eval", "source", ".", "alias"].includes(c.name) || callers.has(c.name) && !names(c.raw)))
+  if (callers.size && commands.some((c) => /[$`*?{]|.\[/.test(c.name) || ["eval", "source", ".", "alias"].includes(c.name) || callers.has(c.name) && !names(c.raw)))
     return Infinity;
   const involved = statements.filter((st) => runs(st.pos, st.end));
-  const detached = (st) => st.background || st.command?.type === "Coproc" || /&(?![&>])/.test(line.slice(st.pos, st.end).replace(/[<>|]&|&&/g, ""));
+  const detached = (st) => st.background || /&(?!>)|\bcoproc\b|[<>]\(/.test(line.slice(st.pos, st.end).replace(/[<>|]&|&&/g, ""));
   return !involved.length || involved.some(detached) ? Infinity : Math.max(step.pos, ...involved.filter((st) => st.command?.type !== "Function").map((st) => st.end));
 }
 function dbtDevTarget(cmd, dirs, outer, steps) {

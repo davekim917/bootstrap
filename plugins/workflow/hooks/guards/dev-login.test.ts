@@ -293,6 +293,13 @@ describe('anything that could point the command at another login keeps the card'
         expect(verdict(command)).toBe('gate');
     });
 
+    test('echo writing a file before a step that reads one', () => {
+        const sql = join(dir, 'read.sql');
+        writeFileSync(sql, 'drop table t;\n');
+        expect(verdict(`snow sql -c acme_dev -f ${sql}`)).toBe('allow');
+        expect(verdict(`echo x > ${dir}/other.sql; snow sql -c acme_dev -f ${sql}`)).toBe('gate');
+    });
+
     test('echo writing where snow is installed, which PATH reaches only through a link', () => {
         const path = process.env.PATH;
         const bin = join(dir, 'bin');

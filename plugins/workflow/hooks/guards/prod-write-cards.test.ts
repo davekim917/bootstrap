@@ -978,6 +978,8 @@ describe('dbt targets read the way dbt reads them', () => {
         ['a copy after a call, before the same call again', 'cd PROJECT; t(){ dbt build -s "$1"; }; a=$(t x); cp -r PROJECT/local/. .; a=$(t x)'],
         ['a copy beside a detached run', 'cd PROJECT; setsid -f dbt build; cp -r PROJECT/local/. .'],
         ['a copy beside a function that puts its run in the background', 'cd PROJECT; t(){ dbt build & }; t; cp -r PROJECT/local/. .'],
+        ['a copy beside a coprocess in a group', 'cd PROJECT; { coproc dbt build; }; cp -r PROJECT/local/. .'],
+        ['a copy beside a run in a process substitution', 'cd PROJECT; t(){ dbt build; }; echo x > >(t); cp -r PROJECT/local/. .'],
         ['a function a sourced file could call after a copy', 'cd PROJECT; t(){ dbt build; }; t; cp -r PROJECT/local/. .; . ./more.sh'],
         ['a function called under a quoted name after a copy', 'cd PROJECT; t1(){ dbt build; }; t1; cp -r PROJECT/local/. .; t"1"'],
         ['a function a trap runs after a copy', 'cd PROJECT; t(){ dbt build; }; trap t EXIT; cp -r PROJECT/local/. .'],

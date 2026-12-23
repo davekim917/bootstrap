@@ -457,10 +457,11 @@ describe('transaction control and plain path variables keep a dev step exempt', 
         expect(verdict(command)).toBe('gate');
     });
 
-    test('SQL printf writes to a file a variable names is read before the step runs it', () => {
-        const line = (sql: string) => `F=/tmp/dev-scope-written.sql; printf '${sql}' > $F; snow sql -c acme_dev -f $F`;
-        expect(verdict(line('insert into dev_db.s.t select 1;'))).toBe('allow');
-        expect(verdict(line('insert into prod_db.s.t select 1;'))).toBe('gate');
+    test('SQL printf or echo writes before a step that reads a file keeps the card, however the path is spelled', () => {
+        for (const file of [write, write.replace('/write.sql', '//write.sql')]) {
+            expect(verdict(`printf 'insert into prod_db.s.t select 1;' > ${file}; snow sql -c acme_dev -f ${write}`)).toBe('gate');
+            expect(verdict(`F=${file}; echo 'insert into prod_db.s.t select 1;' > $F; snow sql -c acme_dev -f ${write}`)).toBe('gate');
+        }
     });
 
     test('a name this environment already holds keeps its card, since a plain assignment to it reaches snow', () => {
