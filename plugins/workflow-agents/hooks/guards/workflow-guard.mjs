@@ -16513,9 +16513,10 @@ function dbtDevLogin(cmd) {
     return null;
   const words = ["--target", target, sub, "--profiles-dir", dirname4(file)];
   const rest = cmd.args.slice(words.length);
-  const others = rest.some((a) => /[$`]/.test(a)) ? [...(cmd.script?.command ?? cmd.raw).matchAll(/--profiles-dir[ =]?([^\s;&|()<>"']*)/g)].map((m) => m[1]) : [];
-  const pinned = words.every((w, i) => cmd.args[i] === w) && !rest.some((a) => /^-.*[$`]/.test(a)) && [...flagValues(rest, ["--profiles-dir"]), ...others].every((d) => d === dirname4(file));
-  const meant = (sqlPathCandidates(".", cmd) ?? ["/"]).every((d) => dbtProfilesFile(cmd, d) === file) && (flag !== undefined || profiles.every((p) => p?.target === target) && process.env.DBT_TARGET === undefined && !cmd.env?.some((e) => /^DBT_(?:ENGINE_)?TARGET=/.test(e)));
+  const others = rest.some((a) => /[$`]/.test(a)) ? [...(cmd.script?.command ?? cmd.raw).matchAll(/--profiles-dir[ =]?["']?([^\s;&|()<>"']*)/g)].map((m) => m[1]) : [];
+  const pinned = words.every((w, i) => cmd.args[i] === w) && !rest.some((a) => /^-(?:-[^=]*)?[$`]/.test(a)) && [...flagValues(rest, ["--profiles-dir"]), ...others].every((d) => d === dirname4(file));
+  const steers = /^(?:HOME|DBT_(?:ENGINE_)?(?:TARGET|PROFILES_DIR))$/;
+  const meant = (sqlPathCandidates(".", cmd) ?? ["/"]).every((d) => dbtProfilesFile(cmd, d) === file) && (flag !== undefined || process.env.DBT_TARGET === undefined && profiles.every((p) => p?.target === target)) && !cmd.env?.some((e) => steers.test(e.split("=")[0])) && !exportsOnLine(cmd, steers);
   return { user, words, pinned, meant };
 }
 function dbtSavedRun(cmd, project) {
@@ -17816,7 +17817,7 @@ function* gatedSteps(commands, command, cwd, lab, log, localPg = LIVE_LOCAL_PG_H
         continue;
       }
       if (dbtLogin?.meant) {
-        yield { cmd, reason, outer, moves, fix: `${reason} It runs without approval as the dev-only login when its dbt part starts with \`dbt ${dbtLogin.words.join(" ")}\`, and has no other --target or --profiles-dir.` };
+        yield { cmd, reason, outer, moves, fix: `${reason} It runs without approval as the dev-only login when its dbt part starts with \`dbt ${dbtLogin.words.join(" ")}\`, with no second --target and no other --profiles-dir on the line.` };
         continue;
       }
       const local = cmd === outer ? localPgTargetOf(cmd, commands, command, localPg) : null;

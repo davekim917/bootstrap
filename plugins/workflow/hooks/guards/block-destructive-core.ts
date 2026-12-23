@@ -10334,13 +10334,15 @@ function dbtDevLogin(cmd: ResolvedCommand): { user: string; words: string[]; pin
     const [user] = users;
     if (users.size !== 1 || user === undefined) return null;
     const words = ['--target', target, sub, '--profiles-dir', dirname(file)];
-    // The last --profiles-dir counts, so no later word may give another one, and no text on the line that a variable could hold.
+    // The last --profiles-dir counts, so no later word may give another one, nor, beside a variable, any text on the line.
     const rest = cmd.args.slice(words.length);
-    const others = rest.some(a => /[$`]/.test(a)) ? [...(cmd.script?.command ?? cmd.raw).matchAll(/--profiles-dir[ =]?([^\s;&|()<>"']*)/g)].map(m => m[1]) : [];
-    const pinned = words.every((w, i) => cmd.args[i] === w) && !rest.some(a => /^-.*[$`]/.test(a))
+    const others = rest.some(a => /[$`]/.test(a)) ? [...(cmd.script?.command ?? cmd.raw).matchAll(/--profiles-dir[ =]?["']?([^\s;&|()<>"']*)/g)].map(m => m[1]) : [];
+    const pinned = words.every((w, i) => cmd.args[i] === w) && !rest.some(a => /^-(?:-[^=]*)?[$`]/.test(a))
         && [...flagValues(rest, ['--profiles-dir']), ...others].every(d => d === dirname(file));
+    const steers = /^(?:HOME|DBT_(?:ENGINE_)?(?:TARGET|PROFILES_DIR))$/;
     const meant = (sqlPathCandidates('.', cmd) ?? ['/']).every(d => dbtProfilesFile(cmd, d) === file)
-        && (flag !== undefined || (profiles.every(p => p?.target === target) && process.env.DBT_TARGET === undefined && !cmd.env?.some(e => /^DBT_(?:ENGINE_)?TARGET=/.test(e))));
+        && (flag !== undefined || (process.env.DBT_TARGET === undefined && profiles.every(p => p?.target === target)))
+        && !cmd.env?.some(e => steers.test(e.split('=')[0])) && !exportsOnLine(cmd, steers);
     return { user, words, pinned, meant };
 }
 
@@ -11810,7 +11812,7 @@ function* gatedSteps(
                 continue;
             }
             if (dbtLogin?.meant) {
-                yield { cmd, reason, outer, moves, fix: `${reason} It runs without approval as the dev-only login when its dbt part starts with \`dbt ${dbtLogin.words.join(' ')}\`, and has no other --target or --profiles-dir.` };
+                yield { cmd, reason, outer, moves, fix: `${reason} It runs without approval as the dev-only login when its dbt part starts with \`dbt ${dbtLogin.words.join(' ')}\`, with no second --target and no other --profiles-dir on the line.` };
                 continue;
             }
             // Only a top-level psql: one xargs or find runs is not the command line the target was read from.

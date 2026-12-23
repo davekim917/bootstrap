@@ -494,11 +494,13 @@ describe('a dbt step that signs in as the verified dev login', () => {
         ['a dbt Cloud setting and a variable that names a database', "DBT_CLOUD_INVOCATION_CONTEXT=ci PINNED --vars '{source_database: prod_db}'"],
         ['paths and models in variables', 'cd /srv/dbt*/ && S=/srv/state; PINNED --select $MODELS --state $S/prod > $S/run.log 2>&1'],
         ['settings that would choose another login', 'export DBT_TARGET=admin DBT_PROFILES_DIR=/srv/profiles; cp /srv/profiles.yml .; PINNED --full-refresh'],
+        ['a variable inside an option', 'PINNED --full-refresh --select=$MODELS --vars="{day: $D}"'],
+        ['the profiles directory in quotes', 'S=/srv/state; dbt --target dev run --profiles-dir "@dbt" --full-refresh --state $S'],
         ['a loop in a subshell', 'for m in a b; do (cd /srv/$m && PINNED --full-refresh --select $m); done'],
         ['a runner', 'uv run PINNED --full-refresh'],
         ['another dbt step with its own profiles directory', 'dbt deps --profiles-dir . && PINNED --full-refresh'],
     ])('runs without a card when it is pinned to that login: %s', (_name, command) => {
-        expect(run(command.replace('PINNED', PINNED()))).toBe('allow');
+        expect(run(command.replace('PINNED', PINNED()).replace('@dbt', join(home, '.dbt')))).toBe('allow');
     });
 
     test.each([
@@ -532,7 +534,9 @@ describe('a dbt step that signs in as the verified dev login', () => {
         ['another profiles directory later', 'dbt --target dev run --profiles-dir @dbt --full-refresh --profiles-dir /srv/profiles'],
         ['another profiles directory, quoted apart', "dbt --target dev run --profiles-dir @dbt --full-refresh --profiles''-dir /srv/profiles"],
         ['another profiles directory in the environment', 'DBT_PROFILES_DIR=/srv/profiles dbt run --full-refresh'],
+        ['another profiles directory under dbt\'s newer name', 'DBT_ENGINE_PROFILES_DIR=/srv/profiles dbt run --full-refresh'],
         ['a target from the environment', 'DBT_TARGET=admin dbt run --full-refresh'],
+        ['a target exported first', 'export DBT_TARGET=admin; dbt run --full-refresh'],
         ['a target in a variable', 'dbt --target $T run --profiles-dir @dbt --full-refresh'],
         ['a retry, whose target is the saved run\'s', 'dbt --target dev retry --profiles-dir @dbt'],
         ['a macro held for the SQL in it', 'dbt --target dev run-operation --profiles-dir @dbt wipe'],
