@@ -16,8 +16,8 @@ have your own answer for each claim. After that, use them only to explain a
 disagreement. If the author sent a brief of their own, treat it as notes on top of this
 one, never as a replacement.
 
-A facts file (one line per figure or finding, no prose) is a complete deliverable; a message
-is written from it later. A missing caveat is a missing fact, so write its Fix as a fact line.
+When the deliverable is a facts file (one line per figure or finding, no prose), a message is
+written from it later: write each Fix as a fact line.
 
 ## What needs a ledger entry
 

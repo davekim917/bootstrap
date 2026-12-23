@@ -52,8 +52,8 @@ included.
 2. **Put the deliverable in a file** (message, Markdown, or the HTML a PDF renders from). What you send
    is exactly that file, with any caveats and open questions in it. Exception: for a message in someone's
    voice, or one whose wording another writing skill owns, the deliverable is a **facts file**: the frame,
-   then one line per figure or finding with its measure, period and population, no prose. A caveat the
-   verifier asks for becomes a fact in it. Write the message after the receipt (step 8).
+   then one line per figure or finding with its measure, period and population, no prose. Fixes go
+   into it as facts. Write the message after the receipt (step 8).
 3. **Keep a claim ledger as you work:** `claims.json` beside the deliverable. Every claim in
    [What needs a ledger entry](references/verifier-brief.md#what-needs-a-ledger-entry) gets one.
    - Read numbers from result files, never type them; `scaffold` turns a result CSV into claims. Name
