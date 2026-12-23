@@ -1,7 +1,7 @@
 {
   "name": "test-audit",
-  "version": "1.4.0",
-  "description": "Authoring gate and evidence-first audit workflow for tests: junk patterns, retention bar, containment before pruning, and preservation proof before any deletion, with an always-on nudge. Adapted from OpenClaw (MIT). Plus ci-audit, a measured round for slow, flaky or costly CI.",
+  "version": "1.5.0",
+  "description": "Authoring gate for tests, and the rules that protect an existing one: junk patterns, retention bar, containment, and preservation proof before any deletion, with an always-on nudge. Adapted from OpenClaw (MIT).",
   "author": {
     "name": "David Kim"
   },
@@ -20,8 +20,8 @@
   "hooks": "./hooks/test-audit-codex-hooks.json",
   "interface": {
     "displayName": "Test audit",
-    "shortDescription": "Authoring gate and evidence-first audit for tests",
-    "longDescription": "Gates every new or changed test on the behavior it protects and the regression it catches, audits existing tests for junk patterns with a complete evidence record, contains external side effects before pruning, and requires the remaining test to catch a representative fault before a duplicate is deleted.",
+    "shortDescription": "Authoring gate and deletion rules for tests",
+    "longDescription": "Gates every new or changed test on the behavior it protects and the regression it catches, and protects existing ones: a complete evidence record, contained side effects, and a remaining test that catches a representative fault before a duplicate is deleted.",
     "developerName": "David Kim",
     "category": "Coding",
     "capabilities": [
@@ -29,9 +29,7 @@
     ],
     "websiteURL": "https://github.com/davekim917/bootstrap",
     "defaultPrompt": [
-      "Run the test-audit authoring gate on the tests I just added.",
-      "Audit the tests in this module and classify each one with evidence.",
-      "Run a CI audit on this repository."
+      "Run the test-audit authoring gate on the tests I just added."
     ],
     "brandColor": "#7c3aed"
   }

@@ -47,18 +47,18 @@
       "category": "Coding"
     },
     {
-      "name": "instruction-audit",
+      "name": "project-audit",
       "source": {
         "source": "local",
-        "path": "./plugins/instruction-audit"
+        "path": "./plugins/project-audit"
       },
       "policy": {
         "installation": "AVAILABLE",
         "authentication": "ON_INSTALL"
       },
       "category": "Productivity",
-      "version": "1.1.0",
-      "description": "Read-only audit of the always-on instruction surface — host and container — for context waste, dead rules, cross-layer contradictions, and unclear authority."
+      "version": "1.0.0",
+      "description": "One audit skill for a whole project or one part of it: code, tests, CI, comments, agent instructions and past sessions. Findings come first in one numbered list, and nothing changes until they are approved."
     },
     {
       "name": "wwed",
@@ -104,8 +104,8 @@
     },
     {
       "name": "test-audit",
-      "version": "1.4.0",
-      "description": "Authoring gate and evidence-first audit workflow for tests, with an always-on nudge to run the gate and never weaken an existing test. Adapted from OpenClaw (MIT). Plus ci-audit, a measured round for slow, flaky or costly CI.",
+      "version": "1.5.0",
+      "description": "Authoring gate for tests and the rules that protect an existing one, with an always-on nudge to run the gate and never weaken an existing test. Adapted from OpenClaw (MIT).",
       "source": {
         "source": "local",
         "path": "./plugins/test-audit"
@@ -118,8 +118,8 @@
     },
     {
       "name": "comment-rule",
-      "version": "2.1.0",
-      "description": "One comment checker for every repo: blocks file:line citations and PR/issue/ticket history in comments, lists every new comment line for a reviewer to judge, and ratchets chosen paths so their comment count only falls. CLI for CI and merge gates, write-time feedback after each edit, and the comment-audit skill for batched comment sweeps.",
+      "version": "2.2.0",
+      "description": "One comment checker for every repo: blocks file:line citations and PR/issue/ticket history in comments, lists every new comment line for a reviewer to judge, and ratchets chosen paths so their comment count only falls. CLI for CI and merge gates, and write-time feedback after each edit.",
       "source": {
         "source": "local",
         "path": "./plugins/comment-rule"

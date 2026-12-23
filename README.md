@@ -20,8 +20,9 @@ receives security, rollback, and verification depth.
 | Claude Code / Codex / agy | `wwed` | 1.4.1 | What Would Elon Do — the WW*D lens for subtraction and cycle time: Musk's five-step algorithm decides what should exist and what can be cut, fenced off from human gates and irreversible surfaces |
 | Claude Code / Codex / agy | `wwdd` | 1.1.1 | What Would Dave Do — the WW*D lens for data trust: the principal data, analytics & AI architect, with BuilderLexicon-precise vocabulary and reconciliation or eval proof |
 | Claude Code / Codex / agy | `analytics-verify` | 2.1.0 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
-| Claude Code / Codex / agy | `test-audit` | 1.4.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-audit` (named `ci-speed` before 1.4.0), loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
-| Claude Code / Codex / OpenCode / agy | `comment-rule` | 2.1.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet. Also `comment-audit`, loaded on demand: a batched sweep that deletes, files, moves or enforces each comment in one scope per pull request |
+| Claude Code / Codex / agy | `test-audit` | 1.5.0 | Authoring gate for tests and the rules that protect an existing one, with an always-on nudge; adapted from OpenClaw (MIT) |
+| Claude Code / Codex / OpenCode / agy | `project-audit` | 1.0.0 | `/project-audit [code] [tests] [ci] [comments] [instructions] [sessions]`: audits a project or the areas you name, findings first in one numbered list, nothing changed until you approve by number. Holds what were the `ci-audit`, `comment-audit` and `instruction-audit` skills and `test-audit`'s sweep |
+| Claude Code / Codex / OpenCode | `comment-rule` | 2.2.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet |
 
 ### WW*D Advisory Family
 
@@ -321,6 +322,7 @@ artifact, environment and command, and invalidate it after relevant changes.
 /plugin install wwdd@davekim917-bootstrap
 /plugin install analytics-verify@davekim917-bootstrap
 /plugin install test-audit@davekim917-bootstrap
+/plugin install project-audit@davekim917-bootstrap
 /plugin install comment-rule@davekim917-bootstrap
 ```
 
@@ -346,6 +348,7 @@ codex plugin add wwed@davekim917-bootstrap
 codex plugin add wwdd@davekim917-bootstrap
 codex plugin add analytics-verify@davekim917-bootstrap
 codex plugin add test-audit@davekim917-bootstrap
+codex plugin add project-audit@davekim917-bootstrap
 codex plugin add comment-rule@davekim917-bootstrap
 ```
 
@@ -360,6 +363,7 @@ codex plugin add wwed@davekim917-bootstrap
 codex plugin add wwdd@davekim917-bootstrap
 codex plugin add analytics-verify@davekim917-bootstrap
 codex plugin add test-audit@davekim917-bootstrap
+codex plugin add project-audit@davekim917-bootstrap
 codex plugin add comment-rule@davekim917-bootstrap
 ```
 
@@ -371,9 +375,13 @@ skills or agent definitions into a user home.
 existing Codex install does not pick up `bootstrap-orchestrate` when the marketplace gains
 it — run the `add` above (or add the stanza by hand) once per host.
 
+**Upgrading from `instruction-audit`:** Claude Code moves the setting to `project-audit` on its own, through the
+marketplace's `renames`. On Codex run `codex plugin add project-audit@davekim917-bootstrap`, then `codex plugin remove
+instruction-audit@davekim917-bootstrap`.
+
 ### agy (Antigravity CLI)
 
-Every Codex plugin except `orchestrate` is also a native agy plugin: `.antigravity-plugin/plugin.json`
+Every Codex plugin except `orchestrate` and `comment-rule` is also a native agy plugin: `.antigravity-plugin/plugin.json`
 beside the other manifests, its `skills/`, and `rules/AGENTS.md` where the plugin ships `always-on.md`. Register the
 checkout once, by creating `~/.gemini/config/plugins.json` yourself (an agent cannot: the agy guard protects that
 directory):
@@ -396,8 +404,9 @@ Use the global `plugins.json`: a project's `.agents/plugins.json` cannot point o
 shows only plugins agy installed, not these; an agy session lists their skills.
 
 agy loads the plugins in place, so a `git pull` by the owner updates them; start a new session afterwards. It skips the
-two directories with no agy manifest. `workflow` is the Claude copy of the same seven skills. `orchestrate` has no agy
-dispatch, and agy would load its Claude effort shims as subagents. agy gets `comment-rule`'s skill, not its write-time hook.
+three directories with no agy manifest. `workflow` is the Claude copy of the same seven skills. `orchestrate` has no agy
+dispatch, and agy would load its Claude effort shims as subagents. `comment-rule`
+is a checker and hooks for other runtimes; agents on agy run it by path.
 
 - **Disable one plugin:** switch it off in agy's plugin settings, or set `{"plugins":{"<directory>":{"enabled":false}}}` in
   `~/.gemini/config/config.json`, keeping what is already there (agy's `docs/plugins.md`, "Turning Plugins On and Off"). agy
@@ -515,11 +524,8 @@ judges it a genuine move or a false positive has the gate pass `--allow <path>`,
 `--json` adds, per covered file, `ratchet` (`base`, `head`, `growth`, `allowed`, `exempt_new`) and a top-level
 `ratchet.grew`. Without `ratchet` globs, `check` fails nothing it did not fail before.
 
-**Comment audit.** The `comment-audit` skill (`plugins/comment-rule/skills/comment-audit/SKILL.md`) sweeps one
-bounded scope per pull request: every comment is classified as stale, excuse, constraint, external quirk, decision
-record or tautology, then deleted, filed as an issue, moved to the repository's decision home, enforced in a
-separate code PR, or kept. It uses this checker for counts and the ratchet, and the lost-constraint prompt below as
-its review. Adapted from a prompt by Matt Pocock.
+**Comment audit.** `project-audit`'s `comments` area sweeps the comments of one scope per pull request with this checker,
+and wires the ratchet.
 
 **Write-time feedback, never a block.** After each edit the post-edit hook checks the edited file
 against `HEAD` and, when the file gained a prohibited form, tells the agent which line. Each
@@ -654,6 +660,7 @@ bootstrap/
 │   ├── wwpd/
 │   ├── wwed/
 │   ├── wwdd/
+│   ├── project-audit/
 │   └── comment-rule/
 ├── evals/
 ├── scripts/

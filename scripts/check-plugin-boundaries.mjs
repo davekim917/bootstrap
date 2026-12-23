@@ -298,7 +298,7 @@ const codexRoster = new Map([
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
-  ['instruction-audit', './plugins/instruction-audit'],
+  ['project-audit', './plugins/project-audit'],
 ]);
 for (const entry of codexEntries) {
   const entrySource = normalizeSource(sourcePath(entry));
@@ -387,7 +387,7 @@ const claudeRoster = new Map([
   ['analytics-verify', './plugins/analytics-verify'],
   ['test-audit', './plugins/test-audit'],
   ['comment-rule', './plugins/comment-rule'],
-  ['instruction-audit', './plugins/instruction-audit'],
+  ['project-audit', './plugins/project-audit'],
 ]);
 for (const entry of claudeEntries) {
   const entrySource = normalizeSource(sourcePath(entry));
@@ -558,9 +558,7 @@ if (testAuditClaudeManifest?.version !== testAuditCodexManifest?.version) {
 }
 for (const file of [
   'skills/test-audit/SKILL.md',
-  'skills/test-audit/references/campaign.md',
   'skills/test-audit/references/stacks.md',
-  'skills/ci-audit/SKILL.md',
   'always-on.md',
   'NOTICE.md',
   'LICENSE-OPENCLAW',
@@ -618,7 +616,6 @@ for (const file of [
   'lib/lang/python_ranges.py',
   'lib/ratchet.mjs',
   'review/lost-constraint.md',
-  'skills/comment-audit/SKILL.md',
   'package-lock.json',
 ]) {
   if (!exists(`plugins/comment-rule/${file}`)) fail(`plugins/comment-rule must ship ${file}`);
@@ -630,6 +627,43 @@ requireTextTokens('plugins/comment-rule/hooks/comment-rule-hooks.json', ['${CLAU
 requireTextTokens('plugins/comment-rule/hooks/comment-rule-codex-hooks.json', ['${PLUGIN_ROOT}/hooks/post-edit.mjs', 'apply_patch'], 'the Codex post-edit hook');
 if (readText('plugins/comment-rule/hooks/comment-rule-codex-hooks.json')?.includes('CLAUDE_PLUGIN_ROOT')) {
   fail('plugins/comment-rule/hooks/comment-rule-codex-hooks.json must not reference CLAUDE_PLUGIN_ROOT');
+}
+
+const projectAuditManifests = ['.claude-plugin', '.codex-plugin'].map((dir) => readJson(`plugins/project-audit/${dir}/plugin.json`));
+for (const [label, manifest, entries] of [
+  ['.claude-plugin', projectAuditManifests[0], claudeEntries],
+  ['.agents', projectAuditManifests[1], codexEntries],
+]) {
+  const entry = entries.find((candidate) => candidate.name === 'project-audit');
+  if (manifest?.name !== 'project-audit') fail(`plugins/project-audit ${label} manifest name must be project-audit`);
+  if (!entry) fail(`${label} marketplace must register project-audit`);
+  else if (entry.version !== manifest?.version) {
+    fail(`project-audit version must match between the ${label} marketplace and its manifest (${entry.version} !== ${manifest?.version})`);
+  }
+}
+if (projectAuditManifests[0]?.version !== projectAuditManifests[1]?.version) fail('project-audit Claude and Codex manifests must share one version');
+requireTextTokens(
+  'plugins/project-audit/LICENSE-OPENCLAW',
+  ['Copyright (c) 2026 OpenClaw Foundation', 'Permission is hereby granted, free of charge'],
+  'the adapted-material license notice',
+);
+// project-audit finds these scripts by file name in the other plugins, and its sessions area follows sections of the
+// retro instructions beside the reader. A rename breaks it where no link checker looks.
+for (const [script, sections] of [
+  ['comment-rule.mjs', []],
+  ['read-sessions.mjs', ['Read the sessions', 'Classify', 'Choose the highest level that works']],
+]) {
+  const [found] = findFiles(path.join(repoRoot, 'plugins'), (fullPath, entry) => entry.isFile() && entry.name === script);
+  if (!found) {
+    fail(`project-audit runs ${script}, which no plugin ships`);
+    continue;
+  }
+  const beside = findFiles(path.resolve(found, '../..'), (fullPath, entry) => entry.isFile() && fullPath.endsWith('.md'))
+    .map((file) => fs.readFileSync(file, 'utf8'))
+    .join('\n');
+  for (const section of sections) {
+    if (!new RegExp(`^#+ ${section}$`, 'm').test(beside)) fail(`project-audit follows "${section}" beside ${script}, which has no such heading`);
+  }
 }
 
 // analytics-verify and test-audit are the plugins that ship a standing directive, and each reaches
@@ -1372,6 +1406,7 @@ checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwpd/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwed/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/wwdd/skills'));
 checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/test-audit/skills'));
+checkSkillMarkdownLinks(path.join(repoRoot, 'plugins/project-audit/skills'));
 checkSkillMarkdownLinks(claudeSkillsRoot);
 
 for (const skillName of codexSkills) {

@@ -1,32 +1,25 @@
 ---
 name: test-audit
 description: >
-  Authoring gate for new or changed tests, plus an evidence-first audit workflow
-  for low-value, implementation-coupled, duplicative, or uncontained tests. Load
-  it whenever you write, change, review, or sweep tests, in any stack
-  (TypeScript/vitest, Bun, Python/pytest, dbt and others), and before deleting,
-  consolidating, skipping, or loosening any existing test.
+  Authoring gate for new and changed tests, and the rules that protect an
+  existing one. Load it whenever you write, change or review a test, in any
+  stack (TypeScript/vitest, Bun, Python/pytest, dbt and others), and before
+  deleting, consolidating, skipping, or loosening any existing test. Sweeping a
+  whole suite for low-value tests is project-audit's tests area.
 ---
 
 # Test audit
 
-Three modes share one value bar.
+- **Writing or changing a test:** run the [authoring gate](#authoring-gate).
+- **Deleting, consolidating or loosening one:** the [retention bar](#retention-bar),
+  [candidate evidence](#candidate-evidence) and [preservation](#preservation) come first.
+- **Sweeping a suite or a subsystem:** use the `project-audit` skill's `tests`
+  area. It uses the rules below.
 
-- **Authoring:** gate every new or changed test when you write it.
-- **Audit:** a focused sweep of one bounded scope for tests that re-assert
-  source, duplicate stronger proof, couple to implementation, never fail, or
-  escape their sandbox.
-- **Campaign:** classify every test a subsystem owns, landed as a series of
-  bounded PRs. Read [references/campaign.md](references/campaign.md) first.
-
-The goal is confidence and completeness: every test in scope classified with
-evidence. Deletion count is not a goal, and no mode has a percentage target.
 Test count and test-to-source ratio are screening signals only. Code with
 migrations, permissions, persistence, several runtimes, or recovery paths
-earns a lot of tests. Waste needs stronger evidence: tests that detect the
-same faults, coupling to implementation, fixture cost out of proportion to
-the risk, or assertions that cannot fail. Coverage shows what executed, not
-what an assertion would catch.
+earns a lot of tests. Coverage shows what executed, not what an assertion
+would catch.
 
 For stack-specific syntax (fixtures, parametrized cases, skip markers,
 snapshots, data tests), read [references/stacks.md](references/stacks.md). If
@@ -81,8 +74,8 @@ scenario at every layer it crosses.
 
 ## Junk patterns
 
-Both modes share this checklist. The authoring gate rejects a new test that
-matches one, and audits hunt for existing tests that do.
+The authoring gate rejects a new test that matches one, and a sweep hunts for
+existing tests that do.
 
 - assertion-free coverage probes;
 - self-comparisons and identity copiers;
@@ -108,7 +101,7 @@ matches one, and audits hunt for existing tests that do.
 ## Value bar
 
 A test justifies its maintenance cost by protecting behavior, a credible
-regression, or an independently meaningful contract. In an audit, an existing
+regression, or an independently meaningful contract. An existing
 test that must change under a behavior-preserving refactor is suspect, but not
 automatically deletable.
 
@@ -119,26 +112,7 @@ relevant history, including any incident the test was written for. Read the
 repository's agent and contributor instructions first. When a test claims
 behavior that comes from a dependency, read the dependency's source or types.
 
-## Discovery
-
-Keep discovery read-only, and report evidence before editing anything. For a
-broad scope, split the work along production owner boundaries. Parallel
-read-only reviewers help when they are available.
-
-Hunt in this order:
-
-1. **Containment.** Find tests with uncontained external side effects: real
-   network calls, writes outside a disposable directory, inherited credentials
-   or environment, writable production mounts, or child processes that inherit
-   the parent's environment. See [Containment](#containment-before-pruning).
-2. Vacuous assertions and expectations the code under test produced itself.
-3. Obsolete tests for removed behavior.
-4. Duplication, then coupling to source text.
-
-Outside campaign mode, a few high-confidence candidates beat a large
-speculative inventory.
-
-## Containment before pruning
+## Containment
 
 A real git repository, database, or filesystem in an integration test can be
 essential. Keep such a test if it guards a contract, but make it contained:
@@ -215,60 +189,6 @@ not ready for deletion or consolidation.
 - If a deletion touches a shared harness or retires a whole test layer, run
   the full suite before merge, not only the suites a PR run selects.
 - Name the operational risks that are still untested after the change.
-
-## Edit shape
-
-Choose one coherent batch at one owner boundary per PR. Delete obsolete
-test-only exports, globals, wrappers, and dead production paths instead of
-keeping aliases, but keep the seams that make tests safe. Move kept
-regressions to their canonical owners. Fold repeated package or dependency
-assertions into one generic contract.
-
-Prefer removing production code to adding it, except for safety seams. Don't
-add replacement tests that restate the same implementation. Don't turn
-uncertain candidates into deletions to raise a count; they stay unknown.
-
-## Validation
-
-1. Don't edit sources or tests while a test watcher is running in the checkout.
-2. Run the smallest owner and sibling tests on the final head.
-3. For a removed source-inspection or plan assertion, run the executable
-   script or dry run that owns the real contract.
-4. Run the formatter and linter on the touched files, then `git diff --check`.
-5. Run the changed-file gate the repository requires, and the full suite when
-   [Preservation](#preservation) calls for it.
-6. Check diff stats, and report production and tooling lines separately from
-   tests and test support.
-7. Keep heavy coverage and mutation runs off shared or production hosts, and
-   throttle local runs.
-8. Get an independent review of the final diff.
-
-## Landing and continuation
-
-Commit, push, open a PR, or merge only when authorized. Land one coherent PR at
-a time. After it lands, refresh from the main branch and rerun read-only
-discovery for the next batch. A decision made against an older main is not
-carried forward. When a file you classified has changed, classify it again.
-
-Having this skill available doesn't authorize installing CI gates, deleting
-tests in a repository you don't own, or touching production data. Those need
-the repository owner's approval.
-
-## Handoff
-
-Report:
-
-- classification completeness: declarations classified out of the total in
-  scope, with unknowns listed;
-- containment status and the exceptions you accepted;
-- the root cause and the low-value categories you removed;
-- simplifications to production owners;
-- false positives you kept, and why they are still valuable;
-- the representative faults and their red results;
-- the focused and full proof you actually ran;
-- production lines versus test lines;
-- PR and merge state;
-- named follow-ups.
 
 ---
 

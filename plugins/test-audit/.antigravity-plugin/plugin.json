@@ -1,8 +1,8 @@
 {
   "name": "test-audit",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "displayName": "Test audit",
-  "description": "Authoring gate and evidence-first audit workflow for tests: junk patterns, retention bar, containment before pruning, and preservation proof before any deletion, with an always-on nudge. Adapted from OpenClaw (MIT). Plus ci-audit, a measured round for slow, flaky or costly CI.",
+  "description": "Authoring gate for tests, and the rules that protect an existing one: junk patterns, retention bar, containment, and preservation proof before any deletion, with an always-on nudge. Adapted from OpenClaw (MIT).",
   "author": {
     "name": "David Kim"
   },

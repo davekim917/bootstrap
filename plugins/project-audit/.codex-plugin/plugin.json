@@ -1,0 +1,26 @@
+{
+  "name": "project-audit",
+  "version": "1.0.0",
+  "description": "One audit skill for a whole project or one part of it: code, tests, CI, comments, agent instructions and past sessions. Findings come first in one numbered list, and nothing changes until they are approved.",
+  "author": {
+    "name": "David Kim"
+  },
+  "repository": "https://github.com/davekim917/bootstrap",
+  "license": "MIT",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Project audit",
+    "shortDescription": "Audit a project or one part of it, findings first",
+    "longDescription": "Audits code, tests, CI, comments, agent instructions and past sessions, all of them or the ones you name. Every area ends in one numbered list of findings with evidence. Nothing changes until you approve by number.",
+    "developerName": "David Kim",
+    "category": "Productivity",
+    "capabilities": [
+      "Interactive"
+    ],
+    "defaultPrompt": [
+      "Audit this project.",
+      "Audit our CI and the comments.",
+      "Find the instructions that waste context or contradict each other."
+    ]
+  }
+}
