@@ -122,7 +122,7 @@ describe('team-auto sentinel', () => {
         }));
 
         expect(result.status).toBe(2);
-        expect(result.stderr).toContain('BLOCKED: AskUserQuestion during /team-auto');
+        expect(result.stderr).toContain('BLOCKED: AskUserQuestion during /team auto');
         expect(result.stderr).toContain(sentinel);
         expect(result.stderr).toContain('docs/specs/<feature>/run.md');
         expect(result.stderr).not.toContain('auto-pause.md');

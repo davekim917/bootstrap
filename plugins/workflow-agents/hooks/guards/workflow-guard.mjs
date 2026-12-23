@@ -21174,7 +21174,7 @@ ${handoff}` });
     if (process.env.SKIP_TEAM_AUTO_ASKBLOCK !== "1" && isUserInputTool(input.tool_name)) {
       const sentinel = findFreshTeamAutoSentinel(typeof input.cwd === "string" ? input.cwd : process.cwd());
       if (sentinel) {
-        return deny(`request_user_input is disabled while /team-auto is active (${sentinel}). ` + "Remove the sentinel, record one evidenced blocker in " + "docs/specs/<feature>/run.md, and stop.", "User input is disabled while /team-auto is active.");
+        return deny(`request_user_input is disabled while /team auto is active (${sentinel}). ` + "Remove the sentinel, record one evidenced blocker in " + "docs/specs/<feature>/run.md, and stop.", "User input is disabled while /team auto is active.");
       }
     }
     const nativeEmail = evaluateEmailToolCall(input.tool_name ?? "", input.tool_input ?? {}, { isScheduledTask: process.env.NANOCLAW_IS_SCHEDULED_TASK === "1" });
