@@ -17859,12 +17859,18 @@ ${rewrite.line}${password}`
         yield { cmd, reason, outer, moves, fix: snowConnection };
         continue;
       }
-      if (cmd.name === "snow" && reason.includes(SQL_PATH_UNPROVEN)) {
-        yield { cmd, reason, outer, moves, fix: `${reason} Write each path out, or set it to a plain value earlier on the same line, as its own step outside any \`&&\` or \`||\` chain, loop or branch (\`cd /path; F=query.sql; snow sql -f "$F"\`), and the guard reads the files first.` };
+      const run = cmd.name === "psql" ? "psql -f" : "snow sql -f";
+      if ((cmd.name === "snow" || cmd.name === "psql") && reason.includes(SQL_PATH_UNPROVEN)) {
+        yield { cmd, reason, outer, moves, ...cmd.name === "psql" ? { unread: true } : {}, fix: `${reason} Write each path out, or set it to a plain value earlier on the same line, as its own step outside any \`&&\` or \`||\` chain, loop or branch (\`cd /path; F=query.sql; ${run} "$F"\`), and the guard reads the files first.` };
         continue;
       }
       if (dbtCommandOf(cmd) && reason.includes(DBT_MACRO_MISSING)) {
         yield { cmd, reason, outer, moves, fix: `${reason} Write the macro in one call, then run it in the next, and the guard reads it first.` };
+        continue;
+      }
+      const unread = unreadOptionSql(cmd, reason) ? null : unreadSqlExpansion(cmd);
+      if (unread !== null && reason === unreadSqlReason(cmd.name === "psql" ? "PostgreSQL" : "Snowflake", unread)) {
+        yield { cmd, reason, outer, moves, unread: true, fix: `${cmd.name === "psql" ? "psql" : "Snowflake"} SQL refused: the guard can't read SQL that comes from a variable, a shell substitution or another program's output. Write the SQL to a file in one call (a program can print it there), then run it in the next with its literal path: ${run} <file>. The guard reads the file first. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask.` };
         continue;
       }
       const fix = !unreadOptionSql(cmd, reason) ? undefined : cmd.name === "psql" ? "psql SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -c. Write the SQL in -c with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: psql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask." : "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: snow sql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask.";
@@ -18316,11 +18322,19 @@ function evaluateBashLine(command, opts) {
   }
   if (!opts.skipGate) {
     let first;
+    let unread;
+    let readable = false;
     for (const step of gatedSteps(commands, command, cwd, lab, true, opts.localPg)) {
-      if (step.fix)
+      if (step.fix && !step.unread)
         return step.code ? { action: "block", reason: step.fix, code: step.code } : { action: "block", reason: step.fix };
       first ??= placedReason(step.cmd, step.reason);
+      if (step.unread)
+        unread ??= step.fix;
+      else
+        readable = true;
     }
+    if (unread !== undefined && !readable)
+      return { action: "block", reason: unread };
     if (first !== undefined)
       return { action: "gate", reason: first };
   }
@@ -20709,11 +20723,11 @@ function evaluateSlackPost(command, workgroupId = process.env.NANOCLAW_WORKGROUP
   if (!("notShown" in message) && [message.text, message.notification, message.body].some((t) => t !== undefined && proseHoldsCredential(t))) {
     return { action: "gate", label, deny: LITERAL_CREDENTIAL_REASON };
   }
-  if (posts.some((p) => p.method === "unknown") && !/hook/i.test(command)) {
+  if (posts.some((p) => p.method === "unknown") && !SLACK_WEBHOOK_NAMED.test(command)) {
     return {
       action: "gate",
       label,
-      deny: "Refused: the guard can't read whether this calls the Slack API, or which method. If it does, write the method in the URL, as in https://slack.com/api/conversations.history; if not, write its URL out. Either way: no -K/--config file, curl flags written out, variables only inside quoted data, search text with -G --data-urlencode. Never write a secret or a proxy password into the line: the gateway adds the Authorization header. If the URL is a webhook or anything else secret, or the line already does all this, stop and ask."
+      deny: "Refused: the guard can't read whether this calls the Slack API, or which method. If it does, write the method in the URL, as in https://slack.com/api/conversations.history, and its parameters in the line, one call per command; if not, write its URL out. Either way: no -K/--config file, curl flags written out, variables only inside quoted data, search text with -G --data-urlencode. Never write a secret or a proxy password into the line: the gateway adds the Authorization header. If the URL is a webhook or anything else secret, or the line already does all this, stop and ask."
     };
   }
   const unshown = "notShown" in message ? message.notShown : !message.exact ? `the message names no channel, or carries a field the card does not show (it shows ${[...EXACT_SLACK_FIELDS].join(", ")} and blocks)` : ("notShown" in message.destination) ? `the destination is not shown: ${message.destination.notShown}` : [message.text, message.notification ?? ""].some((t) => t.includes("\u2039")) && [message.text, message.notification ?? ""].some((t) => defuse(t) !== t) ? "the message holds a \u2039 beside a mention or link, which the card shows as \u2039 too" : !plainSimpleCommand(line) ? "the line is more than one plainly written curl call (a second command, a loop, a redirect, a variable or a joined quote)" : !message.alone ? "the line does more than the post: no cd and no --output" : null;
@@ -20918,6 +20932,7 @@ function slackCallFields(command, method, cwd) {
   return out;
 }
 var SLACK_WEBHOOK_URL = /hooks\.slack\.com\/(?:services|workflows|triggers)\//i;
+var SLACK_WEBHOOK_NAMED = /hooks\.slack\.com|(?:slack|web)[-_]?hook|hook[-_]?url|\$\{?\w*hook/i;
 var SLACK_CALL_FIELDS = [
   [/^reactions\./, [["Emoji", ["name"]], ["On the message", ["timestamp", "ts"]]]],
   [/^chat\.delete/, [["Message", ["ts"]]]],
@@ -20927,7 +20942,7 @@ var SLACK_CALL_FIELDS = [
 function slackCallFacts(command, method, cwd) {
   const { fields, payload, from, readWhenSent } = slackCallFields(command, method, cwd);
   const shown = (v) => /[$`]/.test(v) ? "set when the command runs" : proseHoldsCredential(v) || SLACK_WEBHOOK_URL.test(v) ? "not shown: it looks like a credential" : code(inline(clip(v, 300)));
-  const webhook = !method && /hook/i.test(command);
+  const webhook = !method && SLACK_WEBHOOK_NAMED.test(command);
   const lines = [`Method: ${method ? code(method) : webhook ? "a Slack webhook (its URL is a credential, so it is not shown)" : "not readable from the command"}`];
   const channel = ["channel", "channel_id", "channels"].map((k) => fields.get(k)).find((v) => v !== undefined);
   lines.push(`Channel: ${channel !== undefined ? shown(channel) : webhook ? "the one the webhook posts to, which the command does not name" : "not stated in the command"}`);

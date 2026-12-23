@@ -186,11 +186,11 @@ test('a SQL client inside a command substitution after a cd reads the file there
 });
 
 // SQL that is only an expansion the line doesn't fill, or a command's output, can't be read, so it can't be ruled out as a write.
-test('SQL that is wholly an unfilled expansion is held as a possible write', () => {
+test('SQL that is wholly an unfilled expansion is refused with the next step', () => {
     for (const command of [`psql -h db.example <<<"$UNKNOWN"`, `psql -h db.example <<EOF\n$(cat q.sql)\nEOF`]) {
         const result = evaluateBashCommand(command, { cwd: dir });
-        expect(result.action).toBe('gate');
-        expect(result.reason).toContain("can't rule out a write");
+        expect(result.action).toBe('block');
+        expect(result.reason).toContain('Write the SQL to a file in one call');
     }
 });
 
@@ -261,12 +261,14 @@ test('SQL held in a shell variable is expanded where a client reads it', () => {
     }
 });
 
-test('a Snowflake SQL file the line does not prove is refused with the fix, and another client keeps its card', () => {
+test('a SQL file the line does not prove is refused with the fix, for snow and for psql', () => {
     const refused = evaluateBashCommand(`snow sql -c example -f "$SQL_FILE"`, { cwd: '/tmp' });
     expect(refused.action).toBe('block');
     expect(refused.reason).toContain('Write each path out');
     expect(evaluateBashCommand(`for q in *.sql; do snow sql -c example -f "$q"; done`, { cwd: '/tmp' }).action).toBe('block');
-    expect(verdict(`psql -h db.example -f "$SQL_FILE"`)).toBe('gate');
+    const psql = evaluateBashCommand(`psql -h db.example -f "$SQL_FILE"`, { cwd: '/tmp' });
+    expect(psql.action).toBe('block');
+    expect(psql.reason).toContain('F=query.sql; psql -f "$F"');
 });
 
 describe('a SQL file named through a value on the line', () => {
@@ -392,7 +394,7 @@ describe('a SQL file path held in a variable set on the line gets the verdict of
         expect(snow.reason).toContain("$F, a path the command line doesn't prove");
         expect(snow.reason).toContain('outside any `&&` or `||` chain');
         const psql = run(command.replace('CLIENT', 'psql -h db.example -f "$F"'));
-        expect(psql.action).toBe('gate');
+        expect(psql.action).toBe('block');
         expect(psql.reason).toContain("$F, a path the command line doesn't prove");
     });
 
