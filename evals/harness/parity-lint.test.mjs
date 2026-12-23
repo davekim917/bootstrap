@@ -131,6 +131,24 @@ for (const [name, file, from, to, expected] of [
   });
 }
 
+for (const [name, breakIt, expected] of [
+  ['a word sent to another step', (team) => {
+    const entry = path.join(team, 'SKILL.md');
+    const text = fs.readFileSync(entry, 'utf8');
+    fs.writeFileSync(entry, text.replace('[steps/build.md](steps/build.md)', '[steps/debug.md](steps/debug.md)'));
+  }, 'must send build to steps/build.md'],
+  ['a missing step file', (team) => fs.rmSync(path.join(team, 'steps/plan.md')), 'steps/plan.md is missing'],
+]) {
+  test(`contract gate rejects ${name} even with identical runtime copies`, (t) => {
+    const roots = copiedContracts(t);
+    assert.equal(evaluateContracts(roots).pass, true);
+    for (const root of sharedRootsOf(roots)) breakIt(path.join(root, 'team'));
+    const result = evaluateContracts(roots);
+    assert.equal(result.pass, false);
+    assert.ok(result.failures.some((failure) => failure.includes(expected)), result.failures.join('\n'));
+  });
+}
+
 test('contract gate rejects a named worker role reappearing in the orchestrate skill', (t) => {
   // `/orchestrate` names a model and an effort per dispatch. A skill that names a
   // ROLE instead has taken that choice back, and the five shims stop being shims.

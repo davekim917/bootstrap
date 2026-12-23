@@ -20,6 +20,9 @@ export const EXPECTED_SKILLS = Object.freeze([
   'team',
 ]);
 
+/** The steps of `team`: each word in its table, and the file in `team/steps/` it must lead to. */
+export const TEAM_STEPS = Object.freeze(['plan', 'build', 'debug', 'review', 'ship', 'auto', 'retro']);
+
 export const EXPECTED_ORCHESTRATE_SKILLS = Object.freeze(['orchestrate']);
 
 /**
@@ -126,8 +129,8 @@ export function evaluateContracts({
   const failures = [];
   const checks = [];
   const workflowInventories = [
-    ['Claude', claudeRoot, skillInventory(claudeRoot), EXPECTED_SKILLS, 'seven team skills'],
-    ['Codex/OpenCode', agentRoot, skillInventory(agentRoot), EXPECTED_SKILLS, 'seven team skills'],
+    ['Claude', claudeRoot, skillInventory(claudeRoot), EXPECTED_SKILLS, 'the team skill'],
+    ['Codex/OpenCode', agentRoot, skillInventory(agentRoot), EXPECTED_SKILLS, 'the team skill'],
   ];
   const orchestrateInventories = [
     ['orchestrate', orchestrateRoot, skillInventory(orchestrateRoot), EXPECTED_ORCHESTRATE_SKILLS, 'the orchestrate skill'],
@@ -327,16 +330,26 @@ export function evaluateContracts({
 
   // The team skill's steps: the workflow pair only.
   for (const [label, root] of workflowInventories.map(([l, r]) => [l, r])) {
-    const plan = path.join(root, 'team', 'steps', 'plan.md');
-    if (!fs.existsSync(plan)) continue;
-    requireTokens(failures, `${label}/team/plan`, fs.readFileSync(plan, 'utf8'), [
+    const stepFile = (step) => path.join(root, 'team', 'steps', `${step}.md`);
+    const missing = TEAM_STEPS.filter((step) => !fs.existsSync(stepFile(step)));
+    for (const step of missing) failures.push(`${label}/team: steps/${step}.md is missing`);
+    const entry = path.join(root, 'team', 'SKILL.md');
+    const rows = fs.existsSync(entry) ? fs.readFileSync(entry, 'utf8').split('\n') : [];
+    for (const step of TEAM_STEPS) {
+      const row = rows.find((line) => line.startsWith(`| \`${step}\` |`));
+      if (!row?.endsWith(`| [steps/${step}.md](steps/${step}.md) |`)) {
+        failures.push(`${label}/team: the table must send ${step} to steps/${step}.md`);
+      }
+    }
+    if (missing.length > 0) continue;
+    requireTokens(failures, `${label}/team/plan`, fs.readFileSync(stepFile('plan'), 'utf8'), [
       'plan.md',
       'cross-model',
       'approval',
       'run.md',
     ]);
 
-    requireTokens(failures, `${label}/team/review`, fs.readFileSync(path.join(root, 'team', 'steps', 'review.md'), 'utf8'), [
+    requireTokens(failures, `${label}/team/review`, fs.readFileSync(stepFile('review'), 'utf8'), [
       '--implementation',
       'approved plan',
       'implementation diff',
@@ -344,7 +357,7 @@ export function evaluateContracts({
       'run.md',
     ]);
 
-    requireTokens(failures, `${label}/team/auto`, fs.readFileSync(path.join(root, 'team', 'steps', 'auto.md'), 'utf8'), [
+    requireTokens(failures, `${label}/team/auto`, fs.readFileSync(stepFile('auto'), 'utf8'), [
       '3 corrective rounds',
       'stops at the second tier of `/team ship`',
       '.team-auto-active',

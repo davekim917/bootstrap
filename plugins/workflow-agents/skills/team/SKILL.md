@@ -1,13 +1,15 @@
 ---
 name: team
 description: >
-  Deliver a change in steps, each its own word: plan (ground a technical plan and get its risky
-  decisions reviewed), build (build, test and repair authorized work with one retained sub-agent),
-  debug (diagnose a failure to its root cause and verify a bounded fix), review (independent,
+  Do one step of delivering a change: plan (ground a technical plan and get its risky decisions
+  reviewed), build (build, test and repair authorized work with one retained sub-agent), debug
+  (diagnose a failure to its root cause and verify a bounded fix), review (independent,
   source-backed review of a plan or an implementation), ship (validate the evidence and publish),
-  auto (approved plan to pull request) and retro (which mistakes agents repeat in delivered work,
-  and what check would stop each). Load for "/team plan", or when asked in plain words to plan,
-  build, debug, review, ship or look back on a piece of work with the team workflow.
+  auto (approved plan to pull request) or retro (the mistakes agents repeat in a session, a time
+  window or a PR range, and the check that would stop each). Load for "/team plan" and the like, or
+  when asked in plain words for one of these on real work: "plan the implementation of X", "review
+  this diff", "run a retro on last week". It does the step; whether something should exist, how to
+  build it, or whether data can be trusted is advice (wwed, wwpd, wwdd).
 argument-hint: "plan | build | debug | review | ship | auto | retro  [what]"
 ---
 

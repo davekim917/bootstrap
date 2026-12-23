@@ -6,6 +6,9 @@ A risk-scaled delivery workflow for Claude Code, Codex, OpenCode, and agy (Antig
 /team plan → /team build → /team review → /team ship
 ```
 
+In Codex, call the skill as `$team plan`: its `/` menu holds only built-in commands. Plain words work in
+every runtime.
+
 Ceremony scales with risk, not file count: a one-file credential or destructive migration still
 receives security, rollback, and verification depth.
 

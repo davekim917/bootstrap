@@ -20,7 +20,7 @@ A/B'd against another, or regression-tracked over time.
 node harness/run.mjs --suite <suite> [--case <case>] (--target <t> | --compare a,b,c) \
      [--tier smoke|done|release] [--trials N] [--out <dir>]
 node harness/lint.mjs <suite>           # Gate-1 static lint (suite anchors.json)
-node harness/parity-lint.mjs --all      # seven-skill and shared-contract parity gate
+node harness/parity-lint.mjs --all      # skill-inventory and shared-contract parity gate
 node --test                             # unit tests for the pure scoring/normalize logic
 ```
 

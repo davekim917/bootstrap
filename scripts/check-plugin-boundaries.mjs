@@ -896,13 +896,15 @@ const retiredSkillNames = [
   'team-verification-before-completion',
   'workflow-routing',
 ];
+/** Now steps of `team`. A leftover copy would still be found, with obsolete instructions. */
+const foldedSkillNames = ['auto', 'build', 'debug', 'plan', 'retro', 'review', 'ship'].map((step) => `team-${step}`);
 for (const [label, inventory] of [
   ['Claude', claudeSkills],
   ['Codex/OpenCode', codexSkills],
 ]) {
   const actual = [...inventory].sort();
   if (JSON.stringify(actual) !== JSON.stringify(expectedSkills)) {
-    fail(`${label} workflow plugin must expose exactly the seven team skills: ${expectedSkills.join(', ')} (found ${actual.join(', ')})`);
+    fail(`${label} workflow plugin must expose exactly: ${expectedSkills.join(', ')} (found ${actual.join(', ')})`);
   }
 }
 {
@@ -915,7 +917,7 @@ for (const [label, root] of [
   ['Claude', claudeSkillsRoot],
   ['Codex/OpenCode', codexSkillsRoot],
 ]) {
-  for (const retired of retiredSkillNames) {
+  for (const retired of [...retiredSkillNames, ...foldedSkillNames]) {
     if (fs.existsSync(path.join(root, retired))) {
       fail(`${label} plugin still contains retired skill directory ${retired}`);
     }
@@ -1089,6 +1091,9 @@ for (const filePath of activeContractFiles) {
       fail(`${path.relative(repoRoot, filePath)}: active contract references retired stage ${token}`);
     }
   }
+  // `.team-auto-active` is the sentinel's file name, not the skill.
+  const folded = foldedSkillNames.find((name) => new RegExp(`(?<!\\.)${name}\\b`).test(content));
+  if (folded) fail(`${path.relative(repoRoot, filePath)}: ${folded} is now a step, /team ${folded.slice(5)}`);
 }
 
 
@@ -1382,7 +1387,8 @@ if (sharedSkillNames.length === 0) {
 }
 
 const repoAgentsSkillsRoot = path.join(repoRoot, '.agents/skills');
-const repoShadowSkills = sharedSkillNames.filter((skillName) =>
+const shadowNames = [...sharedSkillNames, ...foldedSkillNames];
+const repoShadowSkills = shadowNames.filter((skillName) =>
   fs.existsSync(path.join(repoAgentsSkillsRoot, skillName, 'SKILL.md')),
 );
 if (repoShadowSkills.length > 0) {
@@ -1390,7 +1396,7 @@ if (repoShadowSkills.length > 0) {
 }
 
 const homeAgentsSkillsRoot = path.join(os.homedir(), '.agents/skills');
-const homeShadowSkills = sharedSkillNames.filter((skillName) =>
+const homeShadowSkills = shadowNames.filter((skillName) =>
   fs.existsSync(path.join(homeAgentsSkillsRoot, skillName, 'SKILL.md')),
 );
 if (homeShadowSkills.length > 0) {
