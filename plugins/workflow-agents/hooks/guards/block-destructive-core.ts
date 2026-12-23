@@ -6140,7 +6140,9 @@ const TRUSTED_LOGIN_BARE_FLAGS = new Set(['-i', '--stdin', '--silent', '-v', '--
 // A verification older than this is not trusted, whatever date it names.
 const DEV_LOGIN_MAX_HORIZON_MS = 3 * 24 * 60 * 60 * 1000;
 
-const TRUSTED_CONNECTION_KEYS = new Set(['account', 'user', 'role', 'warehouse', 'database', 'schema', 'authenticator', 'private_key_path', 'private_key_file']);
+const TRUSTED_CONNECTION_KEYS = new Set(['account', 'user', 'role', 'warehouse', 'database', 'schema', 'authenticator', 'private_key_path', 'private_key_file',
+    // A dbt output's own.
+    'type', 'query_tag']);
 
 /**
  * True when a connection key is one the trusted login may carry. NanoClaw stages every connection with
@@ -6149,6 +6151,7 @@ const TRUSTED_CONNECTION_KEYS = new Set(['account', 'user', 'role', 'warehouse',
  */
 function trustedConnectionEntry(key: string, value: unknown): boolean {
     if (TRUSTED_CONNECTION_KEYS.has(key)) return typeof value === 'string';
+    if (key === 'threads') return typeof value === 'number';
     if (key !== 'session_parameters' || !value || typeof value !== 'object' || Array.isArray(value)) return false;
     const params = Object.entries(value as Record<string, unknown>);
     return params.length === 1 && params[0][0].toUpperCase() === 'QUERY_TAG' && typeof params[0][1] === 'string';
@@ -6170,33 +6173,26 @@ function configLocked(file: string): boolean {
 export const devLoginTestHooks = { configLocked };
 
 /**
- * True when connection `name` in the Snowflake CLI's locked config signs in as `login` with a key pair, and a check
- * of that login's grants vouched for it recently. Snowflake then refuses every statement this guard gates outside the
- * dev databases, so no SQL needs reading.
+ * True when `section`, a connection or dbt output read from the locked `file` in HOME, signs in as `login` on one of
+ * `accounts` with a key pair, and a check of that login's grants vouched for it recently. Snowflake then refuses every
+ * statement this guard gates outside the dev databases, so no SQL needs reading.
  */
-function trustedDevLogin(name: string, login: DevLogin | undefined): boolean {
-    if (!login?.verifiedUntil || name.includes('.')) return false;
+function trustedDevLogin(section: unknown, file: string, login: DevLogin | undefined, accounts: string[]): boolean {
+    if (!login?.verifiedUntil || !section || typeof section !== 'object' || Array.isArray(section)) return false;
     const until = Date.parse(login.verifiedUntil);
     if (!Number.isFinite(until) || until <= Date.now() || until > Date.now() + DEV_LOGIN_MAX_HORIZON_MS) return false;
-    // snow finds its config through HOME, as Python's expanduser does.
-    const dir = join(process.env.HOME || homedir(), '.snowflake');
-    const file = join(dir, 'connections.toml');
-    const toml = (globalThis as { Bun?: { TOML?: { parse(text: string): unknown } } }).Bun?.TOML;
     try {
-        // A link is checked where it points, but could be repointed before snow follows it.
-        if (!toml || lstatSync(dir).isSymbolicLink() || lstatSync(file).isSymbolicLink() || !devLoginTestHooks.configLocked(file)) return false;
-        const section = (toml.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>)[name];
-        if (!section || typeof section !== 'object' || Array.isArray(section)) return false;
-        const entries = Object.entries(section as Record<string, unknown>);
-        if (!entries.every(([k, v]) => trustedConnectionEntry(k, v))) return false;
-        const get = (k: string) => (section as Record<string, string>)[k];
-        return get('user')?.toUpperCase() === login.user.toUpperCase()
-            && get('account')?.toUpperCase() === login.account.toUpperCase()
-            && get('authenticator')?.toUpperCase() === 'SNOWFLAKE_JWT'
-            && Boolean(get('private_key_path') ?? get('private_key_file'));
+        // A link is checked where it points, but could be repointed before the client follows it.
+        if (lstatSync(dirname(file)).isSymbolicLink() || lstatSync(file).isSymbolicLink() || !devLoginTestHooks.configLocked(file)) return false;
     } catch {
         return false;
     }
+    if (!Object.entries(section).every(([k, v]) => trustedConnectionEntry(k, v))) return false;
+    const get = (k: string) => (section as Record<string, string>)[k];
+    return get('user')?.toUpperCase() === login.user.toUpperCase()
+        && accounts.some(a => accountKey(a) === accountKey(get('account') ?? ''))
+        && get('authenticator')?.toUpperCase() === 'SNOWFLAKE_JWT'
+        && Boolean(get('private_key_path') ?? get('private_key_file'));
 }
 
 // Environment names that decide which config, binary or code snow runs with.
@@ -6681,7 +6677,8 @@ export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand
     // An xargs or find step's words are not the ones read here.
     const trusted = topLevel ? trustedLoginConnection(cmd) : null;
     const trustedEntry = trusted === null ? undefined : scope.snowflake.find(e => e.connection === trusted);
-    if (trustedEntry && stepEnvironmentProven(command, cmd) && trustedDevLogin(trustedEntry.connection, trustedEntry.login)) {
+    if (trustedEntry && !trustedEntry.connection.includes('.') && stepEnvironmentProven(command, cmd)
+        && trustedDevLogin(snowConnectionSection(trustedEntry.connection), snowConnectionsFile(), trustedEntry.login, [trustedEntry.login?.account ?? ''])) {
         return `snowflake connection ${trustedEntry.connection}, ${DEV_ONLY_LOGIN} ${trustedEntry.login!.user}`;
     }
     const plain = plainSnowSql(cmd, commands, command, true, true, waive);
@@ -10193,9 +10190,11 @@ function dbtTargetFlag(args: string[]): string | undefined {
     let target: string | undefined;
     for (let i = 0; i < args.length; i++) {
         const a = args[i];
-        if ((a === '--target' || a === '-t') && i + 1 < args.length) target = args[++i];
+        // Click takes a short option after others in one word (`-xt prod`).
+        const short = /^-[dfqxvV]*t(.*)$/.exec(a);
+        if ((a === '--target' || short?.[1] === '') && i + 1 < args.length) target = args[++i];
         else if (a.startsWith('--target=')) target = a.slice('--target='.length);
-        else if (/^-t[^-]/.test(a)) target = a.slice(2);
+        else if (short?.[1]) target = short[1];
     }
     return target;
 }
@@ -10259,6 +10258,36 @@ function lastFlag(args: string[], names: string[]): string | undefined {
     return flagValues(args, names).at(-1);
 }
 
+// The names that decide which program dbt is and which login it uses.
+const DBT_STEERS = String.raw`(?:HOME|PATH|EXECIGNORE|PYTHON\w*|LD_\w+|DBT_(?:ENGINE_)?(?:TARGET|PROFILE|PROFILES_DIR))`;
+const DBT_STEERS_SET = new RegExp(String.raw`(?<![\w$])${DBT_STEERS}(?=\s*\+?=|\s+in\b)`);
+
+/** Whether every variable in `word` is set on the line, each time, to plain text that adds no option; false for a word that runs a command. */
+function addsNoOption(word: string, line: string): boolean {
+    const names = [...word.matchAll(/\$\{?(\w+)\}?/g)].map(m => m[1]);
+    return !/[$`]/.test(word.replace(/\$(?:\w+|\{\w+\})/g, '')) && names.every(name => {
+        const set = [...line.matchAll(new RegExp(`(?<![\\w$])${name}\\+?=(?=(.*))`, 'g'))].map(m => /^(?:"([^"$`\\]*)"|'([^']*)'|([^\s"'$`\\;&|()<>]*))(?=[\s;&|)]|$)/.exec(m[1]));
+        return set.length > 0 && set.every(m => m !== null && !/(?:^|\s)-/.test(m[1] ?? m[2] ?? m[3]));
+    });
+}
+
+/** Whether anything but the default profiles file and the step's own words could choose dbt's login: the environment, a file dbt reads first in one of `dirs`, or a variable among the words. */
+function dbtLoginMoved(cmd: ResolvedCommand, dirs: string[], commands: ResolvedCommand[]): boolean {
+    const env = [process.env.DBT_TARGET, process.env.DBT_PROFILE, process.env.DBT_PROFILES_DIR,
+        process.env.DBT_ENGINE_TARGET, process.env.DBT_ENGINE_PROFILE, process.env.DBT_ENGINE_PROFILES_DIR];
+    if (env.some(v => v !== undefined) || (cmd.env ?? []).some(e => !/^DBT_/.test(e)) || DBT_STEERS_SET.test(cmd.script?.command ?? 'HOME=')
+        || commands.some(c => (ENVIRONMENT_CHANGERS.has(c.name) && !(c.name === 'set' && setsOnlyErrorOptions(c.args))) || setsVariableByOption(c))) return true;
+    if (!cmd.args.every(a => addsNoOption(a, cmd.script!.command))) return true;
+    if (writesTo('profiles.yml', cmd)?.length !== 0 || replacedBefore('profiles.yml', cmd)) return true;
+    // dbt loads the nearest .env from its directory up.
+    return dirs.some(dir => {
+        for (let d = dir; ; d = dirname(d)) {
+            if (existsSync(join(d, '.env'))) return DBT_STEERS_SET.test(readConfigFile(join(d, '.env')) ?? 'HOME=');
+            if (dirname(d) === d) return false;
+        }
+    });
+}
+
 /**
  * The dbt target a step writes to and that output's database, read from the default profiles file; null when any part
  * can't be read, or when the line can move the database: another profiles file, a dbt variable or environment setting
@@ -10311,6 +10340,32 @@ function dbtTargetDatabase(cmd: ResolvedCommand, dir: string): { target: string;
 }
 
 /**
+ * The verified dev login a dbt step signs in as, whichever project it runs: every output the locked profiles file could
+ * give it signs in as one. Null when the step could read its login from anywhere else, or is a retry, whose target is
+ * the saved run's.
+ */
+function dbtDevLogin(cmd: ResolvedCommand, dirs: string[] | null, commands: ResolvedCommand[]): string | null {
+    const yaml = (globalThis as { Bun?: { YAML?: { parse(text: string): unknown } } }).Bun?.YAML;
+    const scope = currentDevScope();
+    if (!yaml || !scope || !dirs?.length || dbtSubcommand(cmd.args) === 'retry' || dbtLoginMoved(cmd, dirs, commands)) return null;
+    const file = join(process.env.HOME || homedir(), '.dbt', 'profiles.yml');
+    if (dirs.some(d => dbtProfilesFile(cmd, d) !== file)) return null;
+    const text = readConfigFile(file);
+    if (!text || text.includes('{{') || text.includes('{%')) return null;
+    let doc: any;
+    try {
+        doc = yaml.parse(text);
+    } catch {
+        return null;
+    }
+    const named = lastFlag(cmd.args, ['--profile']);
+    const profiles: any[] = named === undefined ? Object.values(doc ?? {}) : [doc?.[named]];
+    const users = profiles.map(p => scope.snowflake.find(e =>
+        trustedDevLogin(p?.outputs?.[dbtTargetFlag(cmd.args) ?? p?.target], file, e.login, [e.login?.account ?? '', ...(e.dbtAccounts ?? [])]))?.login?.user);
+    return users.length && users.every(u => u !== undefined) ? `dbt target, ${DEV_ONLY_LOGIN} ${[...new Set(users)].join(', ')}` : null;
+}
+
+/**
  * The arguments of the run a `dbt retry` replays, from run_results.json under --state or the target path, as RetryTask
  * reads them; null when that file can't be read, or DBT_STATE or the project's target-path could move it.
  */
@@ -10326,11 +10381,14 @@ function dbtSavedRun(cmd: ResolvedCommand, project: string): Record<string, any>
     }
 }
 
+/** The Snowflake CLI's connections file, which it finds through HOME, as Python's expanduser does. */
+const snowConnectionsFile = () => join(process.env.HOME || homedir(), '.snowflake', 'connections.toml');
+
 /** A Snowflake CLI connection's section of ~/.snowflake/connections.toml; null when it can't be read. */
 function snowConnectionSection(name: string): Record<string, unknown> | null {
     const toml = (globalThis as { Bun?: { TOML?: { parse(text: string): unknown } } }).Bun?.TOML;
     try {
-        const section = (toml?.parse(readFileSync(join(process.env.HOME || homedir(), '.snowflake', 'connections.toml'), 'utf-8')) as Record<string, unknown> | undefined)?.[name];
+        const section = (toml?.parse(readFileSync(snowConnectionsFile(), 'utf-8')) as Record<string, unknown> | undefined)?.[name];
         return section && typeof section === 'object' && !Array.isArray(section) ? section as Record<string, unknown> : null;
     } catch {
         return null;
@@ -11761,10 +11819,14 @@ function* gatedSteps(
             // checkGatedCommand found first stands.
             const scoped = listed !== null && cmd.name === 'snow' && !listed.includes(DEV_ONLY_LOGIN) && !snowSqlReason(reason) ? null : listed;
             const dbtStepOf = dbtCommandOf(cmd);
+            const dbtDirs = cmd === outer ? sqlPathCandidates('.', cmd) : stepDirs;
+            // A dbt macro is held for what the guard read in it, which can be more than a write, so that card stands.
+            const dbtLogin = dbtStepOf?.bare && cmd === outer && /^dbt (?!macro )/.test(reason) ? dbtDevLogin(dbtStepOf, dbtDirs, commands) : null;
             const dev = egress ? (scoped?.includes(DEV_ONLY_LOGIN) ? scoped : null)
                 : scoped
                 ?? (listedDb ? `dev database ${listedDb.join(', ')}` : null)
-                ?? (dbtStepOf?.bare && reason === `dbt ${dbtSubcommand(dbtStepOf.args)} ${DBT_WRITE}.` ? dbtDevTarget(dbtStepOf, cmd === outer ? sqlPathCandidates('.', cmd) : stepDirs, commands) : null);
+                ?? dbtLogin
+                ?? (dbtStepOf?.bare && reason === `dbt ${dbtSubcommand(dbtStepOf.args)} ${DBT_WRITE}.` ? dbtDevTarget(dbtStepOf, dbtDirs, commands) : null);
             if (dev !== null) {
                 if (log) console.error(`dev-scope: allowed ${cmd.name} against ${dev}`);
                 continue;

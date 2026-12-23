@@ -445,3 +445,144 @@ describe('a connection the guard cannot map is refused with the fix', () => {
     });
 
 });
+
+describe('a dbt step that signs in as the verified dev login', () => {
+    const PROFILES = `acme:
+  target: dev
+  outputs:
+    dev: &dev
+      type: snowflake
+      account: ACME-DEV1
+      user: AGENT_DEV_USER
+      role: AGENT_DEV
+      authenticator: SNOWFLAKE_JWT
+      private_key_path: /home/node/.dbt/keys/dev/rsa_key.p8
+      database: dev_db
+      warehouse: dev_wh
+      schema: agent
+      threads: 8
+      query_tag: '{"app":"agent"}'
+    admin:
+      <<: *dev
+      user: ADMIN_USER
+    password:
+      <<: *dev
+      password: example
+`;
+    let project = '';
+    const run = (command: string) => evaluateBashCommand(command, { cwd: project }).action;
+    const writeProfiles = (text: string) => writeFileSync(join(home, '.dbt', 'profiles.yml'), text);
+
+    beforeAll(() => {
+        project = join(dir, 'project');
+        mkdirSync(join(project, 'macros'), { recursive: true });
+        mkdirSync(join(project, 'sub'));
+        mkdirSync(join(home, '.dbt'), { recursive: true });
+        writeFileSync(join(project, 'dbt_project.yml'), 'name: acme\nprofile: acme\n');
+        writeFileSync(join(project, 'macros', 'unload.sql'), "{% macro unload() %}{% do run_query(\"copy into 's3://example-bucket/x/' from t\") %}{% endmacro %}\n");
+    });
+    beforeEach(() => {
+        writeScope({ user: 'AGENT_DEV_USER', account: 'ACME-DEV1', verifiedUntil: hours(24) });
+        writeProfiles(PROFILES);
+    });
+
+    test.each([
+        ['a full refresh', 'dbt run --full-refresh --select orders'],
+        ['a build with a dbt Cloud setting', 'DBT_CLOUD_INVOCATION_CONTEXT=ci dbt build --select orders'],
+        ['a variable that names a database', "dbt run --select orders --vars '{source_database: prod_db}'"],
+        ['a git checkout first, from outside the project', 'cd / && git -C PROJECT checkout main -- models && cd PROJECT && dbt build --full-refresh'],
+        ['a path in a variable the line sets', 'D=/srv/state; dbt run --full-refresh --defer --state $D/prod > $D/run.log 2>&1'],
+        ['the target written out', 'set -e; dbt clone --full-refresh --target dev --select orders | tail -5'],
+        ['a runner', 'uv run dbt run --full-refresh'],
+    ])('%s runs without a card', (_name, command) => {
+        expect(run(command.replaceAll('PROJECT', project))).toBe('allow');
+    });
+
+    test('an account the scope entry names for dbt counts as the login\'s', () => {
+        writeProfiles(PROFILES.replace('account: ACME-DEV1', 'account: acme'));
+        expect(run('dbt run --full-refresh')).toBe('gate');
+        writeFileSync(scopeFile, JSON.stringify({ snowflake: [{ connection: 'acme_dev', databases: ['dev_db'], dbtAccounts: ['acme'], login: { user: 'AGENT_DEV_USER', account: 'ACME-DEV1', verifiedUntil: hours(24) } }] }));
+        expect(run('dbt run --full-refresh')).toBe('allow');
+    });
+
+    test.each([
+        ['another target', 'dbt run --full-refresh --target admin'],
+        ['another target in a short option', 'dbt run --full-refresh -xt admin'],
+        ['a target that signs in with a password too', 'dbt run --full-refresh --target password'],
+        ['a target that is not in the file', 'dbt run --full-refresh --target staging'],
+        ['another profile', 'dbt run --full-refresh --profile other'],
+        ['another profiles directory', 'dbt run --full-refresh --profiles-dir /srv/profiles'],
+        ['a target in the environment', 'DBT_TARGET=admin dbt run --full-refresh'],
+        ['a target under dbt\'s newer name', 'DBT_ENGINE_TARGET=admin dbt run --full-refresh'],
+        ['a target exported first', 'export DBT_TARGET=admin; dbt run --full-refresh'],
+        ['another home', 'HOME=/srv/home; dbt run --full-refresh'],
+        ['another program path', 'PATH=/srv/bin:$PATH; dbt run --full-refresh'],
+        ['a sourced file', 'source ./env.sh; dbt run --full-refresh'],
+        ['a target in a variable', 'ARGS="--target admin"; dbt run --full-refresh $ARGS'],
+        ['a target in a variable set only sometimes', 'S=orders; test -f x && S="orders --target admin"; dbt run --full-refresh --select $S'],
+        ['a variable the line does not set', 'dbt run --full-refresh --select $MODELS'],
+        ['words another command prints', 'dbt run --full-refresh --select $(cat models.txt)'],
+        ['a profiles file the line writes', 'cp /srv/profiles.yml profiles.yml; dbt run --full-refresh'],
+        ['a folder the line does not spell out', 'cd /srv/dbt*/ && dbt run --full-refresh'],
+        ['a retry', 'dbt retry'],
+        ['a macro that sends data out', 'dbt run-operation unload'],
+    ])('%s keeps its card', (_name, command) => {
+        expect(run(command)).toBe('gate');
+    });
+
+    test.each([
+        ['a profiles file in the folder', 'profiles.yml', PROFILES.replace('target: dev', 'target: admin')],
+        ['a .env in the folder that sets the target', '.env', 'DBT_TARGET = admin\n'],
+    ])('%s keeps the card', (_name, name, text) => {
+        writeFileSync(join(project, name), text);
+        try {
+            expect(run('dbt run --full-refresh')).toBe('gate');
+        } finally {
+            rmSync(join(project, name));
+        }
+    });
+
+    test('a .env in a folder above keeps the card only when it sets how dbt signs in', () => {
+        const above = join(project, '.env');
+        try {
+            writeFileSync(above, 'API_URL=https://api.example\n');
+            expect(run('cd sub && dbt run --full-refresh')).toBe('allow');
+            writeFileSync(above, 'export DBT_PROFILES_DIR=/srv/profiles\n');
+            expect(run('cd sub && dbt run --full-refresh')).toBe('gate');
+        } finally {
+            rmSync(above);
+        }
+    });
+
+    test.each([
+        ['whose default target is another login', PROFILES.replace('target: dev', 'target: admin')],
+        ['with a second profile that signs in as another login', PROFILES + 'other:\n  target: x\n  outputs:\n    x: { type: snowflake, account: ACME-DEV1, user: ADMIN_USER }\n'],
+        ['that reads its user from the environment', PROFILES.replace('user: AGENT_DEV_USER', "user: \"{{ env_var('DBT_USER') }}\"")],
+        ['on another account', PROFILES.replace('account: ACME-DEV1', 'account: ACME-PROD')],
+    ])('a profiles file %s keeps the card', (_name, text) => {
+        writeProfiles(text);
+        expect(run('dbt run --full-refresh')).toBe('gate');
+    });
+
+    test.each(['DBT_TARGET', 'DBT_ENGINE_PROFILES_DIR'])('%s set for the whole session keeps the card', (name) => {
+        const before = process.env[name];
+        process.env[name] = 'admin';
+        try {
+            expect(run('dbt run --full-refresh')).toBe('gate');
+        } finally {
+            if (before === undefined) delete process.env[name];
+            else process.env[name] = before;
+        }
+    });
+
+    test('a profiles file the agent can write, or a login not checked lately, keeps the card', () => {
+        devLoginTestHooks.configLocked = realConfigLocked;
+        try {
+            expect(run('dbt run --full-refresh')).toBe('gate');
+        } finally {
+            devLoginTestHooks.configLocked = () => true;
+        }
+        writeScope({ user: 'AGENT_DEV_USER', account: 'ACME-DEV1', verifiedUntil: hours(-1) });
+        expect(run('dbt run --full-refresh')).toBe('gate');
+    });
+});

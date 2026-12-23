@@ -12495,10 +12495,24 @@ function statementTarget(pattern, statement) {
 var TRUSTED_LOGIN_VALUE_FLAGS = new Set(["-c", "--connection", "-q", "--query", "-f", "--filename", "-D", "--variable", "--env", "--enable-templating", "--database", "--dbname", "--schema", "--schemaname", "--role", "--rolename", "--warehouse", "--format"]);
 var TRUSTED_LOGIN_BARE_FLAGS = new Set(["-i", "--stdin", "--silent", "-v", "--verbose", "--debug", "--enhanced-exit-codes", "--retain-comments", "--single-transaction"]);
 var DEV_LOGIN_MAX_HORIZON_MS = 3 * 24 * 60 * 60 * 1000;
-var TRUSTED_CONNECTION_KEYS = new Set(["account", "user", "role", "warehouse", "database", "schema", "authenticator", "private_key_path", "private_key_file"]);
+var TRUSTED_CONNECTION_KEYS = new Set([
+  "account",
+  "user",
+  "role",
+  "warehouse",
+  "database",
+  "schema",
+  "authenticator",
+  "private_key_path",
+  "private_key_file",
+  "type",
+  "query_tag"
+]);
 function trustedConnectionEntry(key, value) {
   if (TRUSTED_CONNECTION_KEYS.has(key))
     return typeof value === "string";
+  if (key === "threads")
+    return typeof value === "number";
   if (key !== "session_parameters" || !value || typeof value !== "object" || Array.isArray(value))
     return false;
   const params = Object.entries(value);
@@ -12513,29 +12527,22 @@ function configLocked(file) {
   }
 }
 var devLoginTestHooks = { configLocked };
-function trustedDevLogin(name, login) {
-  if (!login?.verifiedUntil || name.includes("."))
+function trustedDevLogin(section, file, login, accounts) {
+  if (!login?.verifiedUntil || !section || typeof section !== "object" || Array.isArray(section))
     return false;
   const until = Date.parse(login.verifiedUntil);
   if (!Number.isFinite(until) || until <= Date.now() || until > Date.now() + DEV_LOGIN_MAX_HORIZON_MS)
     return false;
-  const dir = join4(process.env.HOME || homedir3(), ".snowflake");
-  const file = join4(dir, "connections.toml");
-  const toml = globalThis.Bun?.TOML;
   try {
-    if (!toml || lstatSync2(dir).isSymbolicLink() || lstatSync2(file).isSymbolicLink() || !devLoginTestHooks.configLocked(file))
+    if (lstatSync2(dirname4(file)).isSymbolicLink() || lstatSync2(file).isSymbolicLink() || !devLoginTestHooks.configLocked(file))
       return false;
-    const section = toml.parse(readFileSync3(file, "utf-8"))[name];
-    if (!section || typeof section !== "object" || Array.isArray(section))
-      return false;
-    const entries = Object.entries(section);
-    if (!entries.every(([k, v]) => trustedConnectionEntry(k, v)))
-      return false;
-    const get = (k) => section[k];
-    return get("user")?.toUpperCase() === login.user.toUpperCase() && get("account")?.toUpperCase() === login.account.toUpperCase() && get("authenticator")?.toUpperCase() === "SNOWFLAKE_JWT" && Boolean(get("private_key_path") ?? get("private_key_file"));
   } catch {
     return false;
   }
+  if (!Object.entries(section).every(([k, v]) => trustedConnectionEntry(k, v)))
+    return false;
+  const get = (k) => section[k];
+  return get("user")?.toUpperCase() === login.user.toUpperCase() && accounts.some((a) => accountKey(a) === accountKey(get("account") ?? "")) && get("authenticator")?.toUpperCase() === "SNOWFLAKE_JWT" && Boolean(get("private_key_path") ?? get("private_key_file"));
 }
 var SNOW_ENVIRONMENT_NAME = /^(?:HOME|PATH|EXECIGNORE|SNOWFLAKE_\w*|PYTHON\w*|LD_\w+)$/;
 var SNOW_CONNECTOR_NAME = /^(?:TMPDIR|NETRC|VIRTUAL_ENV|EDITOR|_?SNOW\w*|SF_\w*|CORTEX_\w+|PRIVATE_KEY\w*|XDG_\w+|SSL\w*|REQUESTS_\w+|CURL_\w+|AWS_\w+|AZURE_\w+|IDENTITY_\w+|MANAGED_IDENTITY\w*|GOOGLE_\w+|PIP_\w+|CONDA_\w+|ARROW_\w+|[A-Za-z]+_[Pp][Rr][Oo][Xx][Yy])$/;
@@ -12964,7 +12971,7 @@ function devScopeTargetOf(cmd, commands, command, topLevel = true, waive = {}) {
     return null;
   const trusted = topLevel ? trustedLoginConnection(cmd) : null;
   const trustedEntry = trusted === null ? undefined : scope.snowflake.find((e) => e.connection === trusted);
-  if (trustedEntry && stepEnvironmentProven(command, cmd) && trustedDevLogin(trustedEntry.connection, trustedEntry.login)) {
+  if (trustedEntry && !trustedEntry.connection.includes(".") && stepEnvironmentProven(command, cmd) && trustedDevLogin(snowConnectionSection(trustedEntry.connection), snowConnectionsFile(), trustedEntry.login, [trustedEntry.login?.account ?? ""])) {
     return `snowflake connection ${trustedEntry.connection}, ${DEV_ONLY_LOGIN} ${trustedEntry.login.user}`;
   }
   const plain = plainSnowSql(cmd, commands, command, true, true, waive);
@@ -16388,12 +16395,13 @@ function dbtTargetFlag(args) {
   let target;
   for (let i = 0;i < args.length; i++) {
     const a = args[i];
-    if ((a === "--target" || a === "-t") && i + 1 < args.length)
+    const short = /^-[dfqxvV]*t(.*)$/.exec(a);
+    if ((a === "--target" || short?.[1] === "") && i + 1 < args.length)
       target = args[++i];
     else if (a.startsWith("--target="))
       target = a.slice("--target=".length);
-    else if (/^-t[^-]/.test(a))
-      target = a.slice(2);
+    else if (short?.[1])
+      target = short[1];
   }
   return target;
 }
@@ -16437,6 +16445,39 @@ function exportsOnLine(cmd, name) {
 }
 function lastFlag(args, names) {
   return flagValues(args, names).at(-1);
+}
+var DBT_STEERS = String.raw`(?:HOME|PATH|EXECIGNORE|PYTHON\w*|LD_\w+|DBT_(?:ENGINE_)?(?:TARGET|PROFILE|PROFILES_DIR))`;
+var DBT_STEERS_SET = new RegExp(String.raw`(?<![\w$])${DBT_STEERS}(?=\s*\+?=|\s+in\b)`);
+function addsNoOption(word, line) {
+  const names = [...word.matchAll(/\$\{?(\w+)\}?/g)].map((m) => m[1]);
+  return !/[$`]/.test(word.replace(/\$(?:\w+|\{\w+\})/g, "")) && names.every((name) => {
+    const set = [...line.matchAll(new RegExp(`(?<![\\w$])${name}\\+?=(?=(.*))`, "g"))].map((m) => /^(?:"([^"$`\\]*)"|'([^']*)'|([^\s"'$`\\;&|()<>]*))(?=[\s;&|)]|$)/.exec(m[1]));
+    return set.length > 0 && set.every((m) => m !== null && !/(?:^|\s)-/.test(m[1] ?? m[2] ?? m[3]));
+  });
+}
+function dbtLoginMoved(cmd, dirs, commands) {
+  const env = [
+    process.env.DBT_TARGET,
+    process.env.DBT_PROFILE,
+    process.env.DBT_PROFILES_DIR,
+    process.env.DBT_ENGINE_TARGET,
+    process.env.DBT_ENGINE_PROFILE,
+    process.env.DBT_ENGINE_PROFILES_DIR
+  ];
+  if (env.some((v) => v !== undefined) || (cmd.env ?? []).some((e) => !/^DBT_/.test(e)) || DBT_STEERS_SET.test(cmd.script?.command ?? "HOME=") || commands.some((c) => ENVIRONMENT_CHANGERS.has(c.name) && !(c.name === "set" && setsOnlyErrorOptions(c.args)) || setsVariableByOption(c)))
+    return true;
+  if (!cmd.args.every((a) => addsNoOption(a, cmd.script.command)))
+    return true;
+  if (writesTo("profiles.yml", cmd)?.length !== 0 || replacedBefore("profiles.yml", cmd))
+    return true;
+  return dirs.some((dir) => {
+    for (let d = dir;; d = dirname4(d)) {
+      if (existsSync2(join4(d, ".env")))
+        return DBT_STEERS_SET.test(readConfigFile(join4(d, ".env")) ?? "HOME=");
+      if (dirname4(d) === d)
+        return false;
+    }
+  });
 }
 function dbtTargetDatabase(cmd, dir) {
   const yaml = globalThis.Bun?.YAML;
@@ -16492,6 +16533,28 @@ function dbtTargetDatabase(cmd, dir) {
     return null;
   return { target, database: database.toUpperCase(), ...typeof account === "string" ? { account } : {} };
 }
+function dbtDevLogin(cmd, dirs, commands) {
+  const yaml = globalThis.Bun?.YAML;
+  const scope = currentDevScope();
+  if (!yaml || !scope || !dirs?.length || dbtSubcommand(cmd.args) === "retry" || dbtLoginMoved(cmd, dirs, commands))
+    return null;
+  const file = join4(process.env.HOME || homedir3(), ".dbt", "profiles.yml");
+  if (dirs.some((d) => dbtProfilesFile(cmd, d) !== file))
+    return null;
+  const text = readConfigFile(file);
+  if (!text || text.includes("{{") || text.includes("{%"))
+    return null;
+  let doc;
+  try {
+    doc = yaml.parse(text);
+  } catch {
+    return null;
+  }
+  const named = lastFlag(cmd.args, ["--profile"]);
+  const profiles = named === undefined ? Object.values(doc ?? {}) : [doc?.[named]];
+  const users = profiles.map((p) => scope.snowflake.find((e) => trustedDevLogin(p?.outputs?.[dbtTargetFlag(cmd.args) ?? p?.target], file, e.login, [e.login?.account ?? "", ...e.dbtAccounts ?? []]))?.login?.user);
+  return users.length && users.every((u) => u !== undefined) ? `dbt target, ${DEV_ONLY_LOGIN} ${[...new Set(users)].join(", ")}` : null;
+}
 function dbtSavedRun(cmd, project) {
   if (process.env.DBT_STATE !== undefined || /^target-path\s*:/m.test(readConfigFile(join4(project, "dbt_project.yml")) ?? ""))
     return null;
@@ -16505,10 +16568,11 @@ function dbtSavedRun(cmd, project) {
     return null;
   }
 }
+var snowConnectionsFile = () => join4(process.env.HOME || homedir3(), ".snowflake", "connections.toml");
 function snowConnectionSection(name) {
   const toml = globalThis.Bun?.TOML;
   try {
-    const section = toml?.parse(readFileSync3(join4(process.env.HOME || homedir3(), ".snowflake", "connections.toml"), "utf-8"))?.[name];
+    const section = toml?.parse(readFileSync3(snowConnectionsFile(), "utf-8"))?.[name];
     return section && typeof section === "object" && !Array.isArray(section) ? section : null;
   } catch {
     return null;
@@ -17781,7 +17845,9 @@ function* gatedSteps(commands, command, cwd, lab, log, localPg = LIVE_LOCAL_PG_H
       const listed = devScopeTargetOf(cmd, commands, command, cmd === outer);
       const scoped = listed !== null && cmd.name === "snow" && !listed.includes(DEV_ONLY_LOGIN) && !snowSqlReason(reason) ? null : listed;
       const dbtStepOf = dbtCommandOf(cmd);
-      const dev = egress ? scoped?.includes(DEV_ONLY_LOGIN) ? scoped : null : scoped ?? (listedDb ? `dev database ${listedDb.join(", ")}` : null) ?? (dbtStepOf?.bare && reason === `dbt ${dbtSubcommand(dbtStepOf.args)} ${DBT_WRITE}.` ? dbtDevTarget(dbtStepOf, cmd === outer ? sqlPathCandidates(".", cmd) : stepDirs, commands) : null);
+      const dbtDirs = cmd === outer ? sqlPathCandidates(".", cmd) : stepDirs;
+      const dbtLogin = dbtStepOf?.bare && cmd === outer && /^dbt (?!macro )/.test(reason) ? dbtDevLogin(dbtStepOf, dbtDirs, commands) : null;
+      const dev = egress ? scoped?.includes(DEV_ONLY_LOGIN) ? scoped : null : scoped ?? (listedDb ? `dev database ${listedDb.join(", ")}` : null) ?? dbtLogin ?? (dbtStepOf?.bare && reason === `dbt ${dbtSubcommand(dbtStepOf.args)} ${DBT_WRITE}.` ? dbtDevTarget(dbtStepOf, dbtDirs, commands) : null);
       if (dev !== null) {
         if (log)
           console.error(`dev-scope: allowed ${cmd.name} against ${dev}`);

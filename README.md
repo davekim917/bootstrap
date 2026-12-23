@@ -16,8 +16,8 @@ receives security, rollback, and verification depth.
 
 | Runtime | Plugin | Version | What it provides |
 |---|---|---:|---|
-| Claude Code | `bootstrap-workflow` | 6.1.1 | The `team` skill, the safety gates, and the always-on operating-model directive |
-| Codex / OpenCode / agy | `bootstrap-workflow-agents` | 3.1.1 | The same, runtime-neutral |
+| Claude Code | `bootstrap-workflow` | 6.2.0 | The `team` skill, the safety gates, and the always-on operating-model directive |
+| Codex / OpenCode / agy | `bootstrap-workflow-agents` | 3.2.0 | The same, runtime-neutral |
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
 | Claude Code / Codex / agy | `wwpd` | 1.2.2 | What Would Poteto Do — the WW*D lens for building software: the senior engineer beside a non-engineer builder, one plain-language call, the next step and the proof |
 | Claude Code / Codex / agy | `wwed` | 1.4.2 | What Would Elon Do — the WW*D lens for subtraction and cycle time: Musk's five-step algorithm decides what should exist and what can be cut, fenced off from human gates and irreversible surfaces |
