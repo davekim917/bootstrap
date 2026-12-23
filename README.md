@@ -16,7 +16,7 @@ receives security, rollback, and verification depth.
 
 | Runtime | Plugin | Version | What it provides |
 |---|---|---:|---|
-| Claude Code | `bootstrap-workflow` | 6.0.1 | The `team` skill, the safety gates, and the always-on operating-model directive |
+| Claude Code | `bootstrap-workflow` | 6.0.2 | The `team` skill, the safety gates, and the always-on operating-model directive |
 | Codex / OpenCode / agy | `bootstrap-workflow-agents` | 3.0.1 | The same, runtime-neutral |
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
 | Claude Code / Codex / agy | `wwpd` | 1.2.2 | What Would Poteto Do — the WW*D lens for building software: the senior engineer beside a non-engineer builder, one plain-language call, the next step and the proof |
@@ -684,7 +684,7 @@ node scripts/check-plugin-boundaries.mjs
 node scripts/check-parity.mjs
 node --test plugins/comment-rule/test/comment-rule.test.mjs
 
-cd plugins/workflow/hooks && bun test && bun run check
+cd plugins/workflow/hooks && bun install --frozen-lockfile --ignore-scripts && bun test && bun run check
 (cd plugins/workflow-agents/hooks && bun install --frozen-lockfile --ignore-scripts)
 bun scripts/build-workflow-guard.mjs --check
 (cd plugins/workflow-agents/hooks && bun test && bun run check)
