@@ -5,9 +5,8 @@ series of bounded pull requests. The `test-audit` skill's rules and [tests.md](t
 apply to every step. Finish a step before starting the next. Steps 1 to 5 change nothing; their
 findings go in the audit's report for approval.
 
-It closes on **completeness and containment**: every declaration classified with evidence, no
-uncontained side effect left but accepted exceptions. No deletion or line target. Set a CI-time target
-only after profiling a pilot.
+It closes when every declaration is classified with evidence and no side effect is uncontained but
+accepted exceptions. No deletion or line target; a CI-time target only after profiling a pilot.
 
 1. **Baseline** at a pinned main commit: test and test-support lines, production apart; each test
    file's pass or fail; CI duration for the suites; the coverage numbers and every floor that applies.
@@ -54,6 +53,5 @@ only after profiling a pilot.
    edit came first. A deletion is never kept automatically. Give every test main added a mark, and
    rerun the lane's suites on the updated head.
 
-Report as tests.md says, plus the baseline and final counts and CI duration measured the same way,
-lanes, retired layers and keepers, gaps found with the faults that proved each keeper, and defects with
-control and candidate proof.
+Report as tests.md says, plus baseline and final counts and CI duration measured the same way, retired
+layers, keepers with the faults that proved them, and defects with both proofs.

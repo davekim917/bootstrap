@@ -16,16 +16,15 @@ description: >
 - **Sweeping a suite or a subsystem:** use the `project-audit` skill's `tests`
   area. It uses the rules below.
 
-Test count and test-to-source ratio are screening signals only. Code with
-migrations, permissions, persistence, several runtimes, or recovery paths
-earns a lot of tests. Coverage shows what executed, not what an assertion
-would catch.
+Test count and test-to-source ratio are screening signals only: migrations,
+permissions, persistence and recovery paths earn a lot of tests. Coverage
+shows what executed, not what an assertion would catch.
 
 For stack-specific syntax (fixtures, parametrized cases, skip markers,
 snapshots, data tests), read [references/stacks.md](references/stacks.md). If
 the stack or syntax is not covered there and you cannot read a test's
-assertions and fixtures with confidence, classify it **unknown**. Unknown
-never means safe to delete, and it never counts as proof of coverage.
+assertions and fixtures with confidence, classify it **unknown**: never
+safe to delete, never proof of coverage.
 
 ## Authoring gate
 
@@ -124,11 +123,10 @@ essential. Keep such a test if it guards a contract, but make it contained:
 - no writable production mounts and no real credentials;
 - no network unless it is faked at the transport boundary.
 
-An in-process filesystem wrapper does not contain a child process. Setting
+An in-process filesystem wrapper does not contain a child process, and setting
 `cwd` on a subprocess doesn't stop it from inheriting the environment. An
-allowlist that lets a call through also hides it, so a lower escape count is
-not evidence of containment. Record which tests you reviewed for containment
-and each exception with its reason. An exception is acceptable only when the
+allowlist that lets a call through also hides it. An exception, recorded with
+its reason, is acceptable only when the
 side effect is the point of the test, the test runs in an opt-in lane rather
 than the default suite, and it reaches no production data or credentials.
 

@@ -1,14 +1,13 @@
 # ci: slow, flaky or costly CI
 
-The audit measures, profiles and ranks. Changes ship one per pull request, each kept or reverted on
-data. Every PASS below is pass or fail; a failed check stops that change, not the round. Asked about
-one kind of change (shards, a runner, test selection), take the baseline it needs, then its check.
+The audit measures, profiles and ranks; changes ship one at a time, kept or reverted on data. A failed
+PASS check stops that change, not the round. Asked about one kind of change (shards, a runner, test
+selection), take the baseline it needs, then its check.
 
 The owner decides only: spend above their spend line, changes that can block a merge (a required
 check added, removed or moved, test selection's trade), a runner or provider move, closing a CI
-vendor or runner pool, and product calls. The spend line is the owner's standing rule when they have
-one (an invented example: "under $20/month with no new gate is the agent's call"); with none, any
-cost rise goes to the owner. Measurement is yours: choose the window, the sample, the cutoff and
+vendor or runner pool, and product calls. The spend line is the owner's standing rule, say "under $20 a
+month with no new gate is the agent's call"; with none, any cost rise goes to the owner. Measurement is yours: choose the window, the sample, the cutoff and
 whether a sample is enough, state them in the report, and never put them to the owner as a decision.
 
 # Audit
@@ -64,7 +63,7 @@ and stop. Rounds about flaky CI, a runner move or closing a pool are not sized t
 ## 3. Profile, then rank
 
 - Profile the slow job's steps from its run timings before sizing a fix.
-- Size a wait by when the gate's last required path then finishes: a cut to one job saves no wait
+- Size a wait by when the gate's last required path then finishes: a cut to one job saves nothing
   while a parallel job runs as long. Size billed minutes separately.
 - With a small CI bill, rank by the wait removed, not dollars: the cut per affected attempt times the
   attempts affected, each timed by its attempt time.
@@ -78,9 +77,9 @@ affects and its estimated cut.
 
 The body states the one change, the figure it should move, the expected size, and a revert signal
 with its sample size, set in advance. The signal always includes a guardrail on the never-green rate,
-so a change can't look faster by pushing slow heads out of p95. An invented example: "revert if, over
-the next 30 normal pull requests, p95 gate time is not lower than the baseline, attempts per head
-rise, or the never-green rate rises". Measure after merge on normal pull requests only, not the
+so a change can't look faster by pushing slow heads out of p95: "revert if, over the next 30 normal
+pull requests, p95 gate time isn't below the baseline, or attempts per head or the never-green rate
+rise". Measure after merge on normal pull requests only, not the
 change's own and not dispatched trials. Set the sample from the smallest regression it must catch;
 the head rate says how long that takes. A change merged inside another's window confounds both:
 stagger them, or judge them on one signal and, if it fires, revert the later first.
@@ -189,22 +188,16 @@ is named with what happens to it.
 
 ## CI on shared hardware
 
-When self-hosted runners share a machine with production:
+When self-hosted runners share a machine with production, cap all runners together on CPU, memory and
+IO. Jobs that execute branch code run as a separate user that holds no secrets and can't read
+production's or the trusted lane's files. Keep the pull request lane small (typecheck, lint on changed
+files, targeted tests); where the full suite then runs decides which test selection trade applies.
+Throttle local test runs and cap how many run at once. CI is not the author's test run.
 
-- cap all runners together on CPU, memory and IO, leaving production its headroom;
-- run jobs that execute branch code as a separate user that holds no secrets and can't read
-  production files, credentials or the trusted lane's files;
-- keep the pull request lane small (typecheck, lint on changed files, targeted tests). Where the full
-  suite then runs decides which test selection trade above applies, with its check;
-- throttle local test runs and cap how many run at once. CI is not the author's test run.
-
-Never poll a project's CI from an agent host. A trigger for a check or a round lives in the project's
-own infrastructure and fires on events.
+Never poll a project's CI from an agent host; triggers live in the project's own infrastructure.
 
 # In the report
 
 The baseline, the thresholds and the size, each candidate's estimated cut, and what was not measured.
-Recompute each figure once from the raw records; an audit needs no second model for this.
-
-After a change: the measured effect with its window and sample, keep or revert, and the cost change.
+Recompute each figure once from the raw records; an audit needs no second model for this. After a change: the measured effect with its window and sample, keep or revert, and the cost change.
 Those figures pass the `analytics-verify` skill with a verifier from another model family.

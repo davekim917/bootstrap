@@ -1,8 +1,6 @@
 # instructions: debt in what agents are always told
 
-Every rule was reasonable when written, nobody removes one, and each task pays for all of them: in
-context, in needless steps, and in layers that contradict each other because nobody reads them
-together. Asked about one symptom ("why do agents always do X"), trace it to the text that causes it
+Every rule was reasonable when written, nobody removes one, and each task pays for all of them. Asked about one symptom ("why do agents always do X"), trace it to the text that causes it
 and quote it, then stop; the full pass is for a full audit.
 
 # Audit
@@ -29,22 +27,20 @@ path rule) and **on demand** (skill bodies, linked docs): never bill the last tw
 
 ## 3. Ask whether each rule has ever fired
 
-"Looks redundant" and "changed nothing in 300 sessions" are different findings; only the second is
-evidence. Use the `sessions` area's reader (and state its window), the CLI's usage counters (usually
+"Looks redundant" is not evidence; "changed nothing in 300 sessions" is. Use the `sessions` area's reader (and state its window), the CLI's usage counters (usually
 lifetime totals, not recent), and version control: when a rule landed, and whether what it forbids
 has happened since. Mark each behavioural rule **fires often**, **rarely**, **never observed** or
 **not observable from local data**; never infer disuse from silence.
 
-**A safety prohibition that never fires is working.** Never propose removing one on usage grounds.
+**A safety prohibition that never fires is working.** Never propose removing one for lack of use.
 
 ## 4. Inspect
 
 - **Instruction files.** Keep non-standard commands, architectural constraints, conventions the code
   would teach wrongly, failure contracts ("looks safe but does Y"), glossary, safety prohibitions and
-  pointers. Flag orientation demanded before small changes, a rule restated in several layers, what a
-  fresh session could reconstruct from the code, and what a linter or hook already enforces (check
-  that config first). A rule obsolete here but right for another reader of the same file is its own
-  case: say whom it still serves.
+  pointers. Flag orientation demanded before small changes, a rule restated in several layers, what the
+  code already shows, and what a linter or hook enforces (check that config first). A rule obsolete
+  here may still serve another reader of the same file: say whom.
 - **Agent definitions and skills.** Does the description draw a clear boundary? Do two overlap so that
   choosing is arbitrary?
 - **Hooks.** Read the script, never run it. Does it block every call or prompt, have an exit
@@ -66,13 +62,13 @@ Usually the most valuable findings. Quote **both sides**, name which should win 
 costs. Hunt for: delegate against execute directly (which governs an agent that is itself a delegate?),
 a rule tightened in one place and relaxed in another, a group file against a shared base that claims
 precedence (verify in the assembling code), one rule stated three ways. Only conflicts that change
-behaviour count; overlap in tone is just prose.
+behaviour count.
 
 ## 6. Walk five real tasks through it
 
-On paper; execute nothing. Take them from recent history, always including a one-line typo fix. Trace
-request → activated instructions → required reading → actions → approvals → stopping. The typo fix is
-the sharpest test: count what the stack demands before one line can change. Label it a hypothesis.
+On paper; execute nothing. Take them from recent history and include a one-line typo fix, the sharpest
+test: count what the stack demands before one line can change. Trace request → activated instructions →
+required reading → actions → approvals → stopping. Label it a hypothesis.
 
 # Changes
 

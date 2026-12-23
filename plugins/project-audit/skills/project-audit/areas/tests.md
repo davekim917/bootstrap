@@ -5,9 +5,9 @@ escape their sandbox. Load the `test-audit` skill first: its junk patterns, valu
 retention bar, candidate evidence, preservation and stack notes decide every verdict here, and this
 file doesn't repeat them.
 
-The goal is confidence: every test in scope classified with evidence. Deletion count is not a goal,
-and no sweep has a percentage target. Waste needs strong evidence: tests that detect the same faults,
-coupling to implementation, fixture cost out of proportion to the risk, assertions that can't fail.
+The goal is every test in scope classified with evidence; there is no deletion count or percentage
+target. Waste needs strong evidence: tests that detect the same faults, coupling to implementation,
+fixture cost out of proportion to the risk, assertions that can't fail.
 
 To classify every test a subsystem owns, landed as a series of pull requests, follow
 [tests-campaign.md](tests-campaign.md) instead of this file's order.
@@ -52,9 +52,9 @@ is classified again.
 
 # In the report
 
-Declarations classified out of the total, with unknowns listed; containment status and accepted
-exceptions; the root cause of each low-value category; false positives kept, and why. After changes:
-the faults and their red results, the proof you ran, production lines apart from test lines, follow-ups.
+Declarations classified out of the total, unknowns listed; containment and accepted exceptions; each
+category's root cause; false positives kept, and why. After changes: the faults and their red results,
+the proof you ran, production lines apart from test lines, untested risks and follow-ups.
 
 Adapted from the `test-audit` skill in OpenClaw, © 2026 OpenClaw Foundation, MIT License. See
 [NOTICE.md](../../../NOTICE.md).

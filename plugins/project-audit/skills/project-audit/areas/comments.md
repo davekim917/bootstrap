@@ -1,8 +1,7 @@
 # comments: what the code can't keep true
 
-A comment the code can't check rots: it is true when written, the code moves, and the next reader
-trusts the comment. Classify every comment in scope and keep only those a reader would get something
-wrong without. Adapted from a prompt by Matt Pocock.
+A comment the code can't check rots, and the next reader trusts it. Keep only those a reader would get
+something wrong without. Adapted from a prompt by Matt Pocock.
 
 The counts come from `comment-rule.mjs` (SKILL.md, "Scripts from sibling plugins"), written
 `comment-rule` below; its review prompt is `../review/lost-constraint.md` from that file. It needs Node
@@ -49,8 +48,8 @@ duty isn't in the code's own words, however short the line: it belongs to anothe
 # Audit
 
 1. **Baseline.** `comment-rule count --by-file --json --repo <repo> [<path>...]`.
-2. **Scope.** One directory, package or dbt model folder that you can read in full. For a whole
-   repository, take the files with the most comment lines first and name the rest as not covered.
+2. **Scope.** One directory, package or dbt model folder that you can read in full. In a whole
+   repository, start with the files that have most and name the rest as not covered.
 3. **Ledger**, in the scratch directory: path, the symbol it sits on, the comment's first line,
    category, evidence, action. Read each comment with its code, never from a search result alone.
 4. **Second look.** Reread every line marked for deletion against the code once more, on its own.
@@ -87,13 +86,12 @@ by the models it touches too.
    its `restore_as` until the enforcement it names exists; WRONG and CITATION findings are fixed.
 4. **File the issues,** one per shortcut, for the code owner: what it is and where (file and function,
    never a line number), what it costs, what a proper fix looks like, and the deleted comment's text.
-5. **Report** in the pull request: count per category, the net of `comment-rule check --json`, issues
-   filed, records written, constraints queued, comment lines left in scope.
+5. **Report** in the pull request: count per category, net lines (`comment-rule check --json`), issues
+   filed, records written, constraints queued, lines left in scope.
 
-**Enforcing a Constraint:** a test that fails when the rule is broken, a type that makes the violation
-unrepresentable, an assert that throws, or a lint rule. That pull request deletes the comment. A test
-that only asserts the comment's text is not enforcement. No practical check: it was an External quirk
-or a Decision record.
+**Enforcing a Constraint:** a test, type, assert or lint rule that fails when the rule is broken, in the
+pull request that deletes the comment. A test of the comment's text is not enforcement. No practical
+check: it was an External quirk or a Decision record.
 
 ## The ratchet
 
@@ -103,14 +101,13 @@ rule") says exactly what counts and what is exempt.
 - **The repository already reports comment growth** in its own lint: make that script fail on per-file
   growth, with the same exemptions. No second checker beside it.
 - **Otherwise** list the covered paths in `.comment-rule.json` at the root, `{"ratchet": ["src/**"]}`:
-  the audited scopes, or `**` to stop new comments everywhere. Run `comment-rule check --repo . --base
+  the audited scopes, or `**` for everywhere. Run `comment-rule check --repo . --base
   <base ref> --head <head ref>` beside the other lint checks, pinned to a commit of the plugin at
   2.1.0 or later (older ones ignore the config), with `--own-typescript` wherever it checks a pull
   request it doesn't trust.
 - The config is read from `--base`, so a pull request can't exempt itself, and one branched before the
   config landed is not ratcheted where the gate passes its merge base.
-- The `external:` marker is self-declared: the checker lists every newly exempt line and the reviewer
-  confirms each is an outside system's quirk.
+- `external:` is self-declared: the reviewer confirms each newly exempt line the checker lists.
 - A comment moved into a covered file counts as growth, and so does a SQL string holding a comment
   marker. When the reviewer agrees it is genuine, the body carries one line per file,
   `Comment-ratchet-allow: <path> (<moved from path, or why it is no comment>)`, and the gate passes
