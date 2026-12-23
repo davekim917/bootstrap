@@ -8193,6 +8193,8 @@ function sqlInputOf(cmd) {
     if (candidates && !writes.length && named && !isThere(f)) {
       unreadable ??= `${f}, ${SQL_PATH_MISSING}`;
     }
+    if ((cmd.name === "snow" || cmd.name === "psql") && replacedBefore(f, cmd))
+      unreadable ??= `${f}, ${SQL_PATH_REPLACED}`;
     for (const written of writes.map((w) => flattenInput(w, cmd.script))) {
       if (written.over || !spendTrace(cmd.script, textSize(written.texts) + written.catFiles.length)) {
         unreadable ??= f;
@@ -8576,6 +8578,17 @@ function writesTo(file, reader) {
   }
   return out;
 }
+function replacedBefore(file, reader) {
+  const all = reader.script?.replaced ?? [];
+  if (all.length > SQL_PATH_STEPS_MAX)
+    return true;
+  const paths = sqlPathCandidates(file, reader) ?? [];
+  return all.some((w) => {
+    if (w.writer.pos !== undefined && reader.pos !== undefined && w.writer.pos >= reader.pos)
+      return false;
+    return samePath(w.target) === samePath(file) || (sqlPathCandidates(w.target, w.writer) ?? []).some((t) => paths.some((p) => p === t || w.under && p.startsWith(t.replace(/\/?$/, "/"))));
+  });
+}
 var metaSkeletons = new Map;
 function metaSkeleton(sql) {
   let skeleton = metaSkeletons.get(sql);
@@ -8594,6 +8607,7 @@ function metaSkeleton(sql) {
 }
 var SQL_PATH_UNPROVEN = "a path the command line doesn't prove";
 var SQL_PATH_MISSING = "a file that isn't there yet";
+var SQL_PATH_REPLACED = "a file another program on the line writes first";
 var SQL_PATH_NOT_FILE = "a device, pipe or socket, not a file";
 var STDIN_PATH = /^\/(?:dev\/stdin|dev\/fd\/0|proc\/(?:self|thread-self)\/fd\/0)$/;
 var FD_PATH = /^\/(?:dev\/(?:stdin|stdout|stderr|fd\/\d+)|proc\/(?:self|thread-self|\d+)(?:\/task\/\d+)?\/fd\/\d+)$/;
@@ -9741,8 +9755,8 @@ function traceSubstitutionPipes(nested, command) {
     const hostPos = SUBSTITUTION_HOST.get(sub)?.pos;
     const text = SUBSTITUTION_TEXT.get(sub);
     const withinCap = ++views <= SUBSTITUTION_VIEWS_MAX;
-    const local = text && withinCap ? { writes: [], pipedInto: new Map, cds: [], links: new Map, command: text } : null;
-    const hostView = typeof hostPos === "number" && withinCap ? { writes: [], pipedInto: new Map, cds: [], links: new Map, command: command.slice(0, hostPos) } : null;
+    const local = text && withinCap ? { writes: [], replaced: [], pipedInto: new Map, cds: [], links: new Map, command: text } : null;
+    const hostView = typeof hostPos === "number" && withinCap ? { writes: [], replaced: [], pipedInto: new Map, cds: [], links: new Map, command: command.slice(0, hostPos) } : null;
     for (const c of inSub.get(sub) ?? []) {
       if (!SQL_CLIS[c.name] && c.name !== "snow" || !holdsVariable(c))
         continue;
@@ -11001,13 +11015,27 @@ function scriptContextOf(ast, commands, command) {
       writes.push({ writer: cmd, target, input });
     }
   }
+  const replaced = commands.flatMap((cmd) => {
+    const redirected = TEXT_EMITTERS.has(cmd.name) ? [] : (cmd.stdoutFiles ?? []).map((target) => ({ writer: cmd, target }));
+    if (cmd.name !== "cp" && cmd.name !== "mv")
+      return redirected;
+    const into = lastFlag(cmd.args, ["-t", "--target-directory"]);
+    const sources = cmd.args.filter((a) => !a.startsWith("-") && a !== into);
+    const target = into ?? sources.pop();
+    if (target === undefined)
+      return redirected;
+    if (cmd.args.some((a) => /^-\w*[rRa]|^--(?:recursive|archive)$/.test(a)) || sources.some((s) => /[*?[{$`]/.test(basename2(s)))) {
+      return [...redirected, { writer: cmd, target, under: true }];
+    }
+    return [...redirected, { writer: cmd, target }, ...sources.map((s) => ({ writer: cmd, target: join4(target, basename2(s)), under: true }))];
+  });
   const childEnds = childShellEnds(ast);
   const cds = commands.filter((c) => c.name === "cd" || c.name === "pushd" || c.name === "popd").map((c) => ({
     pos: c.pos ?? -1,
     ...c.pos !== undefined && childEnds.has(c.pos) ? { scopeEnd: childEnds.get(c.pos) } : {},
     target: (c.name === "cd" || c.name === "pushd") && c.args.length === 1 && !/^(?:-|[+-]\d+)$/.test(c.args[0]) ? c.args[0] : undefined
   }));
-  return { writes, pipedInto, cds, links, command };
+  return { writes, replaced, pipedInto, cds, links, command };
 }
 var SQL_CLIENT_FILE_WRITE = /\\(?:(?:o|out|w|write|g|gx|copy|lo_export)\b|!)|\bGET\b|\bCOPY\b[\s\S]*?\bTO\b|\bINTO\s+(?:OUT|DUMP)FILE\b|(?=\.)(?<=^\s*)\.(?:output|once|save|backup)\b/im;
 var SQL_CLIENT_OUTPUT_OPTION = /^(?:-o|--output|-L|--log-file|--tee)(?:=|$)/;
@@ -17839,7 +17867,7 @@ ${rewrite.line}${password}`
         yield { cmd, reason, outer, moves, fix: devExpansion };
         continue;
       }
-      if ((cmd.name === "snow" || cmd.name === "psql") && reason.includes(SQL_PATH_MISSING)) {
+      if ((cmd.name === "snow" || cmd.name === "psql") && (reason.includes(SQL_PATH_MISSING) || reason.includes(SQL_PATH_REPLACED))) {
         yield { cmd, reason, outer, moves, fix: `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` };
         continue;
       }

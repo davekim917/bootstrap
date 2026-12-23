@@ -60,6 +60,39 @@ describe('a destructive SQL file is gated however it reaches the client', () => 
     });
 });
 
+describe('a SQL file another program on the line writes first is refused with the way to run it', () => {
+    test.each([
+        ['output redirected into it', "sed 's/a/b/' bad.sql > ok.sql && psql -h db.example -f ok.sql"],
+        ['output appended to it', 'python3 make_sql.py >> ok.sql; snow sql -c example -f ok.sql'],
+        ['a copy over it', 'cp bad.sql ok.sql; psql -h db.example -f ok.sql'],
+        ['a move over it, spelled another way', 'mv bad.sql ./job/../ok.sql; snow sql -c example -f ok.sql'],
+        ['a copy into its directory', 'cp /srv/new/ok.sql job/; psql -h db.example -f job/ok.sql'],
+        ['a copy into its directory with -t', 'cp -t job /srv/new/ok.sql; psql -h db.example -f job/ok.sql'],
+        ['a directory copied over its directory', 'cp -r /srv/new/. job; psql -h db.example -f job/ok.sql'],
+        ['files a glob names', 'cp /srv/new/*.sql job/; psql -h db.example -f job/ok.sql'],
+        ['a path in a variable', 'F=ok.sql; cp bad.sql "$F"; snow sql -c example -f "$F"'],
+        ['a file read on stdin', 'python3 make_sql.py > ok.sql; psql -h db.example < ok.sql'],
+        ['a file piped in', 'python3 make_sql.py > ok.sql; cat ok.sql | psql -h db.example'],
+        ['a file the SQL includes', "python3 make_sql.py > ok.sql; psql -h db.example -c '\\i ok.sql'"],
+    ])('%s', (_name, command) => {
+        const result = evaluateBashCommand(command, { cwd: dir });
+        expect(result.action).toBe('block');
+        expect(result.reason).toContain('a file another program on the line writes first');
+        expect(result.reason).toContain('Write the file in one call, then run it in the next with its path written out');
+    });
+
+    test.each([
+        ['a file the line writes out itself', "cat > ok.sql <<'EOF'\nselect 2;\nEOF\nsnow sql -c example -f ok.sql"],
+        ['a file other programs only read', "head -5 ok.sql; sed -n '1,3p' ok.sql | wc -l; grep -c select ok.sql; psql -h db.example -f ok.sql"],
+        ['a copy of it taken first', 'cp ok.sql ok.sql.bak; snow sql -c example -f ok.sql'],
+        ['another file in its directory', 'cp /srv/new/notes.md job/; python3 plot.py > job/plot.csv; psql -h db.example -f job/ok.sql'],
+        ['its own results, used by the next steps', 'snow sql -c example -f ok.sql --format json > out.json 2> out.err; jq length out.json > n.txt; cp out.json last.json; snow sql -c example -f safe.sql'],
+        ['a write after the step', 'psql -h db.example -f ok.sql; python3 make_sql.py > ok.sql'],
+    ])('%s runs as before', (_name, command) => {
+        expect(verdict(command)).toBe('allow');
+    });
+});
+
 describe('a read-only SQL file is not', () => {
     test.each([
         (d: string) => `snow sql -c example -f ${d}/ok.sql`,
