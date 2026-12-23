@@ -382,7 +382,7 @@ describe('SQL the guard cannot read is not a silent allow', () => {
     ])('%s is refused with the next step', (_name, command) => {
         const { action, reason } = evaluate(command);
         expect(action).toBe('block');
-        expect(reason).toMatch(/^(psql|Snowflake) SQL refused: the guard can't read SQL that comes from a variable, a shell substitution or another program's output\. Write the SQL to a file in one call \(a program can print it there\), then run it in the next with its literal path: (psql -f|snow sql -f) <file>\./);
+        expect(reason).toMatch(/^(psql|Snowflake) SQL refused: the guard can't read SQL that comes from a variable, a shell substitution or another program's output\. Write the SQL to a file in one call \(a program can print it there\), then run it in the next, with the same connection and its literal path: (psql -f|snow sql -f) <file>\./);
     });
 
     test('a $ inside a name that hides a statement from the scanner gates', () => {
@@ -400,6 +400,10 @@ describe('SQL the guard cannot read is not a silent allow', () => {
             const after = evaluate(`${unread}; ${readable}`);
             expect([after.action, after.reason]).toEqual(['gate', expect.stringMatching(/can't rule out a write|can't be checked/)]);
         }
+    });
+
+    test('a write whose data holds the words of a refusal keeps its card', () => {
+        expect(evaluate(PG + ` -c "insert into notes values ('a path the command line doesn''t prove')"`).action).toBe('gate');
     });
 
     test('the next step works: a file that only reads runs, and one that writes gets its card', () => {
@@ -1424,11 +1428,15 @@ describe('replay round', () => {
     const run = (command: string) => evaluateBashCommand(command, { cwd: dir });
     const body = (command: string) => describeGate(command, run(command).reason ?? '', dir).summary.split('\nStep needing approval')[0];
     test('SQL the guard cannot read, with no write it can see, on a server it cannot name is refused for the SQL', () => {
-        expect(run('psql -X "$APP_URL" <<<"$(cat q.sql)"').reason).toStartWith("psql SQL refused: the guard can't read SQL that comes from a variable, a shell substitution or another program's output");
+        const verdict = run('psql -X "$APP_URL" <<<"$(cat q.sql)"');
+        expect(verdict.action).toBe('block');
+        expect(verdict.reason).toStartWith("psql SQL refused: the guard can't read SQL that comes from a variable, a shell substitution or another program's output");
     });
     test('a variable set to a read, then a command named through a variable, is refused fed to psql and in -c, on a loopback server', () => {
         const line = 'R=$(pwd); Q="select 1"; $R/run.sh; psql -X -h 127.0.0.1 -p 5999 -U app -d app ';
-        expect(run(line + '<<<"$Q"').reason).toStartWith('psql SQL refused');
+        const fed = run(line + '<<<"$Q"');
+        expect(fed.action).toBe('block');
+        expect(fed.reason).toStartWith('psql SQL refused');
         expect(run(line + '-c "$Q"').reason).toStartWith('psql SQL refused');
     });
     test('reads echoed around a sleep into psql on a loopback server run as on main', () => {

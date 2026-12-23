@@ -273,6 +273,7 @@ describe('a call whose Slack API method the guard cannot read', () => {
     test.each([
         ['a webhook variable', `curl -X POST "$SLACK_WEBHOOK_URL" -d @payload.json`],
         ['a variable in a webhook URL', `curl "https://hooks.slack.com/services/$SLACK_PATH" -d @payload.json`],
+        ['a webhook URL in more than one quoted piece', `curl "https://hooks.sl"'ack.com/services/'"$SLACK_PATH" -d @payload.json`],
         ['a webhook URL with no scheme', `curl --proto-default https "hooks.slack.com/services/$SLACK_PATH" --json @payload.json`],
         ['a webhook variable beside a URL whose base is in its form data', 'curl --data-urlencode SLACK_BASE=https://slack.com/api "$SLACK_WEBHOOK" "${SLACK_BASE}?x=1"'],
         ['a webhook variable before a call to another host', `curl "$SLACK_WEBHOOK" --json @payload.json; curl https://example.com --request-target "$PATH_INFO"`],
