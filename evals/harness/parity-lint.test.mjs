@@ -137,11 +137,10 @@ for (const [name, breakIt, expected] of [
     const text = fs.readFileSync(entry, 'utf8');
     fs.writeFileSync(entry, text.replace('[steps/build.md](steps/build.md)', '[steps/debug.md](steps/debug.md)'));
   }, 'must send build to steps/build.md'],
-  ['a second row for a word', (team) => {
-    const entry = path.join(team, 'SKILL.md');
+  ...['', ' '].map((indent) => [`a second row for a word, indented by ${indent.length}`, (team) => {
     const row = '| `build` | builds | [steps/debug.md](steps/debug.md) |';
-    fs.appendFileSync(entry, `\n${row}\n`);
-  }, 'must send build to steps/build.md'],
+    fs.appendFileSync(path.join(team, 'SKILL.md'), `\n${indent}${row}\n`);
+  }, 'must send build to steps/build.md']),
   ['a missing step file', (team) => fs.rmSync(path.join(team, 'steps/plan.md')), 'steps/plan.md is missing'],
 ]) {
   test(`contract gate rejects ${name} even with identical runtime copies`, (t) => {

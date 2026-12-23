@@ -334,7 +334,7 @@ export function evaluateContracts({
     const missing = TEAM_STEPS.filter((step) => !fs.existsSync(stepFile(step)));
     for (const step of missing) failures.push(`${label}/team: steps/${step}.md is missing`);
     const entry = path.join(root, 'team', 'SKILL.md');
-    const rows = fs.existsSync(entry) ? fs.readFileSync(entry, 'utf8').split('\n') : [];
+    const rows = fs.existsSync(entry) ? fs.readFileSync(entry, 'utf8').split('\n').map((line) => line.trim()) : [];
     for (const step of TEAM_STEPS) {
       const routes = rows.filter((line) => line.startsWith(`| \`${step}\` |`));
       if (routes.length !== 1 || !routes[0].endsWith(`| [steps/${step}.md](steps/${step}.md) |`)) {

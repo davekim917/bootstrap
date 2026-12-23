@@ -5,7 +5,7 @@ description: >
   reviewed), build (build, test and repair authorized work with one retained sub-agent), debug
   (diagnose a failure to its root cause and verify a bounded fix), review (independent,
   source-backed review of a plan or an implementation), ship (validate the evidence and publish),
-  auto (approved plan to pull request) or retro (the mistakes agents repeat in a session, a time
+  auto (the whole run from an approved plan: build, review and ship, merge included) or retro (the mistakes agents repeat in a session, a time
   window or a PR range, and the check that would stop each). Load for "/team plan" and the like, or
   when asked in plain words for one of these on real work: "plan the implementation of X", "review
   this diff", "run a retro on last week". It does the step; whether something should exist, how to
@@ -26,11 +26,13 @@ no ask that names a step, ask which one; never run them all.
 | `debug` | finds the root cause of a failure and verifies a bounded fix | [steps/debug.md](steps/debug.md) |
 | `review` | reviews a plan (`--plan`) or an implementation (`--implementation`) with independent context | [steps/review.md](steps/review.md) |
 | `ship` | validates the evidence and publishes within existing authority | [steps/ship.md](steps/ship.md) |
-| `auto` | carries an approved plan through build, review and ship | [steps/auto.md](steps/auto.md) |
+| `auto` | the whole run from an approved plan: build, review, then ship, which merges where the rules allow it | [steps/auto.md](steps/auto.md) |
 | `retro` | finds the mistakes agents repeat and ranks how to turn each into a check | [steps/retro.md](steps/retro.md) |
 
 Read a step's file when its turn comes, and follow it. Where a file names another step
 (`/team build`), read that step's file then; never load one that isn't running.
 
 **`auto`, `ship` and `retro` never start on your own judgment.** `auto` and `retro` need a person to
-ask for them. `ship` needs a person, or an upstream step of this workflow.
+ask for them. `ship` needs a person, or an upstream step of this workflow. Plain words pick `auto`
+only when someone asks for the whole run. "Take it to a PR" is not that: do the steps it needs and
+stop at the open pull request.

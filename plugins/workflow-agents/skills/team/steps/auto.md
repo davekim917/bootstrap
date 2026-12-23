@@ -1,4 +1,4 @@
-# /team auto — Approved plan to pull request
+# /team auto — The whole run from an approved plan
 
 Read `../../shared/workflow-contract.md` and `../../shared/cross-model-review.md` first.
 
