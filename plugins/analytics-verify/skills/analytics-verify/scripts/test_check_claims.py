@@ -3983,6 +3983,24 @@ class Terminal(ReceiptCase):
                     if not sent:
                         self.assertIn('which the core still shows in full or in part', out)
 
+    def test_a_copy_of_a_dropped_anchor_inside_a_link_over_two_lines_still_counts(self):
+        self.LEAD = 'The ops team leads.\n\nThe [ops\nteam](https://example.com/ops) leads.\n\n- Ops runs it.\n'
+        self.setUp()
+        core = self.text_claim(anchors=['The ops team leads', 'Ops runs it'])
+        text = ('Stores opened 4 sites.\n\nThe [ops\nteam](https://example.com/ops) leads.\n\n- Ops runs it.\n\n'
+                f'**Not verified**\n- {self.CAVEAT}\n')
+        code, out = self.core(text, claims=[*core, self.claims[2] | {'anchors': ['Ops runs it']}])
+        self.assertEqual(code, 1, out)
+        self.assertIn('dropped the anchor "The ops team leads", which the core still shows', out)
+
+    def test_a_blank_line_left_from_a_cut_anchor_holds_none_of_it(self):
+        self.LEAD = 'Pilot region only:\n\nThe ops team leads.\n\n- Ops runs it.\n'
+        self.setUp()
+        core = self.text_claim(anchors=['Pilot region only:\n\nThe ops team leads', 'Ops runs it'])
+        text = f'Stores opened 4 sites.\n\n\n\n- Ops runs it.\n\n**Not verified**\n- {self.CAVEAT}\n'
+        code, out = self.core(text, claims=[*core, self.claims[2] | {'anchors': ['Ops runs it']}])
+        self.assertEqual(code, 0, out)
+
     def test_a_claim_left_out_with_null_anchors_stays_left_out(self):
         core = self.text_claim(omit='not asked for', anchors=None)
         code, out = self.core(self.TEXT_CORE, claims=[*core, self.claims[2]])

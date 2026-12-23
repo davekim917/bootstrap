@@ -3287,6 +3287,9 @@ def _anchor_kept_in_part(anchor, pairs):
 
     placed = False
     for verified_path, core_path in pairs:
+        core = read_text(core_path)
+        if normalize(str(anchor)) in normalize(core):
+            return True
         lines = read_text(verified_path).splitlines()
         text, spans = '', []
         for line in lines:
@@ -3296,9 +3299,9 @@ def _anchor_kept_in_part(anchor, pairs):
             spans.append((start, len(text)))
         hits = _occurrences(text, flat(str(anchor)))
         placed = placed or bool(hits)
-        sm = difflib.SequenceMatcher(None, lines, read_text(core_path).splitlines(), autojunk=False)
+        sm = difflib.SequenceMatcher(None, lines, core.splitlines(), autojunk=False)
         kept = {i for op, i1, i2, _, _ in sm.get_opcodes() if op == 'equal' for i in range(i1, i2)}
-        if any(s < b and a < e for i in kept for s, e in [spans[i]] for a, b in hits):
+        if any(s < e and s < b and a < e for i in kept for s, e in [spans[i]] for a, b in hits):
             return True
     return not placed
 
