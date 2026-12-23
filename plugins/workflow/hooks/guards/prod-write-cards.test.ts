@@ -406,6 +406,18 @@ describe('SQL the guard cannot read is not a silent allow', () => {
         expect(evaluate(PG + ` -c "insert into notes values ('a path the command line doesn''t prove')"`).action).toBe('gate');
     });
 
+    test('on a server it cannot name the refusal gives both steps at once, and taking them ends at the card of the write', () => {
+        const step = 'also write the host out in that line, with no variable: -h <host>.';
+        expect(evaluate('some-program | psql "$APP_URL"').reason).toContain(step);
+        expect(evaluate('psql "$APP_URL" -f PROJECT/migration.sql').action).toBe('block');
+        expect(evaluate(PG + ' -f PROJECT/migration.sql').action).toBe('gate');
+        expect(evaluate('psql "$APP_URL" -f PROJECT/count.sql').action).toBe('allow');
+        for (const named of ['some-program | ' + PG, 'some-program | snow sql -c acme_prod -i']) {
+            expect(evaluate(named).action).toBe('block');
+            expect(evaluate(named).reason).not.toContain(step);
+        }
+    });
+
     test('the next step works: a file that only reads runs, and one that writes gets its card', () => {
         expect(evaluate('snow sql -c acme_prod -f PROJECT/count.sql').action).toBe('allow');
         expect(evaluate('snow sql -c acme_prod -f PROJECT/migration.sql').action).toBe('gate');

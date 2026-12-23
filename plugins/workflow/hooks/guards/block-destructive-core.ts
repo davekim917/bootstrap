@@ -11806,8 +11806,8 @@ function* gatedSteps(
             // SQL the guard can't read, with no write it can see, goes to an approver whatever the server: only a write it
             // found is refused for a server it can't name.
             const unreadOnly = cmd.name === 'psql' && ((u) => u !== null && reason === unreadSqlReason('PostgreSQL', u))(unreadSqlExpansion(cmd));
-            const unresolved = cmd === outer && !unreadOnly ? unresolvedPgTargetFix(cmd) : null;
-            if (unresolved !== null) {
+            const unresolved = cmd === outer ? unresolvedPgTargetFix(cmd) : null;
+            if (unresolved !== null && !unreadOnly) {
                 yield { cmd, reason, outer, moves, fix: `${reason}: ${unresolved}` };
                 continue;
             }
@@ -11832,7 +11832,7 @@ function* gatedSteps(
             }
             const unread = unreadOptionSql(cmd, reason) ? null : unreadSqlExpansion(cmd);
             if (unread !== null && reason === unreadSqlReason(cmd.name === 'psql' ? 'PostgreSQL' : 'Snowflake', unread)) {
-                yield { cmd, reason, outer, moves, unread: true, fix: `${cmd.name === 'psql' ? 'psql' : 'Snowflake'} SQL refused: the guard can't read SQL that comes from a variable, a shell substitution or another program's output. Write the SQL to a file in one call (a program can print it there), then run it in the next, with the same connection and its literal path: ${run} <file>. The guard reads the file first. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask.` };
+                yield { cmd, reason, outer, moves, unread: true, fix: `${cmd.name === 'psql' ? 'psql' : 'Snowflake'} SQL refused: the guard can't read SQL that comes from a variable, a shell substitution or another program's output. Write the SQL to a file in one call (a program can print it there), then run it in the next, with the same connection and its literal path: ${run} <file>. The guard reads the file first.${unresolved === null ? '' : " It can't name the database this connects to either, so if the SQL writes, also write the host out in that line, with no variable: -h <host>."} Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask.` };
                 continue;
             }
             const fix = !unreadOptionSql(cmd, reason) ? undefined
