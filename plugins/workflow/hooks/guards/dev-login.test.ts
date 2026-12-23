@@ -496,6 +496,7 @@ describe('a dbt step that signs in as the verified dev login', () => {
         ['settings that would choose another login', 'export DBT_TARGET=admin DBT_PROFILES_DIR=/srv/profiles; cp /srv/profiles.yml .; PINNED --full-refresh'],
         ['a loop in a subshell', 'for m in a b; do (cd /srv/$m && PINNED --full-refresh --select $m); done'],
         ['a runner', 'uv run PINNED --full-refresh'],
+        ['another dbt step with its own profiles directory', 'dbt deps --profiles-dir . && PINNED --full-refresh'],
     ])('runs without a card when it is pinned to that login: %s', (_name, command) => {
         expect(run(command.replace('PINNED', PINNED()))).toBe('allow');
     });
@@ -503,18 +504,18 @@ describe('a dbt step that signs in as the verified dev login', () => {
     test.each([
         ['a full refresh', 'dbt run --full-refresh'],
         ['the target only after the subcommand', 'dbt run --full-refresh --target dev'],
-        ['the profiles directory not first after the subcommand', 'dbt --target dev run --full-refresh --profiles-dir DIR'],
-        ['another profiles directory later', 'PINNED --full-refresh --profiles-dir /srv/profiles'],
+        ['the profiles directory not first after the subcommand', 'dbt --target dev run --full-refresh --profiles-dir @dbt'],
         ['another profiles directory in a variable', 'X="--profiles-dir /srv/profiles"; PINNED --full-refresh $X'],
-        ['a target from the environment', 'DBT_TARGET=admin dbt run --full-refresh'],
+        ['an option made from a variable', 'X=profiles; PINNED --full-refresh --$X-dir /srv/profiles'],
+        ['a runner', 'uv run dbt run --full-refresh'],
     ])('is refused with the way to pin it: %s', (_name, command) => {
-        const result = evaluateBashCommand(command.replace('PINNED', PINNED()).replace('DIR', join(home, '.dbt')), { cwd: project });
+        const result = evaluateBashCommand(command.replace('PINNED', PINNED()).replace('@dbt', join(home, '.dbt')), { cwd: project });
         expect(result.action).toBe('block');
         expect(result.reason).toContain(PINNED());
     });
 
     test('a plain build in the dev database still runs as written', () => {
-        expect(run('dbt run --select orders')).toBe('allow');
+        expect(run('dbt build --select orders')).toBe('allow');
     });
 
     test('an account the scope entry names for dbt counts as the login\'s', () => {
@@ -525,19 +526,24 @@ describe('a dbt step that signs in as the verified dev login', () => {
     });
 
     test.each([
-        ['another login\'s target', 'dbt --target admin run --profiles-dir DIR --full-refresh'],
+        ['another login\'s target', 'dbt --target admin run --profiles-dir @dbt --full-refresh'],
         ['another login\'s target after the subcommand', 'dbt run --full-refresh --target admin'],
-        ['a target that carries a password too', 'dbt --target password run --profiles-dir DIR --full-refresh'],
-        ['a target in a variable', 'dbt --target $T run --profiles-dir DIR --full-refresh'],
-        ['a retry, whose target is the saved run\'s', 'dbt --target dev retry --profiles-dir DIR'],
-        ['a macro held for the SQL in it', 'dbt --target dev run-operation --profiles-dir DIR wipe'],
-        ['a macro that sends data out', 'dbt --target dev run-operation --profiles-dir DIR unload'],
+        ['a target that carries a password too', 'dbt --target password run --profiles-dir @dbt --full-refresh'],
+        ['another profiles directory later', 'dbt --target dev run --profiles-dir @dbt --full-refresh --profiles-dir /srv/profiles'],
+        ['another profiles directory, quoted apart', "dbt --target dev run --profiles-dir @dbt --full-refresh --profiles''-dir /srv/profiles"],
+        ['another profiles directory in the environment', 'DBT_PROFILES_DIR=/srv/profiles dbt run --full-refresh'],
+        ['a target from the environment', 'DBT_TARGET=admin dbt run --full-refresh'],
+        ['a target in a variable', 'dbt --target $T run --profiles-dir @dbt --full-refresh'],
+        ['a retry, whose target is the saved run\'s', 'dbt --target dev retry --profiles-dir @dbt'],
+        ['a macro held for the SQL in it', 'dbt --target dev run-operation --profiles-dir @dbt wipe'],
+        ['a macro that sends data out', 'dbt --target dev run-operation --profiles-dir @dbt unload'],
     ])('keeps its card: %s', (_name, command) => {
-        expect(run(command.replace('DIR', join(home, '.dbt')))).toBe('gate');
+        expect(run(command.replace('@dbt', join(home, '.dbt')))).toBe('gate');
     });
 
     test.each([
         ['whose default target is another login', 'dbt run --full-refresh', PROFILES.replace('target: dev', 'target: admin')],
+        ['with a second profile that has another default target', 'dbt run --full-refresh', PROFILES + 'other:\n  target: admin\n  outputs: {}\n'],
         ['with a second profile whose dev target is another login', 'PINNED --full-refresh', PROFILES + 'other:\n  outputs:\n    dev: { type: snowflake, account: ACME-DEV1, user: ADMIN_USER }\n'],
         ['that reads its user from the environment', 'PINNED --full-refresh', PROFILES.replace('user: AGENT_DEV_USER', "user: \"{{ env_var('DBT_USER') }}\"")],
         ['on another account', 'PINNED --full-refresh', PROFILES.replace('account: ACME-DEV1', 'account: ACME-PROD')],

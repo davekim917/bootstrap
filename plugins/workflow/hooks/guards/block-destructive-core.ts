@@ -5084,6 +5084,11 @@ const GIT_PAGER_RUNS_NOTHING = /^core\.pager=(?:cat)?$/i;
 const GIT_RISKY_CONFIG_SECTION_RE = /^(?:alias|remote(?:\..+)?|core)$/i;
 const GIT_EXEC_PATH_MOVED = 'git with its exec path moved runs whatever that directory holds in place of its own commands, or an alias where one is missing. Run git with its installed exec path.';
 const GIT_NOT_OWN_COMMAND = "is not one of git's own commands, so git runs it as an alias";
+// Words written after git by mistake. Refusing them runs nothing, so no alias or program of that name has to be looked for.
+const GIT_SLIPS = new Map([
+    ['git', '`git git` repeats the word git, so git looks for an alias or git-git program named git; with none, it errors. Drop the extra `git` and run the command you meant.'],
+    ['rg', '`git rg` is not a git command. Search with `git grep`, or run `rg` on its own.'],
+]);
 const GIT_RISKY_CONFIG = 'This sets git config (an alias, a remote\'s mirror or push refspecs, core.sshCommand or core.pager) that makes a later, ordinary-looking git command run something else: any command, a mirror push or a force-push. Get approval, or run the command it stands for directly.';
 
 /** The command sets risky git config: with `-c`, `git config`, `git remote add --mirror`, `git clone` or its env. */
@@ -10302,11 +10307,12 @@ function dbtTargetDatabase(cmd: ResolvedCommand, dir: string): { target: string;
 
 /**
  * How a dbt step is written so that it signs in as a verified dev login whatever its directory, environment or .env
- * holds, and whether it is written so. dbt refuses a second --target after the subcommand, and takes the profiles
- * directory from the command line before anything else. Null when a profile's output for the step's target is another
- * login's, and for a retry, whose target is the saved run's.
+ * holds: `pinned` when it is written so, `meant` when it isn't but, as far as it shows, would sign in as that login.
+ * dbt refuses a second --target after the subcommand, and takes the profiles directory from the command line before
+ * anything else. Null when a profile's output for the target is another login's, and for a retry, whose target is the
+ * saved run's.
  */
-function dbtDevLogin(cmd: ResolvedCommand): { user: string; words: string[]; written: boolean } | null {
+function dbtDevLogin(cmd: ResolvedCommand): { user: string; words: string[]; pinned: boolean; meant: boolean } | null {
     const yaml = (globalThis as { Bun?: { YAML?: { parse(text: string): unknown } } }).Bun?.YAML;
     const scope = currentDevScope();
     const sub = dbtSubcommand(cmd.args);
@@ -10318,7 +10324,8 @@ function dbtDevLogin(cmd: ResolvedCommand): { user: string; words: string[]; wri
     } catch {
         return null;
     }
-    const target = dbtTargetFlag(cmd.args) ?? profiles[0]?.target;
+    const flag = dbtTargetFlag(cmd.args);
+    const target = flag ?? profiles[0]?.target;
     const users = new Set(profiles.map(p => p?.outputs?.[target]).filter(o => o !== undefined).map(output => {
         const { type, threads, query_tag, ...connection } = output ?? {};
         return scope.snowflake.find(e => type === 'snowflake'
@@ -10327,9 +10334,14 @@ function dbtDevLogin(cmd: ResolvedCommand): { user: string; words: string[]; wri
     const [user] = users;
     if (users.size !== 1 || user === undefined) return null;
     const words = ['--target', target, sub, '--profiles-dir', dirname(file)];
-    // The last --profiles-dir counts, so none on the line, in a variable's text either, may name another directory.
-    const others = (cmd.script?.command ?? cmd.raw).split('--profiles-dir').slice(1).map(rest => /^ ([^\s;&|()<>]+)/.exec(rest)?.[1]);
-    return { user, words, written: words.every((w, i) => cmd.args[i] === w) && others.every(d => d === dirname(file)) };
+    // The last --profiles-dir counts, so no later word may give another one, and no text on the line that a variable could hold.
+    const rest = cmd.args.slice(words.length);
+    const others = rest.some(a => /[$`]/.test(a)) ? [...(cmd.script?.command ?? cmd.raw).matchAll(/--profiles-dir[ =]?([^\s;&|()<>"']*)/g)].map(m => m[1]) : [];
+    const pinned = words.every((w, i) => cmd.args[i] === w) && !rest.some(a => /^-.*[$`]/.test(a))
+        && [...flagValues(rest, ['--profiles-dir']), ...others].every(d => d === dirname(file));
+    const meant = (sqlPathCandidates('.', cmd) ?? ['/']).every(d => dbtProfilesFile(cmd, d) === file)
+        && (flag !== undefined || (profiles.every(p => p?.target === target) && process.env.DBT_TARGET === undefined && !cmd.env?.some(e => /^DBT_(?:ENGINE_)?TARGET=/.test(e))));
+    return { user, words, pinned, meant };
 }
 
 /**
@@ -11791,14 +11803,14 @@ function* gatedSteps(
             const dev = egress ? (scoped?.includes(DEV_ONLY_LOGIN) ? scoped : null)
                 : scoped
                 ?? (listedDb ? `dev database ${listedDb.join(', ')}` : null)
-                ?? (dbtLogin?.written ? `dbt target, ${DEV_ONLY_LOGIN} ${dbtLogin.user}` : null)
+                ?? (dbtLogin?.pinned ? `dbt target, ${DEV_ONLY_LOGIN} ${dbtLogin.user}` : null)
                 ?? (dbtStepOf?.bare && reason === `dbt ${dbtSubcommand(dbtStepOf.args)} ${DBT_WRITE}.` ? dbtDevTarget(dbtStepOf, cmd === outer ? sqlPathCandidates('.', cmd) : stepDirs, commands) : null);
             if (dev !== null) {
                 if (log) console.error(`dev-scope: allowed ${cmd.name} against ${dev}`);
                 continue;
             }
-            if (dbtLogin) {
-                yield { cmd, reason, outer, moves, fix: `${reason} It runs without approval as the dev-only login when it starts with \`dbt ${dbtLogin.words.join(' ')}\`, and has no other --target or --profiles-dir.` };
+            if (dbtLogin?.meant) {
+                yield { cmd, reason, outer, moves, fix: `${reason} It runs without approval as the dev-only login when its dbt part starts with \`dbt ${dbtLogin.words.join(' ')}\`, and has no other --target or --profiles-dir.` };
                 continue;
             }
             // Only a top-level psql: one xargs or find runs is not the command line the target was read from.
@@ -11847,8 +11859,9 @@ function* gatedSteps(
                 };
                 continue;
             }
-            if (cmd.name === 'git' && reason.includes(GIT_NOT_OWN_COMMAND) && gitAlias(cmd) === 'git') {
-                yield { cmd, reason, outer, moves, fix: '`git git` repeats the word git, so git looks for an alias or git-git program named git; with none, it errors. Drop the extra `git` and run the command you meant.' };
+            const slip = cmd.name === 'git' && reason.includes(GIT_NOT_OWN_COMMAND) ? GIT_SLIPS.get(gitAlias(cmd) ?? '') : undefined;
+            if (slip) {
+                yield { cmd, reason, outer, moves, fix: slip };
                 continue;
             }
             const unknown = cmd.name === 'render' ? renderUnknownCommand(cmd.args) : null;

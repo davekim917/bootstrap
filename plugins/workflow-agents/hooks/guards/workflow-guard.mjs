@@ -11651,6 +11651,10 @@ var GIT_PAGER_RUNS_NOTHING = /^core\.pager=(?:cat)?$/i;
 var GIT_RISKY_CONFIG_SECTION_RE = /^(?:alias|remote(?:\..+)?|core)$/i;
 var GIT_EXEC_PATH_MOVED = "git with its exec path moved runs whatever that directory holds in place of its own commands, or an alias where one is missing. Run git with its installed exec path.";
 var GIT_NOT_OWN_COMMAND = "is not one of git's own commands, so git runs it as an alias";
+var GIT_SLIPS = new Map([
+  ["git", "`git git` repeats the word git, so git looks for an alias or git-git program named git; with none, it errors. Drop the extra `git` and run the command you meant."],
+  ["rg", "`git rg` is not a git command. Search with `git grep`, or run `rg` on its own."]
+]);
 var GIT_RISKY_CONFIG = "This sets git config (an alias, a remote's mirror or push refspecs, core.sshCommand or core.pager) that makes a later, ordinary-looking git command run something else: any command, a mirror push or a force-push. Get approval, or run the command it stands for directly.";
 function gitSetsRiskyConfig(cmd) {
   if (cmd.name === "git" && gitOnlyPrints(cmd.args))
@@ -16498,7 +16502,8 @@ function dbtDevLogin(cmd) {
   } catch {
     return null;
   }
-  const target = dbtTargetFlag(cmd.args) ?? profiles[0]?.target;
+  const flag = dbtTargetFlag(cmd.args);
+  const target = flag ?? profiles[0]?.target;
   const users = new Set(profiles.map((p) => p?.outputs?.[target]).filter((o) => o !== undefined).map((output) => {
     const { type, threads, query_tag, ...connection } = output ?? {};
     return scope.snowflake.find((e) => type === "snowflake" && trustedDevLogin(connection, file, e.login, [e.login?.account ?? "", ...e.dbtAccounts ?? []]))?.login?.user;
@@ -16507,8 +16512,11 @@ function dbtDevLogin(cmd) {
   if (users.size !== 1 || user === undefined)
     return null;
   const words = ["--target", target, sub, "--profiles-dir", dirname4(file)];
-  const others = (cmd.script?.command ?? cmd.raw).split("--profiles-dir").slice(1).map((rest) => /^ ([^\s;&|()<>]+)/.exec(rest)?.[1]);
-  return { user, words, written: words.every((w, i) => cmd.args[i] === w) && others.every((d) => d === dirname4(file)) };
+  const rest = cmd.args.slice(words.length);
+  const others = rest.some((a) => /[$`]/.test(a)) ? [...(cmd.script?.command ?? cmd.raw).matchAll(/--profiles-dir[ =]?([^\s;&|()<>"']*)/g)].map((m) => m[1]) : [];
+  const pinned = words.every((w, i) => cmd.args[i] === w) && !rest.some((a) => /^-.*[$`]/.test(a)) && [...flagValues(rest, ["--profiles-dir"]), ...others].every((d) => d === dirname4(file));
+  const meant = (sqlPathCandidates(".", cmd) ?? ["/"]).every((d) => dbtProfilesFile(cmd, d) === file) && (flag !== undefined || profiles.every((p) => p?.target === target) && process.env.DBT_TARGET === undefined && !cmd.env?.some((e) => /^DBT_(?:ENGINE_)?TARGET=/.test(e)));
+  return { user, words, pinned, meant };
 }
 function dbtSavedRun(cmd, project) {
   if (process.env.DBT_STATE !== undefined || /^target-path\s*:/m.test(readConfigFile(join4(project, "dbt_project.yml")) ?? ""))
@@ -17801,14 +17809,14 @@ function* gatedSteps(commands, command, cwd, lab, log, localPg = LIVE_LOCAL_PG_H
       const scoped = listed !== null && cmd.name === "snow" && !listed.includes(DEV_ONLY_LOGIN) && !snowSqlReason(reason) ? null : listed;
       const dbtStepOf = dbtCommandOf(cmd);
       const dbtLogin = dbtStepOf && /^dbt (?!macro )/.test(reason) ? dbtDevLogin(dbtStepOf) : null;
-      const dev = egress ? scoped?.includes(DEV_ONLY_LOGIN) ? scoped : null : scoped ?? (listedDb ? `dev database ${listedDb.join(", ")}` : null) ?? (dbtLogin?.written ? `dbt target, ${DEV_ONLY_LOGIN} ${dbtLogin.user}` : null) ?? (dbtStepOf?.bare && reason === `dbt ${dbtSubcommand(dbtStepOf.args)} ${DBT_WRITE}.` ? dbtDevTarget(dbtStepOf, cmd === outer ? sqlPathCandidates(".", cmd) : stepDirs, commands) : null);
+      const dev = egress ? scoped?.includes(DEV_ONLY_LOGIN) ? scoped : null : scoped ?? (listedDb ? `dev database ${listedDb.join(", ")}` : null) ?? (dbtLogin?.pinned ? `dbt target, ${DEV_ONLY_LOGIN} ${dbtLogin.user}` : null) ?? (dbtStepOf?.bare && reason === `dbt ${dbtSubcommand(dbtStepOf.args)} ${DBT_WRITE}.` ? dbtDevTarget(dbtStepOf, cmd === outer ? sqlPathCandidates(".", cmd) : stepDirs, commands) : null);
       if (dev !== null) {
         if (log)
           console.error(`dev-scope: allowed ${cmd.name} against ${dev}`);
         continue;
       }
-      if (dbtLogin) {
-        yield { cmd, reason, outer, moves, fix: `${reason} It runs without approval as the dev-only login when it starts with \`dbt ${dbtLogin.words.join(" ")}\`, and has no other --target or --profiles-dir.` };
+      if (dbtLogin?.meant) {
+        yield { cmd, reason, outer, moves, fix: `${reason} It runs without approval as the dev-only login when its dbt part starts with \`dbt ${dbtLogin.words.join(" ")}\`, and has no other --target or --profiles-dir.` };
         continue;
       }
       const local = cmd === outer ? localPgTargetOf(cmd, commands, command, localPg) : null;
@@ -17864,8 +17872,9 @@ ${rewrite.line}${password}`
         };
         continue;
       }
-      if (cmd.name === "git" && reason.includes(GIT_NOT_OWN_COMMAND) && gitAlias(cmd) === "git") {
-        yield { cmd, reason, outer, moves, fix: "`git git` repeats the word git, so git looks for an alias or git-git program named git; with none, it errors. Drop the extra `git` and run the command you meant." };
+      const slip = cmd.name === "git" && reason.includes(GIT_NOT_OWN_COMMAND) ? GIT_SLIPS.get(gitAlias(cmd) ?? "") : undefined;
+      if (slip) {
+        yield { cmd, reason, outer, moves, fix: slip };
         continue;
       }
       const unknown = cmd.name === "render" ? renderUnknownCommand(cmd.args) : null;
