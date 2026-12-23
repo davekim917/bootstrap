@@ -29,8 +29,7 @@ Use `search_terms({ query, domain?, limit: 8 })` only to search narrowly.
 
 ## Rules on both paths
 
-- Apply the anti-patterns of each term you keep (Avoid from the MCP, the **Avoid** line
-  here) as hard constraints in the call.
+- Apply the **Do** and **Avoid** lines of each term you keep as hard constraints in the call.
 - Fetch no more than 8 full terms per task unless auditing a full architecture. Never load
   every domain file into context.
 - A lookup sharpens vocabulary; it never replaces inspecting the real data, SQL, or eval
