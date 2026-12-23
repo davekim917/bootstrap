@@ -17,7 +17,11 @@ disagreement. If the author sent a brief of their own, treat it as notes on top 
 one, never as a replacement.
 
 When the deliverable is a facts file (one line per figure or finding, no prose), a message is
-written from it later: write each Fix as a fact line.
+written from it later: write each Fix as a fact line. The message gives the answer and may leave
+out anything not under **Must be said**. That section has three lines at most: what would make the
+reader decide differently if it were missing. The answer, its figures and a limit that leaves the
+decision standing don't belong there, and reasons the evidence isn't proof share one line. A missing
+line or one that doesn't belong is Blocking; if a fourth seems needed, the answer is worded too strongly.
 
 ## What needs a ledger entry
 

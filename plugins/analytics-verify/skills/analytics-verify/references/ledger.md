@@ -187,8 +187,6 @@ What needs a claim: [What needs a ledger entry](verifier-brief.md#what-needs-a-l
     an exemption, since a declaration such as `FY2024-revenue-12M` hides its figure.
   - A number that can't be represented, or whose exact size after its scale is 1e100 or
     more or under 1e-100, fails as unreadable and matches nothing, whatever is exempt.
-    Known limit: a number written with more than 1,000 digits after the point (e.g.
-    `1.000…0`) is refused as unreadable even when its value is ordinary.
   - Displays it can't read exactly fail with "rephrase": spelled-out numbers with
     hundred, thousand or dozen, negated qualifiers ("not over 50"), a spaced minus
     after a word ("Revenue - 7%", which may be a dash).
@@ -276,23 +274,18 @@ Exit status: 0 pass, 1 findings, 2 input the script can't check; `verify` adds 3
   installed; otherwise check the HTML or Markdown the PDF is rendered from.
 - `reproduce` compares on declared keys and reports duplicate keys, missing rows,
   null-versus-zero, unit changes (`50%` vs `50`), and each cell that moved within
-  tolerance (as drift, not a match). It refuses a table with duplicate column names or
-  ragged rows.
+  tolerance (as drift, not a match).
 - `changed` validates a prior report's verdict block against both the old deliverable and old
   ledger, compares its evidence digests, and fails closed when the baseline is missing or
   ambiguous. With both ledgers it also lists, as advice, each `+` line that shares no four
   words in a row with the `says` of an open Blocking item in the prior report (nor does the
   removed line it most resembles): "No prior finding matched". Paraphrased fixes land there
-  too, and the verifier checks every `+` line regardless. When it can't be computed it says
-  "advisory not computed" and why, and `changed` still exits 0 with everything else.
+  too, and the verifier checks every `+` line regardless.
 - `labels` prints each number the deliverable shows, with the heading (or table header)
   above it, beside what its source calls it: the column and row, the quote, the doc or
   the formula. Every appearance is listed, in the deliverable's order. It judges
-  nothing; the verifier reads it to catch the right number under the wrong label. It
-  names a heading only when it can be sure: a `#` or Setext heading, an all-bold line or
-  an HTML `h1`-`h6` directly above the number's paragraph; a list item's parent or
-  lead-in; a pipe table's header row. Otherwise the entry shows only its line (never an
-  older heading): read the header in the deliverable.
+  nothing; the verifier reads it to catch the right number under the wrong label. Where it
+  shows no heading, read the one in the deliverable.
 
 ## The deliverable log and its budget
 
@@ -343,12 +336,9 @@ earlier rounds used.
   round after a resumed CLEAR always run fresh: a resumed round can't clear (it exits 1 and the next
   `verify` confirms fresh). Source files edited in place since the last report are named to the resumed
   verifier.
-- **Subagent.** `--runner subagent --verifier-family F --verifier-model M --verifier-effort E` writes the
-  full prompt to `verify-r<N>.prompt.md` and exits 5. Start one fresh-context subagent on that model at
-  that effort, set explicitly, with exactly that text; it writes `verify-r<N>.draft.md`. Then
-  `verify ... --collect` publishes the draft, inside the run's deadline, and prints the receipt. The
-  stamp takes the model from the subagent's own verdict and the lower of the effort you asked for and
-  the effort it reports.
+- **Subagent.** The prompt is `verify-r<N>.prompt.md`. The subagent writes `verify-r<N>.draft.md`, which
+  `verify ... --collect` publishes, inside the run's deadline, with its receipt. The stamp takes the model
+  from the subagent's own verdict and the lower of the effort you asked for and the effort it reports.
 - **Waiting.** Give `verify` a shell timeout above the run's deadline. If your shell backgrounds it anyway,
   wait for its completion notice: a `pgrep -f` pattern matches the polling shell's own command line.
 

@@ -11,16 +11,15 @@ description: >
 
 # Analytics verify
 
-In plain SQL pulls the arithmetic is usually right, and the errors sit in the claims around it:
-numbers rounded or retyped, the wrong unit ("people" for accounts), sums that don't add, dropped
-rows, vague cutoffs, stale or wrong-location sources, embellished copy, and new errors added while
-fixing old ones. In experiment, modeling and semantic-layer work, silent code defects (dropped
-features, fallback branches, join fan-out, misconfigured evaluation) flip the verdict upstream of the
-arithmetic, so code and run telemetry are checked with the output. The costliest error is an exact
-answer to the wrong question: the wrong measure, or a window, population or comparison the author
-picked where the requester's reading flips the answer, or a true headline that misleads the decision.
-Rereading your own work catches none of these. Binding every claim to its source, then having someone
-who didn't write it check it against the question and the decision, does.
+In plain SQL pulls the arithmetic is usually right, and the errors sit in the claims around it: numbers
+rounded or retyped, the wrong unit ("people" for accounts), sums that don't add, dropped rows, vague
+cutoffs, stale or wrong-location sources, embellished copy, and new errors added while fixing old ones. In
+experiment, modeling and semantic-layer work, silent code defects (dropped features, join fan-out,
+misconfigured evaluation) flip the verdict upstream of the arithmetic, so code and run telemetry are checked
+too. The costliest error is an exact answer to the wrong question: the wrong measure, or a window,
+population or comparison the author picked where the requester's reading flips the answer, or a true
+headline that misleads the decision. Rereading your own work catches none of these. Binding every claim to
+its source, then having someone who didn't write it check it against the question and the decision, does.
 
 Boundary: upstream data architecture, metric definitions, semantic modeling and experiment design are
 `wwdd`'s; this skill verifies the figures and findings an outbound deliverable states.
@@ -52,8 +51,10 @@ included.
 2. **Put the deliverable in a file** (message, Markdown, or the HTML a PDF renders from). What you send
    is exactly that file, with any caveats and open questions in it. Exception: for a message in someone's
    voice, or one whose wording another writing skill owns, the deliverable is a **facts file**: the frame,
-   then one line per figure or finding with its measure, period and population, no prose. Fixes go
-   into it as facts. Write the message after the receipt (step 8).
+   then one line per figure or finding with its measure, period and population, no prose. A **Must be said**
+   section, three lines at most, holds what would change the reader's decision if it were missing: a
+   qualification or scope that closed a Blocking item, the bridge to a number the reader already has. The
+   answer and its figures aren't repeated there. Write the message after the receipt (step 8).
 3. **Keep a claim ledger as you work:** `claims.json` beside the deliverable. Every claim in
    [What needs a ledger entry](references/verifier-brief.md#what-needs-a-ledger-entry) gets one.
    - Read numbers from result files, never type them; `scaffold` turns a result CSV into claims. Name
@@ -99,7 +100,8 @@ included.
 
    When the verifier can't be reached, run `round claims.json --unreachable <report>` before the
    run's deadline: that start doesn't count, the wall clock does. A timeout always counts. Retry
-   on your own schedule (`wait` or `continue_work`), and post nothing about rounds.
+   silently (schedule it yourself with `wait` or `continue_work`). Verification is silent to the requester;
+   post nothing about rounds.
 6. **Fix the Blocking items in one pass.** The verdict has two tiers
    ([references/verifier-brief.md](references/verifier-brief.md#blocking-or-a-note)):
    - **Blocking** holds the send: a wrong number, measure, basis, population, period or label, a
@@ -132,19 +134,17 @@ included.
    > Verified: ledger PASS (41 numbers, 3 relations), CSV reproduces exactly; checked by <verifier
    > model> at high effort in a Codex session, CLEAR in round 2 of 4. Not checked: store shelf stock.
 
-   Below the stamp, paste the receipt's Notes word for word under "Notes from the check (not
-   blocking):". The message carries the verified file, the stamp and those Notes, nothing new; with a
-   facts file, go to step 8 instead. A
-   deliverable for someone else holds only what they receive; notes for the requester alone go in a
-   second verified file you paste. After the receipt you may paste a verified file, point at one, or
+   Below the stamp, paste the receipt's Notes word for word under "Notes from the check (not blocking):". The
+   message carries the verified file, the stamp and those Notes, nothing new; with a facts file, go to step
+   8 instead. A deliverable for someone else holds only what they receive; notes for the requester alone go
+   in a second verified file you paste. After the receipt you may paste a verified file, point at one, or
    ask for a decision it raises; any other figure or finding from the analysis goes back to step 6.
 8. **From a facts file (or its verified core), write the message now, with the skill that owns the
-   wording.** Leave out what the reader doesn't need, claim no more than the file does, and use none of the
-   verifier's sentences. Copy the ledger, change only `anchors` and `omit` to fit (and `reference` to
-   `{"none": "in the facts file"}` if that number is left out), and run `check` and `labels` on both.
-   They see only numbers, so after the last wording edit, read each sentence against the file too. A new or
-   changed claim goes into the file and back to step 4; wording never does. The stamp and Notes go to
-   whoever asked for the draft.
+   wording.** Say each Must be said line, and each Not verified line of a core, in your own words. Anything
+   else may be left out. Copy the ledger, change only `anchors` and `omit` to fit, and run `check` and
+   `labels` on both. They see only numbers, so after the last wording edit, find each of those lines in the
+   message, one by one, and read each sentence against the file. A new or changed claim goes into the file and
+   back to step 4; wording never does. The stamp and Notes go to whoever asked for the draft.
 
 ## END and the verified core
 
