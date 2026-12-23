@@ -552,12 +552,20 @@ test('both pass on USAGE alone and under their exact names', () => {
 });
 
 test("the signed-in user's own personal database counts as a dev database, and no one else's; an agent in it still fails", () => {
-  const check = (direct, user = 'AGENT') => verifyEntry({ connection: 'c', databases: ['DEV_DB'], login: { user, account: 'ORG-A' } }, sql => {
+  const PERSONAL = { name: 'USER$AGENT', kind: 'PERSONAL DATABASE' };
+  const check = (direct, user = 'AGENT', shown = [PERSONAL]) => verifyEntry({ connection: 'c', databases: ['DEV_DB'], login: { user, account: 'ORG-A' } }, sql => {
     if (sql.startsWith('select current_user()')) return [{ U: user, A: 'ORG-A', R: 'DEV_ROLE' }];
-    return fixture({ [`show grants to user "${user}"`]: [{ role: 'DEV_ROLE' }, ...direct], 'show grants to role "DEV_ROLE"': [], 'show grants to role "PUBLIC"': [] })(sql);
+    return fixture({ [`show grants to user "${user}"`]: [{ role: 'DEV_ROLE' }, ...direct], 'show grants to role "DEV_ROLE"': [], 'show grants to role "PUBLIC"': [], "show databases like 'USER$AGENT'": shown })(sql);
   });
   const personal = user => [g('CREATE SCHEMA', 'DATABASE', `USER$${user}`), g('OWNERSHIP', 'SCHEMA', `USER$${user}.PUBLIC`), g('OWNERSHIP', 'WORKSPACE', `USER$${user}.PUBLIC.DEFAULT$`)];
   assert.equal(check(personal('AGENT')), null);
+  // LIKE's `_` can list another database beside it.
+  assert.equal(check(personal('AGENT'), 'AGENT', [{ name: 'USERXAGENT', kind: 'STANDARD' }, PERSONAL]), null);
+  for (const [why, shown] of Object.entries({
+    'not listed': [], 'another kind': [{ ...PERSONAL, kind: 'STANDARD' }], 'no kind': [{ name: PERSONAL.name }], 'listed twice': [PERSONAL, PERSONAL],
+    'only another name': [{ ...PERSONAL, name: 'USER$AGENT2' }], 'not a list': {},
+  })) assert.match(check(personal('AGENT'), 'AGENT', shown), /CREATE SCHEMA on DATABASE USER\$AGENT; OWNERSHIP on SCHEMA/, why);
+  assert.throws(() => check(personal('AGENT'), 'AGENT', null), /unexpected show databases/);
   assert.match(check(personal('OTHER')), /CREATE SCHEMA on DATABASE USER\$OTHER; OWNERSHIP on SCHEMA USER\$OTHER\.PUBLIC; OWNERSHIP on WORKSPACE USER\$OTHER\.PUBLIC\.DEFAULT\$/);
   for (const [user, name] of [['agent', 'USER$AGENT'], ['Agent', 'USER$AGENT'], ['AGENT', '"USER$agent"'], ['AGENT', 'USER$AGENT2'], ['AGENT', 'USER$AGENT.X'], ['AGENT', '"USER$AGENT.X"']]) {
     assert.equal(check([g('CREATE SCHEMA', 'DATABASE', name)], user), `can write outside DEV_DB: CREATE SCHEMA on DATABASE ${name}`);

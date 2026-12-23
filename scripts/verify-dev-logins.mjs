@@ -131,8 +131,8 @@ function describableSignature(name) {
 
 const AGENT_OBJECTS = new Set(['CORTEX_AGENT', 'AGENT']);
 
-// Two objects of Snowflake's own features, at the names its docs give: the account-wide settings agent of Cortex Code,
-// and the security integration of its Slack app. USAGE on either acts only as the login itself, so it passes while the
+// Two objects of Snowflake's own features, at the names its docs give: the settings agent an administrator creates for
+// Cortex Code, and the security integration of the Slack app. USAGE on either acts only as the login itself, so it passes while the
 // object is in the one form checked below.
 const SETTINGS_AGENT = 'CORTEX_CODE.CONFIG.DEFAULT';
 const SLACK_INTEGRATION = 'SNOWFLAKE_SLACK_APP';
@@ -197,8 +197,9 @@ export function settingsAgentActsAsCaller(versions) {
 }
 
 /**
- * Whether DESCRIBE INTEGRATION shows Snowflake's own Slack app. USAGE on it lets a user of the role sign in from Slack
- * as themselves; making a channel answer as another user takes OPERATE or OWNERSHIP.
+ * Whether DESCRIBE INTEGRATION shows Snowflake's own Slack app. USAGE on it lets a user of the role sign in from Slack,
+ * and their own requests run as them. A channel an administrator has bound answers as that channel's service user;
+ * binding one takes OPERATE or OWNERSHIP.
  */
 export function isSnowflakeSlackApp(properties) {
   const names = Array.isArray(properties) ? properties.filter(p => String(p?.property).toUpperCase() === 'APPLICATION_NAME') : [];
@@ -300,6 +301,21 @@ export function collectGrants(user, rows, sessionRole) {
   return grants;
 }
 
+/**
+ * The signed-in user's own personal database, when a grant names it and SHOW DATABASES gives it that kind; else none.
+ * Snowflake creates one the first time a user needs it, and no admin can drop it. It holds no table data and only its
+ * user can create in it, so it counts as one of the login's dev databases. Database names are compared in upper case,
+ * so a user name with other letters can't be told from its upper-case twin and gets none.
+ */
+function personalDatabase(user, grants, rows) {
+  const name = `USER$${user}`;
+  if (!/^[A-Z_][A-Z0-9_$]*$/.test(user) || !grants.some(g => databaseOf(String(g.granted_on).toUpperCase(), g.name) === name)) return [];
+  // LIKE reads `_` as any character, so other databases can be listed beside it.
+  const shown = rows(`show databases like '${name}'`);
+  const own = Array.isArray(shown) ? shown.filter(d => d?.name === name) : [];
+  return own.length === 1 && own[0].kind === 'PERSONAL DATABASE' ? [name] : [];
+}
+
 /** Check one entry's login; returns null when it is dev-only, else the reason it is not. */
 export function verifyEntry(entry, rows) {
   const me = rows("select current_user() as U, current_organization_name() || '-' || current_account_name() as A, current_role() as R")[0] ?? {};
@@ -307,11 +323,8 @@ export function verifyEntry(entry, rows) {
   if (String(me.A).toUpperCase() !== entry.login.account.toUpperCase()) return `connection signs in to ${me.A}, not ${entry.login.account}`;
   // The grants walked are the signed-in user's, as Snowflake names it, never the configured spelling.
   if (!me.R) return 'connection has no current role';
-  // Snowflake gives a user a personal database the first time it needs one, and no admin can drop it. It holds no table
-  // data and only its user can create in it, so the signed-in user's own counts as one of its dev databases. Database
-  // names are compared in upper case, so a user name with other letters can't be told from its upper-case twin.
-  const own = /^[A-Z_][A-Z0-9_$]*$/.test(String(me.U)) ? [`USER$${me.U}`] : [];
-  const problems = writeGrantsOutside(collectGrants(String(me.U), rows, String(me.R)), [...entry.databases, ...own]);
+  const grants = collectGrants(String(me.U), rows, String(me.R));
+  const problems = writeGrantsOutside(grants, [...entry.databases, ...personalDatabase(String(me.U), grants, rows)]);
   if (process.env.VERIFY_DEV_LOGINS_VERBOSE) for (const p of problems) console.error(`  ${entry.connection}: ${p}`);
   return problems.length ? `can write outside ${entry.databases.join('/')}: ${problems.slice(0, 5).join('; ')}${problems.length > 5 ? ` (+${problems.length - 5} more)` : ''}` : null;
 }
