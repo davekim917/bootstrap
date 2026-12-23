@@ -17,13 +17,35 @@ Default to the current session. Write `docs/retros/<scope-slug>/retro.md`.
 For that scope, read:
 
 - `plan.md` and `run.md` when present, commits, reverts and review threads;
-- session logs or transcripts on this machine. Agents work around friction and still deliver, so
-  failed or retried commands, unrunnable or bypassed checks and detours show up only here;
-- the corrections the user gave agents;
+- the sessions on this machine, through the script below. Agents work around friction and still
+  deliver, so the user's corrections, failed or retried commands, bypassed checks and detours show
+  up only here;
 - earlier retros and the repository's agent instructions and rules.
 
 Agent-authored claims are leads until verified. Quote evidence minimally in the retro, and never
 copy secrets, credentials or private data out of logs.
+
+### Read the sessions
+
+`node <this skill's folder>/scripts/read-sessions.mjs --since 7d --cwd <text in the folder's path>`
+
+It covers Claude Code, Codex, OpenCode and agy, needs Node 22.15 or later, and only reads. It lists
+what the user said, which calls failed, and which subcommands and scripts recur across sessions. For
+one session, pass `--session <id>`; for sessions kept outside the usual homes, `--root <dir>`. The
+script's header has the other limits.
+
+- It shows a person's plain prose only: code, paths, long numbers and quoted values print as `…`, and
+  a message that mentions a credential is withheld. Of a failed call it shows the kind of failure.
+  Never open the raw log to fill a gap: whatever that prints is copied into this session's log. Ask
+  the user, or leave it out.
+- `--cwd` compares the folder each session recorded, so removed worktrees count. Read the folders it
+  left out: one may belong to this repository under another name. Add it with a second `--cwd`.
+- A busy week can take minutes to read: run it in the background, output to a scratch file.
+- Copy the coverage lines into the retro. With files over the limit, unread files or rows not shown,
+  narrow the window or raise the limit before saying something never happened.
+- The lists are evidence, not findings. Decide yourself which messages are corrections, and group
+  them by cause, not wording. Ten repeats in one bad session are weaker than two sessions a week
+  apart. A failed call can be normal: a search with no match, a check doing its job.
 
 ## Classify
 
@@ -33,6 +55,9 @@ fix the class one level closer to architecture than that rule.
 
 Report as its own finding any check that exists but is unwired, cannot run where the work happens,
 or passes without checking anything.
+
+A sequence people or agents repeat by hand in several sessions, with no mistake in it, is a candidate
+skill or script. Name an existing one that should cover it before proposing a new one.
 
 Separate product or code failures from obstruction the workflow itself caused. Do not recommend
 more process unless repetition, scale, risk or failure impact shows it pays for itself.
@@ -50,8 +75,9 @@ enforces, so they can be deleted.
 ## Output
 
 `retro.md` holds the scope and the sources read; a table of classes with evidence, occurrences,
-level and why not higher; unwired checks; rules to delete; and up to five learnings in the form
-"Next time, do X because Y occurred".
+level and why not higher; candidate checks and skills, each with the sessions that show the need;
+unwired checks; rules to delete; and up to five learnings in the form "Next time, do X because Y
+occurred".
 
 Beyond `retro.md` the retro changes nothing. Edits to skills, policy or agent instructions,
 including deleting enforced rules, are recommendations for a separate decision.
