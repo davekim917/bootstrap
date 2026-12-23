@@ -1,7 +1,5 @@
 # code: broken, silent, drifting, over-built or dead
 
-This is not a review of a change: follow whole flows through code nobody has just touched.
-
 # Audit
 
 **Start with what matters.** List the entry points (routes, commands, jobs, hooks, public functions)

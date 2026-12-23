@@ -22,7 +22,7 @@ Take one bounded scope; split a broad one along production owner boundaries. Hun
 3. Obsolete tests for removed behaviour.
 4. Duplication, then coupling to source text.
 
-A few high-confidence candidates beat a large speculative inventory. A candidate without the full
+A candidate without the full
 evidence record is not ready to delete or consolidate: list it as SUSPECTED or leave it unknown. The
 keeper's representative fault needs a run, so do it in a copy, or name it as the check still to run.
 

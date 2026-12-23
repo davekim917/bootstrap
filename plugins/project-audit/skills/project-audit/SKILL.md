@@ -85,14 +85,14 @@ Areas and paths covered · not covered, and why
 |---|---|---|---|---|---|
 | 1 | code | PROVEN: what goes wrong, and for whom | `path:line` or the command and its output | the smallest fix | easy / hard: why |
 
-Checked and fine: what a reader would expect to see listed and isn't.
+Checked and fine: what a reader would expect to see here.
 Open questions.
 Reply with numbers, for example "do 1, 3 and 7".
 ```
 
 One table for all areas, worst first. An area with many small items of one kind (comments, tests)
-gets one row per batch, its ledger kept in the scratch directory and named in the row. An area's file
-says what else its part of the report holds.
+gets one row per batch, its ledger kept in the scratch directory and named in the row. Add what the
+area's file lists under "In the report".
 
 A full audit ends by saying what it didn't cover. Security is not an area: when the project has
 something to attack (a service, credentials, untrusted input), end by naming the separate
