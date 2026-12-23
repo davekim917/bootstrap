@@ -394,8 +394,12 @@ copies into the core. It refuses (`NOT_SENT`) unless:
 - the last report reads, passes the schema and its round checks, and says `core_stands: "yes"`;
 - that round ran fresh (a resumed round can't clear, so it can't stand for a verified core), and, if it
   was same-family, the latest finished cross-family round didn't leave the Frame open or clear resumed;
-- the core ledger is the verified ledger with claims only removed or moved from `anchors` to `omit`, and
-  every claim an open Blocking item names, and every claim whose `expr` derives from one, is left out;
+- the core ledger is the verified ledger with claims only removed, moved from `anchors` to `omit`, or
+  left without an anchor that was cut (at least one stays, copied as verified), and every claim an open
+  Blocking item names, and every claim whose `expr` derives from one, is left out. An anchor may go only
+  when the core holds its text nowhere and every copy in the verified files sat on one line. One that ran
+  over several lines is never dropped: cut the claim's other lines too and move it to `omit`. Unusual markup
+  can hide a copy: a link title over two lines, a comment over several lines, an entity such as `&nbsp;`;
 - each core file is its verified file with lines only removed, plus blank lines, one heading that says
   "Not verified" or "Unresolved", and each open Blocking item's `caveat` as a line of its own;
 - every open Blocking item's caveat is there, none of their `says` text is, and `check` passes on the

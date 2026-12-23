@@ -39,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import unicodedata
+from collections import Counter
 from decimal import Decimal, InvalidOperation, localcontext
 
 MECHANICAL_ONLY = (
@@ -1995,8 +1996,7 @@ def cmd_labels(args):
     for raw in ledger['claims']:
         if not isinstance(raw, dict):
             continue
-        anchors = raw.get('anchors')
-        for anchor in [anchors] if isinstance(anchors, str) else anchors if isinstance(anchors, list) else []:
+        for anchor in _anchor_list(raw.get('anchors')):
             na = normalize(str(anchor))
             label = (_data_label(raw, sources), raw.get('id'), raw.get('source') or 'derived')
             shown = [((k, i), section, around) for k, doc in enumerate(docs)
@@ -3274,8 +3274,31 @@ def _core_line(line):
     return _LINE_MARKER.sub('', line).strip().strip('*_').strip()
 
 
-def _ledger_subset(verified, core):
-    """Why the core ledger is not the verified ledger with claims only removed or moved from anchors to omit."""
+def _anchor_list(anchors):
+    return [anchors] if isinstance(anchors, str) else anchors if isinstance(anchors, list) else []
+
+
+def _anchor_may_drop(anchor, pairs):
+    """Whether a verified anchor may leave the core ledger: no core file holds its text, and in the verified files every
+    copy sits on one line. Text over several lines can be cut in part, which can change what the rest says."""
+    def flat(text):
+        return ' '.join(normalize(text).replace(BOUNDARY, ' ').split())
+
+    want, found = flat(str(anchor)), 0
+    for verified_path, core_path in pairs:
+        text = read_text(verified_path)
+        # str.count skips a copy that overlaps the one before it.
+        whole, by_line = (sum(t.startswith(want, i) for t in texts for i in range(len(t)))
+                          for texts in ([flat(text)], map(flat, text.splitlines())))
+        if want in flat(read_text(core_path)) or whole != by_line:
+            return False
+        found += whole
+    return found > 0
+
+
+def _ledger_subset(verified, core, pairs):
+    """Why the core ledger is not the verified ledger with claims only removed, moved from anchors to omit, or left
+    without the one-line anchors that were cut."""
     out = []
     for key in ('ask', 'sources'):
         if json.dumps(verified.get(key), sort_keys=True, default=str) != json.dumps(core.get(key), sort_keys=True, default=str):
@@ -3294,8 +3317,15 @@ def _ledger_subset(verified, core):
         strip = lambda claim: {k: val for k, val in claim.items() if k not in ('anchors', 'omit')}
         if json.dumps(strip(old), sort_keys=True, default=str) != json.dumps(strip(c), sort_keys=True, default=str):
             out.append(f'core claim {c["id"]} differs from the verified one beyond moving it to "omit"')
-        elif 'anchors' in c and c.get('anchors') != old.get('anchors'):
-            out.append(f'core claim {c["id"]} changed its anchors')
+        elif 'anchors' in c and json.dumps(c['anchors']) != json.dumps(old.get('anchors')):
+            verified_anchors = _anchor_list(old.get('anchors'))
+            kept = Counter(json.dumps(a) for a in _anchor_list(c['anchors']))
+            if not kept or kept - Counter(json.dumps(a) for a in verified_anchors):
+                out.append(f'core claim {c["id"]} changed its anchors; a verified core may only drop some of them')
+            for a in verified_anchors:
+                if kept and json.dumps(a) not in kept and not _anchor_may_drop(a, pairs):
+                    out.append(f'core claim {c["id"]} dropped the anchor "{str(a)[:60]}", which the core still shows or the '
+                               'verified files don\'t hold on one line; keep it, or move the claim to "omit"')
     return out
 
 
@@ -3359,7 +3389,7 @@ def cmd_terminal(args):
         if sha256(args.verified_ledger) != ledger_hash:
             reasons.append(f'{args.verified_ledger} is not the ledger {start["report"]} verified')
         reasons += _evidence_problems(core_ledger, args.ledger, ev)
-        reasons += _ledger_subset(verified_ledger, core_ledger)
+        reasons += _ledger_subset(verified_ledger, core_ledger, args.pair)
         open_items = [b for b in v.get('blocking') or []]
         core_claims = {c.get('id'): c for c in core_ledger.get('claims') or [] if isinstance(c, dict)}
         disputed = {cid: b['id'] for b in open_items for cid in b['claims']}
