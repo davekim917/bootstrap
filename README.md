@@ -3,8 +3,11 @@
 A risk-scaled delivery workflow for Claude Code, Codex, OpenCode, and agy (Antigravity CLI):
 
 ```text
-/team-plan → /team-build → /team-review → /team-ship
+/team plan → /team build → /team review → /team ship
 ```
+
+In Codex, call the skill as `$team plan`: its `/` menu holds only built-in commands. Plain words work in
+every runtime.
 
 Ceremony scales with risk, not file count: a one-file credential or destructive migration still
 receives security, rollback, and verification depth.
@@ -13,12 +16,12 @@ receives security, rollback, and verification depth.
 
 | Runtime | Plugin | Version | What it provides |
 |---|---|---:|---|
-| Claude Code | `bootstrap-workflow` | 5.80.1 | The seven `team-*` skills, the safety gates, and the always-on operating-model directive |
-| Codex / OpenCode / agy | `bootstrap-workflow-agents` | 2.83.0 | The same, runtime-neutral |
+| Claude Code | `bootstrap-workflow` | 6.0.1 | The `team` skill, the safety gates, and the always-on operating-model directive |
+| Codex / OpenCode / agy | `bootstrap-workflow-agents` | 3.0.0 | The same, runtime-neutral |
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
-| Claude Code / Codex / agy | `wwpd` | 1.2.1 | What Would Poteto Do — the WW*D lens for building software: the senior engineer beside a non-engineer builder, one plain-language call, the next step and the proof |
-| Claude Code / Codex / agy | `wwed` | 1.4.1 | What Would Elon Do — the WW*D lens for subtraction and cycle time: Musk's five-step algorithm decides what should exist and what can be cut, fenced off from human gates and irreversible surfaces |
-| Claude Code / Codex / agy | `wwdd` | 1.1.1 | What Would Dave Do — the WW*D lens for data trust: the principal data, analytics & AI architect, with BuilderLexicon-precise vocabulary and reconciliation or eval proof |
+| Claude Code / Codex / agy | `wwpd` | 1.2.2 | What Would Poteto Do — the WW*D lens for building software: the senior engineer beside a non-engineer builder, one plain-language call, the next step and the proof |
+| Claude Code / Codex / agy | `wwed` | 1.4.2 | What Would Elon Do — the WW*D lens for subtraction and cycle time: Musk's five-step algorithm decides what should exist and what can be cut, fenced off from human gates and irreversible surfaces |
+| Claude Code / Codex / agy | `wwdd` | 1.1.2 | What Would Dave Do — the WW*D lens for data trust: the principal data, analytics & AI architect, with BuilderLexicon-precise vocabulary and reconciliation or eval proof |
 | Claude Code / Codex / agy | `analytics-verify` | 2.1.0 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
 | Claude Code / Codex / agy | `test-audit` | 1.4.0 | Authoring gate and evidence-first audit workflow for tests, with an always-on nudge; adapted from OpenClaw (MIT). Also `ci-audit` (named `ci-speed` before 1.4.0), loaded on demand: a measured round for slow, flaky or costly CI, runner moves and vendor shutdowns |
 | Claude Code / Codex / OpenCode / agy | `comment-rule` | 2.1.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet. Also `comment-audit`, loaded on demand: a batched sweep that deletes, files, moves or enforces each comment in one scope per pull request |
@@ -73,9 +76,9 @@ the standing `SessionStart` directive that told every session to load the skill,
 the `dispatch-first` PreToolUse guard, which warned and then BLOCKED a coordinator
 that read implementation source or ran a check before dispatching.
 
-The `team-*` skills still delegate when you invoke one — the shared workflow contract
+The `team` skill still delegates when you invoke it — the shared workflow contract
 they load says to hand substantive work to a sub-agent and keep it for the whole task.
-That is deliberate: `/team-build` is an explicit request for the delegated workflow.
+That is deliberate: `/team build` is an explicit request for the delegated workflow.
 What is gone is the *automatic* pressure, not delegation itself.
 
 ### What `/orchestrate` is
@@ -191,27 +194,27 @@ node scripts/plugin-enablement.mjs bootstrap-workflow                        # d
 node scripts/plugin-enablement.mjs bootstrap-workflow bootstrap-orchestrate  # enabled
 ```
 
-The workflow plugins expose the seven team skills; `/orchestrate` ships beside them
+The workflow plugins expose one `team` skill with seven steps; `/orchestrate` ships beside them
 in its own plugin:
 
 | Skill | Purpose |
 |---|---|
-| `/team-plan` | First planning entry point; writes the normative `plan.md` and runs its independent review |
-| `/team-build` | Implements the approved plan with proportional testing and delegation |
-| `/team-review` | Reviews a plan or implementation, verifies findings, and records evidence |
-| `/team-auto` | Runs approved plan → build → review, then hands off to `/team-ship` |
-| `/team-debug` | Diagnoses root cause from evidence before changing production code |
-| `/team-ship` | Merges on readiness and posts an FYI; holds for a human only on the scheduled release and genuine decisions |
-| `/team-retro` | Finds repeat mistakes in a delivery, session or time window and ranks how to make each impossible |
+| `/team plan` | First planning entry point; writes the normative `plan.md` and runs its independent review |
+| `/team build` | Implements the approved plan with proportional testing and delegation |
+| `/team review` | Reviews a plan or implementation, verifies findings, and records evidence |
+| `/team auto` | Runs approved plan → build → review, then hands off to `/team ship` |
+| `/team debug` | Diagnoses root cause from evidence before changing production code |
+| `/team ship` | Merges on readiness and posts an FYI; holds for a human only on the scheduled release and genuine decisions |
+| `/team retro` | Finds repeat mistakes in a delivery, session or time window and ranks how to make each impossible |
 
-`/team-plan` absorbs requirements, constraints, architecture, acceptance criteria, and execution
-decomposition. `/team-review` selects QA, drift, security, performance, best-practice, and domain
+`/team plan` absorbs requirements, constraints, architecture, acceptance criteria, and execution
+decomposition. `/team review` selects QA, drift, security, performance, best-practice, and domain
 lenses only when the actual risk warrants them. A finding becomes MUST-FIX only after the lead
 traces it to a violated invariant or concrete failure mode.
 
-`/team-auto` shares a maximum of 3 corrective rounds across build/test/review, with one
+`/team auto` shares a maximum of 3 corrective rounds across build/test/review, with one
 reconsideration on repeated failure signatures. No progress or repeated workflow-created obstruction
-stops the run; a second productive failure alone does not. It hands off to `/team-ship`, which merges on readiness with an FYI and holds only on its second tier (scheduled production release, irreversible data, credentials, external publishing, spend, direction).
+stops the run; a second productive failure alone does not. It hands off to `/team ship`, which merges on readiness with an FYI and holds only on its second tier (scheduled production release, irreversible data, credentials, external publishing, spend, direction).
 
 ## Workflow artifacts
 
@@ -228,8 +231,8 @@ document. It is removed on normal exit and recovered after two hours without ref
 
 Independent other-family review is mandatory at both consequential gates:
 
-1. `/team-plan` reviews the raw proposed plan before consequential implementation.
-2. `/team-review --implementation` reviews the approved plan plus raw implementation diff.
+1. `/team plan` reviews the raw proposed plan before consequential implementation.
+2. `/team review --implementation` reviews the approved plan plus raw implementation diff.
 
 Routine work does not automatically need both gates; explicit requested reviews are honored.
 Choose the other family relative to the artifact author, not the coordinator.
@@ -273,11 +276,11 @@ fails and it reviews the stdin bundle alone, so the bundle carries the diff's di
 contracts it touches. Missing or unauthenticated CLIs, unsupported flags, timeouts,
 non-zero exits, and malformed or empty output are recorded distinctly in `run.md`. The workflow
 does not retry automatically or call a same-family pass “diverse.” Manual work asks the user
-whether to proceed with degraded coverage; `/team-auto` stops once.
+whether to proceed with degraded coverage; `/team auto` stops once.
 
 ## Delegating work
 
-The `team-*` skills hand substantive work — design, implementation, research,
+The `team` steps hand substantive work — design, implementation, research,
 debugging, judgment-heavy review — to a sub-agent, and keep that same sub-agent for
 the whole task. Independent review still starts in a fresh context, because a reviewer
 is chosen for independence from the artifact's author.
@@ -621,7 +624,7 @@ Claude, Codex/NanoClaw, or OpenCode sessions after cleanup so cached definitions
 - agy loads the same plugin directories through `.antigravity-plugin/plugin.json`, skills and rules only.
 - `/orchestrate` installs from `plugins/orchestrate` on Claude Code, Codex and OpenCode — one directory with both
   manifests, the `wwpd` shape. It is invoke-only, with no standing directive, no hooks and no
-  scripts, so it can be disabled without touching the `team-*` skills or any safety guard.
+  scripts, so it can be disabled without touching the `team` skill or any safety guard.
 - `skills/shared/` is carried by BOTH workflow plugins, not shared by reference: an installed
   marketplace cache materializes only the plugin's own subtree, so a relative path cannot cross a
   plugin boundary. `sync-agent-skills.mjs` generates the Codex copy from

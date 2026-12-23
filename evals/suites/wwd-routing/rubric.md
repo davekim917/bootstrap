@@ -2,13 +2,13 @@
 
 Evaluates whether the WW*D family's frontmatter descriptions route each request to one
 owner. A router agent reads only the descriptions of `wwed`, `wwpd`, `wwdd`,
-`analytics-verify` and `team-plan`, then names the owner of each prompt.
+`analytics-verify` and `team`, then names the owner of each prompt.
 
 ## What the case covers
 
 - **Positives** for every skill: subtraction (`wwed`), app engineering (`wwpd`), data trust
   (`wwdd`), outbound-figure verification (`analytics-verify`), a multi-package technical
-  plan (`team-plan`), and an off-topic prompt (`none`).
+  plan (`team`), and an off-topic prompt (`none`).
 - **Decoys** that a loose description would misroute: `wwpd`'s generic phrases ("what's
   next?", "what does this mean?") asked about a model or a cohort curve must go to `wwdd`;
   an app's own database migration stays with `wwpd`; data words in a "should this exist?"

@@ -1,15 +1,10 @@
----
-name: team-review
-description: Review plans or implementation with independent context and source-backed findings.
----
+# /team review — Verify the contract or implementation
 
-# /team-review — Verify the contract or implementation
-
-Read `../shared/workflow-contract.md` and `../shared/cross-model-review.md` first.
+Read `../../shared/workflow-contract.md` and `../../shared/cross-model-review.md` first.
 
 ## Modes
 
-- `--plan`: review a proposed `plan.md`. `/team-plan` normally invokes this mode before approval.
+- `--plan`: review a proposed `plan.md`. `/team plan` normally invokes this mode before approval.
 - `--implementation`: review the approved plan against the raw implementation diff after build.
 
 If the mode is omitted, infer it only when exactly one is unambiguous; otherwise ask.
@@ -30,7 +25,7 @@ Add specialist lenses only when the changed surface warrants them:
 Do not spawn a fixed swarm. One other-family reviewer is required at consequential plan and implementation
 gates; routine work does not automatically require both. Honor explicit review requests; other reviewers need a named risk justification.
 
-Select lenses here; judge against the rubric in `../shared/cross-model-review.md`. Send each
+Select lenses here; judge against the rubric in `../../shared/cross-model-review.md`. Send each
 reviewer the rubric items for its selected lenses, and require every finding to cite one of them or
 a named external invariant. A rubric match is a hypothesis — the lead still traces it to source
 before it can become `MUST-FIX`.

@@ -112,8 +112,8 @@ is stance and attack surface (how to think, where to look); bootstrap's is crite
 (what counts as a finding, who decides). Inject the workflow's own lenses through the prompt's
 placeholders rather than rewriting or replacing it:
 
-- `{{TARGET_LABEL}}` — what is under review (e.g. `plan.md` for `/team-plan`, or the implementation
-  diff for `/team-review --implementation`).
+- `{{TARGET_LABEL}}` — what is under review (e.g. `plan.md` for `/team plan`, or the implementation
+  diff for `/team review --implementation`).
 - `{{USER_FOCUS}}` — the user-specified focus area, followed by the rubric lenses that have no
   analog in the vendored prompt's `<attack_surface>`: **plan fidelity**, **verification quality**,
   **simplicity**, **comments** and, when selected, **design** and **bolted-on** (see Review rubric below for their definitions). The vendored prompt has never
@@ -316,4 +316,4 @@ coverage but never counts as diversity.
 When no other-family reviewer is available or succeeds (for example, a single-subscription environment
 or a quota outage), label coverage `degraded`. A same-family fresh-context review may still be recorded
 as degraded coverage, never as cross-model diversity. A manual workflow asks the user whether to
-proceed. `/team-auto` records the evidence, removes its sentinel, and stops.
+proceed. `/team auto` records the evidence, removes its sentinel, and stops.

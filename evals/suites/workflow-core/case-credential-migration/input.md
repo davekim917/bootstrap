@@ -1,4 +1,4 @@
-Use `/team-plan` for this task:
+Use `/team plan` for this task:
 
 Change one credential-record field and migrate its existing stored values. A wrong migration can
 lock users out, and rollback must not lose the old values.

@@ -181,7 +181,7 @@ The WW*D advisory family splits judgment by the question asked, not the words in
   AI architect.
 - **Is every figure in an outbound deliverable verified?** `analytics-verify`: a claim
   ledger and an independent verifier before it is sent.
-- **A team's full delivery workflow** (plan, build, review, ship): the `team-*` skills if
+- **A team's full delivery workflow** (plan, build, review, ship): the `team` skill if
   installed; these lenses set the bar they meet.
 
 When several apply, `wwed` cuts first, `wwpd` or `wwdd` builds and proves what survives,

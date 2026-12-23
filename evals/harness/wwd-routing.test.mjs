@@ -20,7 +20,7 @@ const ROUTED = {
   wwpd: 'plugins/wwpd/skills/wwpd/SKILL.md',
   wwdd: 'plugins/wwdd/skills/wwdd/SKILL.md',
   'analytics-verify': 'plugins/analytics-verify/skills/analytics-verify/SKILL.md',
-  'team-plan': 'plugins/workflow/skills/team-plan/SKILL.md',
+  team: 'plugins/workflow/skills/team/SKILL.md',
 };
 const GENERIC_TRIGGERS = ['what do I do?', "what's next?", 'what does this mean?', 'is this the right way?', 'is this done?'];
 
@@ -96,7 +96,7 @@ test('the three family skills share one Boundaries block that names every route'
   });
   assert.equal(blocks[1], blocks[0], 'wwpd Boundaries block differs from wwed');
   assert.equal(blocks[2], blocks[0], 'wwdd Boundaries block differs from wwed');
-  for (const route of ['`wwed`', '`wwpd`', '`wwdd`', '`analytics-verify`', '`team-*`']) {
+  for (const route of ['`wwed`', '`wwpd`', '`wwdd`', '`analytics-verify`', '`team`']) {
     assert.ok(blocks[0].includes(route), `shared Boundaries block names ${route}`);
   }
 });

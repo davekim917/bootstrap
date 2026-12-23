@@ -44,8 +44,8 @@
     },
     {
       "plugin": "workflow",
-      "skill": "team-plan",
-      "required_substrings": ["Ground a technical plan"]
+      "skill": "team",
+      "required_substrings": ["ground a technical plan"]
     }
   ]
 }

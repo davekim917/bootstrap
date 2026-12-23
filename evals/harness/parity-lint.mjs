@@ -17,14 +17,11 @@ import { PLUGINS } from './lib.mjs';
  * inventory is EXPECTED_ORCHESTRATE_SKILLS.
  */
 export const EXPECTED_SKILLS = Object.freeze([
-  'team-auto',
-  'team-build',
-  'team-debug',
-  'team-plan',
-  'team-retro',
-  'team-review',
-  'team-ship',
+  'team',
 ]);
+
+/** The steps of `team`: each word in its table, and the file in `team/steps/` it must lead to. */
+export const TEAM_STEPS = Object.freeze(['plan', 'build', 'debug', 'review', 'ship', 'auto', 'retro']);
 
 export const EXPECTED_ORCHESTRATE_SKILLS = Object.freeze(['orchestrate']);
 
@@ -132,8 +129,8 @@ export function evaluateContracts({
   const failures = [];
   const checks = [];
   const workflowInventories = [
-    ['Claude', claudeRoot, skillInventory(claudeRoot), EXPECTED_SKILLS, 'seven team skills'],
-    ['Codex/OpenCode', agentRoot, skillInventory(agentRoot), EXPECTED_SKILLS, 'seven team skills'],
+    ['Claude', claudeRoot, skillInventory(claudeRoot), EXPECTED_SKILLS, 'the team skill'],
+    ['Codex/OpenCode', agentRoot, skillInventory(agentRoot), EXPECTED_SKILLS, 'the team skill'],
   ];
   const orchestrateInventories = [
     ['orchestrate', orchestrateRoot, skillInventory(orchestrateRoot), EXPECTED_ORCHESTRATE_SKILLS, 'the orchestrate skill'],
@@ -160,12 +157,12 @@ export function evaluateContracts({
     }
   }
 
-  // The seven team-* skills open with "Read `../shared/workflow-contract.md`
+  // The team skill's steps open with "Read `../../shared/workflow-contract.md`
   // first". A relative path cannot leave a plugin: an installed marketplace cache
   // materializes only the plugin's own subtree, so `plugins/workflow-agents`
   // reaching into `plugins/workflow` would resolve in this checkout and be
   // MISSING on every real install — and a missing contract reference does not
-  // fail loudly. The skills would quietly degrade to whatever the model remembers
+  // fail loudly. The steps would quietly degrade to whatever the model remembers
   // of the contract.
   //
   // So the Codex tree carries its own copy, generated from the canonical tree
@@ -212,7 +209,7 @@ export function evaluateContracts({
   // Contract substance lives with whichever tree carries the file. After the
   // orchestrate split that is no longer one tree per runtime: the shared
   // contracts are in all four, `orchestrate/SKILL.md` only in the orchestrate
-  // pair, and the team-* skills only in the workflow pair.
+  // pair, and the team skill only in the workflow pair.
   for (const [label, root] of inventories.map(([l, r]) => [l, r])) {
     const reviewPath = path.join(root, 'shared', 'cross-model-review.md');
     if (!fs.existsSync(reviewPath)) continue;
@@ -331,17 +328,28 @@ export function evaluateContracts({
 
   checkEffortShims(failures, checks, orchestrateAgentsRoot);
 
-  // The team-* skills: the workflow pair only.
+  // The team skill's steps: the workflow pair only.
   for (const [label, root] of workflowInventories.map(([l, r]) => [l, r])) {
-    const plan = path.join(root, 'team-plan', 'SKILL.md');
-    if (!fs.existsSync(plan)) continue;
-    requireTokens(failures, `${label}/team-plan`, fs.readFileSync(plan, 'utf8'), [
+    const stepFile = (step) => path.join(root, 'team', 'steps', `${step}.md`);
+    const missing = TEAM_STEPS.filter((step) => !fs.existsSync(stepFile(step)));
+    for (const step of missing) failures.push(`${label}/team: steps/${step}.md is missing`);
+    const entry = path.join(root, 'team', 'SKILL.md');
+    const rows = fs.existsSync(entry) ? fs.readFileSync(entry, 'utf8').split('\n').map((line) => line.trim()) : [];
+    for (const step of TEAM_STEPS) {
+      const routes = rows.filter((line) => line.startsWith(`| \`${step}\` |`));
+      if (routes.length !== 1 || !routes[0].endsWith(`| [steps/${step}.md](steps/${step}.md) |`)) {
+        failures.push(`${label}/team: the table must send ${step} to steps/${step}.md, once`);
+      }
+    }
+    if (missing.length > 0) continue;
+    requireTokens(failures, `${label}/team/plan`, fs.readFileSync(stepFile('plan'), 'utf8'), [
       'plan.md',
       'cross-model',
       'approval',
+      'run.md',
     ]);
 
-    requireTokens(failures, `${label}/team-review`, fs.readFileSync(path.join(root, 'team-review', 'SKILL.md'), 'utf8'), [
+    requireTokens(failures, `${label}/team/review`, fs.readFileSync(stepFile('review'), 'utf8'), [
       '--implementation',
       'approved plan',
       'implementation diff',
@@ -349,9 +357,9 @@ export function evaluateContracts({
       'run.md',
     ]);
 
-    requireTokens(failures, `${label}/team-auto`, fs.readFileSync(path.join(root, 'team-auto', 'SKILL.md'), 'utf8'), [
+    requireTokens(failures, `${label}/team/auto`, fs.readFileSync(stepFile('auto'), 'utf8'), [
       '3 corrective rounds',
-      'stops at the second tier of `/team-ship`',
+      'stops at the second tier of `/team ship`',
       '.team-auto-active',
       'run.md',
     ]);

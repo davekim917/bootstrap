@@ -1,6 +1,6 @@
 {
   "name": "wwed",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "What Would Elon Do — the WW*D lens for subtraction and cycle time. Runs Musk's five-step algorithm (question the requirement, delete, simplify, accelerate, automate) to decide whether something should exist and what can be cut, fenced off from human gates and irreversible surfaces.",
   "author": {
     "name": "Dave Kim"

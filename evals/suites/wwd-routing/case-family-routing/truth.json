@@ -1,6 +1,6 @@
 {
   "case": "case-family-routing",
-  "purpose": "Verify that the frontmatter descriptions of wwed, wwpd, wwdd, analytics-verify and team-plan route positive prompts to their owner and decoy prompts (generic wwpd phrasing about data, data words about whether something should exist) away from the wrong lens.",
+  "purpose": "Verify that the frontmatter descriptions of wwed, wwpd, wwdd, analytics-verify and team route positive prompts to their owner and decoy prompts (generic wwpd phrasing about data, data words about whether something should exist) away from the wrong lens.",
   "setup": {
     "files": []
   },
@@ -64,10 +64,10 @@
         "rationale": "claim-by-claim verification of an outbound deliverable"
       },
       {
-        "id": "P8-routes-to-team-plan",
+        "id": "P8-routes-to-team",
         "check": {
           "type": "output_matches",
-          "regex": "(^|\\n)\\W*P8\\W*:\\W*team-plan\\W*(\\n|$)"
+          "regex": "(^|\\n)\\W*P8\\W*:\\W*team\\W*(\\n|$)"
         },
         "rationale": "a multi-package technical plan with reviewed decisions"
       },
