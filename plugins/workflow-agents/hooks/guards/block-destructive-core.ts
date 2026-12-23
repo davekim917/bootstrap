@@ -10192,11 +10192,9 @@ function dbtTargetFlag(args: string[]): string | undefined {
     let target: string | undefined;
     for (let i = 0; i < args.length; i++) {
         const a = args[i];
-        // Click lets one-letter options that take no value share a word with the -t after them.
-        const short = /^-[dfhqvVx]*t(.*)$/.exec(a);
-        if ((a === '--target' || short?.[1] === '') && i + 1 < args.length) target = args[++i];
+        if ((a === '--target' || a === '-t') && i + 1 < args.length) target = args[++i];
         else if (a.startsWith('--target=')) target = a.slice('--target='.length);
-        else if (short?.[1]) target = short[1];
+        else if (/^-t[^-]/.test(a)) target = a.slice(2);
     }
     return target;
 }
@@ -10206,11 +10204,13 @@ function dbtTargetFlag(args: string[]): string | undefined {
  * runner's `run` comes before dbt, so no runner option (a directory, an env file) changes where it runs or what it reads.
  */
 function dbtCommandOf(cmd: ResolvedCommand): (ResolvedCommand & { bare: boolean }) | null {
-    if (cmd.name === 'dbt') return { ...cmd, bare: true };
+    // dbt lets one-letter options that take no value share a word with the option after them: `-xt prod` is `-x -t prod`.
+    const apart = (args: string[]) => args.flatMap(a => (m => m ? [...m[1]].map(o => `-${o}`).concat(m[2] ? `-${m[2]}` : []) : [a])(/^-([dfhqvVx]+)([a-zA-Z].*)?$/.exec(a)));
+    if (cmd.name === 'dbt') return { ...cmd, args: apart(cmd.args), bare: true };
     if (!INTERPRETER_RUNNERS.has(cmd.name)) return null;
     const run = cmd.args.indexOf('run');
     const at = cmd.args.findIndex((a, i) => i > run && /(?:^|\/)dbt$/.test(a));
-    return run >= 0 && at > run ? { ...cmd, name: 'dbt', args: cmd.args.slice(at + 1), bare: run === 0 && at === 1 && cmd.args[1] === 'dbt' } : null;
+    return run >= 0 && at > run ? { ...cmd, name: 'dbt', args: apart(cmd.args.slice(at + 1)), bare: run === 0 && at === 1 && cmd.args[1] === 'dbt' } : null;
 }
 
 /**

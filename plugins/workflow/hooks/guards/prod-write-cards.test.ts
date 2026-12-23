@@ -953,8 +953,6 @@ describe('dbt targets read the way dbt reads them', () => {
     test.each([
         ['a target before the subcommand', 'cd PROJECT && dbt --target prod build'],
         ['an attached -t', 'cd PROJECT && dbt build -tprod'],
-        ['a -t joined to another short option', 'cd PROJECT && dbt build -xt prod'],
-        ['a joined -t with its value attached', 'cd PROJECT && dbt build -xtprod'],
         ['a later --target', 'cd PROJECT && dbt build --target dev --target prod'],
         ['an exported DBT_TARGET earlier on the line', 'cd PROJECT && export DBT_TARGET=prod; dbt build'],
         ['a runner that starts dbt', 'cd PROJECT && uv run dbt build --target prod'],
@@ -972,6 +970,22 @@ describe('dbt targets read the way dbt reads them', () => {
         ['dbt retry where the project moves its target path', 'cd __DIR__/retrypath && dbt retry'],
     ])('%s keeps its card', (_name, command) => {
         expect(evaluate(command.replaceAll('__DIR__', dir)).action).toBe('gate');
+    });
+
+    test.each([
+        ['-xt prod', '-x -t prod', 'gate'],
+        ['-xtprod', '-x -tprod', 'gate'],
+        ['--target prod -xt dev', '--target prod -x -t dev', 'allow'],
+        ['-xft dev', '-x -f -t dev', 'gate'],
+        ['-fx', '-f -x', 'gate'],
+    ])('dbt build %s gets the decision and card of %s', (joined, apart, action) => {
+        const [a, b] = [joined, apart].map(options => {
+            const command = `cd ${join(dir, 'project')} && dbt build ${options}`;
+            const { action, reason } = evaluate(command);
+            return { action, reason, label: describeGate(command, reason ?? '', dir).label };
+        });
+        expect(a).toEqual(b);
+        expect<string>(a.action).toBe(action);
     });
 
     test('dbt retry with DBT_STATE set keeps its card', () => {
@@ -995,7 +1009,6 @@ describe('dbt targets read the way dbt reads them', () => {
         ['dbt test that stores failures in the dev target', 'cd PROJECT && dbt test --store-failures'],
         ['dbt retry of a dev run', 'cd __DIR__/retrydev && dbt retry'],
         ['a macro that only reads', 'cd PROJECT && dbt run-operation count_orders'],
-        ['a joined -t that names the dev target after another target', 'cd PROJECT && dbt build --target prod -xt dev'],
         ['a macro that writes into the dev database', 'cd PROJECT && dbt run-operation fill_dev'],
         ['a macro that writes into the dev database, after a cd that may fail from a start directory with no project', 'cd PROJECT; dbt run-operation fill_dev'],
         ['dbt seed --full-refresh on the dev target, as on main', 'cd PROJECT && dbt seed --full-refresh'],

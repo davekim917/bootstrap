@@ -16385,24 +16385,24 @@ function dbtTargetFlag(args) {
   let target;
   for (let i = 0;i < args.length; i++) {
     const a = args[i];
-    const short = /^-[dfhqvVx]*t(.*)$/.exec(a);
-    if ((a === "--target" || short?.[1] === "") && i + 1 < args.length)
+    if ((a === "--target" || a === "-t") && i + 1 < args.length)
       target = args[++i];
     else if (a.startsWith("--target="))
       target = a.slice("--target=".length);
-    else if (short?.[1])
-      target = short[1];
+    else if (/^-t[^-]/.test(a))
+      target = a.slice(2);
   }
   return target;
 }
 function dbtCommandOf(cmd) {
+  const apart = (args) => args.flatMap((a) => ((m) => m ? [...m[1]].map((o) => `-${o}`).concat(m[2] ? `-${m[2]}` : []) : [a])(/^-([dfhqvVx]+)([a-zA-Z].*)?$/.exec(a)));
   if (cmd.name === "dbt")
-    return { ...cmd, bare: true };
+    return { ...cmd, args: apart(cmd.args), bare: true };
   if (!INTERPRETER_RUNNERS.has(cmd.name))
     return null;
   const run = cmd.args.indexOf("run");
   const at = cmd.args.findIndex((a, i) => i > run && /(?:^|\/)dbt$/.test(a));
-  return run >= 0 && at > run ? { ...cmd, name: "dbt", args: cmd.args.slice(at + 1), bare: run === 0 && at === 1 && cmd.args[1] === "dbt" } : null;
+  return run >= 0 && at > run ? { ...cmd, name: "dbt", args: apart(cmd.args.slice(at + 1)), bare: run === 0 && at === 1 && cmd.args[1] === "dbt" } : null;
 }
 function dbtProfilesFile(cmd, cwd) {
   const named = lastFlag(cmd.args, ["--profiles-dir"]) ?? cmd.env?.find((e) => e.startsWith("DBT_PROFILES_DIR="))?.slice("DBT_PROFILES_DIR=".length) ?? process.env.DBT_PROFILES_DIR;
