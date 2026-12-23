@@ -6,12 +6,14 @@ comes only from the BuilderLexicon MCP or these files.
 
 ## With the BuilderLexicon MCP server (preferred)
 
-1. `reframe_request({ request, maxTerms: 6 })` maps a vague ask ("fix double counting",
-   "predict churn", "make our warehouse AI-ready") to exact term slugs.
-2. `get_term({ slug })` for only the 2–5 load-bearing terms: definition,
-   `implementationNotes`, `typicalValues`, `antiPatterns`.
-3. `sharpen_spec({ spec })` on the draft spec, SQL, metric definition, or agent design
-   before shipping, to surface missing concepts and anti-pattern risks.
+1. `ground_prompt({ concepts })` with the 2–5 patterns, failure modes or methods an expert
+   would raise for the ask, by their standard names ("fix double counting" → "join fanout",
+   "table grain"). Each returned term has its meaning, a Do and an Avoid. Keep the 0–2 that
+   fit by meaning and ignore the rest.
+2. `get_terms({ slugs })`, only for detail those lines do not give: `implementationNotes`,
+   `typicalValues`, `antiPatterns`.
+3. `audit_spec({ spec })`, optional, as a keyword check on a finished spec, metric
+   definition, or agent design. Verify what it flags.
 
 Use `search_terms({ query, domain?, limit: 8 })` only to search narrowly.
 
@@ -27,8 +29,7 @@ Use `search_terms({ query, domain?, limit: 8 })` only to search narrowly.
 
 ## Rules on both paths
 
-- Apply each term's anti-patterns (`antiPatterns` from the MCP, the **Avoid** line here) as
-  hard constraints in the call.
+- Apply the **Do** and **Avoid** lines of each term you keep as hard constraints in the call.
 - Fetch no more than 8 full terms per task unless auditing a full architecture. Never load
   every domain file into context.
 - A lookup sharpens vocabulary; it never replaces inspecting the real data, SQL, or eval

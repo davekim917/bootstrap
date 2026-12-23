@@ -65,15 +65,16 @@ with BuilderLexicon (below) instead of paraphrasing from memory.
 
 Use exact practitioner vocabulary, looked up on demand; never dump a glossary into context.
 
-1. **BuilderLexicon MCP installed** (preferred): `reframe_request` → `get_term` →
-   `sharpen_spec`. Call shapes are in [references/lexicon/INDEX.md](references/lexicon/INDEX.md).
+1. **BuilderLexicon MCP installed** (preferred): `ground_prompt`, then `get_terms`
+   and `audit_spec` only when needed. Call shapes are in
+   [references/lexicon/INDEX.md](references/lexicon/INDEX.md).
 2. **BuilderLexicon MCP absent:** open
    [references/lexicon/INDEX.md](references/lexicon/INDEX.md), route the task to one or two
    domain files under `references/lexicon/`, and read only those. Never look vocabulary up
    anywhere outside the MCP or these local files: no CLI, no web search, no live lookup.
 
-On either path, each term's anti-patterns (the **Avoid** line locally) are hard
-constraints on the call, and no more than 8 full terms are fetched per task unless
+On either path, the **Do** line and the anti-patterns (the **Avoid** line locally) of each
+term you keep are hard constraints on the call, and no more than 8 full terms are fetched per task unless
 auditing a full architecture. A lookup sharpens vocabulary; it never replaces inspecting
 the real data, SQL, or eval output.
 
