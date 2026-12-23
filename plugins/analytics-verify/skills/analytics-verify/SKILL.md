@@ -137,12 +137,13 @@ included.
    deliverable for someone else holds only what they receive; notes for the requester alone go in a
    second verified file you paste. After the receipt you may paste a verified file, point at one, or
    ask for a decision it raises; any other figure or finding from the analysis goes back to step 6.
-8. **From a facts file, write the message last, with the skill that owns the wording.** It may leave a
-   fact out unless that changes what the reader concludes, and no sentence of the verifier's goes in. Then
-   copy the ledger, change only `anchors` and `omit` to fit the message (and `reference` to `{"none": "in
-   the facts file"}` if that number is left out), and run `check` and `labels` on the copy and the message:
-   `check` passes, and each `labels` entry means what its fact means. A new figure or claim, or a changed
-   meaning, goes back to step 6; wording never does. The stamp and Notes go to whoever asked for the draft.
+8. **From a facts file (at END, its verified core), write the message last, with the skill that owns the
+   wording.** It may leave a fact out unless that changes what the reader concludes, and no sentence of the
+   verifier's goes in. Then copy the ledger, change only `anchors` and `omit` to fit the message (and
+   `reference` to `{"none": "in the facts file"}` if that number is left out), and run `check` and
+   `labels` on the copy and the message: `check` passes, and each `labels` entry means what its fact
+   means. A new figure or claim, or a changed meaning, goes back to step 6; wording never does. The stamp
+   and Notes go to whoever asked for the draft.
 
 ## END and the verified core
 

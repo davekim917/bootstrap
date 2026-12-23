@@ -314,7 +314,8 @@ high). A later edit to `verifier.json` applies to new deliverables only.
   unreachable too often. `round` then prints END.
 - Taking an ID another deliverable's log holds resets nothing: a ledger whose request differs from the
   one its ID's log opened with is refused when another log holds that request. A log line that doesn't
-  hold its shape (a start after the cut round ran included) stops every command (exit 2); leave the file as the script wrote it.
+  hold its shape (a start after the cut round ran included) stops every command (exit 2); leave the file
+  as the script wrote it.
 
 ## Verifier runs
 
