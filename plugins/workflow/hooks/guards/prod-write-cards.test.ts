@@ -972,6 +972,22 @@ describe('dbt targets read the way dbt reads them', () => {
         expect(evaluate(command.replaceAll('__DIR__', dir)).action).toBe('gate');
     });
 
+    test.each([
+        ['-xt prod', '-x -t prod', 'gate'],
+        ['-xtprod', '-x -tprod', 'gate'],
+        ['--target prod -xt dev', '--target prod -x -t dev', 'allow'],
+        ['-xft dev', '-x -f -t dev', 'gate'],
+        ['-fx', '-f -x', 'gate'],
+    ])('dbt build %s gets the decision and card of %s', (joined, apart, action) => {
+        const [a, b] = [joined, apart].map(options => {
+            const command = `cd ${join(dir, 'project')} && dbt build ${options}`;
+            const { action, reason } = evaluate(command);
+            return { action, reason, label: describeGate(command, reason ?? '', dir).label };
+        });
+        expect(a).toEqual(b);
+        expect<string>(a.action).toBe(action);
+    });
+
     test('dbt retry with DBT_STATE set keeps its card', () => {
         process.env.DBT_STATE = join(dir, 'retrydev', 'target');
         try {
