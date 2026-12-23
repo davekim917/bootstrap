@@ -3920,6 +3920,99 @@ class Terminal(ReceiptCase):
         self.assertEqual(code, 1, out)
         self.assertIn('core claim margin is not in the verified ledger', out)
 
+    def test_a_kept_claim_may_drop_the_anchor_of_a_cut_line_and_nothing_else(self):
+        kept, cut = 'Stores opened 4 sites', 'as we opened 4 sites'
+        self.claims[1] = {'id': 'sites', 'value': 4, 'source': 'd', 'anchors': [kept, cut]}
+        self.led = self.write('claims.json', {'sources': {'d': {'type': 'doc', 'ref': 'ops log, 2026-09-22'}},
+                                              'claims': self.claims})
+        self.doc = self.write('d.md', self.TEXT + f'Revenue rose 12% {cut}.\n')
+        self.end()
+        rev = {k: v for k, v in self.claims[0].items() if k != 'anchors'} | {'omit': 'disputed'}
+        for anchors in ([kept], kept):
+            with self.subTest(anchors=anchors):
+                code, out = self.core(self.GOOD, claims=[rev, {**self.claims[1], 'anchors': anchors}])
+                self.assertEqual(code, 0, out)
+                self.assertIn('RESULT: VERIFIED_CORE', out)
+        for anchors in ([kept, 'opened 4 sites'], ['opened 4 sites'], 'opened 4 sites', [kept, kept], [], '', [''], None):
+            with self.subTest(anchors=anchors):
+                code, out = self.core(self.GOOD, claims=[rev, {**self.claims[1], 'anchors': anchors}])
+                self.assertEqual(code, 1, out)
+                self.assertIn('core claim sites changed its anchors', out)
+
+    LEAD = 'The ops team leads. Ops runs it. True to plan.\n'
+    TEXT_CORE = 'Stores opened 4 sites.\n' + LEAD + '\n**Not verified**\n- ' + CAVEAT + '\n'
+
+    def text_claim(self, **shown):
+        """A verified ledger whose third claim holds text, and the core claims that go with it."""
+        self.claims.append({'id': 'lead', 'value': 'the ops team leads the work', 'source': 'd', **shown})
+        self.led = self.write('claims.json', {'sources': {'d': {'type': 'doc', 'ref': 'ops log, 2026-09-22'}},
+                                              'claims': self.claims})
+        self.doc = self.write('d.md', self.TEXT + self.LEAD)
+        self.assertNotIn('FAIL anchor', run(['check', self.led, self.doc])[1])
+        self.end()
+        return [{k: v for k, v in self.claims[0].items() if k != 'anchors'} | {'omit': 'disputed'}, self.claims[1]]
+
+    def test_a_claim_the_verified_ledger_left_out_cannot_gain_an_anchor(self):
+        core = self.text_claim(omit='not asked for')
+        lead = {k: v for k, v in self.claims[2].items() if k != 'omit'} | {'anchors': ['The ops team leads']}
+        code, out = self.core(self.TEXT_CORE, claims=[*core, lead])
+        self.assertEqual(code, 1, out)
+        self.assertIn('core claim lead changed its anchors', out)
+
+    def test_an_anchor_whose_text_the_core_still_shows_cannot_be_dropped(self):
+        core = self.text_claim(anchors=['The ops team leads', 'Ops runs it'])
+        code, out = self.core(self.TEXT_CORE, claims=[*core, self.claims[2] | {'anchors': ['The ops team leads']}])
+        self.assertEqual(code, 1, out)
+        self.assertIn('core claim lead dropped the anchor "Ops runs it", which the core still shows or the verified files don\'t hold on one line', out)
+        code, out = self.core(self.TEXT_CORE, claims=[*core, self.claims[2]])
+        self.assertEqual(code, 0, out)
+
+    def drop_first_anchor(self, lead, anchor, left):
+        """What `terminal` says of a core that shows `left` of the lead and drops `anchor`."""
+        self.LEAD = lead + '\n- Ops runs it.\n'
+        self.setUp()
+        core = self.text_claim(anchors=[anchor, 'Ops runs it'])
+        self.text = f'Stores opened 4 sites.\n\n{left}\n- Ops runs it.\n\n**Not verified**\n- {self.CAVEAT}\n'
+        return self.core(self.text, claims=[*core, self.claims[2] | {'anchors': ['Ops runs it']}])
+
+    def test_an_anchor_over_several_lines_is_never_dropped(self):
+        two, spaced = 'Pilot region only:\nThe ops team leads.\n', 'Pilot region only:\n\nThe ops team leads.\n'
+        whole = 'Pilot region only: The ops team leads'
+        for lead, anchor in ((two, 'Pilot region only:\nThe ops team leads'), (two, whole), (two, 'region only: The ops team'),
+                             (spaced, 'Pilot region only:\n\nThe ops team leads')):
+            for left in (lead, 'The ops team leads.\n', 'Pilot region only:\n', ''):
+                with self.subTest(anchor=anchor, left=left):
+                    code, out = self.drop_first_anchor(lead, anchor, left)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn('core claim lead dropped the anchor "', out)
+        rev = {k: v for k, v in self.claims[0].items() if k != 'anchors'} | {'omit': 'disputed'}
+        lead = {k: v for k, v in self.claims[2].items() if k != 'anchors'} | {'omit': 'its lines were cut'}
+        code, out = self.core(self.text, claims=[rev, self.claims[1], lead])
+        self.assertEqual(code, 0, out)
+
+    def test_every_copy_of_a_dropped_anchor_sits_on_one_line_and_is_cut(self):
+        plain, anchor = 'Pilot region only: the ops team leads.\n', 'Pilot region only: the ops team leads'
+        link = '[Pilot region only:\nthe ops team](https://example.com/ops) leads.\n'
+        for lead, left, sent in ((plain * 2, '', True), (plain * 2, plain, False),
+                                 (plain + link, link, False), (plain + link, link.split('\n')[1] + '\n', False),
+                                 (plain + link, '', False), (plain + link.replace(':\n', ':\n\n'), 'the ops team](https://example.com/ops) leads.\n', False)):
+            with self.subTest(lead=lead, left=left):
+                code, out = self.drop_first_anchor(lead, anchor, left)
+                self.assertEqual(code, 0 if sent else 1, out)
+                if not sent:
+                    self.assertIn(f'core claim lead dropped the anchor "{anchor}"', out)
+
+    def test_a_claim_left_out_with_null_anchors_stays_left_out(self):
+        core = self.text_claim(omit='not asked for', anchors=None)
+        code, out = self.core(self.TEXT_CORE, claims=[*core, self.claims[2]])
+        self.assertEqual(code, 0, out)
+
+    def test_an_anchor_of_another_json_type_is_not_the_verified_one(self):
+        core = self.text_claim(anchors=['The ops team leads', True])
+        code, out = self.core(self.TEXT_CORE, claims=[*core, self.claims[2] | {'anchors': ['The ops team leads', 1]}])
+        self.assertEqual(code, 1, out)
+        self.assertIn('core claim lead changed its anchors', out)
+
     def test_nothing_ships_when_the_core_does_not_stand(self):
         self.end(core_stands='no')
         code, out = self.core(self.GOOD)

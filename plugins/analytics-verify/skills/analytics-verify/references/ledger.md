@@ -66,7 +66,8 @@ What the deliverable has to answer, written before any query.
 - **`reference`**: the number the requester already reads for this measure (a dashboard
   tile, a wiki metric, last quarter's deck): `what` it is, `where` it lives, and `claim`,
   the ledger claim that holds its value, which the deliverable must show. Or `{"none":
-  "searched: <where>"}`.
+  "searched: <where>"}`. When an alternative's `result` is the same number, name that one claim
+  for both.
 - **`choices`**: every decision that could change the headline: period, population,
   exclusions, basis, which date field, comparison set, or author-defined acceptance
   gates, thresholds, and screening rules. `[]` only if the request fixes all
@@ -305,10 +306,11 @@ high). A later edit to `verifier.json` applies to new deliverables only.
   the time left on the deliverable's clock, whichever is sooner.
 - END comes when the cut round has run, the rounds are spent, the clock has passed, or the verifier was
   unreachable too often. `round` then prints END.
-- Taking an ID another deliverable's log holds resets nothing: a ledger whose request differs from the
-  one its ID's log opened with is refused when another log holds that request. A log line that doesn't
-  hold its shape (a start after the cut round ran included) stops every command (exit 2); leave the file
-  as the script wrote it.
+- A new folder, a new `deliverable_id` for the same request, or a report written outside `verify` can't
+  reset any of this: `receipt` reads the log too. Nor can taking an ID another deliverable's log
+  holds: a ledger whose request differs from the one its ID's log opened with is refused when another
+  log holds that request. A log line that doesn't hold its shape (a start after the cut round ran
+  included) stops every command (exit 2); leave the file as the script wrote it.
 
 ## Verifier runs
 
@@ -376,8 +378,12 @@ copies into the core. It refuses (`NOT_SENT`) unless:
 - the last report reads, passes the schema and its round checks, and says `core_stands: "yes"`;
 - that round ran fresh (a resumed round can't clear, so it can't stand for a verified core), and, if it
   was same-family, the latest finished cross-family round didn't leave the Frame open or clear resumed;
-- the core ledger is the verified ledger with claims only removed or moved from `anchors` to `omit`, and
-  every claim an open Blocking item names, and every claim whose `expr` derives from one, is left out;
+- the core ledger is the verified ledger with claims only removed, moved from `anchors` to `omit`, or
+  left without an anchor that was cut (at least one stays, copied as verified), and every claim an open
+  Blocking item names, and every claim whose `expr` derives from one, is left out. An anchor may go only
+  when the core holds its text nowhere and every copy in the verified files sat on one line. One that ran
+  over several lines is never dropped: cut the claim's other lines too and move it to `omit`. Unusual markup
+  can hide a copy: a link title over two lines, a comment over several lines, an entity such as `&nbsp;`;
 - each core file is its verified file with lines only removed, plus blank lines, one heading that says
   "Not verified" or "Unresolved", and each open Blocking item's `caveat` as a line of its own;
 - every open Blocking item's caveat is there, none of their `says` text is, and `check` passes on the

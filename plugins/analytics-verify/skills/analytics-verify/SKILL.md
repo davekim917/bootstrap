@@ -54,7 +54,7 @@ included.
    then one line per figure or finding with its measure, period and population, no prose. A **Must be said**
    section, three lines at most, holds what would change the reader's decision if it were missing: a
    qualification or scope that closed a Blocking item, the bridge to a number the reader already has. The
-   answer and its figures aren't repeated there. Write the message after the receipt (step 8).
+   answer itself doesn't go there. Write the message after the receipt (step 8).
 3. **Keep a claim ledger as you work:** `claims.json` beside the deliverable. Every claim in
    [What needs a ledger entry](references/verifier-brief.md#what-needs-a-ledger-entry) gets one.
    - Read numbers from result files, never type them; `scaffold` turns a result CSV into claims. Name
@@ -157,8 +157,9 @@ python3 -B <skill-dir>/scripts/check_claims.py terminal core.json --verified-led
 ```
 
 Keep the files the last round verified; make the core by deleting every line with a disputed figure
-or one derived from it, moving those claims to `omit`, and adding a "Not verified" heading with each
-open Blocking item's `caveat` as its own line. `VERIFIED_CORE` means send the core with a stamp that
+or one derived from it, moving those claims to `omit`, dropping any one-line `anchors` a kept claim
+had on a deleted line, and adding a "Not verified" heading with each open Blocking item's `caveat` as its own
+line. `VERIFIED_CORE` means send the core with a stamp that
 says it is a verified core after END and names what was cut. `NOT_SENT` (nothing stands on its own,
 the last round was resumed or can't stand for an open cross-family Frame, or the core adds or keeps
 anything it may not): post the requester at once, with an @-mention and no figure, "Not sent:
