@@ -398,7 +398,8 @@ copies into the core. It refuses (`NOT_SENT`) unless:
   left without an anchor that was cut (at least one stays, copied as verified), and every claim an open
   Blocking item names, and every claim whose `expr` derives from one, is left out. An anchor may go only
   when the core holds its text nowhere and every copy in the verified files sat on one line. One that ran
-  over several lines is never dropped: cut the claim's other lines too and move it to `omit`;
+  over several lines is never dropped: cut the claim's other lines too and move it to `omit`. Unusual markup
+  can hide a copy: a link title over two lines, a comment over several lines, an entity such as `&nbsp;`;
 - each core file is its verified file with lines only removed, plus blank lines, one heading that says
   "Not verified" or "Unresolved", and each open Blocking item's `caveat` as a line of its own;
 - every open Blocking item's caveat is there, none of their `says` text is, and `check` passes on the
