@@ -3278,37 +3278,27 @@ def _anchor_list(anchors):
     return [anchors] if isinstance(anchors, str) else anchors if isinstance(anchors, list) else []
 
 
-def _anchor_kept_in_part(anchor, pairs):
-    """Whether the core still holds a line that holds any of the anchor's text, for an anchor the core ledger drops.
-    An anchor can run over several lines, and cutting some of them can change what the others say. An anchor not found
-    in the verified files, line by line, counts as kept: where its text went can't be told."""
+def _anchor_may_drop(anchor, pairs):
+    """Whether a verified anchor may leave the core ledger: no core file holds its text, and in the verified files every
+    copy sits on one line. Text over several lines can be cut in part, which can change what the rest says."""
     def flat(text):
         return ' '.join(normalize(text).replace(BOUNDARY, ' ').split())
 
-    placed = False
+    want, found = flat(str(anchor)), 0
     for verified_path, core_path in pairs:
-        core = read_text(core_path)
-        if normalize(str(anchor)) in normalize(core):
-            return True
-        lines = read_text(verified_path).splitlines()
-        text, spans = '', []
-        for line in lines:
-            piece = flat(line)
-            start = len(text) + bool(text and piece)
-            text += (' ' if text and piece else '') + piece
-            spans.append((start, len(text)))
-        hits = _occurrences(text, flat(str(anchor)))
-        placed = placed or bool(hits)
-        sm = difflib.SequenceMatcher(None, lines, core.splitlines(), autojunk=False)
-        kept = {i for op, i1, i2, _, _ in sm.get_opcodes() if op == 'equal' for i in range(i1, i2)}
-        if any(s < e and s < b and a < e for i in kept for s, e in [spans[i]] for a, b in hits):
-            return True
-    return not placed
+        text = read_text(verified_path)
+        # str.count skips a copy that overlaps the one before it.
+        whole, by_line = (sum(t.startswith(want, i) for t in texts for i in range(len(t)))
+                          for texts in ([flat(text)], map(flat, text.splitlines())))
+        if want in flat(read_text(core_path)) or whole != by_line:
+            return False
+        found += whole
+    return found > 0
 
 
 def _ledger_subset(verified, core, pairs):
     """Why the core ledger is not the verified ledger with claims only removed, moved from anchors to omit, or left
-    without the anchors whose lines were all cut."""
+    without the one-line anchors that were cut."""
     out = []
     for key in ('ask', 'sources'):
         if json.dumps(verified.get(key), sort_keys=True, default=str) != json.dumps(core.get(key), sort_keys=True, default=str):
@@ -3333,8 +3323,9 @@ def _ledger_subset(verified, core, pairs):
             if not kept or kept - Counter(json.dumps(a) for a in verified_anchors):
                 out.append(f'core claim {c["id"]} changed its anchors; a verified core may only drop some of them')
             for a in verified_anchors:
-                if kept and json.dumps(a) not in kept and _anchor_kept_in_part(a, pairs):
-                    out.append(f'core claim {c["id"]} dropped the anchor "{str(a)[:60]}", which the core still shows in full or in part')
+                if kept and json.dumps(a) not in kept and not _anchor_may_drop(a, pairs):
+                    out.append(f'core claim {c["id"]} dropped the anchor "{str(a)[:60]}", which the core still shows or the '
+                               'verified files don\'t hold on one line; keep it, or move the claim to "omit"')
     return out
 
 

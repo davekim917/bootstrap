@@ -3963,43 +3963,44 @@ class Terminal(ReceiptCase):
         core = self.text_claim(anchors=['The ops team leads', 'Ops runs it'])
         code, out = self.core(self.TEXT_CORE, claims=[*core, self.claims[2] | {'anchors': ['The ops team leads']}])
         self.assertEqual(code, 1, out)
-        self.assertIn('core claim lead dropped the anchor "Ops runs it", which the core still shows in full or in part', out)
+        self.assertIn('core claim lead dropped the anchor "Ops runs it", which the core still shows or the verified files don\'t hold on one line', out)
         code, out = self.core(self.TEXT_CORE, claims=[*core, self.claims[2]])
         self.assertEqual(code, 0, out)
 
-    def test_an_anchor_over_several_lines_is_dropped_only_when_all_of_them_are_cut(self):
-        self.LEAD = 'Pilot region only:\nThe ops team leads.\n\n- Ops runs it.\n'
-        whole = 'Pilot region only:\nThe ops team leads'
-        for anchor in (whole, whole.replace('\n', ' '), 'region only: The ops team'):
-            with self.subTest(anchor=anchor):
-                self.setUp()
-                core = self.text_claim(anchors=[anchor, 'Ops runs it'])
-                lead = self.claims[2] | {'anchors': ['Ops runs it']}
-                for left, sent in (('Pilot region only:\nThe ops team leads.\n', False), ('The ops team leads.\n', False),
-                                   ('Pilot region only:\n', False), ('', True)):
-                    text = f'Stores opened 4 sites.\n{left}\n- Ops runs it.\n\n**Not verified**\n- {self.CAVEAT}\n'
-                    code, out = self.core(text, claims=[*core, lead])
-                    self.assertEqual(code, 0 if sent else 1, (left, out))
-                    if not sent:
-                        self.assertIn('which the core still shows in full or in part', out)
-
-    def test_a_copy_of_a_dropped_anchor_inside_a_link_over_two_lines_still_counts(self):
-        self.LEAD = 'The ops team leads.\n\nThe [ops\nteam](https://example.com/ops) leads.\n\n- Ops runs it.\n'
+    def drop_first_anchor(self, lead, anchor, left):
+        """What `terminal` says of a core that shows `left` of the lead and drops `anchor`."""
+        self.LEAD = lead + '\n- Ops runs it.\n'
         self.setUp()
-        core = self.text_claim(anchors=['The ops team leads', 'Ops runs it'])
-        text = ('Stores opened 4 sites.\n\nThe [ops\nteam](https://example.com/ops) leads.\n\n- Ops runs it.\n\n'
-                f'**Not verified**\n- {self.CAVEAT}\n')
-        code, out = self.core(text, claims=[*core, self.claims[2] | {'anchors': ['Ops runs it']}])
-        self.assertEqual(code, 1, out)
-        self.assertIn('dropped the anchor "The ops team leads", which the core still shows', out)
+        core = self.text_claim(anchors=[anchor, 'Ops runs it'])
+        self.text = f'Stores opened 4 sites.\n\n{left}\n- Ops runs it.\n\n**Not verified**\n- {self.CAVEAT}\n'
+        return self.core(self.text, claims=[*core, self.claims[2] | {'anchors': ['Ops runs it']}])
 
-    def test_a_blank_line_left_from_a_cut_anchor_holds_none_of_it(self):
-        self.LEAD = 'Pilot region only:\n\nThe ops team leads.\n\n- Ops runs it.\n'
-        self.setUp()
-        core = self.text_claim(anchors=['Pilot region only:\n\nThe ops team leads', 'Ops runs it'])
-        text = f'Stores opened 4 sites.\n\n\n\n- Ops runs it.\n\n**Not verified**\n- {self.CAVEAT}\n'
-        code, out = self.core(text, claims=[*core, self.claims[2] | {'anchors': ['Ops runs it']}])
+    def test_an_anchor_over_several_lines_is_never_dropped(self):
+        two, spaced = 'Pilot region only:\nThe ops team leads.\n', 'Pilot region only:\n\nThe ops team leads.\n'
+        whole = 'Pilot region only: The ops team leads'
+        for lead, anchor in ((two, 'Pilot region only:\nThe ops team leads'), (two, whole), (two, 'region only: The ops team'),
+                             (spaced, 'Pilot region only:\n\nThe ops team leads')):
+            for left in (lead, 'The ops team leads.\n', 'Pilot region only:\n', ''):
+                with self.subTest(anchor=anchor, left=left):
+                    code, out = self.drop_first_anchor(lead, anchor, left)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn('core claim lead dropped the anchor "', out)
+        rev = {k: v for k, v in self.claims[0].items() if k != 'anchors'} | {'omit': 'disputed'}
+        lead = {k: v for k, v in self.claims[2].items() if k != 'anchors'} | {'omit': 'its lines were cut'}
+        code, out = self.core(self.text, claims=[rev, self.claims[1], lead])
         self.assertEqual(code, 0, out)
+
+    def test_every_copy_of_a_dropped_anchor_sits_on_one_line_and_is_cut(self):
+        plain, anchor = 'Pilot region only: the ops team leads.\n', 'Pilot region only: the ops team leads'
+        link = '[Pilot region only:\nthe ops team](https://example.com/ops) leads.\n'
+        for lead, left, sent in ((plain * 2, '', True), (plain * 2, plain, False),
+                                 (plain + link, link, False), (plain + link, link.split('\n')[1] + '\n', False),
+                                 (plain + link, '', False), (plain + link.replace(':\n', ':\n\n'), 'the ops team](https://example.com/ops) leads.\n', False)):
+            with self.subTest(lead=lead, left=left):
+                code, out = self.drop_first_anchor(lead, anchor, left)
+                self.assertEqual(code, 0 if sent else 1, out)
+                if not sent:
+                    self.assertIn(f'core claim lead dropped the anchor "{anchor}"', out)
 
     def test_a_claim_left_out_with_null_anchors_stays_left_out(self):
         core = self.text_claim(omit='not asked for', anchors=None)
