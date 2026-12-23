@@ -395,7 +395,7 @@ copies into the core. It refuses (`NOT_SENT`) unless:
 - that round ran fresh (a resumed round can't clear, so it can't stand for a verified core), and, if it
   was same-family, the latest finished cross-family round didn't leave the Frame open or clear resumed;
 - the core ledger is the verified ledger with claims only removed, moved from `anchors` to `omit`, or
-  left without the `anchors` whose text the core no longer holds (at least one stays, copied as verified),
+  left without the `anchors` whose lines were all cut (at least one stays, copied as verified),
   and every claim an open Blocking item names, and every claim whose `expr` derives from one, is left out;
 - each core file is its verified file with lines only removed, plus blank lines, one heading that says
   "Not verified" or "Unresolved", and each open Blocking item's `caveat` as a line of its own;

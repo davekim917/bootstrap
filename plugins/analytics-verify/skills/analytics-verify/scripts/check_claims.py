@@ -3278,9 +3278,34 @@ def _anchor_list(anchors):
     return [anchors] if isinstance(anchors, str) else anchors if isinstance(anchors, list) else []
 
 
-def _ledger_subset(verified, core, core_texts):
+def _anchor_kept_in_part(anchor, pairs):
+    """Whether the core still holds a line that holds any of the anchor's text, for an anchor the core ledger drops.
+    An anchor can run over several lines, and cutting some of them can change what the others say. An anchor not found
+    in the verified files, line by line, counts as kept: where its text went can't be told."""
+    def flat(text):
+        return ' '.join(normalize(text).replace(BOUNDARY, ' ').split())
+
+    placed = False
+    for verified_path, core_path in pairs:
+        lines = read_text(verified_path).splitlines()
+        text, spans = '', []
+        for line in lines:
+            piece = flat(line)
+            start = len(text) + bool(text and piece)
+            text += (' ' if text and piece else '') + piece
+            spans.append((start, len(text)))
+        hits = _occurrences(text, flat(str(anchor)))
+        placed = placed or bool(hits)
+        sm = difflib.SequenceMatcher(None, lines, read_text(core_path).splitlines(), autojunk=False)
+        kept = {i for op, i1, i2, _, _ in sm.get_opcodes() if op == 'equal' for i in range(i1, i2)}
+        if any(s < b and a < e for i in kept for s, e in [spans[i]] for a, b in hits):
+            return True
+    return not placed
+
+
+def _ledger_subset(verified, core, pairs):
     """Why the core ledger is not the verified ledger with claims only removed, moved from anchors to omit, or left
-    without the anchors whose text the core files no longer hold."""
+    without the anchors whose lines were all cut."""
     out = []
     for key in ('ask', 'sources'):
         if json.dumps(verified.get(key), sort_keys=True, default=str) != json.dumps(core.get(key), sort_keys=True, default=str):
@@ -3299,14 +3324,14 @@ def _ledger_subset(verified, core, core_texts):
         strip = lambda claim: {k: val for k, val in claim.items() if k not in ('anchors', 'omit')}
         if json.dumps(strip(old), sort_keys=True, default=str) != json.dumps(strip(c), sort_keys=True, default=str):
             out.append(f'core claim {c["id"]} differs from the verified one beyond moving it to "omit"')
-        elif 'anchors' in c:
+        elif 'anchors' in c and json.dumps(c['anchors']) != json.dumps(old.get('anchors')):
             verified_anchors = _anchor_list(old.get('anchors'))
             kept = Counter(json.dumps(a) for a in _anchor_list(c['anchors']))
             if not kept or kept - Counter(json.dumps(a) for a in verified_anchors):
                 out.append(f'core claim {c["id"]} changed its anchors; a verified core may only drop some of them')
             for a in verified_anchors:
-                if kept and json.dumps(a) not in kept and any(normalize(str(a)) in text for text in core_texts):
-                    out.append(f'core claim {c["id"]} dropped the anchor "{str(a)[:60]}", which the core still shows')
+                if kept and json.dumps(a) not in kept and _anchor_kept_in_part(a, pairs):
+                    out.append(f'core claim {c["id"]} dropped the anchor "{str(a)[:60]}", which the core still shows in full or in part')
     return out
 
 
@@ -3370,7 +3395,7 @@ def cmd_terminal(args):
         if sha256(args.verified_ledger) != ledger_hash:
             reasons.append(f'{args.verified_ledger} is not the ledger {start["report"]} verified')
         reasons += _evidence_problems(core_ledger, args.ledger, ev)
-        reasons += _ledger_subset(verified_ledger, core_ledger, [normalize(read_text(core)) for _, core in args.pair])
+        reasons += _ledger_subset(verified_ledger, core_ledger, args.pair)
         open_items = [b for b in v.get('blocking') or []]
         core_claims = {c.get('id'): c for c in core_ledger.get('claims') or [] if isinstance(c, dict)}
         disputed = {cid: b['id'] for b in open_items for cid in b['claims']}

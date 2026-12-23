@@ -3963,7 +3963,28 @@ class Terminal(ReceiptCase):
         core = self.text_claim(anchors=['The ops team leads', 'Ops runs it'])
         code, out = self.core(self.TEXT_CORE, claims=[*core, self.claims[2] | {'anchors': ['The ops team leads']}])
         self.assertEqual(code, 1, out)
-        self.assertIn('core claim lead dropped the anchor "Ops runs it", which the core still shows', out)
+        self.assertIn('core claim lead dropped the anchor "Ops runs it", which the core still shows in full or in part', out)
+        code, out = self.core(self.TEXT_CORE, claims=[*core, self.claims[2]])
+        self.assertEqual(code, 0, out)
+
+    def test_an_anchor_over_several_lines_is_dropped_only_when_all_of_them_are_cut(self):
+        self.LEAD = 'Pilot region only:\nThe ops team leads.\n\n- Ops runs it.\n'
+        whole = 'Pilot region only:\nThe ops team leads'
+        for anchor in (whole, whole.replace('\n', ' '), 'region only: The ops team'):
+            with self.subTest(anchor=anchor):
+                self.setUp()
+                core = self.text_claim(anchors=[anchor, 'Ops runs it'])
+                lead = self.claims[2] | {'anchors': ['Ops runs it']}
+                for left, sent in (('Pilot region only:\nThe ops team leads.\n', False), ('The ops team leads.\n', False),
+                                   ('Pilot region only:\n', False), ('', True)):
+                    text = f'Stores opened 4 sites.\n{left}\n- Ops runs it.\n\n**Not verified**\n- {self.CAVEAT}\n'
+                    code, out = self.core(text, claims=[*core, lead])
+                    self.assertEqual(code, 0 if sent else 1, (left, out))
+                    if not sent:
+                        self.assertIn('which the core still shows in full or in part', out)
+
+    def test_a_claim_left_out_with_null_anchors_stays_left_out(self):
+        core = self.text_claim(omit='not asked for', anchors=None)
         code, out = self.core(self.TEXT_CORE, claims=[*core, self.claims[2]])
         self.assertEqual(code, 0, out)
 
