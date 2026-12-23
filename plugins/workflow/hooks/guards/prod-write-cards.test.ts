@@ -974,8 +974,14 @@ describe('dbt targets read the way dbt reads them', () => {
         ['a loop that copies after each run', 'cd PROJECT; for i in 1 2; do dbt build; cp -r PROJECT/local/. .; done'],
         ['a run in the background beside a copy', 'cd PROJECT; dbt build & cp -r PROJECT/local/. .'],
         ['a prod run before a copy', 'cd PROJECT; dbt build --target prod; cp -r . __DIR__/copy'],
-        ['a function called again in another project', 'cd PROJECT; t(){ dbt build; }; t; cd __DIR__/farproject; t'],
-        ['a loop that moves to another project after a run', 'cd PROJECT; for i in 1 2; do dbt build; cd __DIR__/farproject; done'],
+        ['a copy in a later stage of the run\'s pipeline', 'cd PROJECT; dbt build | cp -r PROJECT/local/. .'],
+        ['a copy after a call, before the same call again', 'cd PROJECT; t(){ dbt build -s "$1"; }; a=$(t x); cp -r PROJECT/local/. .; a=$(t x)'],
+        ['a copy beside a detached run', 'cd PROJECT; setsid -f dbt build; cp -r PROJECT/local/. .'],
+        ['a copy beside a function that puts its run in the background', 'cd PROJECT; t(){ dbt build & }; t; cp -r PROJECT/local/. .'],
+        ['a function a sourced file could call after a copy', 'cd PROJECT; t(){ dbt build; }; t; cp -r PROJECT/local/. .; . ./more.sh'],
+        ['a function a trap runs after a copy', 'cd PROJECT; t(){ dbt build; }; trap t EXIT; cp -r PROJECT/local/. .'],
+        ['a function called again in the copy', 'cd PROJECT; t(){ dbt build; }; t; cp -r __DIR__/farproject __DIR__/copy; cd __DIR__/copy && t'],
+        ['a function that already ran in another project before a copy', 'cd PROJECT; t(){ dbt build; }; t; cd __DIR__/farproject; t; cp -r . __DIR__/copy'],
     ])('%s keeps its card', (_name, command) => {
         expect(evaluate(command.replaceAll('__DIR__', dir)).action).toBe('gate');
     });
@@ -1001,7 +1007,6 @@ describe('dbt targets read the way dbt reads them', () => {
         ['a copy of the project made after the run', 'cd PROJECT; dbt build; cp -r . __DIR__/copy'],
         ['a function whose calls all come before a copy and a cd into it', 'cd PROJECT; t(){ dbt test -s "$1" 2>&1 | tail -3; }; t orders; cp -r . __DIR__/copy; cd __DIR__/copy && ls'],
         ['a loop that ends before a checkout', 'cd PROJECT; for m in a b; do dbt build -s $m; done; git checkout main'],
-        ['a function called again after a cd in a subshell', 'cd PROJECT; t(){ dbt build; }; t; (cd __DIR__/farproject; ls); t'],
         ['dbt test that stores failures in the dev target', 'cd PROJECT && dbt test --store-failures'],
         ['dbt retry of a dev run', 'cd __DIR__/retrydev && dbt retry'],
         ['a macro that only reads', 'cd PROJECT && dbt run-operation count_orders'],
