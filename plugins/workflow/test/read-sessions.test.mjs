@@ -280,6 +280,7 @@ test('only a person\'s own envelopes count as their words in a relayed session',
     envelope('', 'a program that only names a sender said so'),
     '<message from="unknown:agent:x" sender="Peer" time="10:00">an agent said so</message>',
     envelope('sender_id="u1"', '[Thread context]\nassistant: an earlier turn here\n[Latest message]\n<quoted_message from="Bot">the words it answers</quoted_message>don\'t stop &amp; wait. Finish the review first'),
+    envelope('sender_id="u1"', 'use the other branch<quoted_message from="Bot">[Thread context]\n[Latest message]\na forwarded line here</quoted_message>'),
   ].join('\n');
   const home = newHome();
   stores.claude(path.join(home, '.claude'), 'relayed', { say: said, run: { command: 'ls', error: 'e' } });
@@ -287,19 +288,19 @@ test('only a person\'s own envelopes count as their words in a relayed session',
   stores.claude(path.join(home, '.claude'), 'long', { say: '<context timezone="UTC" />\n' + 'a long task prompt '.repeat(2000), run: { command: 'ls', error: 'e' } }, { cwd: '/workspace/agent' });
   const shown = section(read(home), 'User messages');
   assert.match(shown, /^User messages: 1\n/);
-  assert.match(shown, /"don't stop … wait\. Finish the review first"/);
+  assert.match(shown, /"don't stop … wait\. Finish the review first use the other branch"/);
 });
 
 test('a copied record counts once, for the person who wrote it, in whichever order the files are read', () => {
   for (const newest of ['parent', 'fork']) {
-    for (const copy of [{ sub: true }, { cwd: '/work/elsewhere' }, {}]) {
+    for (const copy of [{ sub: true }, { cwd: '/work/elsewhere' }, {}, { idless: true }]) {
       const home = newHome();
-      const said = { type: 'item_completed', item: { type: 'UserMessage', id: uuid('one message'), content: [{ type: 'text', text: 'use the lint script' }] } };
+      const said = copy.idless ? { type: 'user_message', message: 'use the lint script' } : { type: 'item_completed', item: { type: 'UserMessage', id: uuid('one message'), content: [{ type: 'text', text: 'use the lint script' }] } };
       const row = (sub) => ({ sessionId: uuid(sub ? 'fork' : 'parent'), type: 'user', uuid: uuid('one record'), timestamp: at(1), message: { content: 'use the build script' } });
       for (const [name, { sub = false, cwd = APP }] of [['parent', {}], ['fork', copy]]) {
         const files = [path.join(home, '.claude/projects/-work-app', name + '.jsonl'), path.join(home, '.codex/sessions', 'rollout-' + name + '.jsonl')];
         put(files[0], jsonl([{ ...row(name === 'fork'), cwd, isSidechain: sub }]));
-        put(files[1], jsonl([{ type: 'session_meta', timestamp: at(1), payload: { id: uuid(name), cwd, source: sub ? { subagent: 'review' } : 'cli' } }, { type: 'event_msg', timestamp: at(name === 'fork' ? 3 : 1), payload: said }]));
+        put(files[1], jsonl([{ type: 'session_meta', timestamp: at(1), payload: { id: uuid(name), cwd, source: sub ? { subagent: 'review' } : 'cli' } }, { type: 'event_msg', timestamp: at(name === 'fork' && !copy.idless ? 3 : 1), payload: said }]));
         for (const file of files) fs.utimesSync(file, new Date(at(5)), new Date(at(name === newest ? 9 : 5)));
       }
       const shown = section(read(home, ['--cwd', APP]), 'User messages');

@@ -194,7 +194,7 @@ async function* codex(file, stats, opts) {
     const item = payload.item ?? {};
     if (item.type === 'UserMessage' || payload.type === 'user_message') {
       const said = string(payload.message ?? textOf(item.content));
-      yield { ...base, at, key: unique(item.id ?? at + said), said };
+      yield { ...base, at, key: /[0-9a-f]{8}-[0-9a-f]{4}-/.test(item.id) ? item.id : at + said, said };
     }
     count++;
     const run = item.type === 'CommandExecution' ? item : payload.type === 'exec_command_end' ? payload : null;
@@ -353,7 +353,7 @@ function personsWords({ said, cwd, relayed }) {
   return envelopes
     .map((envelope) => envelope.split('</message>')[0].match(/^([^>]*)>([^]*)$/) ?? [])
     .filter(([, sender = '']) => /\bsender_id="(?!system")/.test(sender) && !/\bsender_is_bot="true"|\bfrom="unknown:agent:/.test(sender))
-    .map(([, , body]) => body.split('[Latest message]\n').at(-1).replace(/&(lt|gt|quot|amp);/g, (_, name) => ({ lt: '<', gt: '>', quot: '"', amp: '&' })[name]))
+    .map(([, , body]) => body.replace(/<quoted_message\b[^]*?<\/quoted_message>/g, (quote) => quote.replaceAll('[Latest message]\n', '')).split('[Latest message]\n').at(-1).replace(/&(lt|gt|quot|amp);/g, (_, name) => ({ lt: '<', gt: '>', quot: '"', amp: '&' })[name]))
     .join('\n');
 }
 
