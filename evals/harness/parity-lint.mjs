@@ -336,9 +336,9 @@ export function evaluateContracts({
     const entry = path.join(root, 'team', 'SKILL.md');
     const rows = fs.existsSync(entry) ? fs.readFileSync(entry, 'utf8').split('\n') : [];
     for (const step of TEAM_STEPS) {
-      const row = rows.find((line) => line.startsWith(`| \`${step}\` |`));
-      if (!row?.endsWith(`| [steps/${step}.md](steps/${step}.md) |`)) {
-        failures.push(`${label}/team: the table must send ${step} to steps/${step}.md`);
+      const routes = rows.filter((line) => line.startsWith(`| \`${step}\` |`));
+      if (routes.length !== 1 || !routes[0].endsWith(`| [steps/${step}.md](steps/${step}.md) |`)) {
+        failures.push(`${label}/team: the table must send ${step} to steps/${step}.md, once`);
       }
     }
     if (missing.length > 0) continue;
