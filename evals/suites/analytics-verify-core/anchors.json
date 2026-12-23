@@ -3,6 +3,7 @@
   "skill": "analytics-verify",
   "required_substrings": [
     "claim ledger",
+    "facts file",
     "independent verifier",
     "Blocking",
     "Notes",

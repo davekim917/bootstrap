@@ -48,14 +48,12 @@ relative to the ledger's folder.
 
 ## Ask
 
-What the deliverable has to answer, written before any query. The verifier checks the
-deliverable against it, and checks it against the request itself.
+What the deliverable has to answer, written before any query.
 
 - **`deliverable_id`**: the name every verifier round of this deliverable is logged under, in every
   folder: 3 to 80 letters, digits, `_`, `.` or `-`. `verify`, `round`, `receipt` and `terminal` need
   it; `check` only validates its shape. The log also matches a deliverable by its `request` and
-  `from`, so a new ID for the same request is refused. A revision the requester asks for after a send
-  has a new request, and so a new deliverable.
+  `from`, so a new ID for the same request is refused.
 - **`request`**: the ask in the requester's own words.
 - **`from`**: where the request came from (message, thread, call transcript), so the
   verifier can read it.
@@ -269,8 +267,7 @@ terminal  core.json --verified-ledger claims.json --pair verified.md core.md   #
 
 `verify`, `verdict`, `receipt`, `round` and `terminal` take `--state-dir` (default
 `$ANALYTICS_VERIFY_STATE_DIR`, else `$XDG_STATE_HOME/analytics-verify`, else
-`~/.local/state/analytics-verify`): the folder of deliverable logs. Tests point it at a temporary
-folder.
+`~/.local/state/analytics-verify`): the folder of deliverable logs.
 
 Exit status: 0 pass, 1 findings, 2 input the script can't check; `verify` adds 3 no report, 4 timeout,
 5 subagent started (collect when it ends), and above 128 a signal stopped it.
@@ -314,19 +311,15 @@ high). A later edit to `verifier.json` applies to new deliverables only.
 - Each run's deadline is `deadline_minutes` (default 18; `verify --deadline-minutes` overrides it) or
   the time left on the deliverable's clock, whichever is sooner.
 - END comes when the cut round has run, the rounds are spent, the clock has passed, or the verifier was
-  unreachable too often. After END, `verify` starts nothing and `round` prints END; `terminal` is the
-  only way forward.
-- A new folder, a new `deliverable_id` for the same request, or a report written outside `verify` can't
-  reset any of this: `receipt` reads the log too. Nor can taking an ID another deliverable's log
-  holds: a ledger whose request differs from the one its ID's log opened with is refused when another
-  log holds that request. A log line that doesn't hold its shape (a start after the cut round ran
-  included) stops every command (exit 2); leave the file as the script wrote it.
+  unreachable too often. `round` then prints END.
+- Taking an ID another deliverable's log holds resets nothing: a ledger whose request differs from the
+  one its ID's log opened with is refused when another log holds that request. A log line that doesn't
+  hold its shape (a start after the cut round ran included) stops every command (exit 2); leave the file as the script wrote it.
 
 ## Verifier runs
 
-`verify` is the only way to run a verifier, a subagent included. It starts the round in the log, names
-the report (`verify-r<N>.md`, numbered above every report in the folder and every one the log names, so
-it never overwrites a report), and hands the verifier the brief, your `--notes` after it, and a "This
+`verify` starts the round in the log, names the report (`verify-r<N>.md`, numbered above every report in
+the folder and the log), and hands the verifier the brief, your `--notes` after it, and a "This
 verification" block naming the round, the deliverable, the verifier's family and the Blocking IDs
 earlier rounds used.
 
@@ -355,9 +348,8 @@ earlier rounds used.
   `verify ... --collect` publishes the draft, inside the run's deadline, and prints the receipt. The
   stamp takes the model from the subagent's own verdict and the lower of the effort you asked for and
   the effort it reports.
-- **Never** start a verifier in the background or poll it with `sleep`, `pgrep` or a loop: a `pgrep -f`
-  pattern matches the polling shell's own command line. Run `verify` in the foreground with a shell
-  timeout above the run's deadline; if your shell backgrounds it anyway, wait for its completion notice.
+- **Waiting.** Give `verify` a shell timeout above the run's deadline. If your shell backgrounds it anyway,
+  wait for its completion notice: a `pgrep -f` pattern matches the polling shell's own command line.
 
 ## Receipt
 
@@ -382,8 +374,7 @@ earlier rounds used.
 
 It prints a `STAMP:` line (the verifier's model, family, effort and runner, the round of the budget,
 and `SAME-FAMILY CHECK` or `LOW-EFFORT CHECK` when they apply: copy those into your stamp), then the
-Notes for the requester. It shows the block was filled in and bound to these bytes, not that it is
-right: a receipt shows what a verifier wrote, not who wrote it.
+Notes for the requester.
 
 ## Terminal
 
