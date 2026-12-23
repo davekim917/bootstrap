@@ -51,7 +51,9 @@ jobs:
 
       - name: Install workflow hook dependencies
         working-directory: plugins/workflow/hooks
-        run: bun install --production
+        run: |
+          git ls-files --error-unmatch bun.lock
+          bun install --production --frozen-lockfile --ignore-scripts
 
       - name: Rebuild the workflow-agents hook and verify identical bytes
         run: |

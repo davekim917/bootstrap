@@ -789,8 +789,8 @@ for (const retiredScript of [
 if (claudeManifest?.name !== 'bootstrap-workflow') {
   fail('plugins/workflow/.claude-plugin/plugin.json name must be bootstrap-workflow');
 }
-if (claudeManifest?.version !== '6.0.0') {
-  fail(`bootstrap-workflow release must be version 6.0.0 (found ${claudeManifest?.version})`);
+if (claudeManifest?.version !== '6.0.1') {
+  fail(`bootstrap-workflow release must be version 6.0.1 (found ${claudeManifest?.version})`);
 }
 if (codexManifest?.version !== '3.0.0') {
   fail(`bootstrap-workflow-agents release must be version 3.0.0 (found ${codexManifest?.version})`);
