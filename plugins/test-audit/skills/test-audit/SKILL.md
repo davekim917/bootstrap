@@ -192,7 +192,7 @@ not ready for deletion or consolidation.
   the contract; formatter, linter and `git diff --check`; the repository's
   changed-file gate; an independent review of the final diff.
 
-This skill doesn't authorize pushing or merging, installing a CI gate, deleting
+This skill doesn't authorize a commit, push or merge, installing a CI gate, deleting
 tests in a repository you don't own, or touching production data.
 
 ---

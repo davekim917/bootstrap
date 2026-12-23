@@ -61,8 +61,6 @@ Most false alarms come from four places. Check each:
 - **It can't happen:** no input that reaches the code triggers it. Write that input down, or drop it.
 - **It doesn't matter:** nothing a person would notice changes. Style is not a finding.
 
-Where a small script settles it, run one on a copy and quote the output.
-
 # Changes
 
 One cause per pull request, fixed where it is owned and not where it shows. A bug fix comes with a test

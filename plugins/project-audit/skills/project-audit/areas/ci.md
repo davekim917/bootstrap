@@ -4,12 +4,12 @@ The audit measures, profiles and ranks; changes ship one at a time, kept or reve
 PASS check stops that change, not the round. Asked about one kind of change (shards, a runner, test
 selection), take the baseline it needs, then its check.
 
-The owner decides only: spend above their spend line, changes that can block a merge (a required
-check added, removed or moved, test selection's trade), a runner or provider move, closing a CI
-vendor or runner pool, and product calls. The spend line is the owner's standing rule, say "under
-$20 a month with no new gate is the agent's call"; with none, any cost rise goes to the owner.
-Measurement is yours: choose the window, the sample, the cutoff and whether a sample is enough,
-state them in the report, and never put them to the owner as a decision.
+Beyond the approved numbers, the owner decides only: spend above their spend line, changes that can
+block a merge (a required check added, removed or moved, test selection's trade), a runner or
+provider move, closing a CI vendor or runner pool, and product calls. The spend line is the owner's
+standing rule, say "under $20 a month with no new gate is the agent's call"; with none, any cost
+rise goes to the owner. Measurement is yours: choose the window, the sample, the cutoff and whether
+a sample is enough, state them in the report, and never put them to the owner as a decision.
 
 # Audit
 
@@ -138,9 +138,9 @@ owner accepts each named miss. No reproduced regressions means inconclusive.
 
 **Scheduled full suite:** a small pull request lane and no full run before merge. PASS: the owner
 chose this trade, authors run the affected tests before merging, every scheduled run due in the
-window finished by a deadline set in advance from its due time (before it, pending; after it,
-skipped, cancelled, never started or unfinished fails), and every red one was fixed forward the same
-day.
+window finished by a deadline set in advance from its due time (before it, or with none due yet,
+pending; after it, skipped, cancelled, never started or unfinished fails), and every red one was
+fixed forward the same day.
 
 ## Flaky CI
 
@@ -171,8 +171,8 @@ each fix cites the evidence of its cause.
   timeout, each rounded up to the minimum billed increment, plus fixed or minimum fees.
 
 PASS: the paired trial passes, the invoice tier is confirmed, the period cap is shown in
-configuration with what happens when it is reached, and both the worst case and the expected cost sit
-under the spend line or the owner approved them.
+configuration with what happens when it is reached, and both the worst case and the expected cost
+for that period sit under the spend line or the owner approved them.
 
 ## Closing a CI vendor or runner pool
 

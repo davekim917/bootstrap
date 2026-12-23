@@ -4,6 +4,8 @@ Every rule was reasonable when written, nobody removes one, and each task pays f
 about one symptom ("why do agents always do X"), trace it to the text that causes it, quote it, propose
 the exact replacement, and stop there; the full pass is for a full audit.
 
+`host`, `container`, `skills` or `permissions` after the area's name narrows it to that.
+
 # Audit
 
 ## 1. Find every layer that reaches the model
@@ -35,7 +37,7 @@ when a rule landed, and whether what it forbids has happened since. Mark each be
 **fires often**, **rarely**, **never observed** or **not observable from local data**; never infer
 disuse from silence.
 
-**A safety prohibition that never fires is working.** Never propose removing one for lack of use.
+**A safety prohibition may never fire because it works.** Never propose removing one for lack of use.
 
 ## 4. Inspect
 

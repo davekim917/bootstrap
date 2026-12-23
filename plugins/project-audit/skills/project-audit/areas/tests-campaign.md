@@ -9,9 +9,9 @@ It closes when every declaration is classified with evidence and no side effect 
 accepted exceptions. No deletion or line target; a CI-time target only after profiling a pilot.
 
 1. **Baseline** at a pinned main commit: test and test-support lines, production apart; each test
-   file's pass or fail; CI duration for the suites; the coverage numbers and every floor that applies.
-   Keep baseline failures in their own list: a kept test that fails may be a real bug.
-   *Done when every test file in scope has a recorded result.*
+   file's pass or fail, or why it couldn't be run safely; CI duration for the suites; the coverage
+   numbers and every floor that applies. Keep baseline failures in their own list: a kept test that
+   fails may be a real bug. *Done when every test file in scope has a recorded result.*
 2. **Lanes.** Split the surface along production owner boundaries, not file name prefixes, including
    the subsystem's cases at shared boundaries and its end-to-end harness tests. A lane is a unit of
    review, not of staffing. *Done when every test file and scenario belongs to exactly one lane.* A

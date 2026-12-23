@@ -82,9 +82,9 @@ by the models it touches too.
      typecheck, lint and tests pass. Deleting `/*\n*/` after `return` changes what it returns.
    - Python: `ast.dump(ast.parse(text))` is the same at base and head once a docstring the head removed
      is dropped from the base side, and tests pass. A body left empty fails to parse.
-   - dbt: in a copy, against a development target, once you have read its hooks and macros: each changed
-     model's `depends_on` after `dbt parse` is the same, and so is its `dbt compile` output with SQL
-     comments stripped.
+   - dbt: in a copy, with a read-only role or a throwaway target, once you have read its hooks and
+     macros (otherwise leave this check open and say so): each changed model's `depends_on` after
+     `dbt parse` is the same, and so is its `dbt compile` output with SQL comments stripped.
    - Anything else: build and tests pass and every hunk sits inside a comment.
 3. **Review.** A fresh-context reviewer runs the lost-constraint prompt with `{{BASE}}` set to the merge
    base. A record moved faithfully in the same diff is not lost. A LOST finding restores the comment as

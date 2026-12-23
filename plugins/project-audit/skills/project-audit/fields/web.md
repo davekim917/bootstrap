@@ -14,5 +14,4 @@ Easy to miss:
 - **Focus.** `aria-hidden` on something focusable; focus dropped to `body` after a route change or a
   deleted row.
 
-Not a finding: a server check the client repeats, at a trust boundary; duplication across parts of the
-product that change for different reasons.
+Not a finding: a server check the client repeats.

@@ -46,9 +46,9 @@ file that changed is classified again.
 # In the report
 
 Declarations classified out of the total, unknowns listed; tests reviewed for containment, and
-accepted exceptions; each category's root cause; false positives kept, and why. After changes: the faults and their red results,
-the proof you ran, production code simplified, production lines apart from test lines, pull request
-state, untested risks and follow-ups.
+accepted exceptions; each category's root cause; false positives kept, and why. After changes: the
+faults and their red results, the proof you ran, production code simplified, production lines apart
+from test lines, pull request state, untested risks and follow-ups.
 
 Adapted from the `test-audit` skill in OpenClaw, © 2026 OpenClaw Foundation, MIT License. See
 [NOTICE.md](../../../NOTICE.md).
