@@ -1306,7 +1306,7 @@ const SQL_TEXT_OPTIONS: Record<string, string[]> = {
 };
 // Client commands inside SQL text that run another file: snow `!source`/`!load`,
 // psql `\i`/`\ir`/`\include`, sqlite `.read`, mysql `source`.
-const SQL_INCLUDE = /^\s*(!(?:source|load)|\\(?:ir|include_relative|i|include)|\.read|source)\s+('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s;]+)/gim;
+const SQL_INCLUDE = /(?=[!\\.s])(?<=^\s*)(!(?:source|load)|\\(?:ir|include_relative|i|include)|\.read|source)\s+('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^\s;]+)/gim;
 // psql's \ir and \include_relative resolve a relative name against the including file's directory.
 const SQL_INCLUDE_RELATIVE = new Set(['\\ir', '\\include_relative']);
 
@@ -4372,7 +4372,7 @@ function scriptContextOf(ast: any, commands: ResolvedCommand[], command: string)
 
 // A SQL client's own ways of writing a file: psql's \o, \w, \g, \copy, \lo_export and a \! shell command; snow's GET; COPY … TO and INTO OUTFILE,
 // which a database on this host writes where the client can read; sqlite3's .output, .once, .save and .backup.
-const SQL_CLIENT_FILE_WRITE = /\\(?:(?:o|out|w|write|g|gx|copy|lo_export)\b|!)|\bGET\b|\bCOPY\b[\s\S]*?\bTO\b|\bINTO\s+(?:OUT|DUMP)FILE\b|^\s*\.(?:output|once|save|backup)\b/im;
+const SQL_CLIENT_FILE_WRITE = /\\(?:(?:o|out|w|write|g|gx|copy|lo_export)\b|!)|\bGET\b|\bCOPY\b[\s\S]*?\bTO\b|\bINTO\s+(?:OUT|DUMP)FILE\b|(?=\.)(?<=^\s*)\.(?:output|once|save|backup)\b/im;
 const SQL_CLIENT_OUTPUT_OPTION = /^(?:-o|--output|-L|--log-file|--tee)(?:=|$)/;
 
 /** True when a SQL client's options name a file it writes its output or a log to. */
@@ -4478,7 +4478,7 @@ function hasPotentialVariableMutation(fragment: string, variable: string): boole
         new RegExp(`\\bprintf\\b[^\\n;]*\\s-v\\s+${escaped}\\b`),
         new RegExp(`\\bfor\\s+${escaped}\\b`),
         new RegExp(`\\$\\{${escaped}(?::?=)`),
-        /(?:^|[;&|]\s*|\n\s*)(?:source|\.)\s+/m,
+        /(?=[s.])(?<=^|[;&|]\s*|\n\s*)(?:source|\.)\s+/m,
     ].some(rx => rx.test(fragment));
 }
 
@@ -6039,7 +6039,7 @@ function unfilledSnowTemplate(text: string, cmd: ResolvedCommand, read: (sql: st
  */
 function snowTemplateReadings(text: string, cmd: ResolvedCommand): string[] {
     const spliced = snowLexed(text, true);
-    const exact = spliced.exact && !text.includes('://') && !/(?:^|;)\s*!/m.test(spliced.text)
+    const exact = spliced.exact && !text.includes('://') && !/(?=!)(?<=(?:^|;)\s*)!/m.test(spliced.text)
         && !cmd.args.some(a => a.startsWith('--retain-comments'));
     return exact ? [spliced.text] : [text, spliced.text];
 }
@@ -6433,7 +6433,7 @@ export const DEV_ONLY_LOGIN = 'dev-only login';
 // Read on the statement's skeleton, where a quoted name is blanked.
 const SNOW_TRANSACTION_BEGIN = /^BEGIN\s+(?:TRANSACTION|WORK)(?:\s+NAME\s*(?:[A-Za-z_][\w$]*|"[^"\n]*"))?$/i;
 const SNOW_BLOCK_BEGIN = /\bBEGIN\b/i;
-const SNOW_INDIRECT_SQL = /[$&]|<%|\{#|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bDECLARE\b|\bCALL\b|^\s*DO\b|[!\\]\w/im;
+const SNOW_INDIRECT_SQL = /[$&]|<%|\{#|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bDECLARE\b|\bCALL\b|(?=D)(?<=^\s*)DO\b|[!\\]\w/im;
 
 /**
  * Whether a `snow sql` step's SQL has a BEGIN that can open a Snowflake Scripting block: one outside literals and comments
@@ -8900,7 +8900,7 @@ const STATEMENT_MAX_CHARS = 4000;
  * Text holding any of them can hide a statement from the scanner.
  */
 function splitsLikeSnow(sql: string): boolean {
-    return !/[$`\\\u0085\x1c-\x1f]|\r(?!\n)|\/\/|\/\*|;\s*>|->>|^\s*!/m.test(sql);
+    return !/[$`\\\u0085\x1c-\x1f]|\r(?!\n)|\/\/|\/\*|;\s*>|->>|(?=!)(?<=^\s*)!/m.test(sql);
 }
 
 // Only spaces and tabs may sit between the words. A comment, literal or line end between them could put part of the
@@ -8962,7 +8962,7 @@ function keywordAnywhereIn(sql: string): DestructiveMatch | null {
  * carriage return, U+0085 or U+001C–U+001F, `;>`, a line starting with `!`).
  */
 function snowLexed(sql: string, spliced = false, verbatim = false): { text: string; exact: boolean } {
-    let exact = !/[\u0085\x1c-\x1f]|\r(?!\n)|;\s*>|^\s*!/m.test(sql);
+    let exact = !/[\u0085\x1c-\x1f]|\r(?!\n)|;\s*>|(?=!)(?<=^\s*)!/m.test(sql);
     let out = '';
     let i = 0;
     while (i < sql.length) {
@@ -11127,7 +11127,7 @@ function defaultDbtTarget(cwd: string | undefined, cmd: ResolvedCommand, profile
     const profiles = readConfigFile(dbtProfilesFile(cmd, cwd));
     if (!profile || !profiles) return null;
     const block = profiles.split(new RegExp(`^${profile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:\\s*$`, 'm'))[1];
-    return block?.split(/^\S/m)[0].match(/^\s+target:\s*['"]?([\w.-]+)/m)?.[1] ?? null;
+    return block?.split(/^\S/m)[0].match(/(?=t)(?<=^\s+)target:\s*['"]?([\w.-]+)/m)?.[1] ?? null;
 }
 
 const DBT_MACRO_MISSING = "a macro that isn't there yet";
@@ -13400,7 +13400,7 @@ function checkoutRemoteRepo(dir: string, remote = 'origin'): string | null {
         return null;
     }
     const section = new RegExp(String.raw`^\[remote\s+"${remote.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\]([^[]*)`, 'm').exec(config);
-    const url = section ? /^\s*url\s*=\s*(.+)$/m.exec(section[1])?.[1].trim() : undefined;
+    const url = section ? /(?=u)(?<=^\s*)url\s*=\s*(.+)$/m.exec(section[1])?.[1].trim() : undefined;
     return url ? githubRepoOf(url) : null;
 }
 
@@ -13419,7 +13419,7 @@ function checkoutRemoteRepos(dir: string): Array<string | null> {
     }
     const names = [...config.matchAll(/^\[remote\s+"([^"]+)"\]/gm)].map(m => m[1]);
     // A branch's pushRemote or the remote.pushDefault may be a URL no named remote holds (gh pr checkout sets one).
-    const pushUrls = [...config.matchAll(/^\s*(?:pushRemote|pushDefault)\s*=\s*(.+)$/gim)].map(m => m[1].trim()).filter(v => !names.includes(v));
+    const pushUrls = [...config.matchAll(/(?=p)(?<=^\s*)(?:pushRemote|pushDefault)\s*=\s*(.+)$/gim)].map(m => m[1].trim()).filter(v => !names.includes(v));
     const repos = [...names.map(name => checkoutRemoteRepo(dir, name)), ...pushUrls.map(githubRepoOf)];
     return repos.length ? repos : [null];
 }
@@ -13440,7 +13440,7 @@ function pushedSubmoduleRepos(args: string[], dir: string): Array<string | null>
     if (mode === undefined) {
         try {
             mode = /^\[push\]([^[]*)/m.exec(readFileSync(join(dirs.commonDir, 'config'), 'utf-8'))?.[1]
-                .match(/^\s*recurseSubmodules\s*=\s*(\S+)/im)?.[1].toLowerCase();
+                .match(/(?=r)(?<=^\s*)recurseSubmodules\s*=\s*(\S+)/im)?.[1].toLowerCase();
         } catch {
             mode = undefined;
         }
@@ -13456,7 +13456,7 @@ function pushedSubmoduleRepos(args: string[], dir: string): Array<string | null>
     }
     // A relative URL (`../core.git`) names a sibling of the parent's own repository on the same owner.
     const owners = checkoutRemoteRepos(dir).map(r => r?.split('/')[0] ?? null);
-    return [...modules.matchAll(/^\s*url\s*=\s*(.+)$/gm)].flatMap(m => {
+    return [...modules.matchAll(/(?=u)(?<=^\s*)url\s*=\s*(.+)$/gm)].flatMap(m => {
         const url = m[1].trim();
         const sibling = /^\.\.\/([\w.-]+?)(?:\.git)?\/?$/.exec(url)?.[1];
         if (url.startsWith('.')) return sibling ? owners.map(o => (o ? `${o}/${sibling}`.toLowerCase() : null)) : [null];
