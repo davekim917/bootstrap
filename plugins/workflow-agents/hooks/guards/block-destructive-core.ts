@@ -5088,6 +5088,11 @@ const GIT_PAGER_RUNS_NOTHING = /^core\.pager=(?:cat)?$/i;
 const GIT_RISKY_CONFIG_SECTION_RE = /^(?:alias|remote(?:\..+)?|core)$/i;
 const GIT_EXEC_PATH_MOVED = 'git with its exec path moved runs whatever that directory holds in place of its own commands, or an alias where one is missing. Run git with its installed exec path.';
 const GIT_NOT_OWN_COMMAND = "is not one of git's own commands, so git runs it as an alias";
+// Words written after git by mistake. Refusing them runs nothing, so no alias or program of that name has to be looked for.
+const GIT_SLIPS = new Map([
+    ['git', '`git git` repeats the word git, so git looks for an alias or git-git program named git; with none, it errors. Drop the extra `git` and run the command you meant.'],
+    ['rg', '`git rg` is not a git command. Search with `git grep`, or run `rg` on its own.'],
+]);
 const GIT_RISKY_CONFIG = 'This sets git config (an alias, a remote\'s mirror or push refspecs, core.sshCommand or core.pager) that makes a later, ordinary-looking git command run something else: any command, a mirror push or a force-push. Get approval, or run the command it stands for directly.';
 
 /** The command sets risky git config: with `-c`, `git config`, `git remote add --mirror`, `git clone` or its env. */
@@ -6170,33 +6175,26 @@ function configLocked(file: string): boolean {
 export const devLoginTestHooks = { configLocked };
 
 /**
- * True when connection `name` in the Snowflake CLI's locked config signs in as `login` with a key pair, and a check
- * of that login's grants vouched for it recently. Snowflake then refuses every statement this guard gates outside the
- * dev databases, so no SQL needs reading.
+ * True when `section`, a connection or dbt output read from the locked `file` in HOME, signs in as `login`, on its
+ * account, with a key pair, and a check of that login's grants vouched for it recently. Snowflake then refuses every
+ * statement this guard gates outside the dev databases, so no SQL needs reading.
  */
-function trustedDevLogin(name: string, login: DevLogin | undefined): boolean {
-    if (!login?.verifiedUntil || name.includes('.')) return false;
+function trustedDevLogin(section: unknown, file: string, login: DevLogin | undefined): boolean {
+    if (!login?.verifiedUntil || !section || typeof section !== 'object' || Array.isArray(section)) return false;
     const until = Date.parse(login.verifiedUntil);
     if (!Number.isFinite(until) || until <= Date.now() || until > Date.now() + DEV_LOGIN_MAX_HORIZON_MS) return false;
-    // snow finds its config through HOME, as Python's expanduser does.
-    const dir = join(process.env.HOME || homedir(), '.snowflake');
-    const file = join(dir, 'connections.toml');
-    const toml = (globalThis as { Bun?: { TOML?: { parse(text: string): unknown } } }).Bun?.TOML;
     try {
-        // A link is checked where it points, but could be repointed before snow follows it.
-        if (!toml || lstatSync(dir).isSymbolicLink() || lstatSync(file).isSymbolicLink() || !devLoginTestHooks.configLocked(file)) return false;
-        const section = (toml.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>)[name];
-        if (!section || typeof section !== 'object' || Array.isArray(section)) return false;
-        const entries = Object.entries(section as Record<string, unknown>);
-        if (!entries.every(([k, v]) => trustedConnectionEntry(k, v))) return false;
-        const get = (k: string) => (section as Record<string, string>)[k];
-        return get('user')?.toUpperCase() === login.user.toUpperCase()
-            && get('account')?.toUpperCase() === login.account.toUpperCase()
-            && get('authenticator')?.toUpperCase() === 'SNOWFLAKE_JWT'
-            && Boolean(get('private_key_path') ?? get('private_key_file'));
+        // A link is checked where it points, but could be repointed before the client follows it.
+        if (lstatSync(dirname(file)).isSymbolicLink() || lstatSync(file).isSymbolicLink() || !devLoginTestHooks.configLocked(file)) return false;
     } catch {
         return false;
     }
+    if (!Object.entries(section).every(([k, v]) => trustedConnectionEntry(k, v))) return false;
+    const get = (k: string) => (section as Record<string, string>)[k];
+    return get('user')?.toUpperCase() === login.user.toUpperCase()
+        && get('account')?.toUpperCase() === login.account.toUpperCase()
+        && get('authenticator')?.toUpperCase() === 'SNOWFLAKE_JWT'
+        && Boolean(get('private_key_path') ?? get('private_key_file'));
 }
 
 // Environment names that decide which config, binary or code snow runs with.
@@ -6681,7 +6679,8 @@ export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand
     // An xargs or find step's words are not the ones read here.
     const trusted = topLevel ? trustedLoginConnection(cmd) : null;
     const trustedEntry = trusted === null ? undefined : scope.snowflake.find(e => e.connection === trusted);
-    if (trustedEntry && stepEnvironmentProven(command, cmd) && trustedDevLogin(trustedEntry.connection, trustedEntry.login)) {
+    if (trustedEntry && !trustedEntry.connection.includes('.') && stepEnvironmentProven(command, cmd)
+        && trustedDevLogin(snowConnectionSection(trustedEntry.connection), snowConnectionsFile(), trustedEntry.login)) {
         return `snowflake connection ${trustedEntry.connection}, ${DEV_ONLY_LOGIN} ${trustedEntry.login!.user}`;
     }
     const plain = plainSnowSql(cmd, commands, command, true, true, waive);
@@ -10311,6 +10310,47 @@ function dbtTargetDatabase(cmd: ResolvedCommand, dir: string): { target: string;
 }
 
 /**
+ * How a dbt step is written so that it signs in as a verified dev login whatever its directory, environment or .env
+ * holds: `pinned` when it is written so, `meant` when it isn't but, as far as it shows, would sign in as that login.
+ * dbt refuses a second --target after the subcommand, and takes the profiles directory from the command line before
+ * anything else. Null when a profile's output for the target is another login's, and for a retry, whose target is the
+ * saved run's.
+ */
+function dbtDevLogin(cmd: ResolvedCommand): { user: string; words: string[]; pinned: boolean; meant: boolean } | null {
+    const yaml = (globalThis as { Bun?: { YAML?: { parse(text: string): unknown } } }).Bun?.YAML;
+    const scope = currentDevScope();
+    const sub = dbtSubcommand(cmd.args);
+    if (!yaml || !scope || !sub || sub === 'retry') return null;
+    const file = join(process.env.HOME || homedir(), '.dbt', 'profiles.yml');
+    let profiles: any[];
+    try {
+        profiles = Object.values(yaml.parse(readConfigFile(file) ?? '') as object);
+    } catch {
+        return null;
+    }
+    const flag = dbtTargetFlag(cmd.args);
+    const target = flag ?? profiles[0]?.target;
+    const users = new Set(profiles.map(p => p?.outputs?.[target]).filter(o => o !== undefined).map(output => {
+        const { type, threads, query_tag, ...connection } = output ?? {};
+        return scope.snowflake.find(e => type === 'snowflake' && trustedDevLogin(connection, file, e.login))?.login?.user;
+    }));
+    const [user] = users;
+    if (users.size !== 1 || user === undefined) return null;
+    const words = ['--target', target, sub, '--profiles-dir', dirname(file)];
+    // The last --profiles-dir counts, so no later word may give another one, nor, beside a variable, any text on the line.
+    const rest = cmd.args.slice(words.length);
+    const others = rest.some(a => /[$`]/.test(a)) ? [...(cmd.script?.command ?? cmd.raw).matchAll(/--profiles-dir[ =]?["']?([^\s;&|()<>"']*)/g)].map(m => m[1]) : [];
+    const pinned = words.every((w, i) => cmd.args[i] === w) && !rest.some(a => /^-(?:-[^=]*)?[$`]/.test(a))
+        && [...flagValues(rest, ['--profiles-dir']), ...others].every(d => d === dirname(file));
+    const steers = /^(?:HOME|DBT_(?:ENGINE_)?(?:TARGET|PROFILES_DIR))$/;
+    // A folder the line doesn't show may hold a project that signs in with a profiles file of its own.
+    const meant = !!sqlPathCandidates('.', cmd)?.every(d => dbtProfilesFile(cmd, d) === file)
+        && (flag !== undefined || (process.env.DBT_TARGET === undefined && profiles.every(p => p?.target === target)))
+        && !cmd.env?.some(e => steers.test(e.split('=')[0])) && !exportsOnLine(cmd, steers);
+    return { user, words, pinned, meant };
+}
+
+/**
  * The arguments of the run a `dbt retry` replays, from run_results.json under --state or the target path, as RetryTask
  * reads them; null when that file can't be read, or DBT_STATE or the project's target-path could move it.
  */
@@ -10326,11 +10366,14 @@ function dbtSavedRun(cmd: ResolvedCommand, project: string): Record<string, any>
     }
 }
 
+/** The Snowflake CLI's connections file, which it finds through HOME, as Python's expanduser does. */
+const snowConnectionsFile = () => join(process.env.HOME || homedir(), '.snowflake', 'connections.toml');
+
 /** A Snowflake CLI connection's section of ~/.snowflake/connections.toml; null when it can't be read. */
 function snowConnectionSection(name: string): Record<string, unknown> | null {
     const toml = (globalThis as { Bun?: { TOML?: { parse(text: string): unknown } } }).Bun?.TOML;
     try {
-        const section = (toml?.parse(readFileSync(join(process.env.HOME || homedir(), '.snowflake', 'connections.toml'), 'utf-8')) as Record<string, unknown> | undefined)?.[name];
+        const section = (toml?.parse(readFileSync(snowConnectionsFile(), 'utf-8')) as Record<string, unknown> | undefined)?.[name];
         return section && typeof section === 'object' && !Array.isArray(section) ? section as Record<string, unknown> : null;
     } catch {
         return null;
@@ -11761,12 +11804,19 @@ function* gatedSteps(
             // checkGatedCommand found first stands.
             const scoped = listed !== null && cmd.name === 'snow' && !listed.includes(DEV_ONLY_LOGIN) && !snowSqlReason(reason) ? null : listed;
             const dbtStepOf = dbtCommandOf(cmd);
+            // A dbt macro is held for what the guard read in it, which can be more than a write, so that card stands.
+            const dbtLogin = dbtStepOf && /^dbt (?!macro )/.test(reason) ? dbtDevLogin(dbtStepOf) : null;
             const dev = egress ? (scoped?.includes(DEV_ONLY_LOGIN) ? scoped : null)
                 : scoped
                 ?? (listedDb ? `dev database ${listedDb.join(', ')}` : null)
+                ?? (dbtLogin?.pinned ? `dbt target, ${DEV_ONLY_LOGIN} ${dbtLogin.user}` : null)
                 ?? (dbtStepOf?.bare && reason === `dbt ${dbtSubcommand(dbtStepOf.args)} ${DBT_WRITE}.` ? dbtDevTarget(dbtStepOf, cmd === outer ? sqlPathCandidates('.', cmd) : stepDirs, commands) : null);
             if (dev !== null) {
                 if (log) console.error(`dev-scope: allowed ${cmd.name} against ${dev}`);
+                continue;
+            }
+            if (dbtLogin?.meant) {
+                yield { cmd, reason, outer, moves, fix: `${reason} It runs without approval as the dev-only login when its dbt part starts with \`dbt ${dbtLogin.words.join(' ')}\`, with no second --target and no other --profiles-dir on the line.` };
                 continue;
             }
             // Only a top-level psql: one xargs or find runs is not the command line the target was read from.
@@ -11815,8 +11865,9 @@ function* gatedSteps(
                 };
                 continue;
             }
-            if (cmd.name === 'git' && reason.includes(GIT_NOT_OWN_COMMAND) && gitAlias(cmd) === 'git') {
-                yield { cmd, reason, outer, moves, fix: '`git git` repeats the word git, so git looks for an alias or git-git program named git; with none, it errors. Drop the extra `git` and run the command you meant.' };
+            const slip = cmd.name === 'git' && reason.includes(GIT_NOT_OWN_COMMAND) ? GIT_SLIPS.get(gitAlias(cmd) ?? '') : undefined;
+            if (slip) {
+                yield { cmd, reason, outer, moves, fix: slip };
                 continue;
             }
             const unknown = cmd.name === 'render' ? renderUnknownCommand(cmd.args) : null;

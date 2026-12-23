@@ -11648,6 +11648,10 @@ var GIT_PAGER_RUNS_NOTHING = /^core\.pager=(?:cat)?$/i;
 var GIT_RISKY_CONFIG_SECTION_RE = /^(?:alias|remote(?:\..+)?|core)$/i;
 var GIT_EXEC_PATH_MOVED = "git with its exec path moved runs whatever that directory holds in place of its own commands, or an alias where one is missing. Run git with its installed exec path.";
 var GIT_NOT_OWN_COMMAND = "is not one of git's own commands, so git runs it as an alias";
+var GIT_SLIPS = new Map([
+  ["git", "`git git` repeats the word git, so git looks for an alias or git-git program named git; with none, it errors. Drop the extra `git` and run the command you meant."],
+  ["rg", "`git rg` is not a git command. Search with `git grep`, or run `rg` on its own."]
+]);
 var GIT_RISKY_CONFIG = "This sets git config (an alias, a remote's mirror or push refspecs, core.sshCommand or core.pager) that makes a later, ordinary-looking git command run something else: any command, a mirror push or a force-push. Get approval, or run the command it stands for directly.";
 function gitSetsRiskyConfig(cmd) {
   if (cmd.name === "git" && gitOnlyPrints(cmd.args))
@@ -12513,29 +12517,22 @@ function configLocked(file) {
   }
 }
 var devLoginTestHooks = { configLocked };
-function trustedDevLogin(name, login) {
-  if (!login?.verifiedUntil || name.includes("."))
+function trustedDevLogin(section, file, login) {
+  if (!login?.verifiedUntil || !section || typeof section !== "object" || Array.isArray(section))
     return false;
   const until = Date.parse(login.verifiedUntil);
   if (!Number.isFinite(until) || until <= Date.now() || until > Date.now() + DEV_LOGIN_MAX_HORIZON_MS)
     return false;
-  const dir = join4(process.env.HOME || homedir3(), ".snowflake");
-  const file = join4(dir, "connections.toml");
-  const toml = globalThis.Bun?.TOML;
   try {
-    if (!toml || lstatSync2(dir).isSymbolicLink() || lstatSync2(file).isSymbolicLink() || !devLoginTestHooks.configLocked(file))
+    if (lstatSync2(dirname4(file)).isSymbolicLink() || lstatSync2(file).isSymbolicLink() || !devLoginTestHooks.configLocked(file))
       return false;
-    const section = toml.parse(readFileSync3(file, "utf-8"))[name];
-    if (!section || typeof section !== "object" || Array.isArray(section))
-      return false;
-    const entries = Object.entries(section);
-    if (!entries.every(([k, v]) => trustedConnectionEntry(k, v)))
-      return false;
-    const get = (k) => section[k];
-    return get("user")?.toUpperCase() === login.user.toUpperCase() && get("account")?.toUpperCase() === login.account.toUpperCase() && get("authenticator")?.toUpperCase() === "SNOWFLAKE_JWT" && Boolean(get("private_key_path") ?? get("private_key_file"));
   } catch {
     return false;
   }
+  if (!Object.entries(section).every(([k, v]) => trustedConnectionEntry(k, v)))
+    return false;
+  const get = (k) => section[k];
+  return get("user")?.toUpperCase() === login.user.toUpperCase() && get("account")?.toUpperCase() === login.account.toUpperCase() && get("authenticator")?.toUpperCase() === "SNOWFLAKE_JWT" && Boolean(get("private_key_path") ?? get("private_key_file"));
 }
 var SNOW_ENVIRONMENT_NAME = /^(?:HOME|PATH|EXECIGNORE|SNOWFLAKE_\w*|PYTHON\w*|LD_\w+)$/;
 var SNOW_CONNECTOR_NAME = /^(?:TMPDIR|NETRC|VIRTUAL_ENV|EDITOR|_?SNOW\w*|SF_\w*|CORTEX_\w+|PRIVATE_KEY\w*|XDG_\w+|SSL\w*|REQUESTS_\w+|CURL_\w+|AWS_\w+|AZURE_\w+|IDENTITY_\w+|MANAGED_IDENTITY\w*|GOOGLE_\w+|PIP_\w+|CONDA_\w+|ARROW_\w+|[A-Za-z]+_[Pp][Rr][Oo][Xx][Yy])$/;
@@ -12964,7 +12961,7 @@ function devScopeTargetOf(cmd, commands, command, topLevel = true, waive = {}) {
     return null;
   const trusted = topLevel ? trustedLoginConnection(cmd) : null;
   const trustedEntry = trusted === null ? undefined : scope.snowflake.find((e) => e.connection === trusted);
-  if (trustedEntry && stepEnvironmentProven(command, cmd) && trustedDevLogin(trustedEntry.connection, trustedEntry.login)) {
+  if (trustedEntry && !trustedEntry.connection.includes(".") && stepEnvironmentProven(command, cmd) && trustedDevLogin(snowConnectionSection(trustedEntry.connection), snowConnectionsFile(), trustedEntry.login)) {
     return `snowflake connection ${trustedEntry.connection}, ${DEV_ONLY_LOGIN} ${trustedEntry.login.user}`;
   }
   const plain = plainSnowSql(cmd, commands, command, true, true, waive);
@@ -16492,6 +16489,36 @@ function dbtTargetDatabase(cmd, dir) {
     return null;
   return { target, database: database.toUpperCase(), ...typeof account === "string" ? { account } : {} };
 }
+function dbtDevLogin(cmd) {
+  const yaml = globalThis.Bun?.YAML;
+  const scope = currentDevScope();
+  const sub = dbtSubcommand(cmd.args);
+  if (!yaml || !scope || !sub || sub === "retry")
+    return null;
+  const file = join4(process.env.HOME || homedir3(), ".dbt", "profiles.yml");
+  let profiles;
+  try {
+    profiles = Object.values(yaml.parse(readConfigFile(file) ?? ""));
+  } catch {
+    return null;
+  }
+  const flag = dbtTargetFlag(cmd.args);
+  const target = flag ?? profiles[0]?.target;
+  const users = new Set(profiles.map((p) => p?.outputs?.[target]).filter((o) => o !== undefined).map((output) => {
+    const { type, threads, query_tag, ...connection } = output ?? {};
+    return scope.snowflake.find((e) => type === "snowflake" && trustedDevLogin(connection, file, e.login))?.login?.user;
+  }));
+  const [user] = users;
+  if (users.size !== 1 || user === undefined)
+    return null;
+  const words = ["--target", target, sub, "--profiles-dir", dirname4(file)];
+  const rest = cmd.args.slice(words.length);
+  const others = rest.some((a) => /[$`]/.test(a)) ? [...(cmd.script?.command ?? cmd.raw).matchAll(/--profiles-dir[ =]?["']?([^\s;&|()<>"']*)/g)].map((m) => m[1]) : [];
+  const pinned = words.every((w, i) => cmd.args[i] === w) && !rest.some((a) => /^-(?:-[^=]*)?[$`]/.test(a)) && [...flagValues(rest, ["--profiles-dir"]), ...others].every((d) => d === dirname4(file));
+  const steers = /^(?:HOME|DBT_(?:ENGINE_)?(?:TARGET|PROFILES_DIR))$/;
+  const meant = !!sqlPathCandidates(".", cmd)?.every((d) => dbtProfilesFile(cmd, d) === file) && (flag !== undefined || process.env.DBT_TARGET === undefined && profiles.every((p) => p?.target === target)) && !cmd.env?.some((e) => steers.test(e.split("=")[0])) && !exportsOnLine(cmd, steers);
+  return { user, words, pinned, meant };
+}
 function dbtSavedRun(cmd, project) {
   if (process.env.DBT_STATE !== undefined || /^target-path\s*:/m.test(readConfigFile(join4(project, "dbt_project.yml")) ?? ""))
     return null;
@@ -16505,10 +16532,11 @@ function dbtSavedRun(cmd, project) {
     return null;
   }
 }
+var snowConnectionsFile = () => join4(process.env.HOME || homedir3(), ".snowflake", "connections.toml");
 function snowConnectionSection(name) {
   const toml = globalThis.Bun?.TOML;
   try {
-    const section = toml?.parse(readFileSync3(join4(process.env.HOME || homedir3(), ".snowflake", "connections.toml"), "utf-8"))?.[name];
+    const section = toml?.parse(readFileSync3(snowConnectionsFile(), "utf-8"))?.[name];
     return section && typeof section === "object" && !Array.isArray(section) ? section : null;
   } catch {
     return null;
@@ -17781,10 +17809,15 @@ function* gatedSteps(commands, command, cwd, lab, log, localPg = LIVE_LOCAL_PG_H
       const listed = devScopeTargetOf(cmd, commands, command, cmd === outer);
       const scoped = listed !== null && cmd.name === "snow" && !listed.includes(DEV_ONLY_LOGIN) && !snowSqlReason(reason) ? null : listed;
       const dbtStepOf = dbtCommandOf(cmd);
-      const dev = egress ? scoped?.includes(DEV_ONLY_LOGIN) ? scoped : null : scoped ?? (listedDb ? `dev database ${listedDb.join(", ")}` : null) ?? (dbtStepOf?.bare && reason === `dbt ${dbtSubcommand(dbtStepOf.args)} ${DBT_WRITE}.` ? dbtDevTarget(dbtStepOf, cmd === outer ? sqlPathCandidates(".", cmd) : stepDirs, commands) : null);
+      const dbtLogin = dbtStepOf && /^dbt (?!macro )/.test(reason) ? dbtDevLogin(dbtStepOf) : null;
+      const dev = egress ? scoped?.includes(DEV_ONLY_LOGIN) ? scoped : null : scoped ?? (listedDb ? `dev database ${listedDb.join(", ")}` : null) ?? (dbtLogin?.pinned ? `dbt target, ${DEV_ONLY_LOGIN} ${dbtLogin.user}` : null) ?? (dbtStepOf?.bare && reason === `dbt ${dbtSubcommand(dbtStepOf.args)} ${DBT_WRITE}.` ? dbtDevTarget(dbtStepOf, cmd === outer ? sqlPathCandidates(".", cmd) : stepDirs, commands) : null);
       if (dev !== null) {
         if (log)
           console.error(`dev-scope: allowed ${cmd.name} against ${dev}`);
+        continue;
+      }
+      if (dbtLogin?.meant) {
+        yield { cmd, reason, outer, moves, fix: `${reason} It runs without approval as the dev-only login when its dbt part starts with \`dbt ${dbtLogin.words.join(" ")}\`, with no second --target and no other --profiles-dir on the line.` };
         continue;
       }
       const local = cmd === outer ? localPgTargetOf(cmd, commands, command, localPg) : null;
@@ -17840,8 +17873,9 @@ ${rewrite.line}${password}`
         };
         continue;
       }
-      if (cmd.name === "git" && reason.includes(GIT_NOT_OWN_COMMAND) && gitAlias(cmd) === "git") {
-        yield { cmd, reason, outer, moves, fix: "`git git` repeats the word git, so git looks for an alias or git-git program named git; with none, it errors. Drop the extra `git` and run the command you meant." };
+      const slip = cmd.name === "git" && reason.includes(GIT_NOT_OWN_COMMAND) ? GIT_SLIPS.get(gitAlias(cmd) ?? "") : undefined;
+      if (slip) {
+        yield { cmd, reason, outer, moves, fix: slip };
         continue;
       }
       const unknown = cmd.name === "render" ? renderUnknownCommand(cmd.args) : null;
