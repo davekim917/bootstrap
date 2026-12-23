@@ -59,9 +59,9 @@ From the real path of this folder (`realpath <this folder>/areas/..`), look only
 | Script | In a checkout or a mirrored folder | In a plugin cache |
 |---|---|---|
 | `comment-rule.mjs` | `../../../comment-rule/bin/` | `../../../../comment-rule/<version>/bin/` |
-| `read-sessions.mjs` | `../../../workflow/skills/team/scripts/` | `../../../../bootstrap-workflow/<version>/skills/team/scripts/`, on Codex `bootstrap-workflow-agents` |
+| `read-sessions.mjs` | `../../../workflow/skills/team/scripts/` | `../../../../bootstrap-workflow/<version>/skills/team/scripts/` from 6.1.0, on Codex `bootstrap-workflow-agents` from 3.1.0 |
 
-Not there: name the missing plugin under "not covered" and stop that area. Never search elsewhere.
+Not there, or only older: name the plugin under "not covered" and stop that area. Never search elsewhere.
 
 ## A run
 

@@ -7,6 +7,7 @@
  *                          [--root <dir>]... [--rows 80] [--max-files 500] [--max-file-mb 256]
  *
  * --cwd is a full path: it takes the sessions recorded in that folder or inside it, whether or not it still exists.
+ * Paths are compared as written, so sessions recorded through a symlink, or under /private/var for /var, can be missed.
  * --root reads the places it names instead of the usual homes. Per harness, the newest --max-files are read; a larger,
  * broken or left-out file is counted. --rows caps each list.
  */
