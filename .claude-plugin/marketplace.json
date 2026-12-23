@@ -12,7 +12,7 @@
       "name": "bootstrap-workflow",
       "source": "./plugins/workflow",
       "description": "Seven team delivery skills, proportional independent review, and bounded safe publication.",
-      "version": "5.78.1"
+      "version": "5.79.0"
     },
     {
       "name": "bootstrap-orchestrate",

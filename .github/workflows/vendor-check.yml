@@ -46,6 +46,9 @@ jobs:
       - name: Run the dev-login verifier tests
         run: node --test scripts/verify-dev-logins.test.mjs
 
+      - name: Run the session reader tests
+        run: node --test plugins/workflow/test/read-sessions.test.mjs
+
       - name: Install workflow hook dependencies
         working-directory: plugins/workflow/hooks
         run: bun install --production
