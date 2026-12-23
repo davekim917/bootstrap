@@ -96,6 +96,7 @@ export interface ResolvedCommand {
 /** Facts about the whole command line that a single step's checks need. */
 export interface ScriptContext {
     writes: FileWrite[];        // what echo/printf/cat/tee write to files
+    replaced: Replacement[];    // what any other program's output, cp or mv writes to files
     pipedInto: Map<number, PipedInput>; // what the previous stage of a pipeline feeds each command, by command offset
     cds: CdStep[];              // every cd/pushd/popd, in source order
     links: Map<number, ChainLink>; // where each top-level command sits in its &&/|| chain, by command offset
@@ -118,6 +119,12 @@ interface FileWrite {
     writer: ResolvedCommand;
     target: string;             // the path as the writer spells it
     input: PipedInput;
+}
+
+interface Replacement {
+    writer: ResolvedCommand;
+    target: string;             // the path as the writer spells it
+    below?: string;             // it may write any file below `target` whose path ends so
 }
 
 interface PipedInput {
@@ -1635,6 +1642,8 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
         if (candidates && !writes.length && named && !isThere(f)) {
             unreadable ??= `${f}, ${SQL_PATH_MISSING}`;
         }
+        // The text in the file now says nothing about what will run once a program the guard doesn't follow has written it.
+        if ((cmd.name === 'snow' || cmd.name === 'psql') && replacedBefore(f, cmd)) unreadable ??= `${f}, ${SQL_PATH_REPLACED}`;
         for (const written of writes.map(w => flattenInput(w, cmd.script))) {
             if (written.over || !spendTrace(cmd.script, textSize(written.texts) + written.catFiles.length)) {
                 unreadable ??= f;
@@ -2109,6 +2118,18 @@ function writesTo(file: string, reader: ResolvedCommand): PipedInput[] | null {
     return out;
 }
 
+/** Whether a program whose output the guard doesn't follow writes the file `reader` names as `file` before it runs. */
+function replacedBefore(file: string, reader: ResolvedCommand): boolean {
+    const all = reader.script?.replaced ?? [];
+    const paths = all.length > SQL_PATH_STEPS_MAX ? null : sqlPathCandidates(file, reader);
+    return all.some(w => {
+        if (w.writer.pos !== undefined && reader.pos !== undefined && w.writer.pos >= reader.pos) return false;
+        const targets = paths && sqlPathCandidates(w.target, w.writer);
+        if (!paths || !targets) return samePath(w.target) === samePath(file);
+        return targets.some(t => paths.some(p => p === t || (w.below !== undefined && p.startsWith(t.replace(/\/?$/, '/')) && p.endsWith(w.below))));
+    });
+}
+
 // The same SQL is often read by every psql on a long line; its skeleton is computed once.
 const metaSkeletons = new Map<string, string>();
 function metaSkeleton(sql: string): string {
@@ -2126,6 +2147,7 @@ function metaSkeleton(sql: string): string {
 
 const SQL_PATH_UNPROVEN = "a path the command line doesn't prove";
 const SQL_PATH_MISSING = "a file that isn't there yet";
+const SQL_PATH_REPLACED = 'a file another program on the line writes first';
 const SQL_PATH_NOT_FILE = 'a device, pipe or socket, not a file';
 const STDIN_PATH = /^\/(?:dev\/stdin|dev\/fd\/0|proc\/(?:self|thread-self)\/fd\/0)$/;
 // A process's own file descriptors: the guard's differ from the client's, so their names alone decide.
@@ -3181,10 +3203,10 @@ function traceSubstitutionPipes(nested: Array<[any, ResolvedCommand]>, command: 
         // Variables set inside the substitution expand against its own text, at the emitter's own offset.
         const withinCap = ++views <= SUBSTITUTION_VIEWS_MAX;
         const local = text && withinCap
-            ? ({ writes: [], pipedInto: new Map(), cds: [], links: new Map(), command: text } as ScriptContext)
+            ? ({ writes: [], replaced: [], pipedInto: new Map(), cds: [], links: new Map(), command: text } as ScriptContext)
             : null;
         const hostView = typeof hostPos === 'number' && withinCap
-            ? ({ writes: [], pipedInto: new Map(), cds: [], links: new Map(), command: command.slice(0, hostPos) } as ScriptContext)
+            ? ({ writes: [], replaced: [], pipedInto: new Map(), cds: [], links: new Map(), command: command.slice(0, hostPos) } as ScriptContext)
             : null;
         // A client's own words expand like an emitter's: against the substitution's text, and against the line before it
         // unless the substitution assigns the variable first.
@@ -4362,6 +4384,18 @@ function scriptContextOf(ast: any, commands: ResolvedCommand[], command: string)
             writes.push({ writer: cmd, target, input });
         }
     }
+    const replaced = commands.flatMap((cmd): Replacement[] => {
+        const redirected = TEXT_EMITTERS.has(cmd.name) ? [] : (cmd.stdoutFiles ?? []).map(target => ({ writer: cmd, target }));
+        if (cmd.name !== 'cp' && cmd.name !== 'mv') return redirected;
+        const into = lastFlag(cmd.args, ['-t', '--target-directory']);
+        const sources = cmd.args.filter(a => !a.startsWith('-') && a !== into);
+        const target = into ?? sources.pop();
+        if (target === undefined) return redirected;
+        // Into a directory a source keeps its name, and may be a directory itself; a glob or a variable can be any name with its ending.
+        return [...redirected, { writer: cmd, target }, ...sources.map(s => basename(s)).map(name => /[*?\]}$`]/.test(name)
+            ? { writer: cmd, target, below: name.replace(/^.*[*?\]}$`]\w*/, '') }
+            : { writer: cmd, target: join(target, name), below: '' })];
+    });
     const childEnds = childShellEnds(ast);
     const cds = commands
         .filter(c => c.name === 'cd' || c.name === 'pushd' || c.name === 'popd')
@@ -4371,7 +4405,7 @@ function scriptContextOf(ast: any, commands: ResolvedCommand[], command: string)
             // `pushd DIR` changes directory like `cd DIR`; `pushd +N`/`-N` rotates the stack to a directory unknown here.
             target: (c.name === 'cd' || c.name === 'pushd') && c.args.length === 1 && !/^(?:-|[+-]\d+)$/.test(c.args[0]) ? c.args[0] : undefined,
         }));
-    return { writes, pipedInto, cds, links, command };
+    return { writes, replaced, pipedInto, cds, links, command };
 }
 
 // A SQL client's own ways of writing a file: psql's \o, \w, \g, \copy, \lo_export and a \! shell command; snow's GET; COPY … TO and INTO OUTFILE,
@@ -11803,7 +11837,7 @@ function* gatedSteps(
                 yield { cmd, reason, outer, moves, fix: devExpansion };
                 continue;
             }
-            if ((cmd.name === 'snow' || cmd.name === 'psql') && reason.includes(SQL_PATH_MISSING)) {
+            if ((cmd.name === 'snow' || cmd.name === 'psql') && (reason.includes(SQL_PATH_MISSING) || reason.includes(SQL_PATH_REPLACED))) {
                 yield { cmd, reason, outer, moves, fix: `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` };
                 continue;
             }
