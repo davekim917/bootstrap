@@ -3,11 +3,12 @@
  * Lists what people told agents, which calls failed and which calls repeat across sessions, from the transcripts Claude
  * Code, Codex, OpenCode and agy keep on this machine. Reads only: no file is written and nothing leaves the machine.
  *
- *   node read-sessions.mjs [--since 14d|<ISO time>] [--until <ISO time>] [--cwd <text>]... [--session <id>]
+ *   node read-sessions.mjs [--since 14d|<ISO time>] [--until <ISO time>] [--cwd <dir>]... [--session <id>]
  *                          [--root <dir>]... [--rows 80] [--max-files 500] [--max-file-mb 256]
  *
- * --cwd matches any part of the folder a session recorded; that folder need not exist any more. --root adds a place to
- * look. Per harness, the newest --max-files are read; a larger, broken or left-out file is counted. --rows caps each list.
+ * --cwd is a full path: it takes the sessions recorded in that folder or inside it, whether or not it still exists.
+ * --root reads the places it names instead of the usual homes. Per harness, the newest --max-files are read; a larger,
+ * broken or left-out file is counted. --rows caps each list.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -366,8 +367,9 @@ function options(argv) {
   } });
   const until = values.until ? Date.parse(values.until) : Date.now();
   const days = values.since.match(/^(\d+)d$/)?.[1];
-  const parsed = { ...values, until, since: days ? until - days * 864e5 : Date.parse(values.since), rows: Number(values.rows), maxFiles: Number(values['max-files']), maxBytes: Number(values['max-file-mb']) * 2 ** 20 };
+  const parsed = { ...values, cwd: values.cwd.map((dir) => dir.replace(/\/*$/, '/')), until, since: days ? until - days * 864e5 : Date.parse(values.since), rows: Number(values.rows), maxFiles: Number(values['max-files']), maxBytes: Number(values['max-file-mb']) * 2 ** 20 };
   if (!(parsed.since < until)) throw new Error('--since and --until need times, the first before the second');
+  if (!values.cwd.every(path.isAbsolute)) throw new Error('--cwd needs a full path');
   if (![parsed.rows, parsed.maxFiles, parsed.maxBytes].every((limit) => limit >= 1 && Number.isFinite(limit))) throw new Error('--rows, --max-files and --max-file-mb need a number above zero');
   return parsed;
 }
@@ -381,7 +383,7 @@ function collect(events, harness, names, opts, totals) {
     const session = harness + ':' + (SESSION_ID.test(id) ? id.slice(-12) : mentionsCredential(id) ? '(withheld)' : label(id));
     if (opts.session && !id.includes(opts.session)) continue;
     const folder = label(event.cwd || 'not recorded');
-    const kept = !opts.cwd.length || opts.cwd.some((text) => event.cwd?.includes(text));
+    const kept = !opts.cwd.length || opts.cwd.some((dir) => (event.cwd + '/').startsWith(dir));
     const folders = kept ? totals.folders : totals.leftOut;
     folders.set(folder, (folders.get(folder) ?? new Set()).add(session));
     if (!kept || (event.said !== undefined && event.sub) || totals.seen.has(harness + event.key)) continue;
@@ -414,7 +416,7 @@ async function main(argv) {
     console.log('\n## ' + title + ': ' + rows.length + (rows.length > opts.rows ? ', first ' + opts.rows + ' shown' : ''));
     for (const row of rows.slice(0, opts.rows)) console.log('- ' + show(row));
   };
-  const files = findSessions([...defaultRoots(process.env, os.homedir(), problems), ...opts.root], opts.since, problems);
+  const files = findSessions(opts.root.length ? opts.root : defaultRoots(process.env, os.homedir(), problems), opts.since, problems);
   const totals = { said: [], calls: new Map(), folders: new Map(), leftOut: new Map(), seen: new Set() };
   console.log('# Agent sessions, ' + new Date(opts.since).toISOString() + ' to ' + new Date(opts.until).toISOString() + '\n');
 

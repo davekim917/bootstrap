@@ -22,19 +22,19 @@ copy secrets, credentials or private data out of logs.
 
 ### Read the sessions
 
-`node <this skill's folder>/scripts/read-sessions.mjs --since 7d --cwd <text in the folder's path>`
+`node <this skill's folder>/scripts/read-sessions.mjs --since 7d --cwd <the repository's full path>`
 
 It covers Claude Code, Codex, OpenCode and agy, needs Node 22.15 or later, and only reads. It lists
 what the user said, which calls failed, and which subcommands and scripts recur across sessions. For
-one session, pass `--session <id>`; for sessions kept outside the usual homes, `--root <dir>`. The
+one session, pass `--session <id>`; to read only named places instead of the usual homes, `--root <dir>`. The
 script's header has the other limits.
 
 - It shows a person's plain prose only: code, paths, long numbers and quoted values print as `…`, and
   a message that mentions a credential is withheld. Of a failed call it shows the kind of failure.
   Never open the raw log to fill a gap: whatever that prints is copied into this session's log. Ask
   the user, or leave it out.
-- `--cwd` compares the folder each session recorded, so removed worktrees count. Read the folders it
-  left out: one may belong to this repository under another name. Add it with a second `--cwd`.
+- `--cwd` takes what was recorded in that folder or inside it. Give one for each path in `git worktree
+  list`. A removed worktree shows under the folders left out: add it with another `--cwd`.
 - A busy week can take minutes to read: run it in the background, output to a scratch file.
 - Copy the coverage lines into the retro. With files over the limit, unread files or rows not shown,
   narrow the window or raise the limit before saying something never happened.

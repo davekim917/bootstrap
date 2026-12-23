@@ -9,11 +9,11 @@ same skill folder: "Read the sessions", "Classify" and "Choose the highest level
 them here with these differences:
 
 - **Start it first,** in the background, before the other areas: on a busy machine it reads for many
-  minutes. `--cwd` takes the repository's name, plus the other names its worktrees use. It matches
-  part of a path, so check the folder list for other projects.
+  minutes.
 - **Window:** the last 14 days unless the person names one. The file limit counts before the folder
-  filter: when it leaves files out, don't raise it. Run again with an empty `HOME` and one `--root` per
-  folder of this project's sessions. Say what that misses, and which harnesses had no sessions.
+  filter: when it leaves files out, don't raise it. Read Claude Code again with one `--root
+  ~/.claude/projects/<folder>` per folder of this project, and the others over fewer days. Say what that
+  misses, and which harnesses had no sessions.
 - **Output:** no `retro.md` and no `/team` requests. Each class that happened in two or more
   sessions is one numbered finding: how often, in how many sessions, one short quote the script
   printed with nothing private in it, the cause, and the fix at the highest level that works.

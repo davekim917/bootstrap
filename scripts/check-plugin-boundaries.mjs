@@ -647,24 +647,16 @@ requireTextTokens(
   ['Copyright (c) 2026 OpenClaw Foundation', 'Permission is hereby granted, free of charge'],
   'the adapted-material license notice',
 );
-// project-audit finds these scripts by file name in the other plugins, and its sessions area follows sections of the
-// retro instructions beside the reader. A rename breaks it where no link checker looks.
-for (const [script, sections] of [
-  ['comment-rule.mjs', []],
-  ['read-sessions.mjs', ['Read the sessions', 'Classify', 'Choose the highest level that works']],
-]) {
-  const copies = findFiles(path.join(repoRoot, 'plugins'), (fullPath, entry) => entry.isFile() && entry.name === script);
-  if (copies.length === 0) fail(`project-audit runs ${script}, which no plugin ships`);
-  for (const copy of copies) {
-    const beside = findFiles(path.resolve(copy, '../..'), (fullPath, entry) => entry.isFile() && fullPath.endsWith('.md'))
-      .map((file) => fs.readFileSync(file, 'utf8'))
-      .join('\n');
-    for (const section of sections) {
-      if (!new RegExp(`^#+ ${section}$`, 'm').test(beside)) {
-        fail(`project-audit follows "${section}" beside ${path.relative(repoRoot, copy)}, which has no such heading`);
-      }
-    }
-  }
+// project-audit names where other plugins keep these scripts, and its sessions area follows sections of the retro
+// instructions. No link checker reads either.
+const projectAuditSkill = 'plugins/project-audit/skills/project-audit';
+for (const place of ['comment-rule/bin/comment-rule.mjs', 'workflow/skills/team/scripts/read-sessions.mjs']) {
+  requireTextTokens(`${projectAuditSkill}/SKILL.md`, [`../../../${path.dirname(place)}/`], 'the place of a sibling script');
+  if (!exists(path.join(projectAuditSkill, '../../..', place))) fail(`project-audit runs plugins/${place}, which does not exist`);
+}
+for (const plugin of ['workflow', 'workflow-agents']) {
+  const retro = `plugins/${plugin}/skills/team/steps/retro.md`;
+  requireTextTokens(retro, ['### Read the sessions\n', '## Classify\n', '## Choose the highest level that works\n'], 'a section project-audit follows');
 }
 
 // analytics-verify and test-audit are the plugins that ship a standing directive, and each reaches
@@ -789,10 +781,10 @@ for (const retiredScript of [
 if (claudeManifest?.name !== 'bootstrap-workflow') {
   fail('plugins/workflow/.claude-plugin/plugin.json name must be bootstrap-workflow');
 }
-if (claudeManifest?.version !== '6.0.1') {
+if (claudeManifest?.version !== '6.1.0') {
   fail(`bootstrap-workflow release must be version 6.0.1 (found ${claudeManifest?.version})`);
 }
-if (codexManifest?.version !== '3.0.0') {
+if (codexManifest?.version !== '3.1.0') {
   fail(`bootstrap-workflow-agents release must be version 3.0.0 (found ${codexManifest?.version})`);
 }
 // One directory, two manifests: the version is pinned on both and they must agree.

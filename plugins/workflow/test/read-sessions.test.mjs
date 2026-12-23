@@ -125,10 +125,22 @@ for (const harness of Object.keys(stores)) {
     const home = newHome();
     stores[harness](path.join(home, defaults[harness]), 'cccc3333', session('lint'), { cwd: GONE });
     assert.match(section(read(home), 'Folders:'), /\/work\/removed-worktree: 1 session/);
-    assert.match(read(home, ['--cwd', 'removed-worktree']), /use the lint script/);
+    assert.match(read(home, ['--cwd', GONE]), /use the lint script/);
     const other = read(home, ['--cwd', '/work/app']);
     assert.doesNotMatch(other, /use the lint script/);
     assert.match(section(other, 'Folders left out'), /\/work\/removed-worktree: 1 session/);
+  });
+
+  test(harness + ': --cwd takes a folder and what is inside it, never another project whose name starts the same', () => {
+    const home = newHome();
+    for (const [name, cwd] of [['cart', '/work/cart'], ['inside', '/work/cart/src'], ['archive', '/work/cart-archive'], ['nested', '/old/work/cart']]) {
+      stores[harness](path.join(home, defaults[harness]), name, session(name), { cwd });
+    }
+    for (const given of ['/work/cart', '/work/cart/']) {
+      const out = read(home, ['--cwd', given]);
+      assert.deepEqual([...section(out, 'User messages').matchAll(/use the (\w+) script/g)].map(([, name]) => name).sort(), ['cart', 'inside'], out);
+      assert.deepEqual([...section(out, 'Failing calls').matchAll(/pnpm run (\w+)/g)].map(([, name]) => name).sort(), ['cart', 'inside'], out);
+    }
   });
 
   test(harness + ': records outside the window are not read', () => {
@@ -139,21 +151,34 @@ for (const harness of Object.keys(stores)) {
   });
 }
 
-test('alternate homes come from the environment, sibling Codex homes and --root', () => {
+test('alternate homes come from the environment and sibling Codex homes', () => {
   const home = newHome();
   const elsewhere = path.join(root, 'elsewhere');
   stores.claude(path.join(elsewhere, 'claude'), 'aa1', session('one'));
   stores.codex(path.join(elsewhere, 'codex'), 'aa2', session('two'), { zst: true });
   stores.codex(path.join(home, '.codex-second'), 'aa3', session('three'));
   stores.opencode(path.join(elsewhere, 'data/opencode'), 'aa4', session('four'));
-  stores.claude(path.join(elsewhere, 'mounted/sess-1/.claude-projects'), 'aa5', session('five'));
-  stores.agy(path.join(elsewhere, 'mounted/brain/sess-2/agy/antigravity-cli'), 'aa6', session('six'));
   closeDatabases();
   fs.renameSync(path.join(elsewhere, 'data/opencode/opencode.db'), path.join(elsewhere, 'sessions.sqlite'));
-  const out = read(home, ['--root', path.join(elsewhere, 'mounted')], {
+  const out = read(home, [], {
     CLAUDE_CONFIG_DIR: path.join(elsewhere, 'claude'), CODEX_HOME: path.join(elsewhere, 'codex'), OPENCODE_DB: path.join(elsewhere, 'sessions.sqlite'),
   });
-  for (const word of ['one', 'two', 'three', 'four', 'five', 'six']) assert.match(out, new RegExp('use the ' + word + ' script'));
+  for (const word of ['one', 'two', 'three', 'four']) assert.match(out, new RegExp('use the ' + word + ' script'));
+});
+
+test('--root reads the places it names and no other, whatever the environment names', () => {
+  const home = newHome();
+  const elsewhere = path.join(root, 'named');
+  stores.claude(path.join(home, '.claude'), 'bb1', session('one'));
+  stores.claude(path.join(elsewhere, 'claude'), 'bb2', session('two'));
+  stores.codex(path.join(elsewhere, 'codex'), 'bb3', session('three'));
+  stores.opencode(path.join(elsewhere, 'data/opencode'), 'bb4', session('four'));
+  stores.claude(path.join(elsewhere, 'mounted/sess-1/.claude-projects'), 'bb5', session('five'));
+  stores.agy(path.join(elsewhere, 'mounted/brain/sess-2/agy/antigravity-cli'), 'bb6', session('six'));
+  const out = read(home, ['--root', path.join(elsewhere, 'mounted')], {
+    CLAUDE_CONFIG_DIR: path.join(elsewhere, 'claude'), CODEX_HOME: path.join(elsewhere, 'codex'), OPENCODE_DB: path.join(elsewhere, 'data/opencode/opencode.db'), XDG_DATA_HOME: path.join(elsewhere, 'data'),
+  });
+  assert.deepEqual([...section(out, 'User messages').matchAll(/use the (\w+) script/g)].map(([, name]) => name).sort(), ['five', 'six'], out);
 });
 
 test('XDG_DATA_HOME is read, and a data folder that is not a folder stops nothing', () => {
@@ -634,7 +659,7 @@ test('ordinary corrections stay readable, with contact details and ids masked', 
 });
 
 test('a mistyped option fails instead of reading the wrong sessions', () => {
-  for (const args of [['--since', 'yesterdayish'], ['--sicne', '1d'], ['--rows'], ['--rows=-1'], ['--max-files='], ['--rows', 'Infinity'], ['--since', '0d'], ['--since', '2026-01-05T00:00:00Z', '--until', '2026-01-02T00:00:00Z']]) {
+  for (const args of [['--since', 'yesterdayish'], ['--cwd', 'cart'], ['--sicne', '1d'], ['--rows'], ['--rows=-1'], ['--max-files='], ['--rows', 'Infinity'], ['--since', '0d'], ['--since', '2026-01-05T00:00:00Z', '--until', '2026-01-02T00:00:00Z']]) {
     const run = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: newHome() } });
     assert.equal(run.status, 2, args.join(' '));
   }

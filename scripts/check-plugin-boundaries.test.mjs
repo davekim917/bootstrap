@@ -114,7 +114,7 @@ const rows = [
   ['the Codex guard with its timeout given as a string', CODEX, (m) => ((handler(m, 'codex-guard.sh').timeout = '99999'), m), TIMEOUT],
   ['a Claude handler with its timeout given as a string', WORKFLOW, (m) => ((handler(m, 'block-destructive.ts').timeout = '3660'), m), TIMEOUT],
   ['a retro section project-audit follows, renamed', 'plugins/workflow/skills/team/steps/retro.md',
-    (src) => src.replace('### Read the sessions', '### Session logs'), /project-audit follows "Read the sessions"/],
+    (src) => src.replace('### Read the sessions', '### Session logs'), /a section project-audit follows requires/],
   ['an exemption removed from the map', 'scripts/check-plugin-boundaries.mjs',
     (src) => src.replace(/\n  \{\n    manifest: 'plugins\/orchestrate\/hooks\/orchestrate-hooks\.json',\n    matcher: '\^SendMessage\$',[\s\S]*?\n  \},/, ''),
     /revive-guard\.mjs\\?".* must set onFailure/],

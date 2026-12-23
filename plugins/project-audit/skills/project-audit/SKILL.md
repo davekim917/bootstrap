@@ -54,16 +54,14 @@ Read an area's file when its turn comes. Never read the file of an area that isn
 
 ## Scripts from sibling plugins
 
-`comments` runs `comment-rule.mjs` and `sessions` runs `read-sessions.mjs`, which other plugins own.
-Find either by name:
+From the real path of this folder (`realpath <this folder>/areas/..`), look only here, newest version first:
 
-```bash
-areas=$(realpath "<folder of this SKILL.md>/areas") && find "$areas/../../../../.." -type f \
-  -name read-sessions.mjs -not -path '*/node_modules/*' -not -path '*/plugin-install-*' | sort -V | tail -1
-```
+| Script | In a checkout or a mirrored folder | In a plugin cache |
+|---|---|---|
+| `comment-rule.mjs` | `../../../comment-rule/bin/` | `../../../../comment-rule/<version>/bin/` |
+| `read-sessions.mjs` | `../../../workflow/skills/team/scripts/` | `../../../../bootstrap-workflow/<version>/skills/team/scripts/`, on Codex `bootstrap-workflow-agents` |
 
-Nothing found: clone `https://github.com/davekim917/bootstrap` into the scratch directory and use
-its copy.
+Not there: name the missing plugin under "not covered" and stop that area. Never search elsewhere.
 
 ## A run
 
@@ -97,6 +95,5 @@ One table for all areas, worst first. An area with many small items of one kind 
 gets one row per batch, its ledger kept in the scratch directory and named in the row. Add what the
 area's file lists under "In the report".
 
-Security is not an area: when the project has
-something to attack (a service, credentials, untrusted input), a full audit ends by naming the separate
-`security-audit` skill, a long run.
+Security is not an area. When the project has something to attack (a service, credentials, untrusted
+input), end a full audit by naming the `security-audit` skill, if one is installed.
