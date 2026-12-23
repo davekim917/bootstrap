@@ -116,8 +116,6 @@ describe('a verified dev login runs any SQL without a card', () => {
         ['a quoted variable as an option value', 'R=DEV_RW; snow sql -c acme_dev --role "$R" -q "drop table t"'],
         ['echo before the step', 'echo hi; snow sql -c acme_dev -q "drop table t"'],
         ['echo to stderr before the step', 'echo start >&2 && snow sql -c acme_dev -q "drop table t"'],
-        ['printf and echo writing plain files before the step', "printf 'done: %s\\n' \"$n\" >> /tmp/note.txt; echo hi > /tmp/hi.txt; snow sql -c acme_dev -q \"drop table t\""],
-        ['echo writing a file a variable on the line names', 'A=/tmp/w; echo start > "$A/run.log" && snow sql -c acme_dev -q "drop table t"'],
         ['a loop that only prints', 'for n in a "$b"; do echo "== $n"; done; snow sql -c acme_dev -q "drop table t"'],
         ['a loop running a program, output discarded', 'for f in a b; do grep -c x "$f.log"; done > /dev/null 2>&1; snow sql -c acme_dev -q "drop table t"'],
         ['several steps with a printing loop between them', [
@@ -195,13 +193,6 @@ describe('anything that could point the command at another login keeps the card'
         ['a builtin outside the neutral set before the step', `hash -p /tmp/bin/snow snow; snow sql -c acme_dev -q "drop table t"`],
         ['echo writing a file', `echo x > /tmp/h/.snowflake/connections.toml; snow sql -c acme_dev -q "drop table t"`],
         ['echo appending to a file', `echo x >> /tmp/h/.snowflake/config.toml; snow sql -c acme_dev -q "drop table t"`],
-        ['printf writing a shell startup file', `printf 'x' >> /tmp/h/.bashrc; snow sql -c acme_dev -q "drop table t"`],
-        ['echo writing into snow\'s config from inside its directory', `cd /tmp/h/.snowflake && echo x > config.toml; snow sql -c acme_dev -q "drop table t"`],
-        ['echo writing a file under ~', `echo x > ~/notes; snow sql -c acme_dev -q "drop table t"`],
-        ['printf writing a program on PATH', `printf 'x' > /usr/bin/snow; snow sql -c acme_dev -q "drop table t"`],
-        ['echo writing through a link the line makes', `ln -s /tmp/h/.snowflake /tmp/s; echo x > /tmp/s/config.toml; snow sql -c acme_dev -q "drop table t"`],
-        ['echo writing a file the line does not name', `echo x > "$OUT"; snow sql -c acme_dev -q "drop table t"`],
-        ['echo writing a file whose name assigns', `echo x > /tmp/o$[HOME=1]; snow sql -c acme_dev -q "drop table t"`],
         ['echo writing through a duplicated descriptor', `echo x >&3; snow sql -c acme_dev -q "drop table t"`],
         ['echo reading a here-string', `echo x <<< y; snow sql -c acme_dev -q "drop table t"`],
         ['echo running a command substitution', 'echo $(touch /tmp/x); snow sql -c acme_dev -q "drop table t"'],
@@ -291,32 +282,6 @@ describe('anything that could point the command at another login keeps the card'
         ['a function named snow', 'snow() { command snow "$@"; }; snow sql -c acme_dev -q "drop table t"'],
     ])('%s', (_name, command) => {
         expect(verdict(command)).toBe('gate');
-    });
-
-    test('echo writing a file before a step that reads one', () => {
-        const sql = join(dir, 'read.sql');
-        writeFileSync(sql, 'drop table t;\n');
-        expect(verdict(`snow sql -c acme_dev -f ${sql}`)).toBe('allow');
-        expect(verdict(`echo x > ${dir}/other.sql; snow sql -c acme_dev -f ${sql}`)).toBe('gate');
-    });
-
-    test('echo writing where snow is installed, which PATH reaches only through a link', () => {
-        const path = process.env.PATH;
-        const bin = join(dir, 'bin');
-        const venv = join(dir, 'venv', 'bin');
-        mkdirSync(bin);
-        mkdirSync(venv, { recursive: true });
-        writeFileSync(join(venv, 'snow'), '');
-        symlinkSync(join(venv, 'snow'), join(bin, 'snow'));
-        process.env.PATH = `${bin}:${path}`;
-        try {
-            const line = (file: string) => `echo x > ${file}; snow sql -c acme_dev -q "drop table t"`;
-            expect(verdict(line(join(venv, 'snow')))).toBe('gate');
-            expect(verdict(line(join(dir, 'venv', 'lib.py')))).toBe('gate');
-            expect(verdict(line(join(dir, 'note.txt')))).toBe('allow');
-        } finally {
-            process.env.PATH = path;
-        }
     });
 
     test('arithmetic in the step itself blocks, since a substitution builds that SQL', () => {
