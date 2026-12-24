@@ -473,6 +473,26 @@ describe('a dbt step that signs in as the verified dev login', () => {
         expect(run('dbt build --select orders')).toBe('allow');
     });
 
+    test.each([
+        ['another profiles directory later', 'dbt --target dev run --profiles-dir @dbt --full-refresh --profiles-dir /srv/profiles'],
+        ['another profiles directory, quoted apart', "dbt --target dev run --profiles-dir @dbt --full-refresh --profiles''-dir /srv/profiles"],
+        ['another profiles directory in the environment', 'DBT_PROFILES_DIR=/srv/profiles dbt run --full-refresh'],
+        ['another profiles directory under dbt\'s newer name', 'DBT_ENGINE_PROFILES_DIR=/srv/profiles dbt run --full-refresh'],
+        ['a target from the environment', 'DBT_TARGET=admin dbt run --full-refresh'],
+        ['a target exported first', 'export DBT_TARGET=admin; dbt run --full-refresh'],
+        ['a folder the line does not spell out', 'cd /srv/dbt*/ && dbt run --full-refresh --target dev'],
+        ['a folder in a variable the line does not set', 'cd "$P" && dbt run --full-refresh'],
+        ['a target in a variable', 'dbt --target $T run --profiles-dir @dbt --full-refresh'],
+        ['a full refresh set in the environment', 'DBT_FULL_REFRESH=1 dbt run --target $T'],
+    ])('a full refresh keeps its card when the login is not certain: %s', (_name, command) => {
+        expect(run(command.replace('@dbt', join(home, '.dbt')))).toBe('gate');
+    });
+
+    test('keeps its card with a profiles file that reads its user from the environment', () => {
+        writeProfiles(PROFILES.replace('user: AGENT_DEV_USER', "user: \"{{ env_var('DBT_USER') }}\""));
+        expect(run(`${PINNED()} --full-refresh`)).toBe('gate');
+    });
+
     test('keeps its card with a profiles file on another account', () => {
         writeProfiles(PROFILES.replace('account: ACME-DEV1', 'account: ACME-PROD'));
         expect(run(`${PINNED()} --full-refresh`)).toBe('gate');

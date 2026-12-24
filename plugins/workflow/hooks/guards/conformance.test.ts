@@ -232,7 +232,8 @@ const BASH_GATE = [
   'snow sql -c prod -q "DROP TABLE prod.orders"',
   'aws s3 rb s3://prod --force',
   'gcloud compute instances delete vm-1',
-  'dbt run --full-refresh --target prod',
+  'helm uninstall app',
+  'dbt run --full-refresh',
   // trash-cli's trash-rm and trash-empty delete from the trash for good. trash-rm parses no options, so a name beside
   // --help is still deleted; only trash-empty's help, version and dry run pass.
   'trash-rm /workspace/agent/key.p8',
@@ -299,8 +300,6 @@ const BASH_GATE = [
 const BASH_ALLOW = [
   'gi\\\nt status',
   'terraform\\\n plan',
-  // Single-quoted, the backslash-newline stays as written, so no word here is DROP TABLE.
-  "snow sql -c prod -q 'DROP TAB\\\nLE t'",
   'curl https://api.render.com/v1/postgres/dpg-example',
   'mkdir -p src/{a,b}',
   'git clean -n {a,b} -f',

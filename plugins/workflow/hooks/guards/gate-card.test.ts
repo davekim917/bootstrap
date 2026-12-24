@@ -20,9 +20,9 @@ describe('destructive approval description', () => {
     test.each([
         {
             name: 'dbt full refresh resolves the model variable and flags --empty',
-            command: 'cd /work/dbt; M=orders_daily; timeout 900 dbt run --select $M --empty --full-refresh --target prod',
+            command: 'cd /work/dbt; M=orders_daily; timeout 900 dbt run --select $M --empty --full-refresh',
             label: 'Rebuild dbt model orders_daily from scratch (--full-refresh)',
-            has: ['--select orders_daily', 'zero rows', 'dbt target: `prod`', 'Directory: `/work/dbt`'],
+            has: ['--select orders_daily', 'zero rows', "the profile's default", 'Directory: `/work/dbt`'],
         },
         {
             name: 'a command find -exec runs is described like the same command at top level',
@@ -32,25 +32,25 @@ describe('destructive approval description', () => {
         },
         {
             name: 'a command xargs runs is placed in the directory it runs in, not one a later cd moves to',
-            command: 'cd /work/dbt; xargs dbt run --target prod --full-refresh --select orders < vars; cd /tmp',
+            command: 'cd /work/dbt; xargs dbt run --full-refresh --select orders < vars; cd /tmp',
             label: 'Rebuild dbt models chosen at run time from scratch (--full-refresh)',
             has: ['Directory: `/work/dbt`'],
         },
         {
             name: 'a command xargs runs through env -C is placed in that directory',
-            command: 'cd /safe; xargs env -C /prod dbt run --target prod --full-refresh --select orders < vars',
+            command: 'cd /safe; xargs env -C /prod dbt run --full-refresh --select orders < vars',
             label: 'Rebuild dbt models chosen at run time from scratch (--full-refresh)',
             has: ['Directory: `/prod`'],
         },
         {
             name: 'a command an xargs shell script runs after its own cd is placed in that directory',
-            command: "cd /safe; xargs -a /dev/null sh -c 'cd /prod; dbt run --target prod --full-refresh --select orders'",
+            command: "cd /safe; xargs -a /dev/null sh -c 'cd /prod; dbt run --full-refresh --select orders'",
             label: 'Rebuild dbt model orders from scratch (--full-refresh)',
             has: ['Directory: `/prod`'],
         },
         {
             name: 'find -execdir says the command runs in each match\'s directory',
-            command: 'cd /safe; find /prod -name marker -execdir dbt run --target prod --full-refresh --select orders \\;',
+            command: 'cd /safe; find /prod -name marker -execdir dbt run --full-refresh --select orders \\;',
             label: 'Rebuild dbt model orders from scratch (--full-refresh)',
             has: ['Directory: `the directory of each match`'],
         },
@@ -67,14 +67,14 @@ describe('destructive approval description', () => {
             has: ['Permanently deletes every trashed item whose original path or file name matches', 'an absolute path matches every copy trashed from that path', 'a bare file name every item of that name'],
         },
         {
-            name: 'dbt --select= names the selection',
-            command: 'dbt run --target prod --full-refresh --select=orders',
+            name: 'dbt --select= and --selector forms name the selection',
+            command: 'dbt run --full-refresh --select=orders',
             label: 'Rebuild dbt model orders from scratch (--full-refresh)',
             has: [],
         },
         {
             name: 'dbt selector',
-            command: 'dbt run --target prod --full-refresh --selector nightly',
+            command: 'dbt run --full-refresh --selector nightly',
             label: 'Rebuild dbt models chosen by selector nightly from scratch (--full-refresh)',
             has: [],
         },
@@ -138,14 +138,14 @@ describe('destructive approval description', () => {
     });
 
     test('an && assignment holds only for the rest of its chain', () => {
-        const c = card('cd /work/dbt && M=orders_daily; dbt run --select $M --full-refresh --target prod');
+        const c = card('cd /work/dbt && M=orders_daily; dbt run --select $M --full-refresh');
         expect(c.summary).toContain('`$M` is only known when the command runs');
-        expect(card('cd /work/dbt && M=orders_daily && dbt run --select $M --full-refresh --target prod').label)
+        expect(card('cd /work/dbt && M=orders_daily && dbt run --select $M --full-refresh').label)
             .toBe('Rebuild dbt model orders_daily from scratch (--full-refresh)');
     });
 
     test('says approval runs the whole command, not just the gated step', () => {
-        const c = card('echo start && dbt run --target prod --full-refresh --select orders && echo done');
+        const c = card('echo start && dbt run --full-refresh --select orders && echo done');
         expect(c.summary).toContain('Approving runs the whole command (3 steps)');
     });
 

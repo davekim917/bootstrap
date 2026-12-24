@@ -176,6 +176,13 @@ describe('a scripting statement too large to scan one start at a time is held or
     });
 });
 
+test('5,000 temporary tables, each dropped again, run and are read quickly', () => {
+    const sql = Array.from({ length: 5_000 }, (_, i) => `CREATE TEMP TABLE t${i} (id INT); DROP TABLE t${i};`).join(' ');
+    const started = performance.now();
+    expect(evaluate(sql).action).toBe('allow');
+    expect(performance.now() - started).toBeLessThan(1000);
+});
+
 describe('snow SQL is read as Snowflake runs it: block comments dropped, both sides of ->> run', () => {
     test.each([
         ['a keyword split by a block comment', 'DR/**/OP TABLE example_db.core.orders', 'DROP TABLE example_db.core.orders'],

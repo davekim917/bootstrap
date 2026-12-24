@@ -12104,7 +12104,7 @@ function bodyTarget(text) {
   const found = writeTarget(text);
   if (found)
     return found;
-  const m = /^\s*(?:DELETE\s+FROM|TRUNCATE\s+(?:TABLE\s+)?(?:IF\s+EXISTS\s+)?|MERGE\s+INTO)\s+((?:"(?:[^"]|"")+"|[A-Za-z0-9_$]+)(?:\.(?:"(?:[^"]|"")+"|[A-Za-z0-9_$]+))*)/i.exec(oneLine(text));
+  const m = /^\s*(?:DELETE\s+FROM|TRUNCATE\s+(?:TABLE\s+)?(?:IF\s+EXISTS\s+)?|MERGE\s+INTO)\s+((?:"(?:[^"]|"")+"|[A-Za-z0-9_$]+)(?:\.(?:"(?:[^"]|"")+"|[A-Za-z0-9_$]+))*)(?![\w$."]|\s*,)/i.exec(oneLine(text));
   const parts = m?.[1].match(/"(?:[^"]|"")+"|[^.]+/g)?.map(snowflakeIdentifier) ?? [];
   return m && parts.every((p) => p !== null) ? { kind: "table", parts } : null;
 }
@@ -12320,10 +12320,10 @@ function renderDevHoldReason(cmd, reason) {
   return `${RENDER_DEV_HOLD} ${ids.join(", ")}: ${why}.`;
 }
 function renderDevPsqlFix(cmd) {
-  if (cmd.name !== "psql" || renderDevHeld(cmd))
+  if (cmd.name !== "psql" || !onlyListedRender(cmd) || cmd.args.some((a) => a === "--no-psqlrc" || /^-[A-Za-z]*X/.test(a)))
     return null;
-  const ids = renderDevHeld(cmd, true);
-  return ids && `Add -X: psql on dev database ${ids.join(", ")} is read as dev only with -X (--no-psqlrc), since a psqlrc file can connect somewhere other than the -h shown. Run the same command again with -X added.`;
+  const ids = [...new Set(renderResourceIds(cmd.args))];
+  return `Add -X: psql on dev database ${ids.join(", ")} is read as dev only with -X (--no-psqlrc), since a psqlrc file can connect somewhere other than the -h shown. Run the same command again with -X added.`;
 }
 function renderDevExpansionFix(cmd) {
   const script = cmd.script;
@@ -14827,9 +14827,10 @@ function gatedCommandReason(cmd) {
     return "Destructive DigitalOcean CLI command detected.";
   }
   if (name === "terraform") {
-    if (args[0] === "destroy")
+    const command = args.find((a) => !a.startsWith("-"));
+    if (command === "destroy")
       return "Destructive Terraform command (destroy).";
-    if (args[0] === "apply" && args.includes("-auto-approve")) {
+    if (command === "apply" && args.some((a) => /^--?auto-approve(?:=true)?$/.test(a))) {
       return "Destructive Terraform command (apply -auto-approve).";
     }
   }
@@ -14837,7 +14838,7 @@ function gatedCommandReason(cmd) {
     return "Pulumi destroy detected.";
   if (name === "cdk" && args[0] === "destroy")
     return "CDK destroy detected.";
-  if (name === "kubectl" && ["delete", "drain", "cordon"].includes(args[0])) {
+  if (name === "kubectl" && ["delete", "drain", "cordon"].includes(args.find((a, i) => !a.startsWith("-") && !KUBECTL_VALUE_OPTIONS.test(args[i - 1] ?? "")) ?? "")) {
     return "Destructive kubectl command.";
   }
   if (name === "docker") {
@@ -14845,7 +14846,7 @@ function gatedCommandReason(cmd) {
       return "Destructive Docker command.";
     if (args[0] === "system" && args[1] === "prune")
       return "Destructive Docker command.";
-    if (["volume", "container", "image"].includes(args[0]) && args[1] === "rm") {
+    if (["volume", "container", "image"].includes(args[0]) && (args[1] === "rm" || args[0] === "volume" && args[1] === "prune")) {
       return "Destructive Docker command.";
     }
   }
@@ -17769,10 +17770,8 @@ function directoriesAfter(dirs, change) {
   return [...new Set([...dirs, ...dirs.map((d) => pathResolve2(d, target))])];
 }
 var bareLabel = (pattern) => pattern.replace(/^.*(?:\u2192|\bCTE-wrapped|\bEXPLAIN ANALYZE)\s+/, "");
-var HOLDS_DATA = String.raw`(?:DATABASE(?!\s+ROLE\b)|SCHEMA|(?:(?:TRANSIENT|HYBRID|ICEBERG|UNLOGGED|EVENT)\s+)*TABLE|SERVICE|STAGE|OWNED|TABLESPACE)\b`;
-var DROPS_DATA = new RegExp(String.raw`\bDROP\s+${HOLDS_DATA}`, "i");
-var REPLACES_DATA = new RegExp(String.raw`\bCREATE\s+OR\s+REPLACE\s+${HOLDS_DATA}`, "i");
-var DROPS_COLUMN = /\bALTER\s+(?:ICEBERG\s+)?TABLE\b[\s\S]*\bDROP\s+(?!(?:CONSTRAINT|NOT|DEFAULT|PRIMARY|UNIQUE|FOREIGN|CLUSTERING|SEARCH|IDENTITY|EXPRESSION|ALL|ROW|AGGREGATION|MASKING|TAG)\b)/i;
+var DROPS_A_RULE = String.raw`(?:CONSTRAINT|NOT\s+NULL|DEFAULT|UNIQUE|(?:PRIMARY|FOREIGN|CLUSTERING)\s+KEY|SEARCH\s+OPTIMIZATION|(?:ALL\s+)?ROW\s+ACCESS|(?:MASKING|AGGREGATION|PROJECTION|JOIN)\s+POLICY)\b`;
+var ALTER_LOSES = new RegExp(String.raw`\bDROP\s+(?!${DROPS_A_RULE})|\bALTER\s+(?:COLUMN\s+)?(?:"[^"]*"|(?!(?:TABLE|COLUMN)\b)\S+)\s+(?:SET\s+DATA\s+)?TYPE\b|\bDATA_RETENTION_TIME_IN_DAYS\b`, "i");
 var targetOf = (st) => statementTarget(st.pattern, st.statement) ?? bodyTarget(st.text);
 function fullNameParts(kind) {
   if (/^database$/i.test(kind))
@@ -17783,24 +17782,26 @@ function fullNameParts(kind) {
 }
 function destroysData({ pattern, skeleton }) {
   const label = bareLabel(pattern);
-  if (/^(?:TRUNCATE|DELETE|UPDATE|INSERT OVERWRITE|COPY \u2026 PURGE|REMOVE|RM)\b/.test(label))
+  if (/^(?:TRUNCATE|DELETE|UPDATE|INSERT OVERWRITE|REMOVE|RM)\b/.test(label))
     return true;
+  if (/^DROP\b/.test(label))
+    return /\bDROP\s+[\w"]/i.test(skeleton);
+  if (/^(?:COPY|PUT)\b/.test(label))
+    return /\b(?:PURGE|OVERWRITE)\s*=\s*TRUE\b/i.test(skeleton);
   if (/^MERGE\b/.test(label))
     return /\bWHEN\s+(?:MATCHED|NOT\s+MATCHED\s+BY\s+SOURCE)\b/i.test(skeleton);
   if (/^INSERT\b/.test(label))
     return /\bON\s+(?:CONFLICT\b[\s\S]*\bDO\s+UPDATE|DUPLICATE\s+KEY)\b/i.test(skeleton);
-  if (/^DROP\b/.test(label))
-    return DROPS_DATA.test(skeleton);
   if (/^CREATE\b/.test(label))
-    return REPLACES_DATA.test(skeleton);
-  return /^ALTER\b/.test(label) && DROPS_COLUMN.test(skeleton);
+    return /\bCREATE\s+OR\s+(?:REPLACE|ALTER)\s+(?!(?:(?:LOCAL|GLOBAL)\s+)?TEMP(?:ORARY)?\s)/i.test(skeleton);
+  return /^ALTER\b/.test(label) && !/^\s*ALTER\s+GROUP\b/i.test(skeleton) && ALTER_LOSES.test(skeleton);
 }
-var LOGIN_PROPERTY = /\b(?:RSA_PUBLIC_KEY\w*|PASSWORD|DEFAULT_ROLE|DEFAULT_SECONDARY_ROLES|ACCESS\s+TOKEN|PAT|LOGIN|SUPERUSER|CREATEROLE|CREATEDB|REPLICATION|BYPASSRLS|IN\s+(?:ROLE|GROUP)|ADD\s+USER)\b/i;
+var LOGIN_PROPERTY = /\b(?:RSA_PUBLIC_KEY\w*|PASSWORD|ACCESS\s+TOKEN|PAT|DISABLED(?!\s*=\s*TRUE\b)|MINS_TO_UNLOCK|DAYS_TO_EXPIRY|VALID\s+UNTIL|LOGIN|SUPERUSER|CREATEROLE|CREATEDB|REPLICATION|BYPASSRLS|IN\s+(?:ROLE|GROUP)|ADD\s+USER)\b/i;
 function givesAccess({ pattern, skeleton }) {
   const label = bareLabel(pattern);
   if (/^\s*REVOKE\b/i.test(skeleton))
     return false;
-  if (/^(?:DROP ROLE|DROP USER)\b/.test(label) || /^\s*DROP\s+(?:USER|(?:DATABASE\s+|APPLICATION\s+)?ROLE|GROUP|INTEGRATION|SECRET)\b(?!\s+MAPPING)/i.test(skeleton) || /\b(?:ALTER\s+SECRET|CREATE\s+OR\s+REPLACE\s+(?:SECRET|USER|ROLE))\b/i.test(skeleton))
+  if (/\bALTER\s+SECRET\b/i.test(skeleton))
     return true;
   if (/^(?:GRANT|REASSIGN OWNED|DISABLE ROW LEVEL|NO FORCE ROW LEVEL|DROP ROW SECURITY POLICY|DROP POLICY|ALTER POLICY|CREATE POLICY)\b/.test(label))
     return true;
@@ -17819,38 +17820,62 @@ function rolledBack(sql) {
   const bare = stripSqlLiteralsAndComments(sql);
   return /^(?:[\s;]|\\(?:set|timing|echo|pset)\b[^\n]*\n)*(?:BEGIN|START\s+TRANSACTION)\b[^;]*;[\s\S]*;\s*ROLLBACK\s*;?\s*$/i.test(bare) && (bare.match(/(?:^|;)\s*(?:COMMIT|END|PREPARE\s+TRANSACTION|ABORT|ROLLBACK)\b(?!\s+(?:\w+\s+)?TO\b)/gi) ?? []).length === 1;
 }
-function temporaryTables(sql) {
-  const bare = stripSqlLiteralsAndComments(sql).toUpperCase();
-  const names = [...bare.matchAll(/\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:LOCAL|GLOBAL)\s+)?TEMP(?:ORARY)?\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w$."]+)/g)];
-  return new Set(names.filter((m) => {
-    const name = `(?<![\\w$])${m[1].replace(/[$."]/g, "\\$&")}(?![\\w$])`;
-    const mentions = (text) => new RegExp(name).test(text);
-    const after = bare.slice(m.index + m[0].length);
-    const [, ...gone] = after.split(new RegExp(/^[^;]*\bON\s+COMMIT\s+DROP\b/.test(after) ? ";\\s*(?:COMMIT|END)\\b" : `\\bDROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?${name}`));
-    return !mentions(bare.slice(0, m.index)) && !gone.some(mentions) && gone.length < 2;
-  }).map((m) => m[1]));
+function temporaryTables(sql, postgres) {
+  const there = new Set;
+  const untilCommit = new Set;
+  const elsewhere = new Set([...sql.matchAll(/"([^"]+)"/g)].map((m) => m[1].toUpperCase()));
+  const created = new Set;
+  let transaction = false;
+  for (const part of stripSqlLiteralsAndComments(sql).toUpperCase().split(";")) {
+    const make = /^\s*(?:BEGIN\s+)?CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:LOCAL|GLOBAL)\s+)?TEMP(?:ORARY)?\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?([\w$.]+)/.exec(part);
+    const name = make && (postgres || !make[1]) ? make[2] : undefined;
+    for (const word of part.match(/[\w$]+(?:\.[\w$]+)*/g) ?? [])
+      if (word !== name && !there.has(word))
+        elsewhere.add(word);
+    if (/^\s*(?:BEGIN|START\s+TRANSACTION)\b/.test(part))
+      transaction = true;
+    else if (/^\s*(?:ROLLBACK|ABORT|DISCARD)\b/.test(part))
+      there.clear();
+    if (/^\s*(?:COMMIT|END|ROLLBACK|ABORT)\b/.test(part)) {
+      transaction = false;
+      for (const gone of untilCommit)
+        there.delete(gone);
+      untilCommit.clear();
+    }
+    const dropped = /^\s*DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([\w$.]+)/.exec(part)?.[1];
+    if (dropped)
+      there.delete(dropped);
+    const passing = /\bON\s+COMMIT\s+DROP\b/.test(part);
+    if (name === undefined || passing && !transaction)
+      continue;
+    there.add(name);
+    created.add(name);
+    if (passing)
+      untilCommit.add(name);
+  }
+  return new Set([...created].filter((name) => !elsewhere.has(name)));
 }
-function sqlHold(sql, postgres, onDev = () => false, written = sql) {
+function sqlHold(sql, postgres, onDev = () => false, session = sql) {
   if (/^[\w./~-]+$/.test(sql))
     return null;
   const parts = sqlStatements(sql, true, sqlSkeleton(sql, false, postgres));
   const definition = /^\s*(?:CREATE|DROP|ALTER|COMMENT|GRANT|REVOKE)\b/i;
   const called = new Set(parts.filter((p) => !definition.test(p.skeleton)).flatMap((p) => p.skeleton.match(/(?<![\w$])[\w$]+(?="?\s*\()/g) ?? []).map((n) => n.toUpperCase()));
-  const defines = (s) => {
-    const name = /^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:SECURE|TEMP|TEMPORARY)\s+)*(?:FUNCTION|PROCEDURE)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[\w$"]+\.)*"?([\w$]+)/i.exec(s.skeleton)?.[1];
-    return name !== undefined && !called.has(name.toUpperCase());
+  const definitionOf = (s) => {
+    const m = /^\s*CREATE\s+(OR\s+(?:REPLACE|ALTER)\s+)?(?:(?:SECURE|TEMP|TEMPORARY)\s+)*(?:FUNCTION|PROCEDURE)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[\w$"]+\.)*"?([\w$]+)/i.exec(s.skeleton);
+    return !m || called.has(m[2].toUpperCase()) ? null : m[1] ? [s.text.slice(0, m[0].length)] : [];
   };
-  const runs = parts.some(defines) ? parts.filter((s) => !defines(s)).map((s) => s.original).join(`;
+  const runs = parts.some(definitionOf) ? parts.flatMap((s) => definitionOf(s) ?? [s.original]).join(`;
 `) : sql;
-  if (postgres && rolledBack(runs))
+  if (postgres && session !== null && rolledBack(runs))
     return null;
   const statements = [...destructiveStatements(runs, 0, true, false, postgres), ...writeStatements(runs)];
-  const temporary = temporaryTables(written);
-  const onTemporary = (st) => {
-    const target = bodyTarget(st.text)?.parts;
-    return !!target && temporary.has(target.join(".").toUpperCase());
-  };
-  if (statements.some((st) => (destroysData(st) || givesAccess(st)) && !onTemporary(st) && !onDev(st)))
+  const losing = statements.filter((st) => (destroysData(st) || givesAccess(st)) && !onDev(st));
+  const temporary = losing.length && session !== null ? temporaryTables(session, postgres) : new Set;
+  if (losing.some((st) => {
+    const target = bodyTarget(st.text);
+    return target?.kind !== "table" || !temporary.has(target.parts.join("."));
+  }))
     return "approve";
   if (parts.some((p) => {
     const egress = egressIn(p.original);
@@ -17871,6 +17896,14 @@ function readLoginHint(cmd) {
   return dev ? ` If it only reads, try -c ${dev.connection}: SQL on that login isn't checked.` : "";
 }
 var SNOW_LOGIN_VARIABLE = /^(?:HOME|XDG_CONFIG_HOME|SNOWFLAKE_\w*)$/;
+var MOVES_SESSION = String.raw`\b(?:(?:USE|CREATE)\s+(?:TRANSIENT\s+)?(?:DATABASE\s+("[^"]+"|[\w$]+)|SCHEMA\s+("[^"]+"|[\w$]+)\s*\.)|USE\s+(?!(?:DATABASE|SCHEMA|ROLE|WAREHOUSE|SECONDARY)\b)("[^"]+"|[\w$]+))`;
+function sessionDatabases(sql, configured) {
+  const moves = [...sqlSkeleton(sql, false, false, true).skeleton.matchAll(new RegExp(MOVES_SESSION, "gi"))];
+  const segments = stripSqlLiteralsAndComments(sql).split(";");
+  const moved = segments.findIndex((s) => new RegExp(String.raw`^\s*(?:BEGIN\s+)?${MOVES_SESSION}`, "i").test(s));
+  const left = moved >= 0 && !segments.slice(0, moved).some((s) => /\b(?:DROP|DELETE|TRUNCATE|UPDATE|MERGE|REPLACE|OVERWRITE|PURGE|REMOVE|RM|ALTER|GRANT)\b/i.test(s));
+  return [...moves.map((m) => snowObjectParts(m[1] ?? m[2] ?? m[3])?.[0] ?? ""), ...left ? [] : [configured]];
+}
 function snowHold(cmd) {
   const connection = snowConnectionOf(cmd);
   const itself = !/\s--config-file\b/.test(cmd.raw) && !cmd.args.some((a) => /^(?:-x$|--(?:temporary-connection|account|user|username|host|config-file|private-key|token|password|authenticator))/.test(a)) && !(cmd.env ?? []).some((e) => SNOW_LOGIN_VARIABLE.test(e.split("=")[0])) && !/(?:^|[;&\n])\s*HOME=/.test(cmd.script?.command ?? "") && !exportsOnLine(cmd, SNOW_LOGIN_VARIABLE) && !Object.keys(process.env).some((k) => k.toUpperCase().startsWith("SNOWFLAKE_"));
@@ -17888,9 +17921,9 @@ function snowHold(cmd) {
     const [group = "", verb, kind = ""] = cmd.args;
     if (group.startsWith("-") || /^(?:stage|git)$/.test(group) && verb === "execute")
       return "unread";
-    const object = group === "object" && verb === "drop" && /^(?:database|schema|table|event-table|stage|service)$/.test(kind);
-    if (!object && !(group === "stage" && /^(?:drop|remove)$/.test(verb)))
+    if (!/^(?:drop|remove)$/.test(verb))
       return null;
+    const object = group === "object";
     const [name, ...rest] = cmd.args.slice(object ? 3 : 2).filter((a, i, words) => !a.startsWith("-") && !words[i - 1]?.startsWith("-"));
     const known = name !== undefined && (!rest.length || verb === "remove");
     return known && inDev(object ? kind : "stage", snowObjectParts(name.replace(/^@/, "").split("/")[0])) ? null : "approve";
@@ -17899,14 +17932,12 @@ function snowHold(cmd) {
   const unread = Boolean(input.unreadable) || input.templatedInclude !== null || unreadSqlExpansion(cmd) !== null || input.texts.some((t) => unfilledSnowTemplate(t, cmd) || /!(?:source|load)\s+\w+:\/\//i.test(t));
   const all = input.texts.join(`;
 `);
-  const moves = [...all.matchAll(/\b(?:(?:USE|CREATE)\s+(?:TRANSIENT\s+)?(?:DATABASE\s+("[^"]+"|[\w$]+)|SCHEMA\s+("[^"]+"|[\w$]+)\s*\.)|USE\s+(?!(?:DATABASE|SCHEMA|ROLE|WAREHOUSE|SECONDARY)\b)("[^"]+"|[\w$]+))/gi)];
-  const databases = moves.map((m) => snowObjectParts(m[1] ?? m[2] ?? m[3])?.[0] ?? "");
-  if (!moves.length || /\b(?:DROP|DELETE|TRUNCATE|UPDATE|MERGE|REPLACE|OVERWRITE|PURGE|REMOVE|RM|ALTER|GRANT)\b/i.test(stripSqlLiteralsAndComments(all.slice(0, moves[0].index))))
-    databases.push(session);
+  const databases = /\b(?:USE|CREATE)\b/i.test(all) ? sessionDatabases(all, session) : [session];
   const onDev = (st) => {
     const verb = bareLabel(st.pattern);
-    if (/^(?:COPY|REMOVE|RM)\b/.test(verb)) {
-      const stage = /@((?:"[^"]+"|[\w$]+)(?:\.(?:"[^"]+"|[\w$]+))*)/.exec(verb.startsWith("COPY") ? st.text.replace(/^[\s\S]*?\bFROM\b/i, "") : st.text);
+    if (/^(?:COPY|PUT|REMOVE|RM)\b/.test(verb)) {
+      const load = verb.startsWith("COPY") && !/^COPY\s+INTO\s+'?@/i.test(st.text);
+      const stage = /(?:\s|\()'?@((?:"[^"]+"|[\w$]+)(?:\.(?:"[^"]+"|[\w$]+))*)/.exec(load ? st.text.replace(/^[\s\S]*?\bFROM\b/i, "") : st.text);
       return !!stage && inDev("stage", snowObjectParts(stage[1]), databases);
     }
     if (/^GRANT\b/.test(verb)) {
@@ -17963,8 +17994,9 @@ function pgServers(cmd, args = cmd.args) {
 function onlyListedRender(cmd) {
   const listed = new Set(currentDevScope()?.render?.resources ?? []);
   const sql = cmd.name === "psql" ? sqlInputFor(cmd).texts : renderPsqlTexts(cmd) ?? [];
+  const onListed = (servers) => !!servers && servers.every((s) => LOCAL_SERVER.test(s) || isListedPgHost(s, [...listed]));
   const moves = sql.flatMap((t) => t.match(/\\c(?:onnect)?\b[^\n]*(?::\/\/|\bhost(?:addr)?\s*=|\s\S+[ \t]+\S+[ \t]+[^\s-])[^\n]*/g) ?? []);
-  if (moves.some((m) => !renderResourceIds([m]).length || !renderResourceIds([m]).every((id) => listed.has(id))))
+  if (moves.some((m) => /:\/\/|\bhost(?:addr)?\s*=/.test(m) ? !onListed(pgServers(cmd, [m.replace(/^\\c(?:onnect)?\s+/, "").replace(/^(["'])([\s\S]*)\1\s*$/, "$2")])) : !isListedPgHost(m.trim().split(/[ \t]+/)[3], [...listed])))
     return false;
   if (cmd.name === "render") {
     const tail = cmd.args.indexOf("--");
@@ -17972,15 +18004,16 @@ function onlyListedRender(cmd) {
     const shell = renderPsqlTexts(cmd) !== null;
     const operands = shell ? own.filter((a, i) => !a.startsWith("-") && a !== "psql" && !/^(?:-[co]|--(?:command|output))$/.test(own[i - 1] ?? "")) : renderShape(own)?.operands ?? [];
     const beyond = tail < 0 ? [] : pgServers(cmd, cmd.args.slice(tail + 1));
-    return operands.length > 0 && operands.every((o) => listed.has(o)) && beyond !== null && beyond.every((s) => LOCAL_SERVER.test(s));
+    return operands.length > 0 && operands.every((o) => listed.has(o)) && !!beyond?.every((s) => LOCAL_SERVER.test(s));
   }
   if (cmd.name === "psql" || cmd.name === "dropdb" || cmd.name === "pg_restore") {
     const servers = pgServers(cmd);
-    return !!servers?.length && servers.every((s) => listed.has(s.split(".")[0]) || LOCAL_SERVER.test(s)) && servers.some((s) => listed.has(s.split(".")[0]));
+    return onListed(servers) && servers.some((s) => !LOCAL_SERVER.test(s)) && !LIBPQ_REDIRECT_ENV.some((k) => LIVE_LOCAL_PG_HOST.env[k] !== undefined);
   }
   const ids = renderResourceIds(cmd.args);
   return ids.length > 0 && ids.every((id) => listed.has(id));
 }
+var LEAVES_SESSION = /\\(?!(?:set|unset|timing|echo|qecho|warn|pset|copy|conninfo|d[a-zA-Z]*|[atxlzq])(?![\w])|\\)/;
 function serverHold(cmd) {
   if (cmd.name === "dropdb" || cmd.name === "createuser" || cmd.name === "dropuser")
     return "approve";
@@ -17993,7 +18026,8 @@ function serverHold(cmd) {
   if (texts.some((t) => /^[ \t]*\\password\b|\blo_unlink\b/m.test(t)))
     return "approve";
   const unread = texts.some((t) => /\\gexec\b/.test(t)) || (input ? Boolean(input.unreadable) || unreadSqlExpansion(cmd) !== null : !texts.length || cmd.args.some((a) => /^(?:-f|--file)/.test(a)) || texts.some((t) => /\\!/.test(t)) || (writtenArgs(cmd) ?? cmd.args).some((w) => /[$`]/.test(shellExpandable(w))));
-  const hold = strictest([unread ? "unread" : null, ...texts.map((t) => sqlHold(t, cmd.name === "psql" || cmd.name === "render"))]);
+  const oneSession = !(input?.texts ?? texts).some((t) => LEAVES_SESSION.test(stripSqlLiteralsAndComments(t)));
+  const hold = strictest([unread ? "unread" : null, ...texts.map((t) => sqlHold(t, cmd.name === "psql" || cmd.name === "render", undefined, oneSession ? t : null))]);
   return hold === "unread" && input && pgServers(cmd)?.every((s) => LOCAL_SERVER.test(s)) && !process.env.PGHOST ? null : hold;
 }
 var REMOTE_SERVER = /(?<![\w.-])([\w.-]{1,253}\.(?:supabase\.(?:co|com)|render\.com|neon\.tech|rds\.amazonaws\.com))\b|\b(?:postgres(?:ql)?|mysql)(?:\+\w+)?:\/\/(?:[^\s'"\/@]*@)?([\w.-]+\.[a-z]\w+)|\bhost['"]?\s*[=:]\s*['"]?([\w-][\w.-]*\.[a-z]\w+)/gi;
@@ -18008,7 +18042,7 @@ function codeHold(cmd) {
 `);
   const connections = [...named.matchAll(/(?:\s-c|['"]-c|--connection|\bconnection(?:_name)?)\W{1,6}([\w.-]+)/g)].map((m) => m[1]).filter((c) => snowConnectionSection(c) !== null && !scope?.snowflake.find((e) => e.connection === c)?.login);
   const listed = new Set(scope?.render?.resources ?? []);
-  const hosts = [...named.matchAll(REMOTE_SERVER)].map((m) => m[1] ?? m[2] ?? m[3]).filter((h) => !listed.has(h.split(".")[0]) && !/\.(?:local|internal|localhost|test)$/i.test(h));
+  const hosts = [...named.matchAll(REMOTE_SERVER)].map((m) => m[1] ?? m[2] ?? m[3]).filter((h) => !isListedPgHost(h, [...listed]) && !/\.(?:local|internal|localhost|test)$/i.test(h));
   if (!connections.length && !hosts.length && !namesProductionVariable(named))
     return null;
   const dev = new Set(scope?.snowflake.flatMap((e) => e.databases.map((d) => d.toUpperCase())));
@@ -18019,7 +18053,15 @@ function codeHold(cmd) {
   return sql.some((s) => SQL_STATEMENT_SHAPE.test(s.body) && sqlHold(s.body, !connections.length, onDev) === "approve") ? "approve" : null;
 }
 function dbtHold(cmd, reason, dirs) {
-  if (dbtDevLogin(cmd))
+  const command = dbtSubcommand(cmd.args) ?? "";
+  const login = dbtDevLogin(cmd);
+  if (/^(?:run|build|seed|snapshot|clone)$/.test(command) && (cmd.args.some((a) => a === "--full-refresh" || a === "-f") || (cmd.env ?? []).some((v) => /^DBT_(?:ENGINE_)?FULL_REFRESH=/.test(v)))) {
+    const placed = lastFlag(cmd.args, ["--project-dir"]) ?? process.env.DBT_PROJECT_DIR;
+    const projects = placed ? dirs : dirs?.filter((d) => dbtProjectRoot(d) !== null);
+    const dev = (d) => ((t) => t !== null && devDatabasesOn(t.account).has(t.database))(dbtTargetDatabase(cmd, d));
+    return login?.pinned || login?.meant || projects?.length && projects.every(dev) ? null : "approve";
+  }
+  if (login)
     return null;
   const target = (dirs ?? []).map((d) => dbtTargetDatabase(cmd, d)).find((t) => t !== null);
   const dev = devDatabasesOn(target?.account);
@@ -18035,15 +18077,32 @@ function dbtHold(cmd, reason, dirs) {
     return found !== undefined && sqlHold(found, false, staysOnDev) === "approve" ? "approve" : null;
   if (!target && !/prod/i.test(named()))
     return null;
-  if (dbtSubcommand(cmd.args) !== "run-operation")
-    return /^(?:run|build|clone|retry)$/.test(dbtSubcommand(cmd.args) ?? "") ? "approve" : null;
+  if (command !== "run-operation")
+    return /^(?:run|build|clone|retry)$/.test(command) ? "approve" : null;
   return found !== undefined && sqlHold(found, false) === "approve" || /runs SQL that writes \(GRANT\b|builds DROP statements|calls adapter\.(?:drop|truncate)/.test(reason) ? "approve" : reason.includes(DBT_MACRO_MISSING) ? "unread" : null;
 }
-var DELETES_FOR_GOOD = /Destructive (?:MongoDB|Redis|AWS|gcloud|gsutil|Azure|DigitalOcean|Heroku|Vercel|Netlify|GitHub|Cloudflare Wrangler|Firebase|railway|fly|flyctl|doctl)\b|Destructive Terraform command \(destroy\)|(?:Pulumi|CDK) destroy|cf command \([\w-]*(?:delete|destroy)|permanently deletes|--force rewrites remote history|--mirror force-updates/;
+var DESTROYS = /\bDestructive (?!(?:DuckDB|SQLite) SQL)|(?:Pulumi|CDK) destroy|permanently deletes|names a disk device|--force rewrites remote history|--mirror force-updates/;
+var KUBECTL_VALUE_OPTIONS = /^(?:-n|-s|--(?:namespace|context|cluster|user|kubeconfig|server))$/;
+function losesNothing(cmd) {
+  if (cmd.args.some((a) => /^--dry-?run(?:=(?:client|server|true))?$/.test(a)))
+    return true;
+  const words = cmd.args.filter((a, i) => !a.startsWith("-") && !KUBECTL_VALUE_OPTIONS.test(cmd.args[i - 1] ?? ""));
+  if (cmd.name === "kubectl") {
+    const [verb, ...objects] = words;
+    const kinds = objects[0]?.includes("/") ? objects.map((o) => o.split("/")[0]) : objects[0]?.split(",") ?? [];
+    return verb !== "delete" || kinds.length > 0 && kinds.every((k) => /^(?:deployments?(?:\.apps)?|deploy|(?:replica|daemon)sets?(?:\.apps)?|rs|ds|pods?|po)$/.test(k));
+  }
+  if (cmd.name === "docker")
+    return words[0] !== "volume" && !cmd.args.some((a) => /^(?:--volumes|-[a-z]*v[a-z]*)$/.test(a));
+  if (cmd.name === "cf" || cmd.name === "cloudflare")
+    return /^(?:purge-cache|invalidate|revoke[\w-]*)$/.test(cmd.args.find((a) => CF_DESTRUCTIVE_VERB.test(a)) ?? "");
+  const push = cmd.name === "git" && cmd.args[gitSubcommandIndex(cmd.args)] === "push" ? pushArgsWithoutValues(cmd.args.slice(gitSubcommandIndex(cmd.args) + 1)) : [];
+  return hasShortFlag(push, "n", GIT_PUSH_SHORT_VALUE_FLAGS);
+}
 function holdOf(cmd, reason, dirs, runtime = false) {
   if (clientProgramGate(cmd) !== null)
     return "approve";
-  if (!runtime && onlyListedRender(cmd))
+  if (!runtime && onlyListedRender(cmd) && renderDevPsqlFix(cmd) === null)
     return null;
   if (cmd.name === "snow")
     return snowHold(cmd);
@@ -18061,9 +18120,11 @@ function holdOf(cmd, reason, dirs, runtime = false) {
     return null;
   if (cmd.name === "supabase")
     return cmd.args[0] === "db" && !cmd.args.some((a) => /^--(?:linked|db-url)/.test(a)) ? null : "approve";
+  if (losesNothing(cmd))
+    return null;
   if (cmd.name === "git" && /remote ref \(/.test(reason))
     return cmd.args.some((a) => /^\+./.test(a)) ? "approve" : null;
-  return DELETES_FOR_GOOD.test(reason) && !cmd.args.some((a) => /^--dry-?run$/.test(a)) ? "approve" : null;
+  return DESTROYS.test(reason) ? "approve" : null;
 }
 function recoverableFix(cmd, reason) {
   if (/\bgit clean permanently/.test(reason))
@@ -18076,7 +18137,7 @@ function recoverableFix(cmd, reason) {
 var UNREAD_SQL_FIX = "The guard can't read the SQL this step runs, and it goes to a database that isn't listed as dev, so it is refused. Put the SQL in one plain file in an earlier call, with no templates, variables or statements built at run time, and pass its literal path (-f <file>). For statements built from a query, run the query first and save the statements it prints.";
 function unreadFix(cmd) {
   if (cmd.name === "snow" && cmd.args[0]?.startsWith("-"))
-    return "The guard can't tell which command this runs, because snow takes an option before it. Put the options after the command: snow sql <options>.";
+    return "The guard can't tell which command this runs, because an option stands before it. Of snow's options only --config-file goes there; put every other one after the command: snow sql <options>.";
   if (cmd.name === "snow" && snowTemplating(cmd).some((t) => t === "JINJA" || t === "ALL"))
     return "Refused: with Jinja templating on, snow renders the SQL after the guard has read it. Leave out --enable-templating and write the values into the SQL.";
   if (cmd.name === "render")
