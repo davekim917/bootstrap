@@ -5109,23 +5109,16 @@ function logLabScope(message: string): void {
     console.error(`lab-scope: ${message}`);
 }
 
-// ── Dev-scope exemption ──────────────────────────────────────────────────────
-// Destructive SQL aimed only at databases the operator lists as dev runs without
-// approval, in every session: an approval prompt for every scratch-table DROP
-// teaches the approver to click yes on the ones that matter. Which databases, on
-// which Snowflake connection, is deployment data in an untracked
-// `dev-scope.local.json`, found like lab-scope.local.json:
-//   {"snowflake": [{"connection": "<name>", "databases": ["<dev db>", …]}]}
-// No readable, valid file exempts nothing.
+// ── The dev list ─────────────────────────────────────────────────────────────
+// What the owner calls dev, in an untracked `dev-scope.local.json`, found like lab-scope.local.json:
+//   {"snowflake": [{"connection": "<name>", "databases": ["<dev db>", …]}],
+//    "render": {"resources": ["<id>", …]},
+//    "databaseUrlVariables": {"SHOP_DEV_URL": "<where it is written down that this login reaches dev only>"}}
+// Without a readable, valid file nothing is dev.
 //
-// The exemption is by database, never by whole connection: a "dev" connection
-// commonly shares its account and role with prod, so only the target's database
-// says what a statement can reach. It fails closed: the command must be a bare
-// `snow sql` with a literal `-c`/`--connection` and only flags known not to change
-// account, identity, role or config; nothing in the command may assign, export
-// or source anything; and every destructive statement must name its target fully
-// qualified inside a listed database, with no variables, templating, scripting
-// blocks, IDENTIFIER() or EXECUTE IMMEDIATE.
+// Snowflake counts by the statement's own database, never by connection: a "dev" connection commonly shares its
+// account and role with prod. A variable counts by its name, since the line never shows the server in it. So its login
+// must be shown to reach dev only, by the databases it may connect to and its roles, and the entry says where.
 
 export const DEV_SCOPE_FILE_ENV = 'BOOTSTRAP_DEV_SCOPE_FILE';
 const DEV_SCOPE_FILE = 'dev-scope.local.json';
@@ -5140,6 +5133,7 @@ export interface DevLogin {
 export interface DevScope {
     snowflake: Array<{ connection: string; databases: string[]; login?: DevLogin; dbtAccounts?: string[] }>;
     render?: { resources: string[] };
+    databaseUrlVariables?: Record<string, string>;
     standingGrants?: Record<string, string[]>;
     ownRoles?: Record<string, string[]>;
 }
@@ -5254,6 +5248,12 @@ export function parseDevScope(text: string): DevScope | null {
         }
         scope.ownRoles = own as Record<string, string[]>;
     }
+    const variables = (raw as { databaseUrlVariables?: unknown }).databaseUrlVariables;
+    if (variables !== undefined) {
+        if (!variables || typeof variables !== 'object' || Array.isArray(variables)
+            || !Object.entries(variables).every(([name, shown]) => /^[A-Za-z_]\w{0,127}$/.test(name) && typeof shown === 'string' && shown.trim())) return null;
+        scope.databaseUrlVariables = variables as Record<string, string>;
+    }
     const render = (raw as { render?: unknown }).render;
     if (render === undefined) return scope;
     const resources = (render as { resources?: unknown } | null)?.resources;
@@ -5325,10 +5325,49 @@ const isListedPgHost = (host: string | undefined, ids: string[]): boolean =>
 type GatedStep = { cmd: ResolvedCommand; reason: string; outer: ResolvedCommand };
 
 /** The refusal for a psql that only -X keeps off the dev hold: a card would leave the agent waiting on a person for a fix of its own. */
-function renderDevPsqlFix(cmd: ResolvedCommand): string | null {
-    if (cmd.name !== 'psql' || !onlyListedRender(cmd) || cmd.args.some(a => a === '--no-psqlrc' || /^-[A-Za-z]*X/.test(a))) return null;
-    const ids = [...new Set(renderResourceIds(cmd.args))];
-    return `Add -X: psql on dev database ${ids.join(', ')} is read as dev only with -X (--no-psqlrc), since a psqlrc file can connect somewhere other than the -h shown. Run the same command again with -X added.`;
+function devPsqlFix(cmd: ResolvedCommand): string | null {
+    const variable = namedDevVariable(cmd);
+    if (variable !== null && devDatabaseVariable(cmd) === null) {
+        const redirect = libpqRedirect();
+        if (redirect !== undefined) return `$${variable} is on the dev list, but ${redirect} is set in this environment and can send psql to another server. No rewrite of this line helps: it has to go from the environment, so say that and stop here.`;
+        return `$${variable} is on the dev list, but this line doesn't prove that psql connects with it. Write the step as psql -X "$${variable}" -c '<sql>' (or -f <file>), the variable in double quotes. Before it may stand cd, echo, set -e, assignments to other names, timeout, and as prefixes PGPASSWORD, PGOPTIONS, PGCONNECT_TIMEOUT, PGAPPNAME or PGSSLMODE: no loop, source, export or function. Put every other variable in quotes and in a word of its own (-v id="$ID"), and give no other server, port or database.`;
+    }
+    if (cmd.name !== 'psql' || !onlyListedDev(cmd) || cmd.args.some(a => a === '--no-psqlrc' || /^-[A-Za-z]*X/.test(a))) return null;
+    const ids = variable !== null ? `$${variable}` : [...new Set(renderResourceIds(cmd.args))].join(', ');
+    return `Add -X: psql on dev database ${ids} is read as dev only with -X (--no-psqlrc), since a psqlrc file can connect somewhere other than the server shown. Run the same command again with -X added.`;
+}
+
+/** The variable of the owner's dev list that is, as written, a psql's whole connection string; null when it is anything else. */
+function namedDevVariable(cmd: ResolvedCommand): string | null {
+    const listed = cmd.name === 'psql' ? currentDevScope()?.databaseUrlVariables : undefined;
+    const written = listed && writtenArgs(cmd);
+    if (!written) return null;
+    const { last, operands } = psqlOptions(cmd.args);
+    const at = cmd.args.flatMap((a, i) => (a === (last.dbname ?? operands[0]) ? [i] : []));
+    const m = at.length === 1 ? /^("?)\$(?:(\w+)|\{(\w+)(?::\?)?\})\1$/.exec(written[at[0]]) : null;
+    const name = m?.[2] ?? m?.[3];
+    return name !== undefined && Object.hasOwn(listed!, name) ? name : null;
+}
+
+// Settings a step may put before psql: they choose neither the server nor the program.
+const PG_SETTINGS_ONLY = /^PG(?:PASSWORD|OPTIONS|CONNECT_TIMEOUT|APPNAME|TZ|CLIENTENCODING|SSLMODE)=/;
+
+/** The variable of this environment that can send psql to another server than its connection string says. */
+const libpqRedirect = (): string | undefined =>
+    LIBPQ_REDIRECT_ENV.find(k => LIVE_LOCAL_PG_HOST.env[k] !== undefined) ?? (process.env.PGHOST === undefined ? undefined : 'PGHOST');
+
+/** namedDevVariable, when the line proves that psql itself connects with the value the environment holds. */
+function devDatabaseVariable(cmd: ResolvedCommand): string | null {
+    const name = namedDevVariable(cmd);
+    if (name === null || !SYSTEM_PSQL_UNDER_SAFE_WRAPPERS_RE.test(cmd.raw)) return null;
+    if (!(cmd.env ?? []).every(a => PG_SETTINGS_ONLY.test(a)) || libpqRedirect() !== undefined) return null;
+    if (!stepEnvironmentProven(cmd.script!.command, cmd, new RegExp(`^(?:${name}|EXECIGNORE)$`))) return null;
+    // The variable is the one word that names a server, port or database.
+    const { written: connection, operands } = psqlOptions(cmd.args);
+    if (connection.length + operands.length !== 1) return null;
+    // An expansion in an option's own word can end that option and start -d.
+    const written = writtenArgs(cmd)!;
+    return cmd.args.some((a, i) => a.startsWith('-') && !isLiteralShellWord(written[i])) ? null : name;
 }
 
 function currentDevScope(): DevScope | null {
@@ -5347,6 +5386,7 @@ const SNOW_SQL_VALUE_FLAGS = new Set(['-c', '--connection', '-q', '--query', '--
 const SNOW_SQL_BARE_FLAGS = new Set(['--silent', '--verbose', '--debug', '--enhanced-exit-codes']);
 // Wrappers that leave the command's user and environment alone (`sudo` and `env` do not, so they never qualify).
 const SAFE_WRAPPERS_PREFIX = String.raw`^(?:(?:g?timeout\s+\d+(?:\.\d+)?[smhd]?|nohup|time)\s+)*`;
+const SYSTEM_PSQL_UNDER_SAFE_WRAPPERS_RE = new RegExp(`${SAFE_WRAPPERS_PREFIX}(?:/usr/(?:local/)?bin/)?psql\\s`);
 const SNOW_UNDER_SAFE_WRAPPERS_RE = new RegExp(`${SAFE_WRAPPERS_PREFIX}snow\\s`);
 const RENDER_UNDER_SAFE_WRAPPERS_RE = new RegExp(`${SAFE_WRAPPERS_PREFIX}render\\s`);
 // Commands that change what a later command sees: its environment, or code it sources.
@@ -5560,13 +5600,13 @@ const BASH_BUILTINS = new Set(['.', ':', '[', 'alias', 'bg', 'bind', 'break', 'b
 const NEUTRAL_BUILTINS = new Set(['cd', 'true', ':', 'exit', 'pwd', 'type', 'umask']);
 
 /**
- * True when a word expands nothing that can assign: only `$NAME`, `${NAME}`, command substitutions (a subshell) and
- * literal text. `$(( ))`, `$[ ]` and any other `${…}` form evaluate arithmetic or assign in the current shell.
+ * True when a word expands nothing that can assign: only `$NAME`, `${NAME}`, `${NAME:?}`, command substitutions (a
+ * subshell) and literal text. `$(( ))`, `$[ ]` and any other `${…}` form evaluate arithmetic or assign in the current shell.
  */
 function assignsNothing(text: string): boolean {
     // bash drops a backslash-newline and expands braces before it expands `$`, so `{$,}[x]` and `$\⏎{x}` can make `$[x]` or `${x}`.
     const words = braceExpand(text.replace(/\\\n/g, ''));
-    return !!words && words.every(word => !/\$\(\(|\$\[/.test(word) && ![...word.matchAll(/\$\{/g)].some(m => !/^\$\{[A-Za-z_]\w*\}/.test(word.slice(m.index))));
+    return !!words && words.every(word => !/\$\(\(|\$\[/.test(word) && ![...word.matchAll(/\$\{/g)].some(m => !/^\$\{[A-Za-z_]\w*(?::\?)?\}/.test(word.slice(m.index))));
 }
 
 /** A word's text with each single-quoted part, which bash passes as it stands, replaced by `_`; double quotes and escapes kept. */
@@ -5610,7 +5650,7 @@ function staysOneWord(word: string): boolean {
             else if (c === '$' && /^(?:@|\{@|\{[A-Za-z_][A-Za-z0-9_]*\[@\])/.test(word.slice(i + 1))) return false;
         } else if (c === "'" || c === '"') {
             quote = c;
-        } else if ('$`*?['.includes(c)) {
+        } else if ('$`*?[{'.includes(c)) {
             return false;
         }
     }
@@ -10960,15 +11000,16 @@ function pgServers(cmd: ResolvedCommand, args = cmd.args): string[] | null {
     return readable ? servers : null;
 }
 
-/** Whether everything a step names is a Render resource listed as dev, and it names one. A database counts by its whole host name. */
-function onlyListedRender(cmd: ResolvedCommand): boolean {
+/** Whether everything a step names is on the owner's dev list, and it names something. A Render database counts by its whole host name. */
+function onlyListedDev(cmd: ResolvedCommand): boolean {
+    const sql = cmd.name === 'psql' ? sqlInputFor(cmd).texts : renderPsqlTexts(cmd) ?? [];
+    // \connect can leave the server the step names.
+    if (sql.some(t => /\\c(?:onnect)?(?![a-z])/.test(t))) return false;
+    if (devDatabaseVariable(cmd) !== null) return true;
     const client = cmd.name === 'psql' || cmd.name === 'dropdb' || cmd.name === 'pg_restore';
     const servers = client ? pgServers(cmd) : null;
     if (client && !servers?.some(s => !LOCAL_SERVER.test(s))) return false;
     const listed = new Set(currentDevScope()?.render?.resources ?? []);
-    const sql = cmd.name === 'psql' ? sqlInputFor(cmd).texts : renderPsqlTexts(cmd) ?? [];
-    // \connect can leave the server the step names.
-    if (sql.some(t => /\\c(?:onnect)?(?![a-z])/.test(t))) return false;
     if (client) return servers!.every(s => LOCAL_SERVER.test(s) || isListedPgHost(s, [...listed])) && !LIBPQ_REDIRECT_ENV.some(k => LIVE_LOCAL_PG_HOST.env[k] !== undefined);
     if (cmd.name === 'render') {
         if (renderPsqlTexts(cmd) === null) return listed.has(renderDeleted(cmd.args) ?? '');
@@ -11079,7 +11120,7 @@ function losesNothing(cmd: ResolvedCommand): boolean {
 /** What a step the checks above flagged is held for; null lets it run. */
 function holdOf(cmd: ResolvedCommand, reason: string, dirs: string[] | null, runtime = false): Hold {
     if (clientProgramGate(cmd) !== null) return 'approve';
-    if (!runtime && onlyListedRender(cmd) && renderDevPsqlFix(cmd) === null) return null;
+    if (!runtime && onlyListedDev(cmd) && devPsqlFix(cmd) === null) return null;
     if (cmd.name === 'snow') return snowHold(cmd);
     if (cmd.name === 'psql' || cmd.name === 'dropdb' || cmd.name === 'pg_restore' || cmd.name === 'createuser' || cmd.name === 'dropuser' || cmd.name === 'mysql'
         || (cmd.name === 'duckdb' && cmd.args.some(a => a.startsWith('md:'))) || renderPsqlTexts(cmd)) {
@@ -11211,7 +11252,7 @@ function* gatedSteps(
                 };
                 continue;
             }
-            const psqlFix = cmd === outer ? renderDevPsqlFix(cmd) : null;
+            const psqlFix = cmd === outer ? devPsqlFix(cmd) : null;
             if (psqlFix !== null) {
                 yield { cmd, reason, outer, moves, fix: psqlFix };
                 continue;
