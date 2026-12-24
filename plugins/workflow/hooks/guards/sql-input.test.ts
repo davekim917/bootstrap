@@ -8,7 +8,7 @@ import { SQL_WRITE, evaluateBashCommand, extractCommands, sqlInputOf, sqlSkeleto
 /**
  * SQL FROM FILES. A SQL client's file input is read and scanned like an
  * argument, wherever the file is named: an option, a `<` redirect, a `cat`
- * piped in, or an include inside the SQL. A file too large to check gates.
+ * piped in, or an include inside the SQL. A file too large to check is refused.
  */
 
 let dir = '';
@@ -107,8 +107,8 @@ describe('a read-only SQL file is not', () => {
     });
 });
 
-test('a SQL file too large to check gates', () => {
-    expect(verdict(`snow sql -c example -f ${dir}/huge.sql`)).toBe('gate');
+test('a SQL file too large to check is refused', () => {
+    expect(verdict(`snow sql -c example -f ${dir}/huge.sql`)).toBe('block');
 });
 
 test.each([['LF', '\n'], ['CRLF', '\r\n']])('a SQL file with a long run of blank %s lines is read in bounded time, and what follows them still counts', (_name, end) => {
@@ -141,7 +141,7 @@ test('a file path the command proves is read: a variable with a known value, or 
 test('a cd the step does not depend on leaves both directories possible, and each is read', () => {
     expect(verdict(`cd /does/not/exist || psql -h db.example -f bad.sql`)).toBe('gate');
     expect(verdict(`cd /does/not/exist; psql -h db.example -f bad.sql`)).toBe('gate');
-    expect(evaluateBashCommand(`cd /does/not/exist && psql -f bad.sql`, { cwd: dir }).reason).toContain("bad.sql, a file that isn't there yet");
+    expect(evaluateBashCommand(`cd /does/not/exist && psql -h db.example -f bad.sql`, { cwd: dir }).reason).toContain("bad.sql, a file that isn't there yet");
 });
 
 describe('a file psql runs that is not there yet is refused, as snow refuses it', () => {
@@ -157,7 +157,6 @@ describe('a file psql runs that is not there yet is refused, as snow refuses it'
         'python3 make_sql.py > fresh_a.sql; psql -h db.example -f fresh_a.sql',
         'cat fresh_a.sql | psql -h db.example',
         'python3 make_sql.py && psql -h db.example -f ok.sql -f fresh_a.sql',
-        'psql -f fresh_a.sql',
     ])('%s', (command) => {
         const result = evaluateBashCommand(command, { cwd: dir });
         expect(result.action).toBe('block');
@@ -350,8 +349,7 @@ describe('a SQL file named through a value on the line', () => {
         expect(refused.reason).toContain('run it in the next');
     });
 
-    test('a file that is not there keeps its card on another client, and a written-out one still runs there', () => {
-        expect(inDir(`D=DIR/loop; duckdb app.db -f $D/missing.sql`)).toBe('gate');
+    test('a file that is not there runs on a client of a local file', () => {
         expect(inDir(`duckdb app.db -f DIR/loop/missing.sql`)).toBe('allow');
     });
 
@@ -436,20 +434,13 @@ describe('a SQL file path held in a variable set on the line gets the verdict of
     });
 
     // A file the line may create with a writer the guard doesn't model, or a value the shell reads differently from
-    // the guard, is held for a variable path when no candidate exists yet.
+    // the guard, is refused for a variable path when no candidate exists yet.
     test.each([
-        ['a file a cp makes on the line', `cd Q; cp cleanup.sql fresh.sql; F=fresh.sql; duckdb app.db -f "$F"`],
-        ['an array element set after the value', `cd Q; F=cleanup.sql; F[1]=missing.sql; sqlite3 local.db < "$F"`],
-    ])('%s needs approval', (_label, command) => {
+        ['a file a cp makes on the line', `cd Q; cp cleanup.sql fresh.sql; F=fresh.sql; psql -h db.example -f "$F"`],
+        ['an array element set after the value', `cd Q; F=cleanup.sql; F[1]=missing.sql; psql -h db.example < "$F"`],
+    ])('%s is refused', (_label, command) => {
         const verdict = run(command);
-        expect(verdict.action).toBe('gate');
-        expect(verdict.reason).toContain("a file that isn't there yet");
-    });
-
-    test('an include naming a shell variable is held when the variable names nothing there', () => {
-        writeFileSync(join(q, 'outer_include.sql'), '.read $F\n');
-        const verdict = run(`cd Q; F=missing.sql; sqlite3 local.db < outer_include.sql`);
-        expect(verdict.action).toBe('gate');
+        expect(verdict.action).toBe('block');
         expect(verdict.reason).toContain("a file that isn't there yet");
     });
 
@@ -458,7 +449,7 @@ describe('a SQL file path held in a variable set on the line gets the verdict of
         ['written out', `echo 'drop table staging_orders;' | snow sql -c example -f /dev/stdin`],
         ['through a variable', `F=/dev/stdin; echo 'drop table staging_orders;' | snow sql -c example -f "$F"`],
         ['to psql from a heredoc', `psql -h db.example -f /dev/stdin <<'SQL'\ndrop table staging_orders;\nSQL`],
-        ['as /proc/self/fd/0', `echo 'drop table staging_orders;' | duckdb -f /proc/self/fd/0`],
+        ['as /proc/self/fd/0', `echo 'drop table staging_orders;' | psql -h db.example -f /proc/self/fd/0`],
         ['before a second file', `echo 'drop table staging_orders;' | psql -h db.example -f /dev/stdin -f Q/report_a.sql`],
         ['after a second file, through a variable', `F=/dev/stdin; echo 'drop table staging_orders;' | psql -h db.example -f Q/report_a.sql -f "$F"`],
         ['as - beside a second file', `echo 'drop table staging_orders;' | psql -h db.example -f Q/report_a.sql -f -`],
@@ -477,12 +468,12 @@ describe('a SQL file path held in a variable set on the line gets the verdict of
     });
 
     test.each([
-        ['another descriptor', `snow sql -c example -f /dev/fd/3 3< Q/cleanup.sql`],
-        ['a descriptor through a variable', `F=/proc/self/fd/4; psql -h db.example -f "$F"`],
-    ])('%s in place of a SQL file needs approval', (_label, command) => {
+        ['another descriptor', `snow sql -c example -f /dev/fd/3 3< Q/cleanup.sql`, 'gate', 'a device, pipe or socket, not a file'],
+        ['a descriptor through a variable', `F=/proc/self/fd/4; psql -h db.example -f "$F"`, 'block', "can't read the SQL"],
+    ])('%s in place of a SQL file does not run', (_label, command, action, why) => {
         const verdict = run(command);
-        expect(verdict.action).toBe('gate');
-        expect(verdict.reason).toContain('a device, pipe or socket, not a file');
+        expect(verdict.action).toBe(action as 'gate' | 'block');
+        expect(verdict.reason).toContain(why);
     });
 });
 
@@ -503,8 +494,6 @@ test('SQL reaching a client through a substitution pipe, -init, a template file,
     for (const command of [
         `result=$(printf 'DROP TABLE users;' | psql -h db.example)`,
         `echo "$(cat bad.sql | psql -h db.example)"`,
-        `printf 'DROP TABLE users;' | sqlite3 -init ok.sql db.sqlite`,
-        `printf 'DROP TABLE users;' | duckdb -init ok.sql`,
         `env -C source cat only-here.sql | psql -h db.example`,
         `psql -h db.example -Xc'DROP TABLE users'`,
         `psql -h db.example -Xqc 'DROP TABLE users'`,
@@ -513,9 +502,6 @@ test('SQL reaching a client through a substitution pipe, -init, a template file,
         `x=$(if true; then printf 'DROP TABLE users' | psql -h db.example; fi)`,
         `x=$(for t in a; do cat bad.sql | psql -h db.example; done)`,
         `B='DROP TABLE users'; x=$(echo "$B" | psql -h db.example)`,
-        `printf 'DROP TABLE users' | sqlite3 -lookaside 100 50 db.sqlite`,
-        `printf 'DROP TABLE users' | sqlite3 -nonce token db.sqlite`,
-        `printf 'DROP TABLE users' | sqlite3 -unknown-option x db.sqlite`,
         `x=$(printf 'DROP TABLE users' | { psql -h db.example; })`,
         `x=$(printf 'DROP TABLE users' | ( psql -h db.example ))`,
         `x=$(B='DROP TABLE users'; echo "$B" | psql -h db.example)`,
@@ -524,10 +510,11 @@ test('SQL reaching a client through a substitution pipe, -init, a template file,
         `x=$(printf '' | { cat bad.sql | psql -h db.example; })`,
         `B='DROP TABLE users'; x=$(echo "$B" | psql -h db.example; B='SELECT 1')`,
         `x=$(cd missing; cat bad.sql | psql -h db.example)`,
-        `S='SELECT 1'; D='DROP TABLE users'; ` + 'x=$(echo "$S" | psql -h db.example); '.repeat(16) + 'x=$(echo "$D" | psql -h db.example)',
     ]) {
         expect(verdict(command)).toBe('gate');
     }
+    // More substitutions than the guard traces.
+    expect(verdict(`S='SELECT 1'; D='DROP TABLE users'; ` + 'x=$(echo "$S" | psql -h db.example); '.repeat(16) + 'x=$(echo "$D" | psql -h db.example)')).toBe('block');
     expect(verdict('x=$(cd job; cat ok.sql | psql -h db.example)')).toBe('allow');
     for (const command of [
         `result=$(printf 'SELECT 1;' | psql)`,
@@ -564,8 +551,8 @@ test('deeply nested pipelines and many same-file writes resolve in bounded time'
     }
 });
 
-test('more writes to a SQL file than can be checked make it unknown, so the command gates', () => {
-    expect(verdict(`echo 'DROP TABLE users;' > q.sql; ` + `echo 'SELECT 1;' >> q.sql; `.repeat(65) + 'psql -h db.example -f q.sql')).toBe('gate');
+test('more writes to a SQL file than can be checked make it unknown, so the command is refused', () => {
+    expect(verdict(`echo 'DROP TABLE users;' > q.sql; ` + `echo 'SELECT 1;' >> q.sql; `.repeat(65) + 'psql -h db.example -f q.sql')).toBe('block');
 });
 
 test('readers inside separate $(...) with different env -C directories resolve separately', () => {
@@ -616,7 +603,7 @@ test('text echoed to the terminal is not fed to a client that is not in its pipe
 
 test('after a cd the command implies, a relative file is not read from the starting directory, where it names a different file', () => {
     expect(verdict(`cd ${dir}/job && psql -f ok.sql`)).toBe('allow');
-    expect(evaluateBashCommand(`cd /elsewhere && psql -f bad.sql`, { cwd: dir }).reason).toContain("bad.sql, a file that isn't there yet");
+    expect(evaluateBashCommand(`cd /elsewhere && psql -h db.example -f bad.sql`, { cwd: dir }).reason).toContain("bad.sql, a file that isn't there yet");
 });
 
 test('a SQL client inside a substitution expands its own variables', () => {
@@ -635,9 +622,7 @@ test('a short-option cluster ends at the first option that takes a value', () =>
     expect(verdict(`printf 'SELECT 1' | psql -h db.example -Xc 'DROP TABLE users'`)).toBe('gate');
 });
 
-test('duckdb reads a one-dash long option as a flag, not -c with a value', () => {
-    expect(verdict(`printf 'DROP TABLE users' | duckdb -csv`)).toBe('gate');
-    expect(verdict(`printf 'DROP TABLE users' | duckdb -separator , db.duckdb`)).toBe('gate');
+test('duckdb given -c does not read the pipe', () => {
     expect(verdict(`printf 'DROP TABLE users' | duckdb -c 'SELECT 1'`)).toBe('allow');
 });
 

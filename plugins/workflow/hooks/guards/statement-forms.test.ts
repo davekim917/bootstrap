@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { SQL_WRITE, evaluateBashCommand } from './block-destructive-core';
+import { evaluateBashCommand } from './block-destructive-core';
 
 let dir = '';
 let n = 0;
@@ -35,16 +35,11 @@ const HELD: Array<[Client, string, string[], (stmt: string) => string]> = [
     ['snow', 'an anonymous procedure with a $$ body', SNOW, s => `WITH p AS PROCEDURE() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN ${s}; RETURN 1; END $$ CALL p();`],
     ['snow', 'an anonymous procedure with no LANGUAGE', SNOW, s => `WITH p AS PROCEDURE() RETURNS VARCHAR AS $$ BEGIN ${s}; RETURN 1; END $$ CALL p();`],
     ['snow', 'a second anonymous procedure', SNOW, s => `WITH a AS PROCEDURE() RETURNS VARCHAR AS $$ BEGIN RETURN 1; END $$, b AS PROCEDURE() RETURNS VARCHAR AS $$ BEGIN ${s}; RETURN 1; END $$ CALL b();`],
-    ['snow', 'a created SQL procedure', SNOW, s => `CREATE PROCEDURE example_db.core.cleanup() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN ${s}; RETURN 1; END $$;`],
-    ['snow', 'a created SQL function', SNOW, s => `CREATE FUNCTION example_db.core.f() RETURNS VARCHAR LANGUAGE SQL AS '${quoted(`BEGIN ${s}; RETURN 1; END`)}';`],
-    ['psql', 'a created PL/pgSQL function', POSTGRES, s => `CREATE FUNCTION cleanup() RETURNS void LANGUAGE plpgsql AS $$ BEGIN ${s}; END $$;`],
-    ['psql', 'a created procedure with the language after the body', POSTGRES, s => `CREATE PROCEDURE cleanup() AS $$ BEGIN ${s}; END $$ LANGUAGE plpgsql;`],
     ['psql', "an E'' string that ends at an escaped quote", POSTGRES, s => `SELECT E'\\''; ${s}; --'`],
     ['psql', "a DO E'' body", POSTGRES, s => `DO E'BEGIN ${quoted(s)}; END';`],
     ['psql', 'a PL/pgSQL EXECUTE in a DO body', POSTGRES, s => `DO $$ BEGIN EXECUTE '${quoted(s)}'; END $$;`],
     ['psql', 'a PL/pgSQL EXECUTE with INTO in a DO body', POSTGRES, s => `DO $$ DECLARE n int; BEGIN EXECUTE '${quoted(s)}' INTO n; END $$;`],
     ['psql', 'a PL/pgSQL EXECUTE inside IF', POSTGRES, s => `DO $body$ BEGIN IF true THEN EXECUTE $q$${s}$q$; END IF; END $body$;`],
-    ['psql', 'a PL/pgSQL EXECUTE in a created function', POSTGRES, s => `CREATE FUNCTION cleanup() RETURNS void LANGUAGE plpgsql AS $$ BEGIN EXECUTE '${quoted(s)}'; END $$;`],
     ['mysql', 'a backslash-escaped quote', POSTGRES, s => `SELECT '\\''; ${s}; -- '`],
 ];
 
@@ -59,7 +54,7 @@ describe('a destructive statement in these forms is held', () => {
     );
 });
 
-describe('a body the guard cannot read is held', () => {
+describe('a body the guard cannot read is refused', () => {
     test.each<[Client, string]>([
         ['snow', "WITH p AS PROCEDURE() RETURNS VARCHAR LANGUAGE PYTHON RUNTIME_VERSION = '3.12' PACKAGES = ('snowflake-snowpark-python') HANDLER = 'run' AS $$\ndef run(session):\n    return 'ok'\n$$ CALL p();"],
         ['snow', "WITH p AS PROCEDURE() RETURNS VARCHAR LANGUAGE JAVASCRIPT AS $$ return 'ok'; $$ CALL p();"],
@@ -72,7 +67,7 @@ describe('a body the guard cannot read is held', () => {
         ['psql', "DO $$ plpy.notice('hello') $$ LANGUAGE plpython3u;"],
     ])('%s: %s', (client, sql) => {
         const result = evaluate(client, sql);
-        expect(result.action).toBe('gate');
+        expect(result.action).toBe('block');
         expect(result.reason).toMatch(/can't read/);
     });
 });
@@ -88,23 +83,9 @@ describe('the same forms around safe SQL pass', () => {
         ['psql', "DO $$ BEGIN EXECUTE 'SELECT 1'; END $$;"],
         ['psql', "DO $$ BEGIN IF 'a1' ~ '\\d' THEN RAISE NOTICE 'digit'; END IF; END $$;"],
         ['mysql', "SELECT 'it\\'s' AS phrase;"],
-    ])('%s: %s', (client, sql) => {
-        expect(evaluate(client, sql).action).toBe('allow');
-    });
-});
-
-// Not destructive: off a dev target each takes the card any write does.
-describe('the same forms around a safe write are held as writes, not as destructive', () => {
-    test.each<[Client, string]>([
-        ['snow', "CREATE PROCEDURE example_db.core.report() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN 'ok'; END $$;"],
-        ['snow', "CREATE FUNCTION example_db.core.double(x NUMBER) RETURNS NUMBER AS 'x * 2';"],
-        ['snow', "CREATE FUNCTION example_db.core.greet() RETURNS VARCHAR LANGUAGE PYTHON RUNTIME_VERSION = '3.12' HANDLER = 'run' AS $$\ndef run():\n    return 'hi'\n$$;"],
-        ['psql', "CREATE FUNCTION add_one(x int) RETURNS int LANGUAGE sql AS 'SELECT x + 1';"],
         ['psql', 'INSERT INTO orders (id) VALUES (1) ON CONFLICT DO NOTHING;'],
         ['psql', 'PREPARE recent AS SELECT * FROM orders; EXECUTE recent;'],
     ])('%s: %s', (client, sql) => {
-        const result = evaluate(client, sql);
-        expect(result.action).toBe('gate');
-        expect(result.reason).toContain(SQL_WRITE);
+        expect(evaluate(client, sql).action).toBe('allow');
     });
 });

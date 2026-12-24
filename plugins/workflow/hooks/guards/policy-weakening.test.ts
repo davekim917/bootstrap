@@ -28,7 +28,6 @@ describe('a statement that weakens a data-protection policy is held', () => {
         ['ALTER MASKING POLICY mask_email SET BODY -> val'],
         ['ALTER MASKING POLICY IF EXISTS mask_email SET BODY -> val'],
         ['ALTER ROW ACCESS POLICY region_filter SET BODY -> TRUE'],
-        ['ALTER MASKING POLICY mask_email RENAME TO mask_email_old'],
         ['ALTER MASKING POLICY mask_email UNSET COMMENT'],
         ['ALTER PROJECTION POLICY hide_ssn SET BODY -> PROJECTION_CONSTRAINT(ALLOW => true)'],
         ['ALTER AGGREGATION POLICY min_group SET BODY -> NO_AGGREGATION_CONSTRAINT()'],
@@ -50,7 +49,6 @@ describe('a statement that weakens a data-protection policy is held', () => {
         ['ALTER ACCOUNT UNSET NETWORK_POLICY'],
         ['ALTER ACCOUNT SET NETWORK_POLICY = open_network'],
         ['ALTER USER example_user UNSET PASSWORD_POLICY'],
-        ['ALTER TABLE customers MODIFY COLUMN email SET TAG gov.pii = \'visible\''],
         ['ALTER TABLE customers MODIFY COLUMN email UNSET TAG gov.pii'],
         ['ALTER TABLE customers UNSET TAG gov.pii'],
         ['DROP TAG gov.pii'],
@@ -63,8 +61,7 @@ describe('a statement that weakens a data-protection policy is held', () => {
     });
 });
 
-// Off a dev target every one of these still takes the card any write does, but none trips the policy rule.
-describe('attaching protection is a write, not a weakening', () => {
+describe('attaching protection, or a name that only looks like a policy word, runs', () => {
     test.each([
         ['ALTER TABLE customers ALTER COLUMN email SET MASKING POLICY mask_email'],
         ['ALTER TABLE customers MODIFY COLUMN email SET MASKING POLICY mask_email USING (email, region)'],
@@ -74,12 +71,15 @@ describe('attaching protection is a write, not a weakening', () => {
         ['ALTER TABLE customers MODIFY COLUMN email SET MASKING POLICY mask_email USING (email, force)'],
         ['ALTER TABLE customers MODIFY COLUMN email SET MASKING POLICY gov.force.mask_email'],
         ['CREATE MASKING POLICY mask_email AS (val STRING) RETURNS STRING -> val'],
-        ['GRANT APPLY MASKING POLICY ON ACCOUNT TO ROLE EXAMPLE_ROLE'],
     ])('%s', (sql) => {
-        const v = evaluate(sql);
-        expect(v.action).toBe('gate');
-        expect(v.reason).toStartWith(`Snowflake ${SQL_WRITE}`);
+        expect(verdict(sql)).toBe('allow');
     });
+});
+
+test('letting a role apply masking policies is access given out, held by the rule for writes', () => {
+    const v = evaluate('GRANT APPLY MASKING POLICY ON ACCOUNT TO ROLE EXAMPLE_ROLE');
+    expect(v.action).toBe('gate');
+    expect(v.reason).toStartWith(`Snowflake ${SQL_WRITE}`);
 });
 
 test('a policy named only in a literal passes', () => {

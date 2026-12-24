@@ -68,6 +68,8 @@ const BASH_BLOCK = [
   // Past the expansion cap the guard can't follow it, so it is refused.
   'rm -rf x{1..2000}{,/etc}',
   'echo {9007199254740992..9007199254740993}',
+  // SQL files only known when find runs, on a database not listed as dev.
+  "find . -name '*.sql' -exec psql -h db.example -f {} \\;",
   // A backslash in the command name is removed by bash before lookup (`\\rm` skips an alias).
   '\\rm -rf ~',
   'r\\m -rf ~',
@@ -150,48 +152,36 @@ const BASH_BLOCK = [
   'git wipe -h',
 ];
 
-// Gated (require approval): destructive infra/DB/cloud/IaC/containers/dbt.
-const BASH_GATE = [
-  // Bash joins a backslash-newline before reading the word, inside a command name or argument alike.
-  'terraform\\\n destroy',
-  'terraform \\\n destroy',
-  'terraform\\\n\\\n destroy',
-  'ter\\\nraform destroy',
-  'terraform des\\\ntroy',
-  'sudo\\\n terraform destroy',
-  'x=$(terraform\\\n destroy)',
+// Refused with a way that keeps what would be lost: a push that can drop remote commits, in every spelling.
+const FORCED_PUSH_BLOCK = [
   'git\\\n push --force',
   'git push\\\n --force',
   'git pu\\\nsh --force',
   'git push --for\\\nce origin main',
-  'snow sql -c prod -q "DROP TAB\\\nLE t"',
-  // Single-quoted, the backslash-newline stays as written: nothing destructive, but a statement led by DROP on a
-  // connection not proven dev is a write.
-  "snow sql -c prod -q 'DROP TAB\\\nLE t'",
-  // Not destructive, but a write on a connection not proven dev.
-  'snow sql -c prod -q "alter table prod.orders rename column a to b"',
   'git push --force{,}',
   'git push origin {main,--force}',
-  "psql -h db.example -c {'drop table t',x}",
-  "snow sql -c prod -q {'drop table t',x}",
-  `sql='DROP TABLE t'; psql -h db.example -c "$sql" -v x{1,2}=1`,
   '\\git push --force origin main',
   'sudo --login git push --force origin main',
-  '\\psql -h db.example -c "DROP TABLE x"',
-  'terraform destroy -auto-approve',
-  'psql -h db.example -c "DROP TABLE users"',
-  'snow sql -c prod -q "DROP TABLE prod.orders"',
-  'aws s3 rb s3://prod --force',
-  'gcloud compute instances delete vm-1',
-  'kubectl delete deployment api',
-  'docker rm -f db',
-  'helm uninstall app',
-  'dbt run --full-refresh',
-  // Git remote history mutation (fleet-hardening P2): force push in every
-  // spelling, mirror push, remote-ref deletion / per-ref force refspecs —
-  // including behind git's global options (-C).
   'git push --force origin main',
-  // git clean deletes untracked files outside the trash; only a dry run passes.
+  // Behind git's global options and in a clustered short flag.
+  'git push -f',
+  'git -C /workspace/worktrees/APP push -f origin develop',
+  'git push -uf origin main',
+  'git push -fo note origin main',
+  'git push -- -o +main',
+  'git push origin +main',
+  'git push --mirror backup',
+  // git submodule foreach runs its command in each submodule, and xargs and find -exec run theirs.
+  "git submodule --quiet foreach 'git push --force origin main'",
+  'find . -name repo -exec git push --force origin main \\;',
+  'xargs -I{} git push --force origin {} < branches',
+  "xargs -I{} sh -c 'git push --force origin {}' < list",
+  "printf 'main\\n' | xargs bash -c 'git push --force origin \"$1\"' _",
+  "find . -name x -exec xargs git push --force origin main \\;",
+];
+
+// git clean deletes untracked files outside the trash; only a dry run passes.
+const GIT_CLEAN_BLOCK = [
   'git clean -fdx',
   'git clean -f',
   'git -C repo clean -xdf',
@@ -204,12 +194,51 @@ const BASH_GATE = [
   'git clean -f --e -npattern',
   'git -c clean.requireForce=false --attr-source HEAD clean',
   '/usr/lib/git-core/git-clean -fd',
-  // trash-cli's trash-rm and trash-empty delete from the trash for good. trash-rm parses no options, so its --help
-  // still deletes; only trash-empty's help, version and dry run pass.
+  'git -c clean.requireForce=false --shallow-file /dev/null clean',
+  'X=--no-dry-run; git clean -n $X -f',
+  'git clean -n * -f',
+  'git clean -n {--no-dry-run,a} -f',
+  'printf -- --no-dry-run | xargs git clean -n',
+  // git submodule foreach runs its command in each submodule.
+  "git submodule foreach --recursive 'git clean -fdx'",
+  'git submodule foreach git clean -fdx',
+  'git clean -n ./--no-dry-r[u]n -f',
+  'git clean -f -e -npattern',
+  'git clean -fe -n',
+  'ENV=false git --config-env clean.requireForce=ENV clean',
+  // A global option's value is not git's own -h.
+  'git --namespace -h clean -fd',
+];
+
+// Gated (require approval): production data, databases and services destroyed.
+const BASH_GATE = [
+  // Bash joins a backslash-newline before reading the word, inside a command name or argument alike.
+  'terraform\\\n destroy',
+  'terraform \\\n destroy',
+  'terraform\\\n\\\n destroy',
+  'ter\\\nraform destroy',
+  'terraform des\\\ntroy',
+  'sudo\\\n terraform destroy',
+  'x=$(terraform\\\n destroy)',
+  'snow sql -c prod -q "DROP TAB\\\nLE t"',
+  "psql -h db.example -c {'drop table t',x}",
+  "snow sql -c prod -q {'drop table t',x}",
+  `sql='DROP TABLE t'; psql -h db.example -c "$sql" -v x{1,2}=1`,
+  '\\psql -h db.example -c "DROP TABLE x"',
+  'terraform destroy -auto-approve',
+  "env -S 'terraform destroy -auto-approve'",
+  'terraform "destroy" -auto-approve',
+  'psql -h db.example -c "DROP TABLE users"',
+  'snow sql -c prod -q "DROP TABLE prod.orders"',
+  'aws s3 rb s3://prod --force',
+  'gcloud compute instances delete vm-1',
+  'helm uninstall app',
+  'dbt run --full-refresh',
+  // trash-cli's trash-rm and trash-empty delete from the trash for good. trash-rm parses no options, so a name beside
+  // --help is still deleted; only trash-empty's help, version and dry run pass.
   'trash-rm /workspace/agent/key.p8',
   'trash-rm key.p8',
   'trash-rm key.p8 --help',
-  'trash-rm --help',
   'trash-empty',
   'trash-empty 30',
   '/usr/bin/trash-empty -f',
@@ -219,117 +248,14 @@ const BASH_GATE = [
   'trash-empty --trash X --version',
   'trash-empty -h --trash-dir=/x',
   'find . -name key.p8 -exec trash-rm {} +',
-  'git -c clean.requireForce=false --shallow-file /dev/null clean',
-  'X=--no-dry-run; git clean -n $X -f',
-  // git submodule foreach runs its command in each submodule.
-  "git submodule foreach --recursive 'git clean -fdx'",
-  'git submodule foreach git clean -fdx',
-  "git submodule --quiet foreach 'git push --force origin main'",
-  'git clean -n * -f',
-  'git clean -n {--no-dry-run,a} -f',
-  'git clean -n ./--no-dry-r[u]n -f',
-  'git clean -f -e -npattern',
-  'git clean -fe -n',
-  'ENV=false git --config-env clean.requireForce=ENV clean',
-  // A global option's value is not git's own -h.
-  'git --namespace -h clean -fd',
-  // A subcommand git doesn't ship runs an alias, however it was defined.
-  "git -c alias.wipe='clean -fd' wipe",
-  'git lfs push origin main',
-  'git filter-repo --path src',
-  // A moved exec path decides what even git's own script commands run (an alias where one is missing).
-  'GIT_EXEC_PATH=/tmp/empty git submodule update',
-  'git --exec-path=/tmp/empty submodule x',
-  // Config that changes what a later, ordinary-looking git command runs, written by git or handed to it.
-  "git config alias.p 'push --force'",
-  "git config --global alias.wipe '!git clean -fdx'",
-  'git config set alias.st status',
-  'git config --rename-section stash alias',
-  'git config remote.origin.mirror true',
-  "git config remote.origin.push '+refs/heads/*:refs/heads/*'",
-  "git config core.sshCommand 'ssh -i key'",
-  'git config core.pager less',
-  'git -c remote.origin.mirror=true push origin',
-  "git -c core.sshCommand='ssh -i key' fetch",
-  'git -c core.pager=less log',
-  'git --config-env=core.pager=PAGER_CMD log',
-  'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.mirror GIT_CONFIG_VALUE_0=true git push origin',
-  'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.mirror GIT_CONFIG_VALUE_0=true; git push origin',
-  'declare -x GIT_CONFIG_KEY_0=remote.origin.mirror; git push origin',
-  'GIT_CONFIG_KEY_0=remote.origin.mirror; export GIT_CONFIG_KEY_0; git push origin',
-  'export GIT_CONFIG_KEY_0=$(cat key.txt); git push origin',
-  "export GIT_CONFIG_PARAMETERS=\"'remote.origin.mirror'='true'\"; git push origin",
-  'git remote add --mirror=push backup https://example.com/r.git',
-  'git clone --mirror https://example.com/r.git',
-  'git clone -c remote.origin.mirror=true https://example.com/r.git',
-  'git clone --config=alias.st=status https://example.com/r.git',
-  'git remote -v add --mirror=push backup https://example.com/r.git',
-  // Options read as git's parse-options reads them: a short one in a cluster, a long one abbreviated.
-  'git clone -4c remote.origin.mirror=true https://example.com/r.git',
-  'git clone --conf=alias.st=status https://example.com/r.git',
-  'git clone --mirr https://example.com/r.git',
-  'git remote add --mirr=push backup https://example.com/r.git',
-  // A value that starts with a dash is still the value.
-  "git config set alias.x '-c core.pager=less log'",
-  "git config set core.pager '-R'",
-  // The key comes first in every git config write.
-  'git config --replace-all alias.x status old',
-  // A word the guard can't resolve before the first name may shift the key, so every name is read as the key.
-  'git config $OPT user.name alias.x',
-  'git config "$F" core.pager less',
-  'git config set $OPT user.name alias.x',
-  // An option's value from a variable doesn't move the key.
-  'git config -f "$F" core.pager less',
-  // An option the line doesn't show may be --add, so one name alone isn't known to be a read.
-  'git config -$X alias.x',
-  // A command substitution in an option's value can split into the key, so the words it shows are read as names.
-  "git config --type $(printf 'path alias.x') '!cmd'",
-  "git config --type `printf 'path alias.x'` '!cmd'",
-  "git -c $(printf 'core.sshCommand=evil') fetch",
-  // git config whose words a runner fills in where the guard can't see them.
-  "printf '%s\\n' 'alias.st status' 'alias.co checkout' | xargs -n2 git config --local",
-  "find . -name '*.cfg' -exec git config {} status \\;",
-  // parallel quotes each replacement string into one word, so a write takes two of them, or -X.
-  'parallel git config --local {1} {2} ::: alias.st ::: status',
-  'parallel -X git config --local {} ::: alias.st status',
-  // More than one argument a run: -m, or -n above 1, even with -n1 before -m.
-  'parallel -n2 git config --local ::: alias.st status',
-  'parallel -m git config --local ::: alias.st status',
-  'parallel -n1 -m git config --local ::: alias.st status',
-  'parallel --max-args=2 git config --local ::: alias.st status',
-  'parallel --max-lines=1 git config --local ::: alias.st status',
-  'parallel --xargs git config --local ::: alias.st status',
-  // -s implies -X, a -- word matches any name in any case or cut short, and -X still counts after an option's value.
-  'parallel -s 100 git config --local ::: alias.st status',
-  'parallel --XARGS git config --local ::: alias.st status',
-  'parallel --n=2 git config --local ::: alias.st status',
-  'parallel --S 100 git config --local ::: alias.st status',
-  'parallel --maxargs=2 git config --local ::: alias.st status',
-  'parallel -e EOF -X git config --local {} ::: alias.st status',
-  'parallel -a keys.txt -X git config --local',
-  // An unquoted variable, or an array's elements, can be a key and its value.
-  "printf '%s\\n' user.name | while read -r key; do git config --local $key; done",
-  'mapfile -t keys < keys.txt; git config --local "${keys[@]}"',
-  // Unbounded, xargs hands git config a key and a value, and so does one line under -L1.
-  "printf '%s\\n' 'alias.st status' | xargs git config --local",
-  "printf '%s\\n' 'alias.st status' | xargs -L1 git config --local",
-  'printf "alias.st status\\n" | while read k v; do git config --local "$k" "$v"; done',
-  'git push -f',
-  'git -C /workspace/worktrees/APP push -f origin develop',
-  // Spellings that once slipped through: a clustered short flag, AWS global
-  // options before the service, a command inside $(…) or an assignment's value,
-  // and SQL in a multi-line quoted argument.
-  'git push -uf origin main',
-  'git push -fo note origin main',
-  'git push -- -o +main',
+  // A global option before the service, a command inside $(…) or an assignment's value, and SQL in a multi-line quoted
+  // argument.
   'aws --profile prod s3 rm s3://bucket/key',
   'echo $(psql -h db.example -c "DROP TABLE users")',
   'X=$(snow sql -c prod -q "DROP TABLE prod.orders")',
   'snow sql -c prod -q "select 1;\ndrop table prod.orders"',
-  // Places bash runs a command that the walker once skipped: if/while/until
-  // conditions, case arms and subjects, redirect targets, unquoted heredoc
-  // bodies, ${x:-…} operands, array elements, [[ ]], $(( )) and the command
-  // name itself.
+  // Places bash runs a command: if/while/until conditions, case arms and subjects, redirect targets, unquoted heredoc
+  // bodies, ${x:-…} operands, array elements, [[ ]], $(( )) and the command name itself.
   'if psql -h db.example -c "DROP TABLE users"; then :; fi',
   'while psql -h db.example -c "DROP TABLE users"; do :; done',
   'until psql -h db.example -c "DROP TABLE users"; do :; done',
@@ -343,8 +269,7 @@ const BASH_GATE = [
   '[[ -n $(psql -h db.example -c "DROP TABLE users") ]]',
   'echo $(( $(psql -h db.example -c "DROP TABLE users") ))',
   'if $(psql -h db.example -c "DROP TABLE users"); then :; fi',
-  // SQL the scanner once could not see: glued option values, stdin, files
-  // written in the same command, includes, templates, scripting blocks.
+  // SQL in glued option values, stdin, files written in the same command, includes, templates and scripting blocks.
   'snow sql -c prod --query="drop table prod.orders"',
   'snow sql -c prod -q"drop table prod.orders"',
   'psql -h db.example -c"drop table users"',
@@ -355,76 +280,18 @@ const BASH_GATE = [
   "cat > x.sql <<'EOF'\ndrop table users;\nEOF\nsnow sql -c prod -f x.sql",
   'snow sql -c prod -q "begin drop table prod.orders; end"',
   'psql -h db.example -c "DO $$ BEGIN DROP TABLE users; END $$"',
-  'snow sql -c prod -q "alter table prod.orders swap with prod.orders_new"',
-  'snow sql -c prod -q "alter table prod.orders rename to prod.orders_old"',
   'snow sql -c prod -q "grant ownership on table prod.orders to role r"',
-  'git push --prune origin',
   'echo "drop table users" | psql -h db.example',
   'psql -h db.example -c "DO LANGUAGE plpgsql $$ BEGIN DROP TABLE users; END $$"',
   'psql -h db.example -cDROP\\ TABLE\\ users',
   "psql -h db.example -c \"DO $$ BEGIN RAISE EXCEPTION 'x'; EXCEPTION WHEN OTHERS THEN DROP TABLE users; END $$\"",
   "sql='DROP TABLE users'; psql -h db.example <<< \"$sql\"",
   'psql -h db.example -c "-- note; with a semicolon\ndrop table users"',
-  'git push --mirror backup',
-  'git push origin --delete feature-x',
-  'git push origin :feature-x',
-  'git push origin +main',
   // What xargs or find -exec runs needs approval on the same terms as at top level.
-  'find . -name repo -exec git push --force origin main \\;',
-  'xargs -I{} git push --force origin {} < branches',
-  "xargs -I{} sh -c 'git push --force origin {}' < list",
   "find . -name '*.sql' -exec psql -c 'DROP TABLE users' \\;",
   'xargs -n1 terraform destroy -auto-approve < dirs',
-  "printf 'main\\n' | xargs bash -c 'git push --force origin \"$1\"' _",
-  "printf 'destroy\\n' | xargs terraform",
-  "printf \"'-c' 'rm -rf /tmp/x'\\n\" | xargs sh",
-  "find destroy -maxdepth 0 -exec terraform {} \\;",
-  "find . -name '*.sh' -exec bash {} \\;",
-  "printf '%s\\n' --force | xargs git push origin main",
-  // An appended branch name of `+main` or `--force` force-pushes, so pushing what xargs reads needs approval.
-  'xargs -r git push origin < branches',
-  "printf '%s\\n' 'push --force origin main' | xargs git -C /prod",
-  "printf x | xargs bash -O extglob",
-  "printf '%sI' --force | xargs -dI git push origin main",
-  "printf '%s\\n' 'rm s3://prod --recursive' | xargs aws s3",
-  // xargs input, or a find match, that names the command: a wrapper or executor left without one, or `{}` in its place.
-  "printf '%s\\n' rm /home/user/data | xargs xargs -a /dev/null",
-  "printf '%s\\n' rm -rf /home/user/data | xargs env",
-  "printf '%s\\n' rm -rf /home/user/data | xargs sudo -u app",
-  "printf '%s\\n' rm -rf /home/user/data | xargs timeout 5",
-  "printf '%s\\n' x | xargs -I{} {} rm -rf /home/user/data",
-  "printf '%s\\n' rm | xargs -I{} env {} -rf /home/user/data",
-  "printf -- '-delete\\n' | xargs find /home/user/data",
-  "find . -name x -exec env {} \\;",
-  // xargs adds what it reads to a shell's positional words, so `"$@"` there is filled at run time.
-  "printf '%s\\n' destroy | xargs sh -c 'terraform \"$@\"' _",
-  "printf '%s\\n' destroy | xargs sh -c 'terraform $1' _",
-  "printf '%s\\n' --force | xargs sh -c 'git push origin main \"$@\"' _",
-  "printf '%s\\n' --force | xargs -I{} sh -c 'git push {} origin main'",
-  "printf '%s\\n' --force | xargs -I{} git push {} origin main",
-  // Appending, xargs input can complete a multi-word CLI operation; substituted, it can put --force in place.
-  'xargs -I{} git push origin {} < branches',
-  'xargs -a /dev/null xargs -a /dev/null xargs -a /dev/null xargs -a /dev/null xargs -a /dev/null xargs -a /dev/null terraform destroy',
   "printf 'x' | xargs -I{} xargs psql -c 'DROP TABLE users'",
-  "find . -name x -exec xargs git push --force origin main \\;",
-  // A word xargs reads or find matches is tried in every place it lands, as any word that makes the command need
-  // approval: part of a word, a shell positional, a whole operation, or the environment.
-  "printf '%s\\n' force | xargs -I{} git push --{} origin main",
-  "printf '%s\\n' 'system prune' | xargs docker",
-  'printf FLUSHALL | xargs redis-cli',
-  "find destroy -maxdepth 0 -exec sh -c 'terraform \"$1\"' _ {} \\;",
-  'printf -- --no-dry-run | xargs git clean -n',
-  "xargs -I{} psql -c 'select count(*) from {}' < tables",
-  "find . -name '*.sql' -exec psql -f {} \\;",
-  "printf '%s\\n' x | xargs -I{} env PATH={} git status",
-  "xargs -I{} sh -c '{}' < cmds",
-  "printf ALL | xargs -I{} redis-cli FLUSH{}",
-  "printf ce | xargs -I{} git push --for{} origin main",
-  // The words xargs appends may first fill a wrapper's option values, then name the command.
-  "printf '5 rm -rf /etc\\n' | xargs timeout",
-  "printf '%s\\n' '/ rm -rf /etc' | xargs env -C",
-  "printf '%s\\n' 'root rm -rf /etc' | xargs sudo -u",
-  "printf '%s\\n' 'KILL 5 rm -rf /etc' | xargs timeout -s",
+  // A word xargs reads could undo the dry run.
 ];
 
 // Allowed: safe / ephemeral. The git rows pin the DELIBERATE non-gates:
@@ -661,14 +528,26 @@ describe('parity contract — destructive bash', () => {
   for (const cmd of BASH_BLOCK) {
     it(`blocks: ${cmd}`, () => expect(evaluateBashCommand(cmd).action).toBe('block'));
   }
-  // A gated row is held by the rule it was written for: only these two are held as writes, so a broken destructive rule
-  // can't pass behind the card every write takes.
-  const WRITE_ONLY = new Set(["snow sql -c prod -q 'DROP TAB\\\nLE t'", 'snow sql -c prod -q "alter table prod.orders rename column a to b"']);
+  for (const cmd of FORCED_PUSH_BLOCK) {
+    it(`refuses a forced push: ${cmd}`, () => {
+      const verdict = evaluateBashCommand(cmd);
+      expect(verdict.action).toBe('block');
+      expect(verdict.reason).toContain('--force-with-lease');
+    });
+  }
+  for (const cmd of GIT_CLEAN_BLOCK) {
+    it(`refuses git clean: ${cmd}`, () => {
+      const verdict = evaluateBashCommand(cmd);
+      expect(verdict.action).toBe('block');
+      expect(verdict.reason).toContain('trash <path>');
+    });
+  }
+  // A broken destructive rule must not pass behind the hold a plain write takes.
   for (const cmd of BASH_GATE) {
     it(`gates: ${cmd}`, () => {
       const verdict = evaluateBashCommand(cmd);
       expect(verdict.action).toBe('gate');
-      expect(verdict.reason?.includes(SQL_WRITE) ?? false).toBe(WRITE_ONLY.has(cmd));
+      expect(verdict.reason).not.toContain(SQL_WRITE);
     });
   }
   for (const cmd of BASH_ALLOW) {

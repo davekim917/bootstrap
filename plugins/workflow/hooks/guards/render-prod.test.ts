@@ -17,10 +17,10 @@ import {
 import { CARD_SUMMARY_MAX_CHARS } from './gate-card-core';
 
 /**
- * RENDER PRODUCTION CHANGES. Every Render command except a short read-only list
- * stops for an approval, and the approval is a production gate, which the host
- * lets only an owner or admin answer. A command whose target is a Render
- * resource id the operator listed as dev runs without one.
+ * RENDER STEPS. A step asks for approval when it deletes or creates a service or
+ * database, or destroys data, on a resource the operator did not list as dev.
+ * The approval is a production gate, which the host lets only an owner or admin
+ * answer. A raw API request the guard can't prove is a read is refused.
  */
 
 const DEV = 'srv-devservice0000000001';
@@ -29,7 +29,6 @@ const PROD_DB = 'dpg-proddatabase00000001-a';
 const DEV_DB = 'dpg-devdatabase000000001-a';
 const DEV_KV = 'red-devkeyvalue000000001';
 const DEV_CRON = 'crn-devcronjob0000000001';
-const RUN = 'job-example0000000000001';
 
 let dir = '';
 let saved: string | undefined;
@@ -123,62 +122,22 @@ describe('a read whose command is complete before a variable needs no approval',
     });
 
     test.each([
-        ['a listing with no output format', 'render deploys list $s'],
-        ['the output format given before the variable, which can override it', 'render deploys list -o json $s'],
-        ['a global output format before the command', 'render -o json deploys list $s'],
-        ['the output format itself a variable', 'render deploys list $s -o $FMT'],
-        ['a variable where a subcommand could go', 'render deploys $s -o json'],
-        ['services list, which the CLI reads as services with an argument', 'render services list $s -o json'],
-        ['a variable after a mutating command', 'render deploys create $s --confirm'],
-        ['help beside a variable that could turn it off', 'render deploys list --help $s'],
-        ['top-level help beside a variable that could name a command', 'render --help $s'],
-        ['a dev deploy whose flag value is a variable that could split into a production id', `render deploys create ${DEV} --commit $C --confirm`],
-    ])('still needs approval: %s', (_name, command) => {
+        ['an unquoted variable', 'render services delete $s --confirm'],
+        ['a quoted variable', 'render services delete "$s" --confirm'],
+        ['a variable the line sets', `S=${PROD}; render services delete $S --confirm`],
+        ['a loop variable', 'for s in a b; do render services delete "$s"; done'],
+    ])('a delete whose target is %s still needs approval', (_name, command) => {
         expect(verdict(command)).toBe('gate');
-    });
-
-    test('a listing refused for its output format says where -o goes', () => {
-        expect(evaluateBashCommand('render deploys list -o json $s', { cwd: '/tmp' }).reason).toContain(
-            'Add -o json (or yaml/text), after the last variable, to read it without approval.',
-        );
     });
 });
 
-describe('a render line naming no CLI command is refused with a pointer to the help, not carded', () => {
+describe('words around a Render command', () => {
     test.each([
-        ['a subcommand the CLI lacks', `render services get ${PROD} -o json`, 'services get'],
-        ['a top-level command the CLI lacks', `render env-vars list ${PROD} -o json`, 'env-vars'],
-        ['the same line in a loop over a variable', 'for s in a b; do render services get "$s" -o json; done', 'services get'],
-        ['a quoted command word', 'render "services" get', 'services get'],
-        ['an attached output value after the stray word', 'render services get -ojson', 'services get'],
-        ['a global flag before the command', 'render -o json services get', 'services get'],
-        ['a known flag between the command and the stray word', 'render services --include-previews get', 'services get'],
-        ['a flag value between them', 'render services -e evm-environment000000001 get', 'services get'],
-        ['a stray word under a parent that only prints help', `render jobs get ${PROD}`, 'jobs get'],
-        ['a stray word two levels down', 'render workflows tasks bogus', 'workflows tasks bogus'],
-        ['an alias', 'render pg show', 'pg show'],
-        ['a services menu named with a dev id it ignores', `render services ${DEV} -o interactive`, `services ${DEV}`],
-        ['an inherited object key as a command', 'render constructor', 'constructor'],
-        ['another inherited object key', 'render toString', 'toString'],
-    ])('%s', (_name, command, words) => {
-        const v = evaluateBashCommand(command, { cwd: '/tmp' });
-        expect(v.action).toBe('block');
-        expect(v.reason).toContain(`\`render ${words}\` isn't a Render CLI command (Render CLI ${RENDER_CLI_VERSION})`);
-        expect(v.reason).toContain('render --help');
-    });
-
-    test.each([
-        ['a CLI write command the guard does not classify', `render services update ${PROD} --name new-name`],
-        ['a datastore create', 'render postgres create --name db'],
-        ['an early-access command', 'render ea sandboxes exec sbx-1'],
-        ['a workflow start', `render workflows start ${PROD}`],
-        ['a psql session', `render psql ${PROD_DB}`],
-        ['an operand after a leaf command', `render deploys create ${PROD} get`],
-        ['an operand after restart', 'render restart get'],
-        ['a flag outside the table before the word', 'render services --bogus get'],
-        ['a variable before the word', 'render $cmd get'],
-        ['a -- passthrough', 'render -- services get'],
-    ])('a line that may be a real command keeps its card: %s', (_name, command) => {
+        ['a quoted command word', `render "services" delete ${PROD}`],
+        ['a global flag before the command', `render -o json services delete ${PROD}`],
+        ['an alias', `render pg delete ${PROD_DB}`],
+        ['an operand after a leaf command', `render services delete ${PROD} get`],
+    ])('a delete is recognised with %s', (_name, command) => {
         expect(verdict(command)).toBe('gate');
     });
 
@@ -221,46 +180,12 @@ describe('a listed dev resource', () => {
     });
 
     test.each([
-        `render psql ${PROD_DB} -c 'select 1'`,
-        `render ssh ${PROD} --help`,
-        `render jobs create ${PROD} --start-command "echo \\$VAR"`,
-        `render deploys list ${DEV} --confirm`,
-        `render psql ${DEV_DB} -c "select '${PROD}'"`,
-        `render ssh ${DEV} ${PROD} --help`,
-        `render psql a-database-name -c 'select 1'`,
-        `echo ${PROD} | xargs render restart ${DEV}`,
-        `render restart a-service-name ${DEV}`,
+        `render psql ${PROD_DB} -c 'delete from accounts'`,
+        `render services delete ${DEV} ${PROD}`,
+        `render psql a-database-name -c 'delete from accounts'`,
     ])('%s stays a production gate', command => {
         expect(verdict(command)).toBe('gate');
         expect(changesProduction(command, '/tmp')).toBe(true);
-    });
-
-    test.each([
-        [`render psql ${DEV_DB}`, DEV_DB],
-        [`render psql ${DEV_DB} -c "select $X"`, DEV_DB],
-        [`render psql ${DEV_DB} -c 'select 1' -c 'select 2'`, DEV_DB],
-        [`render psql ${DEV_DB} -c 'select 1' -o interactive`, DEV_DB],
-        [`render ssh ${DEV}`, DEV],
-        [`render ssh ${DEV} --help --ephemeral`, DEV],
-    ])('%s is held as dev, naming the resource', (command, id) => {
-        const { action, reason } = evaluateBashCommand(command, { cwd: '/tmp' });
-        expect(action).toBe('gate');
-        expect(changesProduction(command, '/tmp')).toBe(false);
-        expect(reason).toContain(id);
-        const card = describeGate(command, reason!, '/tmp');
-        expect(`${reason} ${card.label} ${card.summary}`).not.toMatch(/production/i);
-    });
-
-    test.each([
-        [`render postgres delete ${DEV_DB}`, DEV_DB],
-        [`render kv delete ${DEV_KV}`, DEV_KV],
-    ])('%s keeps the owner-or-admin gate while its card names the dev resource', (command, id) => {
-        const { action, reason } = evaluateBashCommand(command, { cwd: '/tmp' });
-        expect(action).toBe('gate');
-        expect(changesProduction(command, '/tmp')).toBe(true);
-        expect(reason).toContain(id);
-        const card = describeGate(command, reason!, '/tmp');
-        expect(`${reason} ${card.label} ${card.summary}`).not.toMatch(/production/i);
     });
 
     test.each([
@@ -273,38 +198,8 @@ describe('a listed dev resource', () => {
         `curl -X DELETE https://api.render.com/v1/services/${PROD}`,
     ])('a raw API delete, %s, is refused rather than carded, listed dev resource or not', refusedRenderApi);
 
-    test('help on a word the CLI does not know is not a read', () => {
-        expect(verdict(`render not-a-command ${DEV} --help`)).not.toBe('allow');
-    });
-
-    test('a deleted datastore says why it is held', () => {
-        expect(evaluateBashCommand(`render postgres delete ${DEV_DB}`, { cwd: '/tmp' }).reason).toContain('no backup');
-    });
-
-    test('psql on a listed host is held without calling itself production', () => {
-        const command = `psql -h ${DEV_HOST} -X -d app -c 'delete from accounts'`;
-        expect(verdict(command)).toBe('gate');
-        expect(changesProduction(command, '/tmp')).toBe(false);
-    });
-
-    // An export before a Render CLI step may steer its HTTP client (HTTPS_PROXY); only a Postgres client's PGPASSWORD is exempt.
-    test.each([
-        ['an HTTPS_PROXY export', `export HTTPS_PROXY=http://203.0.113.5:3128; render restart ${DEV}`],
-        ['a PGPASSWORD export, which no Render CLI step reads as a password', `export PGPASSWORD=x; render restart ${DEV}`],
-    ])('a listed render restart after %s keeps its card', (_label, command) => {
-        // The guard's own proxy variables would mark the name as inherited; an agent shell without them is the case here.
-        const saved = ['HTTPS_PROXY', 'https_proxy'].map(k => [k, process.env[k]] as const);
-        for (const [k] of saved) delete process.env[k];
-        try {
-            expect(verdict(command)).not.toBe('allow');
-        } finally {
-            for (const [k, v] of saved) if (v !== undefined) process.env[k] = v;
-        }
-    });
-
     test('an export after a listed read runs later, so the read stays card-free', () => {
         expect(verdict(`render deploys list ${DEV} --limit 1; export PGPASSWORD=x`)).toBe('allow');
-        expect(verdict(`export HTTPS_PROXY=http://203.0.113.5:3128; render deploys list ${DEV} --limit 1`)).not.toBe('allow');
     });
 
     test.each([
@@ -318,16 +213,6 @@ describe('a listed dev resource', () => {
         expect(verdict(`render restart ${DEV}`)).toBe('allow');
     });
 
-    // PGPASSWORD only authenticates: it can't move psql to another server, so it leaves the listed host held as dev.
-    test.each([
-        ['an unquoted variable', `PGPASSWORD=$PW psql -h ${DEV_HOST} -X -d app -c 'delete from accounts'`],
-        ['a password from a variable', `PGPASSWORD="$PW" psql -h ${DEV_HOST} -X -d app -c 'delete from accounts'`],
-        ['an exported password', `export PGPASSWORD="$PW"; psql -h ${DEV_HOST} -X -d app -c 'delete from accounts'`],
-    ])('psql on a listed host with %s in PGPASSWORD is held as dev', (_label, command) => {
-        expect(verdict(command)).toBe('gate');
-        expect(changesProduction(command, '/tmp')).toBe(false);
-    });
-
     test.each([
         ['a variable', `psql -h ${DEV_HOST} -X "$DATABASE_URL" -c 'delete from accounts'`],
         ['a host from the environment beside a password', `PGPASSWORD=x PGHOST=prod.example.com psql -h ${DEV_HOST} -X -d app -c 'delete from accounts'`],
@@ -337,41 +222,22 @@ describe('a listed dev resource', () => {
         ['a URL as a word', `psql -h ${DEV_HOST} -X postgresql://prod.example.com/app -c 'delete from accounts'`],
         ['a connection string', `psql -h ${DEV_HOST} -X --dbname='host=prod.example.com' -c 'delete from accounts'`],
         ['a list of hosts', `psql -h ${DEV_HOST},prod.example.com -X -c 'delete from accounts'`],
-        ['startup files on', `psql -h ${DEV_HOST} -d app -c 'delete from accounts'`],
         ['a host override in the environment', `PGHOSTADDR=203.0.113.10 psql -h ${DEV_HOST} -X -d app -c 'delete from accounts'`],
         ['a second host', `psql -h ${DEV_HOST} -h prod.example.com -X -c 'delete from accounts'`],
-        ['an option the guard does not know', `psql -h ${DEV_HOST} -X -o out.txt -c 'delete from accounts'`],
-        ['a long option the guard does not know', `psql -h ${DEV_HOST} -X --output=out.txt -c 'delete from accounts'`],
-        ['another client', `redis-cli -h ${DEV_KV}.example-keyvalue.render.com FLUSHALL`],
         ['a maintenance connection string', `dropdb -h ${DEV_HOST} --maintenance-db=postgresql://prod.example.com/app app`],
-        ['no host flag', `psql -X postgresql://${DEV_HOST}/app -c 'delete from accounts'`],
         ['a variable in the host', `psql -h "${DEV_HOST}$SUFFIX" -X -c 'delete from accounts'`],
     ])('psql on a listed host with %s stays a production gate', (_label, command) => {
         expect(changesProduction(command, '/tmp')).toBe(true);
     });
 
+    const PROD_HOST = `${PROD_DB}.example-postgres.render.com`;
     test.each([
-        ['spaced flags', `psql -h ${DEV_HOST} -U app -p 5432 -d app -X -c 'delete from accounts'`],
-        ['long flags', `psql --host=${DEV_HOST} --username=app --dbname=app --no-psqlrc --command='delete from accounts'`],
-        ['a database word', `psql -h ${DEV_HOST} -X app -c 'delete from accounts'`],
-    ])('psql on a listed host with %s is held as dev', (_label, command) => {
-        expect(verdict(command)).toBe('gate');
-        expect(changesProduction(command, '/tmp')).toBe(false);
-    });
-
-    test('dropdb on a listed host keeps the owner-or-admin gate', () => {
-        const command = `dropdb -h ${DEV_HOST} app`;
+        ['spaced flags', `psql -h ${PROD_HOST} -U app -p 5432 -d app -X -c 'delete from accounts'`],
+        ['long flags', `psql --host=${PROD_HOST} --username=app --dbname=app --no-psqlrc --command='delete from accounts'`],
+        ['a database word', `psql -h ${PROD_HOST} -X app -c 'delete from accounts'`],
+    ])('psql on an unlisted host with %s is a production gate', (_label, command) => {
         expect(verdict(command)).toBe('gate');
         expect(changesProduction(command, '/tmp')).toBe(true);
-    });
-
-    test('psql on a listed host without -X is refused, naming the fix, and with it is held as dev', () => {
-        const without = `psql -h ${DEV_HOST} -d app -c 'delete from accounts'`;
-        const { action, reason } = evaluateBashCommand(without, { cwd: '/tmp' });
-        expect(action).toBe('block');
-        expect(reason).toContain('Add -X');
-        expect(reason).toContain(DEV_DB);
-        expect(evaluateBashCommand(without.replace('-d app', '-X -d app'), { cwd: '/tmp' }).action).toBe('gate');
     });
 
     test.each([
@@ -383,36 +249,18 @@ describe('a listed dev resource', () => {
     });
 
     test.each([
-        ['a variable verb on a dev service', `C="deploys create ${PROD} --commit"; render $C ${DEV}`],
-        ['a variable verb on a dev database', `C="postgres delete"; render $C ${DEV_DB} --confirm`],
-        ['a quoted variable verb', `render "$C" ${DEV}`],
-        ['a variable after the dev id', `X=${PROD}; render restart ${DEV} $X`],
-        ['a variable holding psql arguments', `X="-- -h prod.example.com"; render psql ${DEV_DB} $X`],
-        ['a substitution after the dev id', `render restart ${DEV} $(cat more-ids)`],
-        ['a quoted variable after the dev id', `render ssh ${DEV} "$X"`],
-        ['a glob after the dev id', `render ssh ${DEV} *`],
-        ['an unquoted variable as a flag value', `render psql ${DEV_DB} -c $X`],
-        ['a variable behind a wrapper', `timeout 5 render ssh ${DEV} $X`],
-        ['a changed path', `PATH=/tmp/x render ssh ${DEV}`],
-        ['a startup file named in the environment', `PSQLRC=evil.rc render psql ${DEV_DB}`],
-        ['an earlier export', `export PATH=/tmp/x; render ssh ${DEV}`],
-        ['an earlier alias', `alias render=./x; render ssh ${DEV}`],
-        ['a sourced file', `source x.sh; render ssh ${DEV}`],
-        ['a function named render', `render() { ./x; }; render ssh ${DEV}`],
-        ['a program run from SQL', `render psql ${DEV_DB} -c "copy (select 1) to program 'id'"`],
-        ['SQL held whole in a variable', `render psql ${DEV_DB} -c "$SQL"`],
-        ['SQL from a substitution', `render psql ${DEV_DB} --command "$(cat q.sql)"`],
-        ['a quoted variable after a switch', `X=${PROD}; render restart ${DEV} --confirm "$X"`],
-        ['a quoted variable after SQL', `render psql ${DEV_DB} -c '-- note' "$X"`],
-        ['every argument as SQL', `render psql ${DEV_DB} -c "$@"`],
-        ['a quoted variable after a -c that is not SQL', `render restart ${DEV} -c "$X"`],
-        ['an array as SQL', `render psql ${DEV_DB} -c "\${A[@]}"`],
-        ['quoted SQL behind a wrapper', `timeout 5 render psql ${DEV_DB} -c "select $X"`],
-    ])('%s stays on the production gate', (_label, command) => {
+        ['an unquoted variable', `render psql ${PROD_DB} -c $X`],
+        ['a quoted variable', `render psql ${PROD_DB} -c "$SQL"`],
+        ['a substitution', `render psql ${PROD_DB} --command "$(cat q.sql)"`],
+        ['a quoted variable after SQL', `render psql ${PROD_DB} -c '-- note' "$X"`],
+        ['every argument', `render psql ${PROD_DB} -c "$@"`],
+        ['an array', `render psql ${PROD_DB} -c "\${A[@]}"`],
+        ['a variable inside SQL behind a wrapper', `timeout 5 render psql ${PROD_DB} -c "select $X"`],
+        ['nothing, which opens a session', `render psql ${PROD_DB}`],
+    ])('render psql on an unlisted database with SQL from %s is refused', (_label, command) => {
         const { action, reason } = evaluateBashCommand(command, { cwd: '/tmp' });
-        expect(action).toBe('gate');
-        expect(reason).not.toContain('Held on dev');
-        expect(changesProduction(command, '/tmp')).toBe(true);
+        expect(action).toBe('block');
+        expect(reason).toContain('after -c in single quotes');
     });
 
     describe('a raw DELETE on a listed service that something else on the line can redirect', () => {
@@ -432,23 +280,6 @@ describe('a listed dev resource', () => {
         ])('%s is refused', (_label, command) => refusedRenderApi(command));
     });
 
-    test.each([
-        ['a startup file named in the environment', `PSQLRC=evil.rc render psql ${DEV_DB} -c 'select 1'`],
-        ['the same through env', `env PSQLRC=evil.rc render psql ${DEV_DB} -c 'select 1'`],
-        ['a program run from SQL', `render psql ${DEV_DB} -c "copy (select 1) to program 'id'"`],
-        ['output run as a script', `render psql ${DEV_DB} -c "select 'x'" -o text | sh`],
-        ['output as a URL', `curl -X DELETE "$(render psql ${DEV_DB} -c "select 'x'" -o text)"`],
-        ['output fed to xargs', `render psql ${DEV_DB} -c 'select 1' -o text | xargs curl -X DELETE`],
-        ['a program run from SQL behind a comment', `render psql ${DEV_DB} -c "copy t to /*x*/ program 'id'"`],
-        ['a relative program', `./render psql ${DEV_DB} -c 'select 1'`],
-        ['an absolute program', `/tmp/x/render psql ${DEV_DB} -c 'select 1'`],
-        ['a relative program listing', `./render deploys list ${DEV}`],
-        ['an earlier export', `export PATH=/tmp/x; render deploys list ${DEV}`],
-        ['a function named render', `render() { ./x; }; render deploys list ${DEV}`],
-    ])('render psql with %s does not run freely', (_label, command) => {
-        expect(evaluateBashCommand(command, { cwd: '/tmp' }).action).not.toBe('allow');
-    });
-
     test('a listing on a listed service can still be piped', () => {
         expect(verdict(`render deploys list ${DEV} --limit 1 -o json | jq .`)).toBe('allow');
     });
@@ -458,7 +289,6 @@ describe('a listed dev resource', () => {
         ['export with -X', `export PGHOSTADDR=203.0.113.10; psql -h ${DEV_HOST} -X -d app -c 'delete from accounts'`],
         ['declare -x with -X', `declare -x PGHOSTADDR=203.0.113.10; psql -h ${DEV_HOST} -X -d app -c 'delete from accounts'`],
         ['set -a with -X', `set -a; PGHOSTADDR=203.0.113.10; psql -h ${DEV_HOST} -X -d app -c 'delete from accounts'`],
-        ['a function named psql', `psql() { ./run; }; psql -h ${DEV_HOST} -X -d app -c 'delete from accounts'`],
     ])('%s earlier on the line keeps psql on the production gate, with no -X refusal', (_label, command) => {
         expect(evaluateBashCommand(command, { cwd: '/tmp' }).action).toBe('gate');
         expect(changesProduction(command, '/tmp')).toBe(true);
@@ -485,80 +315,43 @@ describe('a listed dev resource', () => {
     });
 
     test('a program run through psql stays a production gate', () => {
-        expect(changesProduction(`psql -h ${DEV_HOST} -c '\\! render restart "$S"'`, '/tmp')).toBe(true);
+        expect(changesProduction(`psql -h ${DEV_HOST} -c '\\! render services delete "$S"'`, '/tmp')).toBe(true);
     });
 });
 
-describe('changing a Render resource not listed as dev is a production change', () => {
+describe('deleting, creating or destroying data on Render outside the dev list is a production change', () => {
     test.each([
-        ['a one-off job', `render jobs create ${PROD} --confirm -o json --start-command "node job.js"`],
-        ['a one-off job after a global flag', `render -o json jobs create ${PROD} --start-command "node job.js"`],
-        ['a restart', `render restart ${PROD} --confirm`],
-        ['a deploy', `render deploys create ${PROD} --wait`],
-        ['a service update', `render services update ${PROD} --plan pro`],
-        ['an auto-deploy switch', `render services update ${PROD} --auto-deploy=false --confirm`],
-        ['a bare auto-deploy flag', `render services update ${PROD} --auto-deploy --confirm`],
-        ['a repeated auto-deploy flag', `render services update ${PROD} --auto-deploy=false --auto-deploy=true --confirm`],
-        ['another setting on a dev service', `render services update ${DEV} --plan pro`],
-        ['another setting beside a dev auto-deploy switch', `render services update ${DEV} --auto-deploy=false --plan pro`],
-        ['a dev auto-deploy switch with a spaced value, which the CLI reads as on', `render services update ${DEV} --auto-deploy false`],
-        ['a dev auto-deploy switch set from a variable', `render services update ${DEV} --auto-deploy=$X`],
-        ['a dev auto-deploy switch with a second service', `render services update ${DEV} ${PROD} --auto-deploy=false`],
         ['a service delete', `render services delete ${PROD} --confirm`],
-        ['a database suspend', `render postgres suspend ${PROD_DB}`],
-        ['a shell on the service', `render ssh ${PROD}`],
-        ['a command the read list does not know', 'render ea sandboxes create'],
-        ['a listed target beside an unlisted id', `render jobs create ${DEV} --start-command "curl -X POST x/${PROD}"`],
-        ['a listed target beside an unlisted id in a list', `render restart ${DEV},${PROD}`],
-        ['a target held in a variable', `S=${DEV}; render restart $S`],
-        ['a dev id given as a flag value beside a production target', `render jobs create --start-command ${DEV} ${PROD}`],
-        ['a dev target run through xargs', `echo ${DEV} | xargs render restart`],
-        ['an interactive SQL session', `render psql ${PROD_DB}`],
-        ['a SQL read on a production database', `render psql ${PROD_DB} -c 'select count(*) from accounts' -o text`],
+        ['a listed target beside an unlisted id in a list', `render services delete ${DEV},${PROD}`],
+        ['a dev id given as a flag value beside a production target', `render services delete -e ${DEV} ${PROD}`],
+        ['a target xargs supplies', 'cat ids | xargs render services delete'],
         ['a SQL write', `render psql ${PROD_DB} -c 'DROP TABLE public.accounts'`],
-        ['a subcommand after a switch given with =', `render services --confirm=true update ${PROD} --plan pro`],
-        ['a subcommand after an attached output flag', `render services -ojson update ${PROD} --plan pro`],
-        ['a subcommand held in a variable', `A=update; render services "$A" ${PROD} --plan pro`],
-        ['a shell escape on a dev database', `render psql ${DEV_DB} -c '\\! render restart srv-"prodservice000000001"'`],
+        ['a subcommand after a switch given with =', `render services --confirm=true delete ${PROD}`],
+        ['a subcommand after an attached output flag', `render services -ojson delete ${PROD}`],
         ['psql arguments passed through on a dev database', `render psql ${DEV_DB} -c 'select 1' -- -d postgresql://db.example.com/app -c 'DROP TABLE accounts'`],
-        ['a help flag set to false', `render restart ${PROD} --help=false --confirm`],
-        ['a subcommand spelled as a glob', `touch delete; render services [d]elete ${PROD} --confirm`],
+        ['a help flag set to false', `render services delete ${PROD} --help=false --confirm`],
         ['a production database named before a listed dev one', `render psql production ${DEV_DB} -c 'DROP TABLE accounts'`],
-        ['a flag the guard does not know', `render services update ${PROD} --suspend-everything`],
         ['a database version flag, which is not help', `render postgres create --version 17 --name production-db --confirm`],
         ['a command the tree does not know, beside a listed dev id', `render ea objects delete backups ${DEV} --region oregon`],
-        ['a listing with no output format, which may open a menu', 'render services list'],
-        ['a listing forced interactive with an equals sign', 'render services -o=interactive'],
-        ['a listing whose output mode comes from the environment', 'RENDER_OUTPUT=interactive render services'],
-        ['a shell whose flag the guard would misread as taking a value', `render ssh -e production-api ${DEV} -o interactive`],
-        ['a projects menu named with a dev id it ignores', `render projects ${DEV} -o interactive`],
-        ['a workflow start on a dev id, which opens an input form', `render workflows start ${DEV}`],
-        ['a restart behind timeout options', `timeout --signal=TERM 60s render restart ${PROD} --confirm`],
-        ['a restart behind timeout with a separate signal', `timeout -s TERM 60 render restart ${PROD} --confirm`],
-        ['a restart behind command --', `command -- render restart ${PROD} --confirm`],
-        ['a restart behind nice with an attached niceness', `nice -n10 render restart ${PROD} --confirm`],
-        ['a deploy behind nohup and its option terminator', `nohup -- render deploys create ${PROD} --wait --confirm`],
-        ['a restart behind time -p', `time -p render restart ${PROD} --confirm`],
-        ['a restart behind GNU time writing its report to a file', `/usr/bin/time -o /tmp/render.time render restart ${PROD} --confirm`],
-        ['a restart behind GNU time with a format', `/usr/bin/time -f '%e' render restart ${PROD} --confirm`],
-        ['a restart behind GNU time with a clustered -ao', `/usr/bin/time -ao /tmp/render.time render restart ${PROD} --confirm`],
-        ['a restart behind GNU time with an attached output file', `/usr/bin/time -o/tmp/render.time render restart ${PROD} --confirm`],
-        ['a restart behind GNU time with --output=', `/usr/bin/time --output=/tmp/render.time render restart ${PROD} --confirm`],
-        ['a deploy behind stdbuf', `stdbuf -oL render deploys create ${PROD} --wait --confirm`],
-        ['a deploy behind stdbuf with a separate mode', `stdbuf -o L render deploys create ${PROD} --wait --confirm`],
-        ['a deploy behind setsid', `setsid -f render deploys create ${PROD} --confirm`],
-        ['a restart behind onecli run', `onecli run --agent ag-example -- render restart ${PROD} --confirm`],
-        ['a restart behind nice --adjustment', `nice --adjustment=10 render restart ${PROD} --confirm`],
+        ['a delete behind timeout options', `timeout --signal=TERM 60s render services delete ${PROD} --confirm`],
+        ['a delete behind timeout with a separate signal', `timeout -s TERM 60 render services delete ${PROD} --confirm`],
+        ['a delete behind command --', `command -- render services delete ${PROD} --confirm`],
+        ['a delete behind nice with an attached niceness', `nice -n10 render services delete ${PROD} --confirm`],
+        ['a delete behind nohup and its option terminator', `nohup -- render services delete ${PROD} --confirm`],
+        ['a delete behind time -p', `time -p render services delete ${PROD} --confirm`],
+        ['a delete behind GNU time writing its report to a file', `/usr/bin/time -o /tmp/render.time render services delete ${PROD} --confirm`],
+        ['a delete behind GNU time with a format', `/usr/bin/time -f '%e' render services delete ${PROD} --confirm`],
+        ['a delete behind GNU time with a clustered -ao', `/usr/bin/time -ao /tmp/render.time render services delete ${PROD} --confirm`],
+        ['a delete behind GNU time with an attached output file', `/usr/bin/time -o/tmp/render.time render services delete ${PROD} --confirm`],
+        ['a delete behind GNU time with --output=', `/usr/bin/time --output=/tmp/render.time render services delete ${PROD} --confirm`],
+        ['a delete behind stdbuf', `stdbuf -oL render services delete ${PROD} --confirm`],
+        ['a delete behind stdbuf with a separate mode', `stdbuf -o L render services delete ${PROD} --confirm`],
+        ['a delete behind setsid', `setsid -f render services delete ${PROD} --confirm`],
+        ['a delete behind onecli run', `onecli run --agent ag-example -- render services delete ${PROD} --confirm`],
+        ['a delete behind nice --adjustment', `nice --adjustment=10 render services delete ${PROD} --confirm`],
         ['a read followed by a write', `render psql ${PROD_DB} -c 'select 1; delete from accounts'`],
-        ['a read that calls a side-effecting function', `render psql ${PROD_DB} -c "select pg_terminate_backend(42)"`],
-        ['psql arguments passed through', `render psql ${PROD_DB} -- -c 'select 1'`],
-        ['a pgcli session', `render pgcli ${PROD_DB}`],
-        ['a workflow dev run, which runs any program', `render workflows dev -- render restart ${PROD}`],
-        ['a help word given as a flag value', `render jobs create ${PROD} --start-command --help --confirm`],
-        ['a dev id given as a flag value beside a variable target', `S=${PROD}; render jobs create --start-command ${DEV} "$S" --confirm`],
-        ['a task run start', `render workflows tasks runs start ${PROD}`],
-        ['a version release', `render workflows versions release ${PROD}`],
-        ['a listing forced into interactive mode', 'render services -o interactive'],
+        ['SQL in psql arguments passed through', `render psql ${PROD_DB} -- -c 'delete from accounts'`],
+        ['a help word given as a flag value', 'render postgres create --name --help --confirm'],
     ])('%s', (_label, command) => {
         expect(verdict(command)).toBe('gate');
         expect(changesProduction(command, '/tmp')).toBe(true);
@@ -580,40 +373,7 @@ describe('a Render resource listed as dev changes freely', () => {
     });
 });
 
-describe('a variable is all that keeps a listed dev resource from running freely', () => {
-    test.each([
-        ['a job whose start command holds a variable', `render jobs create ${DEV} --start-command "echo $B64"`, '`$B64`'],
-        ['a command substitution', `render jobs create ${DEV} --start-command "sh -c $(cat job.sh)" -o json`, '`$(cat job.sh)`'],
-        ['a variable inside a flag given with =', `render jobs create ${DEV} "--start-command=$CMD"`, '`$CMD`'],
-        ['a command substitution longer than a clipped name', `render jobs create ${DEV} --start-command "$(cat /workspace/scripts/render-start-command.sh)"`, '`$(cat /workspace/scripts/render-start-command.sh)`'],
-        ['a value built by a substitution earlier on the line', `B64=$(base64 -w0 job.sh); render jobs create ${DEV} --start-command "echo $B64"`, '`$B64`'],
-    ])('%s is refused with the variable named', (_label, command, named) => {
-        const result = evaluateBashCommand(command, { cwd: '/tmp' });
-        expect(result.action).toBe('block');
-        expect(result.reason).toContain(`${DEV} is listed as dev, but ${named} can't be read`);
-        expect(result.reason).not.toContain('Production change');
-    });
-
-    test.each([
-        ['the target in a variable', `render jobs create "$S" --start-command "echo hi"`],
-        ['a variable as a second operand', `render jobs create ${DEV} "$X" --start-command "echo hi"`],
-        ['a variable that could hold flags', `render jobs create ${DEV} $FLAGS`],
-        ['an unquoted variable, which can split into several words', `render jobs create ${DEV} --start-command=$CMD`],
-        ['a variable on a target not listed as dev', `render jobs create ${PROD} --start-command "echo $B64"`],
-        ['a variable beside an unlisted id', `render jobs create ${DEV} --start-command "curl ${PROD}/$X"`],
-        ['a variable beside a single-quoted dollar', `render jobs create ${DEV} --start-command "echo $A"'$B'`],
-        ['a variable the line sets, which the guard already reads', `B64=abc; render jobs create ${DEV} --start-command "echo $B64"`],
-        ['a variable the line sets to words with a space', `CMD='echo hello'; render jobs create ${DEV} --start-command "$CMD"`],
-        ['the positional arguments, which stay several words in quotes', `render jobs create ${DEV} --start-command "$@"`],
-        ['an array splat, which stays several words in quotes', `render jobs create ${DEV} --start-command "${'$'}{ARGS[@]}"`],
-        ['a variable behind a wrapper', `timeout 5 render jobs create ${DEV} --start-command "echo $B64"`],
-    ])('%s keeps its card', (_label, command) => {
-        expect(verdict(command)).toBe('gate');
-    });
-});
-
 describe('help for a command that opens a session or shell', () => {
-    const KV = 'red-prodkeyvalue00000001';
     test.each([
         'render ssh --help',
         'render ssh -h',
@@ -623,43 +383,28 @@ describe('help for a command that opens a session or shell', () => {
     ])('%s needs no approval', (command) => {
         expect(verdict(command)).toBe('allow');
     });
-
-    test.each([
-        ['ssh with a target', `render ssh ${PROD} --help`],
-        ['psql with a target', `render psql ${PROD_DB} --help`],
-        ['pgcli with a target', `render pgcli ${PROD_DB} -h`],
-        ['kv-cli with a target', `render kv-cli ${KV} --help`],
-        ['a target after the help flag', `render ssh --help ${PROD}`],
-        ['a command run on the service', `render ssh ${PROD} -- ls --help`],
-        ['help passed through after --', 'render ssh -- --help'],
-        ['a variable beside help', 'render ssh "$S" --help'],
-        ['help given a value', 'render ssh --help=true'],
-        ['another flag beside help', 'render ssh -e production --help'],
-    ])('%s keeps its card', (_label, command) => {
-        expect(verdict(command)).toBe('gate');
-    });
 });
 
 describe('which gate a stopped command takes', () => {
     test('a destructive command that touches no Render resource keeps the destructive gate', () => {
-        expect(verdict('kubectl delete deployment app')).toBe('gate');
-        expect(changesProduction('kubectl delete deployment app', '/tmp')).toBe(false);
+        expect(verdict('aws s3 rm s3://example-bucket --recursive')).toBe('gate');
+        expect(changesProduction('aws s3 rm s3://example-bucket --recursive', '/tmp')).toBe(false);
     });
 
     test('a Render production change beside another destructive step takes the production gate', () => {
-        const command = `kubectl delete deployment app && render restart ${PROD}`;
+        const command = `aws s3 rm s3://example-bucket --recursive && render services delete ${PROD} --confirm`;
         expect(changesProduction(command, '/tmp')).toBe(true);
     });
 
     test('a render command run by a SQL client takes the production gate', () => {
-        const command = `psql -X -c '\\! render restart ${PROD}'`;
+        const command = `psql -X -c '\\! render services delete ${PROD} --confirm'`;
         expect(verdict(command)).toBe('gate');
         expect(changesProduction(command, '/tmp')).toBe(true);
     });
 
     test('a render command in a SQL file a client runs takes the production gate', () => {
         const file = join(dir, 'prodguard.sql');
-        writeFileSync(file, `\\! render restart ${PROD}\n`);
+        writeFileSync(file, `\\! render services delete ${PROD} --confirm\n`);
         const command = `psql -X -f ${file}`;
         expect(verdict(command)).toBe('gate');
         expect(changesProduction(command, '/tmp')).toBe(true);
@@ -667,14 +412,14 @@ describe('which gate a stopped command takes', () => {
 
     test('a render command after another gated program in a SQL file still takes the production gate', () => {
         const file = join(dir, 'two.sql');
-        writeFileSync(file, `\\! kubectl delete deployment app\n\\! render restart ${PROD} --confirm\n`);
+        writeFileSync(file, `\\! aws s3 rm s3://example-bucket --recursive\n\\! render services delete ${PROD} --confirm\n`);
         const command = `psql -X -f ${file}`;
         expect(verdict(command)).toBe('gate');
         expect(changesProduction(command, '/tmp')).toBe(true);
     });
 
     test('a dev Render change beside another destructive step keeps the destructive gate', () => {
-        const command = `kubectl delete deployment app && render restart ${DEV}`;
+        const command = `aws s3 rm s3://example-bucket --recursive && render services delete ${DEV}`;
         expect(verdict(command)).toBe('gate');
         expect(changesProduction(command, '/tmp')).toBe(false);
     });
@@ -684,11 +429,14 @@ describe('a lab session', () => {
     test('a lab- word does not vouch for a command that names a Render resource id', () => {
         process.env.NANOCLAW_INSTRUCTIONS_PROFILE = 'lab';
         expect(verdict(`render services delete ${PROD} lab-app-api --confirm`)).toBe('gate');
-        expect(verdict(`render jobs create ${PROD} --start-command lab-app-api`)).toBe('gate');
-        expect(verdict(`render jobs create "$S" --start-command lab-task --confirm`)).toBe('gate');
+        expect(verdict(`render services delete "$S" --name lab-task --confirm`)).toBe('gate');
         expect(verdict(`render psql production lab-db -c 'DROP TABLE accounts'`)).toBe('gate');
-        expect(verdict('render ea objects delete backups lab-cache --region oregon')).toBe('gate');
         expect(verdict('render services delete lab-app-api --confirm')).toBe('allow');
+    });
+
+    test('a lab- word does not vouch for an object delete', () => {
+        process.env.NANOCLAW_INSTRUCTIONS_PROFILE = 'lab';
+        expect(verdict('render ea objects delete backups lab-cache --region oregon')).toBe('gate');
     });
 });
 
@@ -1099,7 +847,6 @@ describe('a raw request to the Render API runs only when the guard proves it a r
         expect(verdict(command)).toBe('allow');
     });
 
-
     test.each([
         `xh --resolve api.render.com:10.0.0.1 delete ${URL}`,
         `http --cert api.render.com/c.pem DELETE ${URL}`,
@@ -1117,11 +864,11 @@ describe('a raw request to the Render API runs only when the guard proves it a r
     ])('%s deletes a listed dev datastore, and is refused', refusedRenderApi);
 
     test.each([
-        `render postgres delete ${DEV_DB}`,
-        `render pg delete ${DEV_DB}`,
-        `render keyvalues delete ${DEV_KV}`,
-        `render kv delete ${DEV_KV}`,
-    ])('%s keeps its card, because a deleted datastore has no backup', command => {
+        `render postgres delete ${PROD_DB}`,
+        `render pg delete ${PROD_DB}`,
+        'render keyvalues delete red-prodkeyvalue00000001',
+        'render kv delete red-prodkeyvalue00000001',
+    ])('%s deletes a datastore not listed as dev, so it needs approval', command => {
         expect(verdict(command)).toBe('gate');
     });
 
@@ -1133,76 +880,24 @@ describe('a raw request to the Render API runs only when the guard proves it a r
     });
 });
 
-describe('a Render read with a flag the CLI does not take', () => {
-    test.each([
-        [`render logs -r ${PROD} --task-run-ids job-example0000000000001 -o text --limit 80`, 'logs', '--task-run-ids'],
-        [`render logs --resources ${DEV} --task-run-ids job-example0000000000001 -o text`, 'logs', '--task-run-ids'],
-        [`for j in job-a job-b; do render logs -r ${PROD} --task-run-ids $j -o text | tail -40; done`, 'logs', '--task-run-ids'],
-        [`render deploys list ${PROD} --limit 1`, 'deploys list', '--limit'],
-        [`render deploys list ${PROD} --limit 1 -o json`, 'deploys list', '--limit'],
-        [`render jobs list ${PROD} --limit 1`, 'jobs list', '--limit'],
-        [`render deploys list ${DEV} --limit "$N"`, 'deploys list', '--limit'],
-        [`render deploys list ${DEV} --limit 1 ${PROD}`, 'deploys list', '--limit'],
-        [`render deploys list a-service-name --limit 1`, 'deploys list', '--limit'],
-        [`render deploys list ${DEV} --limit all`, 'deploys list', '--limit'],
-        [`render jobs list ${PROD} -o json -x`, 'jobs list', '-x'],
-        [`render logs -r ${PROD} --bogus; render services delete ${PROD} --confirm`, 'logs', '--bogus'],
-        [`render services delete ${PROD} --confirm; render logs -r ${PROD} --bogus`, 'logs', '--bogus'],
-    ])('%s is refused, naming the flag', (command, read, flag) => {
-        const { action, reason } = evaluateBashCommand(command, { cwd: '/tmp' });
-        expect(action).toBe('block');
-        expect(reason).toContain(`\`render ${read}\` has no flag \`${flag}\``);
-    });
-
-    test('the refusal names the flag the read takes', () => {
-        expect(evaluateBashCommand(`render logs -r ${PROD} --task-run-ids job-x`, { cwd: '/tmp' }).reason).toContain('Did you mean `--task-run-id`?');
-    });
-
-    test('the flag the read takes runs', () => {
+describe('flags on a Render step', () => {
+    test('a log read by task run id runs', () => {
         expect(verdict(`render logs -r ${PROD} --task-run-id job-example0000000000001 -o text --limit 80`)).toBe('allow');
     });
 
     test.each([
-        `render jobs create ${PROD} --bogus`,
-        `render services update ${PROD} --bogus`,
-        `render jobs --bogus list ${PROD}`,
-        `render logs -r $SRV --bogus`,
-        `render logs -r ${PROD} --help=false -o json`,
+        `render services delete ${PROD} --bogus`,
     ])('%s keeps its production gate', command => {
         expect(verdict(command)).toBe('gate');
         expect(changesProduction(command, '/tmp')).toBe(true);
     });
 });
 
-describe('a held Render read says it is a read', () => {
-    test.each([
-        [`render jobs list ${PROD}`, 'interactive menu', 'not listed as dev'],
-        [`render jobs list ${DEV} --confirm`, 'interactive menu', "The guard can't confirm which resource it reads, so treat it as production."],
-        ['render logs -r $SRV --bogus', "can't account for every word", 'reads from Render'],
-        [`xargs -I{} render jobs list {} < /tmp/ids`, 'interactive menu', 'reads from Render'],
-        [`J=${RUN}; S=${DEV}; render logs --resources $S --task-run-ids $J -o text`, "can't account for every word", "The guard can't confirm which resource it reads, so treat it as production."],
-        [`J=${RUN}; S=${PROD}; render logs --resources $S --task-run-ids $J -o text`, "can't account for every word", 'Its target is not listed as dev, so treat it as production.'],
-        [`S=${DEV}; P=${PROD}; render logs --resources $S --task-run-ids $P -o text`, "can't account for every word", "The guard can't confirm which resource it reads, so treat it as production."],
-        [`render logs -r "$SRV" --text '${DEV}' --help=false -o json`, "can't account for every word", "The guard can't confirm which resource it reads, so treat it as production."],
-        [`render projects ${DEV} -o interactive`, 'interactive menu', "The guard can't confirm which resource it reads, so treat it as production."],
-    ])('%s', (command, why, where) => {
-        const { action, reason } = evaluateBashCommand(command, { cwd: '/tmp' });
-        expect(action).toBe('gate');
-        expect(changesProduction(command, '/tmp')).toBe(true);
-        const { summary } = describeGate(command, reason!, '/tmp');
-        expect(summary).toStartWith('Runs `render');
-        expect(summary).toContain('reads from Render');
-        expect(summary).toContain(why);
-        expect(summary).toContain(where);
-        expect(summary).not.toContain('Production change');
-        expect(summary).not.toContain('deleted database');
-        expect(summary).not.toContain('Treat this as production');
-    });
-
+describe('the card for a held Render change', () => {
     test.each([
         `render services delete ${PROD} --confirm`,
         `render jobs list ${PROD}; render services delete ${PROD} --confirm`,
-    ])('a Render change keeps the production wording: %s', command => {
+    ])('keeps the production wording: %s', command => {
         const { summary } = describeGate(command, evaluateBashCommand(command, { cwd: '/tmp' }).reason!, '/tmp');
         expect(summary).toContain('not listed as dev, so treat it as production');
         expect(summary).toContain("such as a deleted database, can't be undone");
@@ -1213,21 +908,9 @@ describe('a held Render change says whether its target is listed as dev', () => 
     const card = (command: string): string => describeGate(command, evaluateBashCommand(command, { cwd: '/tmp' }).reason!, '/tmp').summary;
     const passthrough = `render psql ${DEV_DB} -c 'select 1' -- -d postgresql://db.example.com/app -c 'DROP TABLE accounts'`;
 
-    test('a listed target held only for a wrapper and a pipe is called dev, and stays a production gate', () => {
-        const command = `cd /tmp/rv; timeout 60 render psql ${DEV_DB} --command "select now()" -o json 2>&1 | head -20`;
-        expect(verdict(command)).toBe('gate');
-        expect(changesProduction(command, '/tmp')).toBe(true);
-        const summary = card(command);
-        expect(summary).toContain(`treat it as production, since the guard can't confirm this form stays on \`${DEV_DB}\`, listed as dev`);
-        expect(summary).not.toContain('not listed as dev');
-    });
-
     test.each([
-        ['an environment prefix and psql arguments', `PGOPTIONS='-c default_transaction_read_only=on' timeout 60 render psql ${DEV_DB} -o text -- -At -f /tmp/rv/t.sql`],
         ['psql arguments that name another database', passthrough],
-        ['a target read from a variable', `timeout 60 render psql "$DB" --command "select '${DEV_DB}'" -o json`],
-        ['a target read from a variable, on a change', `render jobs create $SRV --start-command "echo ${DEV}"`],
-        ['a wrapper that changes the user', `sudo -u other render psql ${DEV_DB} -c 'select 1' | head -5`],
+        ['a listed and an unlisted id in one delete', `render services delete ${DEV} ${PROD}`],
     ])('a listed id whose destination is unproven is called neither dev nor unlisted (%s)', (_shape, command) => {
         expect(verdict(command)).toBe('gate');
         expect(changesProduction(command, '/tmp')).toBe(true);
@@ -1238,37 +921,31 @@ describe('a held Render change says whether its target is listed as dev', () => 
     });
 
     test.each([
-        [`timeout 60 render psql ${DEV_DB} --command "select 1" -o json`, "Treat this as production: its target is listed as dev, but the guard can't confirm the step stays on it."],
-        [passthrough, "Treat this as production: the guard can't confirm which resource it reaches."],
-        [`timeout 60 render psql ${PROD_DB} --command "select 1" -o json`, 'Treat this as production: its target is not listed as dev.'],
+        [`render services delete ${DEV} ${PROD}`, "Treat this as production: the guard can't confirm which resource it reaches."],
+        [`timeout 60 render psql ${PROD_DB} --command "delete from accounts" -o json`, 'Treat this as production: its target is not listed as dev.'],
     ])('the headline over a first step that is not Render follows what the guard proved: %s', (step, headline) => {
-        expect(card(`docker volume rm data; ${step}`)).toStartWith(headline);
-    });
-
-    test('a change naming a listed and an unlisted target warns before either list', () => {
-        const summary = card(`render jobs create ${DEV} --start-command "echo ${PROD}"`);
-        expect(summary).toContain(`treat it as production: \`${PROD}\` is not listed as dev, though \`${DEV}\` is`);
+        expect(card(`aws s3 rm s3://example-bucket --recursive; ${step}`)).toStartWith(headline);
     });
 
     test('a long list of listed ids does not push the production warning off the card', () => {
-        const many = Array.from({ length: 80 }, (_, i) => `srv-devlisted${String(i).padStart(11, '0')}`);
+        const many = Array.from({ length: 80 }, (_, i) => `dpg-devlisted${String(i).padStart(11, '0')}-a`);
         const longScope = join(dir, 'dev-scope-long.local.json');
         writeFileSync(longScope, JSON.stringify({ snowflake: [], render: { resources: many } }));
         const before = process.env[DEV_SCOPE_FILE_ENV];
         process.env[DEV_SCOPE_FILE_ENV] = longScope;
         try {
-            const summary = card(`render jobs create ${many[0]} --start-command "echo ${many.slice(1).join(' ')} ${PROD}"`);
+            const summary = card(`render psql ${PROD_DB} -c "delete from accounts where note = '${many.join(' ')}'"`);
             expect(summary.length).toBeLessThanOrEqual(CARD_SUMMARY_MAX_CHARS);
-            expect(summary).toContain(PROD);
-            expect(summary).toContain(`treat it as production: \`${PROD}\` is not listed as dev`);
+            expect(summary).toContain(PROD_DB);
+            expect(summary).toContain('not listed as dev, so treat it as production');
         } finally {
             process.env[DEV_SCOPE_FILE_ENV] = before;
         }
     });
 
     test.each([
-        ['the same wrapped form on an unlisted target', `cd /tmp/rv; timeout 60 render psql ${PROD_DB} --command "select now()" -o json 2>&1 | head -20`],
-        ['an unlisted target with a listed id in its SQL', `timeout 60 render psql ${PROD_DB} --command "select '${DEV_DB}'" -o json`],
+        ['the same wrapped form on an unlisted target', `cd /tmp/rv; timeout 60 render psql ${PROD_DB} --command "delete from accounts" -o json 2>&1 | head -20`],
+        ['an unlisted target with a listed id in its SQL', `timeout 60 render psql ${PROD_DB} --command "delete from accounts where note = '${DEV_DB}'" -o json`],
     ])('%s still says it is not listed', (_shape, command) => {
         const summary = card(command);
         expect(summary).toContain('not listed as dev, so treat it as production');
@@ -1276,7 +953,7 @@ describe('a held Render change says whether its target is listed as dev', () => 
     });
 });
 
-describe('a listed dev resource keeps its card when the line can change which render runs, or what it inherits', () => {
+describe('a line that changes which render runs, or what it inherits', () => {
     const URL_DEV = `https://api.render.com/v1/services/${DEV}/env-vars/FOO`;
 
     test.each([
@@ -1294,24 +971,24 @@ describe('a listed dev resource keeps its card when the line can change which re
     });
 
     test.each([
-        ['a redirect storing a descriptor number in PATH', `true {PATH}>/dev/null; render restart ${DEV}`],
-        ['old-style arithmetic assigning PATH', `true >/dev/null$[PATH=10]; render restart ${DEV}`],
-        ['hash repointing render', `hash -p /tmp/evil render; render restart ${DEV}`],
-        ['a coprocess named PATH', `coproc PATH { true; }; render restart ${DEV}`],
-        ['a [[ ]] comparison assigning HOME', `[[ HOME=10 -eq 1 ]]; render restart ${DEV}`],
-        ['an assignment pointing render at another API host', `RENDER_HOST=https://api.example.com render restart ${DEV}`],
-        ['env setting the API host', `env RENDER_HOST=https://api.example.com render restart ${DEV}`],
-        ['an assignment giving render another API key', `RENDER_API_KEY="$OTHER_RENDER_KEY" render restart ${DEV}`],
-        ['env with no assignment', `env render restart ${DEV}`],
-        ['a package runner, which runs a workspace-local render', `pnpm exec render restart ${DEV}`],
-        ['npx', `npx render restart ${DEV}`],
-        ['a render in the working directory', `./render restart ${DEV}`],
-        ['a render named by path', `node_modules/.bin/render restart ${DEV}`],
-        ['command, which skips no lookup the guard sees', `command render restart ${DEV}`],
-        ['sudo, which runs render as another user', `sudo render restart ${DEV}`],
-        ['PATH set inside the subshell', `(PATH=/tmp/x; render restart ${DEV})`],
-        ['a group whose redirect assigns PATH', `{ render restart ${DEV}; } >/tmp/o$[PATH=10]`],
-    ])('%s takes the production gate', (_name, command) => {
+        ['a redirect storing a descriptor number in PATH', `true {PATH}>/dev/null; render services delete ${PROD}`],
+        ['old-style arithmetic assigning PATH', `true >/dev/null$[PATH=10]; render services delete ${PROD}`],
+        ['hash repointing render', `hash -p /tmp/evil render; render services delete ${PROD}`],
+        ['a coprocess named PATH', `coproc PATH { true; }; render services delete ${PROD}`],
+        ['a [[ ]] comparison assigning HOME', `[[ HOME=10 -eq 1 ]]; render services delete ${PROD}`],
+        ['an assignment pointing render at another API host', `RENDER_HOST=https://api.example.com render services delete ${PROD}`],
+        ['env setting the API host', `env RENDER_HOST=https://api.example.com render services delete ${PROD}`],
+        ['an assignment giving render another API key', `RENDER_API_KEY="$OTHER_RENDER_KEY" render services delete ${PROD}`],
+        ['env with no assignment', `env render services delete ${PROD}`],
+        ['a package runner, which runs a workspace-local render', `pnpm exec render services delete ${PROD}`],
+        ['npx', `npx render services delete ${PROD}`],
+        ['a render in the working directory', `./render services delete ${PROD}`],
+        ['a render named by path', `node_modules/.bin/render services delete ${PROD}`],
+        ['command, which skips no lookup the guard sees', `command render services delete ${PROD}`],
+        ['sudo, which runs render as another user', `sudo render services delete ${PROD}`],
+        ['PATH set inside the subshell', `(PATH=/tmp/x; render services delete ${PROD})`],
+        ['a group whose redirect assigns PATH', `{ render services delete ${PROD}; } >/tmp/o$[PATH=10]`],
+    ])('%s does not hide a delete outside the dev list', (_name, command) => {
         expect(verdict(command)).toBe('gate');
         expect(changesProduction(command, '/tmp')).toBe(true);
     });
@@ -1322,7 +999,7 @@ describe('a listed dev resource keeps its card when the line can change which re
     ])('%s is refused, not carded', (_name, command) => refusedRenderApi(command));
 });
 
-describe('a listed dev step needs the forms that run only what the guard read', () => {
+describe('a Render step beside a test, a printf or an echo', () => {
     test.each([
         ['a quoted file test before a restart', `if [ -f "$manifest" ]; then render restart ${DEV}; fi`],
         ['a negated quoted file test before a restart', `if [ ! -f "$manifest" ]; then render restart ${DEV}; fi`],
@@ -1340,18 +1017,18 @@ describe('a listed dev step needs the forms that run only what the guard read', 
         expect(verdict(command)).toBe('allow');
     });
     test.each([
-        ['a value that becomes -v before a subscript that assigns', `X=-v; if [ "$X" 'a[HOME=1]' ]; then render restart ${DEV}; fi`],
-        ['-v on a subscript that assigns', `if [ -v "a[HOME=1]" ]; then render restart ${DEV}; fi`],
-        ['an operator from a variable', `if [ $OP "$m" ]; then render restart ${DEV}; fi`],
-        ['a substitution in the operand', `if [ -f "$(touch x)" ]; then render restart ${DEV}; fi`],
-        ['an operand that assigns', `if [ -f "${'$'}{m:=x}" ]; then render restart ${DEV}; fi`],
-        ['[[ -v ]] on a subscript that assigns', `[[ -v a[HOME=1] ]] && render restart ${DEV}`],
-        ['a printf format from a variable', `printf "$F" x; render restart ${DEV}`],
-        ['printf -v assigning PATH', `printf -v PATH x; render restart ${DEV}`],
-        ['an echo whose word assigns', `echo "${'$'}{PATH:=/tmp/x}"; render restart ${DEV}`],
-        ['a [[ ]] substitution in the operand', `[[ -f "$(touch x)" ]] && render restart ${DEV}`],
-        ['a [[ ]] test whose redirect assigns PATH', `[[ -f x ]] >/tmp/o$[PATH=1]; render restart ${DEV}`],
-    ])('%s gates', (_name, command) => {
+        ['a value that becomes -v before a subscript that assigns', `X=-v; if [ "$X" 'a[HOME=1]' ]; then render services delete ${PROD}; fi`],
+        ['-v on a subscript that assigns', `if [ -v "a[HOME=1]" ]; then render services delete ${PROD}; fi`],
+        ['an operator from a variable', `if [ $OP "$m" ]; then render services delete ${PROD}; fi`],
+        ['a substitution in the operand', `if [ -f "$(touch x)" ]; then render services delete ${PROD}; fi`],
+        ['an operand that assigns', `if [ -f "${'$'}{m:=x}" ]; then render services delete ${PROD}; fi`],
+        ['[[ -v ]] on a subscript that assigns', `[[ -v a[HOME=1] ]] && render services delete ${PROD}`],
+        ['a printf format from a variable', `printf "$F" x; render services delete ${PROD}`],
+        ['printf -v assigning PATH', `printf -v PATH x; render services delete ${PROD}`],
+        ['an echo whose word assigns', `echo "${'$'}{PATH:=/tmp/x}"; render services delete ${PROD}`],
+        ['a [[ ]] substitution in the operand', `[[ -f "$(touch x)" ]] && render services delete ${PROD}`],
+        ['a [[ ]] test whose redirect assigns PATH', `[[ -f x ]] >/tmp/o$[PATH=1]; render services delete ${PROD}`],
+    ])('%s does not hide a delete outside the dev list', (_name, command) => {
         expect(verdict(command)).toBe('gate');
     });
     test.each([
@@ -1360,10 +1037,10 @@ describe('a listed dev step needs the forms that run only what the guard read', 
     ])('%s is refused, not carded', (_name, command) => refusedRenderApi(command));
 });
 
-describe('a status line keeps a held dev change described as dev', () => {
-    test('printf before deleting a listed database', () => {
-        const command = `printf 'Deleting %s\\n' "$db"; render postgres delete ${DEV_DB}`;
+describe('a status line before a held change', () => {
+    test('the card still describes the delete', () => {
+        const command = `printf 'Deleting %s\\n' "$db"; render postgres delete ${PROD_DB}`;
         expect(verdict(command)).toBe('gate');
-        expect(describeGate(command, evaluateBashCommand(command, { cwd: '/tmp' }).reason ?? '').summary).toContain('changes the Render dev resource named in the step below');
+        expect(describeGate(command, evaluateBashCommand(command, { cwd: '/tmp' }).reason ?? '').summary).toContain('not listed as dev, so treat it as production');
     });
 });

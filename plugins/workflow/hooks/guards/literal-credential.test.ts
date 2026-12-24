@@ -55,7 +55,7 @@ describe('a gated or refused command that writes out a credential is refused wit
         ['an sslpassword in a connection string attached to -d', `psql -X -d"host=192.0.2.20 sslpassword=${SECRET} dbname=app" -c "drop table orders"`],
         ['an sslpassword whose value percent-encodes a dollar sign', `psql "postgresql://app@192.0.2.20/app?sslpassword=%24${SECRET}" -c "drop table orders"`],
         ['an sslpassword in a trailing --dbn psql ignores under POSIXLY_CORRECT, which the card still prints', `POSIXLY_CORRECT=1 psql -X -U app -c 'DROP TABLE old_orders' postgresql://192.0.2.20/live_app '--dbn=postgresql://192.0.2.20/other_app?sslpassword=%24${SECRET}'`],
-        ['an sslpassword in a pg_restore connection string', `pg_restore -d "host=192.0.2.20 sslpassword=${SECRET} dbname=app" app.dump`],
+        ['an sslpassword in a pg_restore connection string', `pg_restore --clean -d "host=192.0.2.20 sslpassword=${SECRET} dbname=app" app.dump`],
         ['an sslpassword in a URI attached to a clustered -Xd', `psql -Xd"postgresql://app@192.0.2.20/app?sslpassword=${SECRET}" -c "drop table orders"`],
         ['an sslpassword after a value with an escaped space', `psql "host=192.0.2.20 application_name=nightly\\ cleanup sslpassword=${SECRET} dbname=app" -c "drop table orders"`],
         ['an sslpassword whose value percent-encodes a backtick', `psql "postgresql://app@192.0.2.20/app?sslpassword=%60${SECRET}" -c "drop table orders"`],
@@ -75,16 +75,16 @@ describe('a gated or refused command that writes out a credential is refused wit
         ['a dollar-quoted password through render psql', `render psql dpg-proddatabase00000001-a -c 'ALTER ROLE app PASSWORD $p$${SECRET}$p$'`],
         ['a dollar-quoted password through render psql after -o text', `render -o text psql dpg-proddatabase00000001-a -c 'ALTER ROLE app PASSWORD $p$${SECRET}$p$'`],
         ['a dollar-quoted password through render psql after --output=text', `render --output=text psql dpg-proddatabase00000001-a -c 'ALTER ROLE app PASSWORD $p$${SECRET}$p$'`],
-        ['an sslpassword in a subscription connection string', `${H} -X -d app -c "CREATE SUBSCRIPTION s CONNECTION 'host=192.0.2.40 dbname=app user=rep sslpassword=${SECRET}' PUBLICATION p"`],
-        ['a password in a subscription connection string through render psql', `render psql dpg-proddatabase00000001-a -c "CREATE SUBSCRIPTION s CONNECTION 'host=192.0.2.40 dbname=app user=rep password=${SECRET}' PUBLICATION p"`],
-        ['a bracketed sslpassword in a subscription batch that also alters a role', `render psql dpg-devdatabase000000001-a -c "ALTER SUBSCRIPTION s CONNECTION 'host=192.0.2.40 dbname=app user=rep sslpassword=<s3cr3t-Value9>'; ALTER ROLE app_reader NOLOGIN"`],
-        ['a hyphenated bracketed sslpassword in a subscription batch that also alters a role', `render psql dpg-devdatabase000000001-a -c "ALTER SUBSCRIPTION s CONNECTION 'host=192.0.2.40 dbname=app user=rep sslpassword=<blue-secret-horse>'; ALTER ROLE app_reader NOLOGIN"`],
-        ['a bracketed sslpassword in an escape-string subscription connection', `${H} -X -d app -c "CREATE SUBSCRIPTION s CONNECTION E'host=192.0.2.40 dbname=app user=rep sslpassword=<blue-secret-horse>' PUBLICATION p"`],
-        ['a bracketed sslpassword in a dollar-quoted subscription connection', `${H} -X -d app -c "CREATE SUBSCRIPTION s CONNECTION \\$c\\$host=192.0.2.40 dbname=app user=rep sslpassword=<blue-secret-horse>\\$c\\$ PUBLICATION p"`],
-        ['an sslpassword in a dblink_connect inside a DO block', `${H} -X -d app -c "DO \\$\\$ BEGIN PERFORM dblink_connect('host=192.0.2.40 dbname=app user=rep sslpassword=${SECRET}'); END \\$\\$"`],
-        ['an sslpassword in a dblink_connect inside a function body', `${H} -X -d app -c "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS \\$fn\\$ BEGIN PERFORM dblink_connect('host=192.0.2.40 dbname=app user=rep sslpassword=${SECRET}'); END \\$fn\\$"`],
-        ['a placeholder-looking password in a live subscription connection', `${H} -X -d app -c "CREATE SUBSCRIPTION s CONNECTION 'host=192.0.2.40 dbname=app user=rep password=<password>' PUBLICATION p"`],
-        ['an sslpassword in a subscription connection string through render psql after -o text', `render -o text psql dpg-proddatabase00000001-a -c "CREATE SUBSCRIPTION s CONNECTION 'host=192.0.2.40 dbname=app user=rep sslpassword=${SECRET}' PUBLICATION p"`],
+        ['an sslpassword in a subscription connection string', `${H} -X -d app -c "CREATE SUBSCRIPTION s CONNECTION 'host=192.0.2.40 dbname=app user=rep sslpassword=${SECRET}' PUBLICATION p; DROP TABLE orders"`],
+        ['a password in a subscription connection string through render psql', `render psql dpg-proddatabase00000001-a -c "CREATE SUBSCRIPTION s CONNECTION 'host=192.0.2.40 dbname=app user=rep password=${SECRET}' PUBLICATION p; DROP TABLE orders"`],
+        ['a bracketed sslpassword in a subscription batch that also alters a role', `render psql dpg-devdatabase000000001-a -c "ALTER SUBSCRIPTION s CONNECTION 'host=192.0.2.40 dbname=app user=rep sslpassword=<s3cr3t-Value9>'; ALTER ROLE app_reader LOGIN"`],
+        ['a hyphenated bracketed sslpassword in a subscription batch that also alters a role', `render psql dpg-devdatabase000000001-a -c "ALTER SUBSCRIPTION s CONNECTION 'host=192.0.2.40 dbname=app user=rep sslpassword=<blue-secret-horse>'; ALTER ROLE app_reader LOGIN"`],
+        ['a bracketed sslpassword in an escape-string subscription connection', `${H} -X -d app -c "CREATE SUBSCRIPTION s CONNECTION E'host=192.0.2.40 dbname=app user=rep sslpassword=<blue-secret-horse>' PUBLICATION p; DROP TABLE orders"`],
+        ['a bracketed sslpassword in a dollar-quoted subscription connection', `${H} -X -d app -c "CREATE SUBSCRIPTION s CONNECTION \\$c\\$host=192.0.2.40 dbname=app user=rep sslpassword=<blue-secret-horse>\\$c\\$ PUBLICATION p; DROP TABLE orders"`],
+        ['an sslpassword in a dblink_connect inside a DO block', `${H} -X -d app -c "DO \\$\\$ BEGIN PERFORM dblink_connect('host=192.0.2.40 dbname=app user=rep sslpassword=${SECRET}'); END \\$\\$; DROP TABLE orders"`],
+        ['an sslpassword in a dblink_connect inside a function body', `${H} -X -d app -c "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS \\$fn\\$ BEGIN PERFORM dblink_connect('host=192.0.2.40 dbname=app user=rep sslpassword=${SECRET}'); END \\$fn\\$; DROP TABLE orders"`],
+        ['a placeholder-looking password in a live subscription connection', `${H} -X -d app -c "CREATE SUBSCRIPTION s CONNECTION 'host=192.0.2.40 dbname=app user=rep password=<password>' PUBLICATION p; DROP TABLE orders"`],
+        ['an sslpassword in a subscription connection string through render psql after -o text', `render -o text psql dpg-proddatabase00000001-a -c "CREATE SUBSCRIPTION s CONNECTION 'host=192.0.2.40 dbname=app user=rep sslpassword=${SECRET}' PUBLICATION p; DROP TABLE orders"`],
         ['a comment between PASSWORD and its value', `${H} -c "ALTER ROLE app PASSWORD /* new */ '${SECRET}'; DROP TABLE orders"`],
         ['a password on the line after PASSWORD, refused for its target', `psql "$DATABASE_URL" -c "ALTER ROLE app PASSWORD\n'${SECRET}'; DROP TABLE orders"`],
         ['a Snowflake user password', `snow sql -c acme_prod -q "create user u password = '${SECRET}'; drop table orders"`],
@@ -98,8 +98,8 @@ describe('a gated or refused command that writes out a credential is refused wit
         ['a token as the HTTPS user beside a password variable', `git push --force https://${issued('ghp_')}:\${PW}@github.com/org/repo main`],
         ['a userinfo password on a git remote', `git push --force https://alice:${SECRET}@github.com/example/release main`],
         ['an AWS session token', `AWS_SESSION_TOKEN=${SECRET} aws s3 rm s3://example-prod/backups/ --recursive`],
-        ['kubectl --token=', `kubectl delete deployment old-api -n staging --token=${SECRET}`],
-        ['kubectl --token with a separate value', `kubectl delete deployment old-api -n staging --token ${SECRET}`],
+        ['a CLI --token=', `vercel remove old-api --token=${SECRET}`],
+        ['a CLI --token with a separate value', `vercel remove old-api --token ${SECRET}`],
         ['an api_key literal in SQL, refused for its target', `psql -d billing -c "DELETE FROM integrations WHERE api_key = '${SECRET}'"`],
         ['a psql variable named for a token', `psql -d app_test -v API_TOKEN=${SECRET} <<< "DELETE FROM integrations WHERE api_key = :'API_TOKEN'"`],
         ['a psql variable named for a password', `${H} -v app_password=${SECRET} -c "ALTER ROLE app PASSWORD :'pw'; DROP TABLE orders"`],
@@ -110,7 +110,7 @@ describe('a gated or refused command that writes out a credential is refused wit
         ['a bare PASSWORD assignment', `PASSWORD=${SECRET} ${H} -c "drop table orders"`],
         ['an api_key NOT IN list', `${H} -c "DELETE FROM integrations WHERE api_key NOT IN ('${SECRET}')"`],
         ['a PGPASSWORD that starts with a slash', `PGPASSWORD='/sample-${SECRET}' ${H} -c "drop table orders"`],
-        ['a token after a valueless long flag', `kubectl delete deployment old-api --ignore-not-found --token ${SECRET}`],
+        ['a token after a valueless long flag', `vercel remove old-api --yes --token ${SECRET}`],
         ['a slash-leading curl password', `curl -u 'deploy:/${SECRET}' https://staging.example.com/health && git push --force origin release`],
         ['a PGPASSWORD with a leading space', `PGPASSWORD=' ${SECRET}' ${H} -d app -c 'DROP TABLE expired_sessions'`],
         ['a MySQL authentication-plugin password', `mysql -h db.example.com -e "ALTER USER app IDENTIFIED WITH caching_sha2_password BY '${SECRET}'; DROP TABLE expired_sessions"`],
@@ -149,17 +149,10 @@ describe('the same command with the credential in a variable takes the ordinary 
         ['an sslpassword from a variable', `psql -X "host=192.0.2.20 sslpassword=$SSL_PW dbname=app" -c "drop table orders"`, 'drop table orders'],
         ['a column named sslpassword set to DEFAULT', `${H} -X -d app -c "UPDATE accounts SET sslpassword=DEFAULT WHERE id = 1"`, 'accounts'],
         ['a psql variable from the environment', `${H} -v pw="$NEW_PW" -c "ALTER ROLE app PASSWORD :'pw'; DROP TABLE orders"`, 'DROP TABLE orders'],
-        ['a kubectl token from a variable', 'kubectl delete deployment old-api -n staging --token="$KUBE_TOKEN"', 'old-api'],
-        ['curl -u with the password in a variable', `curl -u "deploy:$DEPLOY_PASS" https://staging.example.com/health && git push --force origin release`, 'release'],
-        ['a git token from a variable', 'git push --force https://$GH_TOKEN@192.0.2.40/example/release main', 'main'],
-        ['a helper path in GIT_ASKPASS', 'GIT_ASKPASS=/usr/local/bin/git-askpass git push origin --delete stale-topic', 'stale-topic'],
+        ['a CLI token from a variable', 'vercel remove old-api --token="$DEPLOY_TOKEN"', 'old-api'],
         ['psql --password before the database name', `${H} -c 'DROP TABLE orders' --password "app"`, 'DROP TABLE orders'],
         ['a settings key compared with a literal', `${H} -d app -c "DELETE FROM settings WHERE key = 'feature_enabled'"`, 'settings'],
         ['a password column tested for NULL, with a literal on the next line', `${H} -d app -c "DELETE FROM accounts WHERE password\nIS NULL AND status = 'disabled'"`, 'accounts'],
-        ['a long user name in a git URL', 'git push --force https://deployment-service@192.0.2.40/team/repo.git main', 'main'],
-        ['PWD, the working directory', 'PWD=/srv/repo git push --force origin release', 'release'],
-        ['a kubectl label selector named key', 'kubectl delete pods -l key=preview', 'preview'],
-        ['a URL user from a parameter expansion', 'git push --force "https://${GIT_USER:?}@192.0.2.40/team/repo.git" release', 'release'],
         ['a password compared with another column', `${H} -X -d app -c 'DELETE FROM accounts WHERE password = archived_password'`, 'accounts'],
         ['a password compared with another column, with no spaces', `${H} -X -d app -c 'DELETE FROM accounts WHERE password=archived_password'`, 'accounts'],
         ['psql --no-password before a single-quoted database name', `${H} -X -c 'DROP TABLE orders' --no-password 'app'`, 'DROP TABLE orders'],
@@ -170,14 +163,30 @@ describe('the same command with the credential in a variable takes the ordinary 
         ['a token_type category in SQL', `${H} -d app -c "DELETE FROM sessions WHERE token_type = 'refresh'"`, 'token_type'],
         ['a MySQL password from a variable', 'mysql -h db.example.com -p"$MYSQL_PW" -e "drop table orders"', 'drop table orders'],
         ['a URI password from a variable', 'psql "postgresql://app:$PGPW@192.0.2.20/app" -c "drop table orders"', 'drop table orders'],
-        ['a branch whose name holds a token prefix', 'git push origin --delete fix/glpat-token-redaction-2026', 'fix/glpat-token-redaction-2026'],
-        ['a branch named like a redacted Slack token', 'git push origin --delete xoxb-123-456-XXXXXX', 'xoxb-123-456-XXXXXX'],
     ])('%s', (_name, command, shown) => {
         const verdict = evaluate(command);
         expect(verdict.action).toBe('gate');
         expect(verdict.reason).not.toBe(LITERAL_CREDENTIAL_REASON);
         const card = describeGate(command, verdict.reason ?? '', dir);
         expect(`${card.label}\n${card.summary}`).toContain(shown);
+    });
+
+    test.each([
+        ['curl -u with the password in a variable', `curl -u "deploy:$DEPLOY_PASS" https://staging.example.com/health && git push --force origin release`],
+        ['a git token from a variable', 'git push --force https://$GH_TOKEN@192.0.2.40/example/release main'],
+        ['a helper path in GIT_ASKPASS', 'GIT_ASKPASS=/usr/local/bin/git-askpass git push --force origin stale-topic'],
+        ['a long user name in a git URL', 'git push --force https://deployment-service@192.0.2.40/team/repo.git main'],
+        ['PWD, the working directory', 'PWD=/srv/repo git push --force origin release'],
+        ['a URL user from a parameter expansion', 'git push --force "https://${GIT_USER:?}@192.0.2.40/team/repo.git" release'],
+        ['a branch whose name holds a token prefix', 'git push --force origin fix/glpat-token-redaction-2026'],
+        ['a branch named like a redacted Slack token', 'git push --force origin xoxb-123-456-XXXXXX'],
+        ['a <token> placeholder in a git URL', 'git push --force https://ghp_<token>:********@github.com/org/repo main'],
+        ['a {token} placeholder in a git URL', 'git push --force https://ghp_{token}@github.com/org/repo main'],
+        ['a masked token in a git URL', 'git push --force https://ghp_********@github.com/org/repo main'],
+    ])('%s on a forced push takes that refusal, not the credential one', (_name, command) => {
+        const verdict = evaluate(command);
+        expect(verdict.action).toBe('block');
+        expect(verdict.reason).toContain('--force-with-lease');
     });
 
     test.each([
@@ -216,6 +225,7 @@ describe('the detector fires on literal values only', () => {
         ['ssh -i', 'ssh -i deploy_key host.example.com'],
         ['a --*-file option', 'gcloud auth activate-service-account --key-file sa.json'],
         ['a sort key', 'SORT_KEY=name'],
+        ['a label selector named key', 'kubectl delete pods -l key=preview'],
         ['a bare KEY, which names a storage key as often as a secret', 'KEY=sb-app-auth-token; agent-browser eval x'],
         ['an --auth option, as initdb --auth=trust', 'initdb -D data --auth=trust'],
         ['a template placeholder in a URL', 'print("postgresql://%s:%s@%s/%s" % (u, p, h, d))'],
@@ -265,17 +275,14 @@ describe('the detector fires on literal values only', () => {
     });
 });
 
-test('a subscription connection string with no credential keeps its card', () => {
-    expect(evaluate(`${H} -X -d app -c "CREATE SUBSCRIPTION s CONNECTION 'host=192.0.2.40 dbname=app user=rep' PUBLICATION p"`).action).toBe('gate');
+test('a drop beside a subscription connection string with no credential takes the ordinary card', () => {
+    expect(evaluate(`${H} -X -d app -c "CREATE SUBSCRIPTION s CONNECTION 'host=192.0.2.40 dbname=app user=rep' PUBLICATION p; DROP TABLE orders"`).action).toBe('gate');
 });
 
 test.each([
     `${H} -X -d app -c "UPDATE help_snippets SET body = 'postgresql://app:<password>@db.example.com/app' WHERE id = 1"`,
     `${H} -X -d app -c "UPDATE help_snippets SET body = 'postgresql://app:<your-password>@db.example.com/app' WHERE id = 1"`,
     `${H} -X -d app -c "UPDATE help_snippets SET body = 'host=db.example.com dbname=app sslpassword={db_password}' WHERE id = 1"`,
-    'git push --force https://ghp_<token>:********@github.com/org/repo main',
-    'git push --force https://ghp_{token}@github.com/org/repo main',
-    'git push --force https://ghp_********@github.com/org/repo main',
     `${H} -X -d app -c "UPDATE help_snippets SET body = \\$\\$host=db.example.com sslpassword=********\\$\\$ WHERE id = 1"`,
     `${H} -X -d app -c "UPDATE help_snippets SET body = 'host=db.example.com dbname=app user=app sslpassword=xxxxxx' WHERE id = 1"`,
     `${H} -X -d app -c "UPDATE help_snippets SET body = 'postgresql://app:********@db.example.com/app' WHERE id = 1"`,
@@ -292,6 +299,6 @@ test.each([
     expect(verdict.reason).toContain('mcp__nanoclaw__propose_render_change');
 });
 
-test('a quoted example inside a comment in OPTIONS keeps its card', () => {
-    expect(evaluate(`${H} -X -d app -c "CREATE SERVER s FOREIGN DATA WRAPPER postgres_fdw OPTIONS (/* Example: 'sslpassword={db_password}' */ host '192.0.2.40', dbname 'app')"`).action).toBe('gate');
+test('a drop beside a quoted example inside a comment in OPTIONS takes the ordinary card', () => {
+    expect(evaluate(`${H} -X -d app -c "CREATE SERVER s FOREIGN DATA WRAPPER postgres_fdw OPTIONS (/* Example: 'sslpassword={db_password}' */ host '192.0.2.40', dbname 'app'); DROP TABLE orders"`).action).toBe('gate');
 });
