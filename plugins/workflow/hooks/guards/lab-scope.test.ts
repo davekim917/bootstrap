@@ -136,7 +136,7 @@ const LAB_TARGETS: Array<[string, string]> = [
 // (command, cwd) pairs whose target is NOT a lab target. These must keep today's
 // verdict in a lab room exactly as outside it.
 // A database the line doesn't name is refused toward the scratch-postgres helper, in a lab room as outside it.
-const REFUSED_NON_LAB_TARGETS = new Set(['psql "$DATABASE_URL" -c "DROP TABLE users"']);
+const REFUSED_NON_LAB_TARGETS = new Set(['psql "$DATABASE_URL" -c "DROP TABLE users"', `git -C ${LAB_CLONE} sync`]);
 const NON_LAB_TARGETS: Array<[string, string]> = [
   // prod / dev databases
   ['psql -h db.example -d app_prod -c "DROP TABLE users"', LAB_WORKTREE],

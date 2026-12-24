@@ -11651,6 +11651,7 @@ var GIT_PAGER_RUNS_NOTHING = /^core\.pager=(?:cat)?$/i;
 var GIT_RISKY_CONFIG_SECTION_RE = /^(?:alias|remote(?:\..+)?|core)$/i;
 var GIT_EXEC_PATH_MOVED = "git with its exec path moved runs whatever that directory holds in place of its own commands, or an alias where one is missing. Run git with its installed exec path.";
 var GIT_NOT_OWN_COMMAND = "is not one of git's own commands, so git runs it as an alias";
+var GIT_PROGRAMS = new Set(["lfs", "filter-repo", "remote-http", "remote-https", "remote-ftp", "remote-ftps"]);
 var GIT_SLIPS = new Map([
   ["git", "`git git` repeats the word git, so git looks for an alias or git-git program named git; with none, it errors. Drop the extra `git` and run the command you meant."],
   ["rg", "`git rg` is not a git command. Search with `git grep`, or run `rg` on its own."]
@@ -12496,7 +12497,7 @@ function statementTarget(pattern, statement) {
   const parts = snowObjectParts(m[2]);
   return parts && { kind: (m[1] || "table").toLowerCase().replace(/\s+/g, " "), parts };
 }
-var TRUSTED_LOGIN_VALUE_FLAGS = new Set(["-c", "--connection", "-q", "--query", "-f", "--filename", "-D", "--variable", "--env", "--enable-templating", "--database", "--dbname", "--schema", "--schemaname", "--role", "--rolename", "--warehouse", "--format"]);
+var TRUSTED_LOGIN_VALUE_FLAGS = new Set(["-c", "--connection", "-q", "--query", "-f", "--filename", "-D", "--variable", "--env", "--enable-templating", "-o", "--option", "--database", "--dbname", "--schema", "--schemaname", "--role", "--rolename", "--warehouse", "--format"]);
 var TRUSTED_LOGIN_BARE_FLAGS = new Set(["-i", "--stdin", "--silent", "-v", "--verbose", "--debug", "--enhanced-exit-codes", "--retain-comments", "--single-transaction"]);
 var DEV_LOGIN_MAX_HORIZON_MS = 3 * 24 * 60 * 60 * 1000;
 var TRUSTED_CONNECTION_KEYS = new Set(["account", "user", "role", "warehouse", "database", "schema", "authenticator", "private_key_path", "private_key_file"]);
@@ -17874,9 +17875,9 @@ ${rewrite.line}${password}`
         };
         continue;
       }
-      const slip = cmd.name === "git" && reason.includes(GIT_NOT_OWN_COMMAND) ? GIT_SLIPS.get(gitAlias(cmd) ?? "") : undefined;
-      if (slip) {
-        yield { cmd, reason, outer, moves, fix: slip };
+      const word = cmd.name === "git" && reason.includes(GIT_NOT_OWN_COMMAND) ? gitAlias(cmd) : null;
+      if (word !== null && !/[*?[{]/.test(word) && !GIT_PROGRAMS.has(word)) {
+        yield { cmd, reason, outer, moves, fix: GIT_SLIPS.get(word) ?? `git has no command \`${word}\` here. If it is an alias or a program of yours, write out the command it stands for.` };
         continue;
       }
       const unknown = cmd.name === "render" ? renderUnknownCommand(cmd.args) : null;

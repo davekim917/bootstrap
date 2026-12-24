@@ -137,6 +137,17 @@ const BASH_BLOCK = [
   'xargs rm < list',
   // git submodule foreach runs its command in each submodule, on the same terms.
   "git submodule foreach 'rm -rf /etc'",
+  // A subcommand git doesn't ship can only be an alias or a program, so its command has to be written out.
+  "git config alias.p 'push --force' && git p origin main",
+  'git -p wipe',
+  'git --bare --no-pager wipe',
+  // Neither the agent container's git nor this host's has these, so git runs an alias of that name.
+  'git p4 sync',
+  'git svn x',
+  'git refs verify',
+  'git backfill',
+  // An alias takes -h as one more argument.
+  'git wipe -h',
 ];
 
 // Gated (require approval): destructive infra/DB/cloud/IaC/containers/dbt.
@@ -224,9 +235,8 @@ const BASH_GATE = [
   'git --namespace -h clean -fd',
   // A subcommand git doesn't ship runs an alias, however it was defined.
   "git -c alias.wipe='clean -fd' wipe",
-  "git config alias.p 'push --force' && git p origin main",
-  'git -p wipe',
-  'git --bare --no-pager wipe',
+  'git lfs push origin main',
+  'git filter-repo --path src',
   // A moved exec path decides what even git's own script commands run (an alias where one is missing).
   'GIT_EXEC_PATH=/tmp/empty git submodule update',
   'git --exec-path=/tmp/empty submodule x',
@@ -303,14 +313,7 @@ const BASH_GATE = [
   // Unbounded, xargs hands git config a key and a value, and so does one line under -L1.
   "printf '%s\\n' 'alias.st status' | xargs git config --local",
   "printf '%s\\n' 'alias.st status' | xargs -L1 git config --local",
-  // Neither the agent container's git nor this host's has these, so git runs an alias of that name.
-  'git p4 sync',
-  'git svn x',
-  'git refs verify',
-  'git backfill',
   'printf "alias.st status\\n" | while read k v; do git config --local "$k" "$v"; done',
-  // An alias takes -h as one more argument.
-  'git wipe -h',
   'git push -f',
   'git -C /workspace/worktrees/APP push -f origin develop',
   // Spellings that once slipped through: a clustered short flag, AWS global
