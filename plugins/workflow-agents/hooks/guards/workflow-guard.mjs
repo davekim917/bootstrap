@@ -17894,10 +17894,11 @@ function readLoginHint(cmd) {
 }
 var SNOW_LOGIN_VARIABLE = /^(?:HOME|XDG_CONFIG_HOME|SNOWFLAKE_\w*)$/;
 var MOVES_SESSION = String.raw`\b(?:(?:USE|CREATE)\s+(?:TRANSIENT\s+)?(?:DATABASE\s+("[^"]+"|[\w$]+)|SCHEMA\s+("[^"]+"|[\w$]+)\s*\.)|USE\s+(?!(?:DATABASE|SCHEMA|ROLE|WAREHOUSE|SECONDARY)\b)("[^"]+"|[\w$]+))`;
+var USES_ROLE = String.raw`USE\s+(?:ROLE|WAREHOUSE)\s+(?:"[^"]+"|[\w$]+)\s*;\s*`;
 function sessionDatabases(sql, configured) {
   const text = sqlSkeleton(sql, false, false, true).skeleton;
   const moves = [...text.matchAll(new RegExp(MOVES_SESSION, "gi"))].map((m) => snowObjectParts(m[1] ?? m[2] ?? m[3])?.[0] ?? "");
-  return new RegExp(String.raw`^\s*(?=USE\b)${MOVES_SESSION}`, "i").test(text) ? moves : [configured, ...moves];
+  return new RegExp(String.raw`^\s*(?:${USES_ROLE})*(?=USE\b)${MOVES_SESSION}`, "i").test(text) ? moves : [configured, ...moves];
 }
 function snowHold(cmd) {
   const connection = snowConnectionOf(cmd);
@@ -18060,7 +18061,7 @@ function dbtHold(cmd, reason, dirs) {
   const command = dbtSubcommand(cmd.args) ?? "";
   const login = dbtDevLogin(cmd);
   const placed = lastFlag(cmd.args, ["--project-dir"]) ?? process.env.DBT_PROJECT_DIR;
-  const targets = (dirs ?? []).filter((d) => placed || dbtProjectRoot(d) !== null).map((d) => dbtTargetDatabase(cmd, d));
+  const targets = (dirs ?? []).filter((d) => placed ? existsSync2(join4(dbtProjectDir(cmd, d), "dbt_project.yml")) : dbtProjectRoot(d) !== null).map((d) => dbtTargetDatabase(cmd, d));
   const onDev = (t) => t !== null && devDatabasesOn(t.account).has(t.database);
   const allDev = targets.length > 0 && targets.every(onDev);
   if (command === "retry" || /^(?:run|build|seed|snapshot|clone)$/.test(command) && (cmd.args.some((a) => a === "--full-refresh" || a === "-f") || (cmd.env ?? []).some((v) => /^DBT_(?:ENGINE_)?FULL_REFRESH=/.test(v)))) {

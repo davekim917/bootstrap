@@ -11888,11 +11888,14 @@ const SNOW_LOGIN_VARIABLE = /^(?:HOME|XDG_CONFIG_HOME|SNOWFLAKE_\w*)$/;
 // A statement that moves a Snowflake session to another database, with the name it moves to.
 const MOVES_SESSION = String.raw`\b(?:(?:USE|CREATE)\s+(?:TRANSIENT\s+)?(?:DATABASE\s+("[^"]+"|[\w$]+)|SCHEMA\s+("[^"]+"|[\w$]+)\s*\.)|USE\s+(?!(?:DATABASE|SCHEMA|ROLE|WAREHOUSE|SECONDARY)\b)("[^"]+"|[\w$]+))`;
 
-/** The databases a Snowflake session may be in: the configured one, unless a USE is the first statement, and each one USE and CREATE name. */
+// A statement that changes who runs the SQL or on what, never the database.
+const USES_ROLE = String.raw`USE\s+(?:ROLE|WAREHOUSE)\s+(?:"[^"]+"|[\w$]+)\s*;\s*`;
+
+/** The databases a Snowflake session may be in: the configured one, unless a USE comes first (after its role and warehouse), and each one USE and CREATE name. */
 function sessionDatabases(sql: string, configured: string): string[] {
     const text = sqlSkeleton(sql, false, false, true).skeleton;
     const moves = [...text.matchAll(new RegExp(MOVES_SESSION, 'gi'))].map(m => snowObjectParts(m[1] ?? m[2] ?? m[3])?.[0] ?? '');
-    return new RegExp(String.raw`^\s*(?=USE\b)${MOVES_SESSION}`, 'i').test(text) ? moves : [configured, ...moves];
+    return new RegExp(String.raw`^\s*(?:${USES_ROLE})*(?=USE\b)${MOVES_SESSION}`, 'i').test(text) ? moves : [configured, ...moves];
 }
 
 function snowHold(cmd: ResolvedCommand): Hold {
@@ -12073,7 +12076,7 @@ function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null): H
     const login = dbtDevLogin(cmd);
     // Every project the step may run in has to build in a listed dev database; a folder without a project builds nothing.
     const placed = lastFlag(cmd.args, ['--project-dir']) ?? process.env.DBT_PROJECT_DIR;
-    const targets = (dirs ?? []).filter(d => placed || dbtProjectRoot(d) !== null).map(d => dbtTargetDatabase(cmd, d));
+    const targets = (dirs ?? []).filter(d => placed ? existsSync(join(dbtProjectDir(cmd, d), 'dbt_project.yml')) : dbtProjectRoot(d) !== null).map(d => dbtTargetDatabase(cmd, d));
     const onDev = (t: { database: string; account?: string } | null) => t !== null && devDatabasesOn(t.account).has(t.database);
     const allDev = targets.length > 0 && targets.every(onDev);
     // A full refresh drops what it rebuilds, seeds included, and a retry may be one, so either runs only from one known directory, or as a login the line pins.
