@@ -12,6 +12,7 @@ import { DEV_SCOPE_FILE_ENV, evaluateBashCommand } from './block-destructive-cor
  */
 
 const PROD = 'psql -h db.prod.example -U app -d shop';
+const LOCAL = 'postgres://app@127.0.0.1:55432/shop';
 let dir = '';
 const saved: Record<string, string | undefined> = {};
 
@@ -50,6 +51,14 @@ beforeAll(() => {
     writeFileSync(join(dir, 'delete-check.sql'), 'select count(*) from orders;');
     writeFileSync(join(dir, 'role.sql'), 'use role loader;');
     writeFileSync(join(dir, 'dev-drop.sql'), 'use database dev_db;\ndrop table core.orders;');
+    writeFileSync(join(dir, 'seed.mjs'), [
+        "import pg from 'pg';", "export const PROD_DB_NAME = 'shop';", 'const db = new pg.Client(process.env.DATABASE_URL);',
+        "if (name === PROD_DB_NAME) throw new Error('refused');", "await db.query('update users set password_hash = $1');", '',
+    ].join('\n'));
+    writeFileSync(join(dir, 'copy.mjs'), [
+        "import pg from 'pg';", 'const from = new pg.Client(process.env.DATABASE_URL);', 'const to = new pg.Client(process.env.SHOP_PROD_URL);',
+        "await to.query('delete from orders');", '',
+    ].join('\n'));
     process.env.HOME = dir;
     process.env.SHOP_DEV_URL = 'postgres://app@db.example/shop_dev?sslmode=require';
     process.env[DEV_SCOPE_FILE_ENV] = join(dir, 'dev-scope.local.json');
@@ -113,6 +122,16 @@ describe('asks a person', () => {
         ['dbt on a production target', 'dbt run --target prod --select orders'],
         ['a script that deletes on a production connection', `python3 - <<'PY'\nimport subprocess\nsubprocess.run(['snow', 'sql', '-c', 'wh_prod', '-q', "delete from shop_db.core.orders where id = 1"])\nPY`],
         ['a script pointed at production by a variable', `DATABASE_URL="$SHOP_PROD_URL" node -e "import pg from 'pg'; await db.query('delete from orders where id = 1')"`],
+        ['a script that writes its server in quotes', `node -e "import pg from 'pg'; const db = new pg.Client({ host: 'db.prod.example' }); await db.query('delete from orders')"`],
+        ['a script that takes production from outside, beside a local address', `DATABASE_URL=${LOCAL} node copy.mjs`],
+        ['a script that knows production by name, with no address on the line', 'node seed.mjs'],
+        ['such a script on another server', 'DATABASE_URL=postgres://app@db.prod.example/shop node seed.mjs'],
+        ['such a script on a server whose name begins like a local one', 'DATABASE_URL=postgres://app@127.0.0.1.prod.example/shop node seed.mjs'],
+        ['such a script with an address nobody can read', 'DATABASE_URL="$U" node seed.mjs'],
+        ['such a script with the local address in a variable it does not read', `OTHER_URL=${LOCAL} node seed.mjs`],
+        ['such a script pointed at production after a local run', `DATABASE_URL=${LOCAL} node seed.mjs; DATABASE_URL="$SHOP_URL" node seed.mjs`],
+        ['a production procedure the snow CLI runs', 'snow snowpark execute procedure "core.refresh_orders()" -c wh_prod'],
+        ['a production procedure after an option', 'snow snowpark execute -c wh_dev procedure "shop_db.core.refresh_orders(1)"'],
         ['a table dropped in a production MySQL', 'mysql -h db.prod.example -e "drop table orders"'],
         ['a login created', `createuser -h db.prod.example app_reader`],
         ['default access changed for new tables', `${PROD} -c "alter default privileges in schema public grant select on tables to app_reader"`],
@@ -364,6 +383,13 @@ describe('runs', () => {
         ['a dev routine replaced, whatever its body would do', 'snow sql -c wh_prod -q "create or replace procedure dev_db.core.p() returns int language sql as \'begin delete from shop_db.core.orders; end\'"'],
         ['a forced push run dry', 'git push -n --force origin feature'],
         ['dbt on a target the guard cannot tell', 'dbt test'],
+        ['a script whose host is an expression', `node -e "import pg from 'pg'; const to = { host: url.hostname.toLowerCase() }; await db.query('drop table orders')"`],
+        ['a Python script that takes its host from its settings', `python3 -c "import psycopg2; psycopg2.connect(host=settings.host, dbname='shop').cursor().execute('delete from orders')"`],
+        ['a script that refuses production, on a local database', `DATABASE_URL=${LOCAL} node seed.mjs`],
+        ['such a script with nothing else in its environment', `env -i PATH=$PATH DATABASE_URL=${LOCAL} node seed.mjs`],
+        ['such a script on what scratch-pg url printed', `S=/app/skills/scratch-postgres/scratch-pg; U=$(bash $S url shop | tail -1); DATABASE_URL="\${U:-${LOCAL}}" node seed.mjs`],
+        ['a procedure of a dev database that the snow CLI runs', 'snow snowpark execute procedure "dev_db.core.refresh_orders()" -c wh_prod'],
+        ['a function that the snow CLI runs on production', 'snow snowpark execute function "core.total(1)" -c wh_prod'],
         ['a script whose test creates and drops tables', `node -e "import pg from 'pg'; await db.query('drop table orders')"`],
         ['a script that looks for destructive words on production', `python3 -c "import subprocess; bad = ['DELETE FROM', 'DROP TABLE']; subprocess.run(['snow', 'sql', '-c', 'wh_prod', '-f', 'q.sql'])"`],
         ['a script that watches production for destructive statements', `python3 -c "import subprocess; rows = subprocess.run(['snow', 'sql', '-c', 'wh_prod', '-q', 'select query_text from shop_db.core.log']); hits = [r for r in rows if r.startswith('INSERT OVERWRITE')]"`],

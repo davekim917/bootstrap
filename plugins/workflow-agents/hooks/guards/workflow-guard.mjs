@@ -15335,6 +15335,8 @@ function snowCommandReason(args) {
   if (group === "stage" && ["create", "drop", "remove"].includes(sub) || group === "git" && ["setup", "drop", "fetch"].includes(sub) || group === "object" && ["create", "drop"].includes(sub)) {
     return `snow ${group} ${sub} changes a Snowflake object: ${SQL_WRITE}.`;
   }
+  if (group === "snowpark" && sub === "execute" && args.some((a) => /^procedure$/i.test(a)))
+    return `snow snowpark execute calls a procedure, whose statements the guard can't see: ${SQL_WRITE}.`;
   return null;
 }
 function writeTarget(statement) {
@@ -16954,12 +16956,15 @@ function snowHold(cmd) {
     const [group = "", verb, kind = ""] = cmd.args;
     if (group.startsWith("-") || /^(?:stage|git)$/.test(group) && verb === "execute")
       return "unread";
-    if (!/^(?:drop|remove)$/.test(verb))
+    const calls = group === "snowpark" && verb === "execute";
+    if (!calls && !/^(?:drop|remove)$/.test(verb))
       return null;
     const object = group === "object";
     if (object && /^(?:view|function|procedure)$/.test(kind))
       return null;
     const [name, ...rest] = cmd.args.slice(object ? 3 : 2).filter((a, i, words) => !a.startsWith("-") && !words[i - 1]?.startsWith("-"));
+    if (calls)
+      return /^procedure$/i.test(name) && rest.length === 1 && inDev("procedure", snowObjectParts(rest[0].split("(")[0].trim())) ? null : "approve";
     const known = name !== undefined && (!rest.length || verb === "remove");
     return known && inDev(object ? kind : "stage", snowObjectParts(name.replace(/^@/, "").split("/")[0])) ? null : "approve";
   }
@@ -17076,20 +17081,36 @@ function serverHold(cmd, onDev) {
   const hold = strictest([unread ? "unread" : null, ...texts.map((t) => memoized(serverHolds, `${postgres} ${oneSession} ${Boolean(onDev)} ${t}`, () => sqlHold(t, postgres, onDev, oneSession ? t : null)))]);
   return hold === "unread" && input && pgServers(cmd)?.every((s) => LOCAL_SERVER.test(s)) && !process.env.PGHOST ? null : hold;
 }
-var REMOTE_SERVER = /(?<![\w.-])([\w.-]{1,253}\.(?:supabase\.(?:co|com)|render\.com|neon\.tech|rds\.amazonaws\.com))\b|\b(?:postgres(?:ql)?|mysql)(?:\+\w+)?:\/\/(?:[^\s'"\/@]*@)?([\w.-]+\.[a-z]\w+)|\bhost['"]?\s*[=:]\s*['"]?([\w-][\w.-]*\.[a-z]\w+)/gi;
-function namesProductionVariable(text) {
-  return (text.match(/(?<!\w)[A-Z0-9_]{4,80}(?!\w)/g) ?? []).some((w) => /(?:^|_)PROD(?:UCTION)?(?:_|$)/.test(w) && /URL|URI|DSN|PG|POSTGRES|DATABASE|DB|HOST|CONN/.test(w));
+var REMOTE_SERVER = /(?<![\w.-])([\w.-]{1,253}\.(?:supabase\.(?:co|com)|render\.com|neon\.tech|rds\.amazonaws\.com))\b|\b(?:postgres(?:ql)?|mysql)(?:\+\w+)?:\/\/(?:[^\s'"\/@]*@)?([\w.-]+\.[a-z]\w+)|\bhost['"]?\s*[=:]\s*['"`]([\w-][\w.-]*\.[a-z]\w+)|\bhost=([\w-][\w.-]*\.[a-z]\w+)(?=['"`]|\s+\w+=|\s*$)/gi;
+function productionVariables(text) {
+  return (text.match(/(?<!\w)[A-Z0-9_]{4,80}(?!\w)/g) ?? []).filter((w) => /(?<!(?:^|_)NON)(?:^|_)PROD(?:UCTION)?(?:_|$)/.test(w) && /URL|URI|DSN|PG|POSTGRES|DATABASE|DB|HOST|CONN/.test(w));
+}
+var LOCAL_DATABASE = /^["']?postgres(?:ql)?:\/\/(?:[^\s'"/@]*@)?(?:localhost|127\.0\.0\.1|\[::1\])[:/]/;
+function handedLocalDatabase(cmd, code, line) {
+  return (cmd.env ?? []).some((assignment) => {
+    const [, name, value] = /^(\w+)=([\s\S]*)$/.exec(assignment) ?? [];
+    if (name === undefined || !code.includes(name))
+      return false;
+    const from = /^["']?\$\{?(\w+)/.exec(value)?.[1];
+    return LOCAL_DATABASE.test(value) || from !== undefined && line.includes("scratch-pg") && new RegExp(String.raw`(?:^|[\s;&])${from}=["']?\$\([^)]*\surl\s`).test(line);
+  });
+}
+function reachesProduction(cmd, code, line) {
+  const names = productionVariables(code);
+  return names.length > 0 && !(names.every((w) => new RegExp(String.raw`\b${w}\s*=\s*["'\`]`).test(code)) && handedLocalDatabase(cmd, code, line));
 }
 function codeHold(cmd) {
   const { code, sql } = interpreterSql(cmd) ?? { code: "", sql: [] };
   const scope = currentDevScope();
   const line = cmd.script?.command ?? cmd.raw;
-  const named = [code, cmd.raw, ...cmd.env ?? [], ...[...line.matchAll(/(?:^|[\s;&])(?:export\s+)?\w+=\S+/g)].map((m) => m[0])].join(`
+  const shell = [cmd.raw, ...cmd.env ?? [], ...[...line.matchAll(/(?:^|[\s;&])(?:export\s+)?\w+=\S+/g)].map((m) => m[0])].join(`
 `);
+  const named = `${code}
+${shell}`;
   const connections = [...named.matchAll(/(?:\s-c|['"]-c|--connection|\bconnection(?:_name)?)\W{1,6}([\w.-]+)/g)].map((m) => m[1]).filter((c) => snowConnectionSection(c) !== null && !scope?.snowflake.find((e) => e.connection === c)?.login);
   const listed = new Set(scope?.render?.resources ?? []);
-  const hosts = [...named.matchAll(REMOTE_SERVER)].map((m) => m[1] ?? m[2] ?? m[3]).filter((h) => !isListedPgHost(h, [...listed]) && !/\.(?:local|internal|localhost|test)$/i.test(h));
-  if (!connections.length && !hosts.length && !namesProductionVariable(named))
+  const hosts = [...named.matchAll(REMOTE_SERVER)].map((m) => m[1] ?? m[2] ?? m[3] ?? m[4]).filter((h) => !isListedPgHost(h, [...listed]) && !/\.(?:local|internal|localhost|test)$/i.test(h));
+  if (!connections.length && !hosts.length && !productionVariables(shell).length && !reachesProduction(cmd, code, line))
     return null;
   const dev = new Set(scope?.snowflake.flatMap((e) => e.databases.map((d) => d.toUpperCase())));
   const onDev = (st) => {

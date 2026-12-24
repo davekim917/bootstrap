@@ -9163,6 +9163,7 @@ function snowCommandReason(args: string[]): string | null {
     if ((group === 'stage' && ['create', 'drop', 'remove'].includes(sub)) || (group === 'git' && ['setup', 'drop', 'fetch'].includes(sub)) || (group === 'object' && ['create', 'drop'].includes(sub))) {
         return `snow ${group} ${sub} changes a Snowflake object: ${SQL_WRITE}.`;
     }
+    if (group === 'snowpark' && sub === 'execute' && args.some(a => /^procedure$/i.test(a))) return `snow snowpark execute calls a procedure, whose statements the guard can't see: ${SQL_WRITE}.`;
     return null;
 }
 
@@ -10933,11 +10934,13 @@ function snowHold(cmd: ResolvedCommand): Hold {
         const [group = '', verb, kind = ''] = cmd.args;
         // An option before the command, or a script run from a stage or repository: the guard sees neither the login nor the SQL.
         if (group.startsWith('-') || (/^(?:stage|git)$/.test(group) && verb === 'execute')) return 'unread';
-        if (!/^(?:drop|remove)$/.test(verb)) return null;
+        const calls = group === 'snowpark' && verb === 'execute';
+        if (!calls && !/^(?:drop|remove)$/.test(verb)) return null;
         const object = group === 'object';
         if (object && /^(?:view|function|procedure)$/.test(kind)) return null;
         // A word after an option may be the option's value, so only a name that can be nothing else counts as dev.
         const [name, ...rest] = cmd.args.slice(object ? 3 : 2).filter((a, i, words) => !a.startsWith('-') && !words[i - 1]?.startsWith('-'));
+        if (calls) return /^procedure$/i.test(name) && rest.length === 1 && inDev('procedure', snowObjectParts(rest[0].split('(')[0].trim())) ? null : 'approve';
         const known = name !== undefined && (!rest.length || verb === 'remove');
         return known && inDev(object ? kind : 'stage', snowObjectParts(name.replace(/^@/, '').split('/')[0])) ? null : 'approve';
     }
@@ -11063,11 +11066,33 @@ function serverHold(cmd: ResolvedCommand, onDev?: (st: FoundStatement) => boolea
 }
 
 // A database server away from this machine, named by a known provider's domain, a connection string or a host setting.
-const REMOTE_SERVER = /(?<![\w.-])([\w.-]{1,253}\.(?:supabase\.(?:co|com)|render\.com|neon\.tech|rds\.amazonaws\.com))\b|\b(?:postgres(?:ql)?|mysql)(?:\+\w+)?:\/\/(?:[^\s'"\/@]*@)?([\w.-]+\.[a-z]\w+)|\bhost['"]?\s*[=:]\s*['"]?([\w-][\w.-]*\.[a-z]\w+)/gi;
+// A host setting names one in quotes or as a pair of a connection string; `host: url.hostname` is an expression.
+const REMOTE_SERVER = /(?<![\w.-])([\w.-]{1,253}\.(?:supabase\.(?:co|com)|render\.com|neon\.tech|rds\.amazonaws\.com))\b|\b(?:postgres(?:ql)?|mysql)(?:\+\w+)?:\/\/(?:[^\s'"\/@]*@)?([\w.-]+\.[a-z]\w+)|\bhost['"]?\s*[=:]\s*['"`]([\w-][\w.-]*\.[a-z]\w+)|\bhost=([\w-][\w.-]*\.[a-z]\w+)(?=['"`]|\s+\w+=|\s*$)/gi;
 
-/** Whether text names a variable for a production database, such as SHOP_PROD_URL. */
-function namesProductionVariable(text: string): boolean {
-    return (text.match(/(?<!\w)[A-Z0-9_]{4,80}(?!\w)/g) ?? []).some(w => /(?:^|_)PROD(?:UCTION)?(?:_|$)/.test(w) && /URL|URI|DSN|PG|POSTGRES|DATABASE|DB|HOST|CONN/.test(w));
+/** The variables for a production database that text names, such as SHOP_PROD_URL. */
+function productionVariables(text: string): string[] {
+    return (text.match(/(?<!\w)[A-Z0-9_]{4,80}(?!\w)/g) ?? []).filter(w => /(?<!(?:^|_)NON)(?:^|_)PROD(?:UCTION)?(?:_|$)/.test(w) && /URL|URI|DSN|PG|POSTGRES|DATABASE|DB|HOST|CONN/.test(w));
+}
+
+const LOCAL_DATABASE = /^["']?postgres(?:ql)?:\/\/(?:[^\s'"/@]*@)?(?:localhost|127\.0\.0\.1|\[::1\])[:/]/;
+
+/** Whether a step gets a Postgres on this machine in a variable its code reads: an address written out, or what scratch-pg url printed on the same line. */
+function handedLocalDatabase(cmd: ResolvedCommand, code: string, line: string): boolean {
+    return (cmd.env ?? []).some(assignment => {
+        const [, name, value] = /^(\w+)=([\s\S]*)$/.exec(assignment) ?? [];
+        if (name === undefined || !code.includes(name)) return false;
+        const from = /^["']?\$\{?(\w+)/.exec(value)?.[1];
+        return LOCAL_DATABASE.test(value) || (from !== undefined && line.includes('scratch-pg') && new RegExp(String.raw`(?:^|[\s;&])${from}=["']?\$\([^)]*\surl\s`).test(line));
+    });
+}
+
+/**
+ * Whether code names a production database it may connect to. When the line hands it one on this machine, a name the
+ * code itself gives a fixed value doesn't count: a script that refuses production has to know what production is.
+ */
+function reachesProduction(cmd: ResolvedCommand, code: string, line: string): boolean {
+    const names = productionVariables(code);
+    return names.length > 0 && !(names.every(w => new RegExp(String.raw`\b${w}\s*=\s*["'\`]`).test(code)) && handedLocalDatabase(cmd, code, line));
 }
 
 /** Interpreter code is held only when it, or the line that starts it, names a production database and spells out SQL that destroys data or gives access. */
@@ -11075,12 +11100,13 @@ function codeHold(cmd: ResolvedCommand): Hold {
     const { code, sql } = interpreterSql(cmd) ?? { code: '', sql: [] };
     const scope = currentDevScope();
     const line = cmd.script?.command ?? cmd.raw;
-    const named = [code, cmd.raw, ...(cmd.env ?? []), ...[...line.matchAll(/(?:^|[\s;&])(?:export\s+)?\w+=\S+/g)].map(m => m[0])].join('\n');
+    const shell = [cmd.raw, ...(cmd.env ?? []), ...[...line.matchAll(/(?:^|[\s;&])(?:export\s+)?\w+=\S+/g)].map(m => m[0])].join('\n');
+    const named = `${code}\n${shell}`;
     const connections = [...named.matchAll(/(?:\s-c|['"]-c|--connection|\bconnection(?:_name)?)\W{1,6}([\w.-]+)/g)].map(m => m[1])
         .filter(c => snowConnectionSection(c) !== null && !scope?.snowflake.find(e => e.connection === c)?.login);
     const listed = new Set(scope?.render?.resources ?? []);
-    const hosts = [...named.matchAll(REMOTE_SERVER)].map(m => m[1] ?? m[2] ?? m[3]).filter(h => !isListedPgHost(h, [...listed]) && !/\.(?:local|internal|localhost|test)$/i.test(h));
-    if (!connections.length && !hosts.length && !namesProductionVariable(named)) return null;
+    const hosts = [...named.matchAll(REMOTE_SERVER)].map(m => m[1] ?? m[2] ?? m[3] ?? m[4]).filter(h => !isListedPgHost(h, [...listed]) && !/\.(?:local|internal|localhost|test)$/i.test(h));
+    if (!connections.length && !hosts.length && !productionVariables(shell).length && !reachesProduction(cmd, code, line)) return null;
     const dev = new Set(scope?.snowflake.flatMap(e => e.databases.map(d => d.toUpperCase())));
     // A statement naming no table is a word the code looks for, not SQL it runs.
     const onDev = (st: FoundStatement) => {
