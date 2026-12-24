@@ -5359,7 +5359,8 @@ const PG_SETTINGS_ONLY = /^PG(?:PASSWORD|OPTIONS|CONNECT_TIMEOUT|APPNAME|TZ|CLIE
 
 /** Why psql may not reach the listed database from this environment, whatever the line says; undefined when nothing here says so. */
 function environmentLeadsElsewhere({ name: variable, database }: DevVariable): string | undefined {
-    const redirect = LIBPQ_REDIRECT_ENV.find(k => LIVE_LOCAL_PG_HOST.env[k] !== undefined) ?? (process.env.PGHOST === undefined ? undefined : 'PGHOST');
+    const redirect = LIBPQ_REDIRECT_ENV.find(k => LIVE_LOCAL_PG_HOST.env[k] !== undefined)
+        ?? (process.env.PGHOST !== undefined ? 'PGHOST' : process.env.PGPORT !== undefined ? 'PGPORT' : undefined);
     if (redirect !== undefined) return `${redirect} is set in this environment and can send psql to another server`;
     const url = process.env[variable];
     if (!url) return `it isn't set in this environment, so its database can't be compared with ${database}`;
@@ -11132,7 +11133,10 @@ function losesNothing(cmd: ResolvedCommand): boolean {
 /** What a step the checks above flagged is held for; null lets it run. */
 function holdOf(cmd: ResolvedCommand, reason: string, dirs: string[] | null, runtime = false): Hold {
     if (clientProgramGate(cmd) !== null) return 'approve';
-    if (!runtime && onlyListedDev(cmd) && devPsqlFix(cmd) === null) return null;
+    if (!runtime && onlyListedDev(cmd) && devPsqlFix(cmd) === null) {
+        // A role or another database belongs to the server, which production can share with the one listed database.
+        return namedDevVariable(cmd) !== null && psqlLeavingStatement(cmd, false) !== null && serverHold(cmd) === 'approve' ? 'approve' : null;
+    }
     if (cmd.name === 'snow') return snowHold(cmd);
     if (cmd.name === 'psql' || cmd.name === 'dropdb' || cmd.name === 'pg_restore' || cmd.name === 'createuser' || cmd.name === 'dropuser' || cmd.name === 'mysql'
         || (cmd.name === 'duckdb' && cmd.args.some(a => a.startsWith('md:'))) || renderPsqlTexts(cmd)) {
@@ -11287,7 +11291,7 @@ function* gatedSteps(
             // SQL the guard can't read, with no write it can see, goes to an approver whatever the server: only a write it
             // found is refused for a server it can't name.
             const unreadOnly = cmd.name === 'psql' && ((u) => u !== null && reason === unreadSqlReason('PostgreSQL', u))(unreadSqlExpansion(cmd));
-            const unresolved = cmd === outer ? unresolvedPgTargetFix(cmd) : null;
+            const unresolved = cmd === outer && !onlyListedDev(cmd) ? unresolvedPgTargetFix(cmd) : null;
             if (unresolved !== null && !unreadOnly) {
                 yield { cmd, reason, outer, moves, fix: `${reason}: ${unresolved}` };
                 continue;

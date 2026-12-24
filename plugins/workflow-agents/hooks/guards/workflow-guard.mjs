@@ -11708,7 +11708,7 @@ function namedDevVariable(cmd) {
 }
 var PG_SETTINGS_ONLY = /^PG(?:PASSWORD|OPTIONS|CONNECT_TIMEOUT|APPNAME|TZ|CLIENTENCODING|SSLMODE)=/;
 function environmentLeadsElsewhere({ name: variable, database }) {
-  const redirect = LIBPQ_REDIRECT_ENV.find((k) => LIVE_LOCAL_PG_HOST.env[k] !== undefined) ?? (process.env.PGHOST === undefined ? undefined : "PGHOST");
+  const redirect = LIBPQ_REDIRECT_ENV.find((k) => LIVE_LOCAL_PG_HOST.env[k] !== undefined) ?? (process.env.PGHOST !== undefined ? "PGHOST" : process.env.PGPORT !== undefined ? "PGPORT" : undefined);
   if (redirect !== undefined)
     return `${redirect} is set in this environment and can send psql to another server`;
   const url = process.env[variable];
@@ -17140,8 +17140,9 @@ function losesNothing(cmd) {
 function holdOf(cmd, reason, dirs, runtime = false) {
   if (clientProgramGate(cmd) !== null)
     return "approve";
-  if (!runtime && onlyListedDev(cmd) && devPsqlFix(cmd) === null)
-    return null;
+  if (!runtime && onlyListedDev(cmd) && devPsqlFix(cmd) === null) {
+    return namedDevVariable(cmd) !== null && psqlLeavingStatement(cmd, false) !== null && serverHold(cmd) === "approve" ? "approve" : null;
+  }
   if (cmd.name === "snow")
     return snowHold(cmd);
   if (cmd.name === "psql" || cmd.name === "dropdb" || cmd.name === "pg_restore" || cmd.name === "createuser" || cmd.name === "dropuser" || cmd.name === "mysql" || cmd.name === "duckdb" && cmd.args.some((a) => a.startsWith("md:")) || renderPsqlTexts(cmd)) {
@@ -17289,7 +17290,7 @@ ${rewrite.line}${password}`
         continue;
       }
       const unreadOnly = cmd.name === "psql" && ((u) => u !== null && reason === unreadSqlReason("PostgreSQL", u))(unreadSqlExpansion(cmd));
-      const unresolved = cmd === outer ? unresolvedPgTargetFix(cmd) : null;
+      const unresolved = cmd === outer && !onlyListedDev(cmd) ? unresolvedPgTargetFix(cmd) : null;
       if (unresolved !== null && !unreadOnly) {
         yield { cmd, reason, outer, moves, fix: `${reason}: ${unresolved}` };
         continue;
