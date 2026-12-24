@@ -12,15 +12,16 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const scripts = path.join(here, '..', 'skills', 'orchestrate', 'scripts');
 const revive = await import(path.join(scripts, 'revive-lib.mjs'));
 const dispatch = await import(path.join(scripts, 'dispatch-lib.mjs'));
+const deadline = dispatch.HOOK_DEADLINE_MS;
 
 try {
   const event = JSON.parse(fs.readFileSync(0, 'utf8'));
   const to = event?.tool_input?.to;
   if (event?.tool_name !== 'SendMessage' || typeof to !== 'string') process.exit(0);
   const file = revive.helperTranscript(event.transcript_path, to);
-  const stale = file ? revive.staleHelper(file) : undefined;
+  const stale = file ? revive.staleHelper(file, { deadline }) : undefined;
   if (!stale) process.exit(0);
-  const latest = dispatch.humanTurns(event.transcript_path).at(-1) ?? '';
+  const latest = dispatch.humanTurns(event.transcript_path, { deadline }).next().value ?? '';
   const said = latest.toLowerCase();
   const named = [to, ...revive.helperAliases(file)].some((alias) => said.includes(alias.toLowerCase()));
   dispatch.logDispatch({ source: 'revive-guard', to, ...stale, decision: named ? 'person-named' : 'refused' });

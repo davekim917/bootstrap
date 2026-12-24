@@ -97,12 +97,12 @@ test('the installed guard refuses a message to a stale helper and lets every oth
   s.add('a4444444', { name: 'owner', agentType: 'bootstrap-orchestrate:worker-high' }, finished(12));
   s.add('a5555555', {}, working(150));
   const hook = fileURLToPath(new URL('../../../hooks/revive-guard.mjs', import.meta.url));
-  const send = (to) => {
+  const send = (to, env = {}) => {
     const r = spawnSync(process.execPath, [hook], {
       input: JSON.stringify({ tool_name: 'SendMessage', transcript_path: s.main, tool_input: { to, message: 'one more question' } }),
       encoding: 'utf8',
       timeout: 15000,
-      env: { PATH: process.env.PATH, HOME: s.root, ORCHESTRATE_DISPATCH_LOG: path.join(s.root, 'log.jsonl') },
+      env: { PATH: process.env.PATH, HOME: s.root, ORCHESTRATE_DISPATCH_LOG: path.join(s.root, 'log.jsonl'), ...env },
     });
     assert.equal(r.status, 0, r.stderr);
     return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput : null;
@@ -125,4 +125,12 @@ test('the installed guard refuses a message to a stale helper and lets every oth
   assert.equal(send('a3333333'), null);
   s.humanSays('Resume a3333333 for this.');
   assert.equal(send('standing-helper'), null);
+
+  const named = fs.readFileSync(s.main);
+  fs.truncateSync(s.main, 0);
+  fs.truncateSync(s.main, 600 * 1024 * 1024);
+  fs.appendFileSync(s.main, Buffer.concat([Buffer.from('\n'), named]));
+  assert.equal(send('standing-helper'), null, 'named at the end of a long session');
+  s.humanSays('Thanks. Ask it whether the cache test passed.');
+  assert.equal(send('standing-helper', { NODE_OPTIONS: '--import=data:text/javascript,performance.now=()=>6000' }), null, 'out of time');
 });

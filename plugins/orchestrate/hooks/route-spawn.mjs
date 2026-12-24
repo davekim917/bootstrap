@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const lib = await import(path.join(here, '..', 'skills', 'orchestrate', 'scripts', 'dispatch-lib.mjs'));
+const deadline = lib.HOOK_DEADLINE_MS;
 
 try {
   const event = JSON.parse(fs.readFileSync(0, 'utf8'));
@@ -20,10 +21,10 @@ try {
   // A named role keeps its installed model intent: no rewrite.
   const named = lib.isNamedRole(input.subagent_type);
   const contested = !named && (input.model || input.effort || !lib.isRoleless(input.subagent_type));
-  const turn = contested || (!named && !input.effort) ? lib.humanTurns(event.transcript_path).at(-1) ?? '' : '';
+  const turn = contested || (!named && !input.effort) ? lib.humanTurns(event.transcript_path, { deadline }).next().value ?? '' : '';
   const pins = contested ? lib.humanPins(input, turn) : undefined;
   const parentEffort = typeof event.effort?.level === 'string' ? event.effort.level : undefined;
-  const session = named ? undefined : lib.sessionModel(event.transcript_path);
+  const session = named ? undefined : lib.sessionModel(event.transcript_path, { deadline });
   const inheritedModel = process.env.CLAUDE_CODE_SUBAGENT_MODEL || session;
   // Claude Code runs a sub-agent with no effort of its own at the session's level only on the session's model; on
   // another it takes that model's saved level or default. Inside a sub-agent the event's level is that sub-agent's.
@@ -48,6 +49,7 @@ try {
       hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput, ...(notice ? { additionalContext: notice } : {}) },
     }));
   }
-} catch {
+} catch (err) {
   // The spawn proceeds unchanged.
+  lib.logDispatch({ source: 'spawn-hook', decision: 'unchanged', error: String(err) });
 }
