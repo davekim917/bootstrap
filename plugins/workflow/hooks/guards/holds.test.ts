@@ -38,6 +38,13 @@ beforeAll(() => {
     }
     mkdirSync(join(dir, 'shop'));
     writeFileSync(join(dir, 'shop', 'dbt_project.yml'), 'name: shop\nprofile: live\n');
+    mkdirSync(join(dir, 'own'));
+    writeFileSync(join(dir, 'own', 'dbt_project.yml'), 'name: shop\nprofile: shop\n');
+    writeFileSync(join(dir, 'own', 'profiles.yml'), 'shop:\n  target: live\n  outputs:\n    live: { type: snowflake, account: ACME, database: shop_db }\n');
+    for (const name of ['shop', 'retry_dev']) {
+        mkdirSync(join(dir, name, 'macros'));
+        writeFileSync(join(dir, name, 'macros', 'refresh.sql'), '{% macro refresh() %}{% do run_query("call core.refresh_orders()") %}{% endmacro %}');
+    }
     writeFileSync(join(dir, 'delete.sql'), 'delete from orders where id = 1;');
     writeFileSync(join(dir, 'delete-check.sql'), 'select count(*) from orders;');
     process.env.HOME = dir;
@@ -161,7 +168,22 @@ describe('asks a person', () => {
         ['a dbt retry of a full refresh on production', 'dbt retry --project-dir retry_live'],
         ['a dbt run that may be in a production project', 'cd models; cd ../shop; dbt run'],
         ['a volume claim deleted after a global flag and its value', 'kubectl --request-timeout 30s delete pvc postgres-data -n production'],
+        ['a volume claim deleted after a context named like a workload', 'kubectl delete --context pods pvc postgres-data -n production'],
+        ['a volume claim deleted in a namespace named like a command', 'kubectl -n auth delete pvc postgres-data --request-timeout 30s'],
+        ['every pod of a namespace deleted', 'kubectl delete pods --all -n production'],
+        ['the Time Travel length of a production table taken off', 'snow sql -c wh_prod -q "alter table shop_db.core.orders unset data_retention_time_in_days"'],
+        ['a dbt run that may be in a project with profiles of its own', 'cd models; cd ../own; dbt run'],
+        ['a view dropped with whatever depends on it', `${PROD} -c "drop view order_totals cascade"`],
+        ['a key dropped with whatever depends on it', `${PROD} -c "alter table orders drop constraint orders_pkey cascade"`],
+        ['a table dropped after a schema change with a comment in it', `${PROD} -c "create temp table orders (id int); set /* now */ schema 'core'; drop table orders"`],
+        ['a table dropped after a string that may change the schema', "snow sql -c wh_prod -q \"create temporary table orders (id int); execute immediate 'use schema shop_db.core'; drop table orders\""],
+        ['a file overwritten on a production stage, with a dev one in a comment', 'snow sql -c wh_prod -q "put file:///tmp/orders.csv /* @dev_db.core.incoming */ @shop_db.core.incoming overwrite = true"'],
         ['a routine dropped with whatever depends on it', `${PROD} -c "drop function order_total cascade"`],
+        ['a procedure called in a production Postgres', `${PROD} -c "call refresh_orders()"`],
+        ['a procedure called in production Snowflake', 'snow sql -c wh_prod -q "call shop_db.core.refresh_orders()"'],
+        ['a task run in production', 'snow sql -c wh_prod -q "execute task shop_db.core.nightly"'],
+        ['a procedure named by a text, in a dev session', `snow sql -c wh_prod -q "use database dev_db; call identifier('shop_db.core.refresh_orders')()"`],
+        ['a macro that calls a procedure in production', 'dbt run-operation refresh --project-dir shop'],
         ['a materialized view replaced', 'snow sql -c wh_prod -q "create or replace materialized view shop_db.core.v as select 1"'],
         ['files overwritten on a production stage from a dev one', 'snow sql -c wh_prod -q "copy into @shop_db.core.exports from (select * from @dev_db.core.stage) overwrite = true"'],
         ['a disk overwritten', 'dd if=/dev/zero of=/dev/sda'],
@@ -235,8 +257,16 @@ describe('runs', () => {
         ['a container deleted', 'docker rm -f web'],
         ['a volume claim deleted as a dry run', 'kubectl delete pvc postgres-data --dry-run=client'],
         ['a file overwritten on a dev stage', 'snow sql -c wh_prod -q "put file:///tmp/orders.csv @dev_db.core.incoming overwrite = true"'],
+        ['a procedure called and a task run in a dev database', 'snow sql -c wh_prod -q "call dev_db.core.refresh_orders(); execute task dev_db.core.nightly"'],
+        ['a macro that calls a procedure in dev', 'dbt run-operation refresh --project-dir retry_dev'],
+        ['a function read in a production query', `${PROD} -c "select order_total(1)"`],
         ['a routine replaced', "snow sql -c wh_prod -q \"create or replace function shop_db.core.f() returns number as '1'\""],
         ['a view replaced and an index, a trigger and a function dropped', `${PROD} -c "create or replace view v as select 1; drop index i; drop trigger t on orders; drop function f(int)"`],
+        ['a pod read whose name is a command', 'kubectl get pod delete'],
+        ['a pod deleted after its namespace', 'kubectl delete -n production pod web --force'],
+        ['a routine dropped by that word', `${PROD} -c "drop routine order_total(int)"`],
+        ['a constraint replaced by one that cascades', `${PROD} -c "alter table orders drop constraint orders_shop, add constraint orders_shop foreign key (shop) references shops (id) on delete cascade"`],
+        ['a temporary table dropped after a comment about a rename', `${PROD} -c "create temp table t (id int); /* rename later */ insert into t values (1); drop table t"`],
         ['a view dropped by the CLI', 'snow object drop view shop_db.core.v -c wh_prod'],
         ['a column named like a setting', 'snow sql -c wh_prod -q "alter table shop_db.core.orders add column data_retention_time_in_days int"'],
         ['a generated column made an ordinary one', `${PROD} -c "alter table orders alter column total drop expression"`],

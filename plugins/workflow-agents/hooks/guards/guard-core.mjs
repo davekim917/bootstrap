@@ -17771,9 +17771,9 @@ function directoriesAfter(dirs, change) {
 }
 var bareLabel = (pattern) => pattern.replace(/^.*(?:\u2192|\bCTE-wrapped|\bEXPLAIN ANALYZE)\s+/, "");
 var DROPS_A_RULE = String.raw`(?:CONSTRAINT|NOT\s+NULL|DEFAULT|UNIQUE|(?:PRIMARY|FOREIGN|CLUSTERING)\s+KEY|SEARCH\s+OPTIMIZATION|(?:ALL\s+)?ROW\s+ACCESS|(?:MASKING|AGGREGATION|PROJECTION|JOIN)\s+POLICY)\b`;
-var ALTER_LOSES = new RegExp(String.raw`\bDROP\s+(?!${DROPS_A_RULE})|\bALTER\s+(?:COLUMN\s+)?(?:"[^"]*"|(?!(?:TABLE|COLUMN)\b)\S+)\s+(?:SET\s+DATA\s+)?TYPE\b|\bDATA_RETENTION_TIME_IN_DAYS\s*=`, "i");
+var ALTER_LOSES = new RegExp(String.raw`\bDROP\s+(?!${DROPS_A_RULE})|\bALTER\s+(?:COLUMN\s+)?(?:"[^"]*"|(?!(?:TABLE|COLUMN)\b)\S+)\s+(?:SET\s+DATA\s+)?TYPE\b|\b(?:UN)?SET\b[^;]*\b(?:MIN_)?DATA_RETENTION_TIME_IN_DAYS\b|\bDROP\b[^;,]*\bCASCADE\b`, "i");
 var DROPS_A_GENERATOR = /\bALTER\s+(?:COLUMN\s+)?(?:"[^"]*"|\S+)\s+DROP\s+(?:EXPRESSION|IDENTITY)\b/gi;
-var IS_CODE = String.raw`(?:INDEX|(?:SECURE\s+)?VIEW|TRIGGER|(?:FUNCTION|PROCEDURE)\b(?![^;]*\bCASCADE\b))\b`;
+var IS_CODE = String.raw`(?:INDEX|(?:SECURE\s+)?VIEW|TRIGGER|FUNCTION|PROCEDURE|ROUTINE)\b(?![^;]*\bCASCADE\b)`;
 var DROPS = new RegExp(String.raw`\bDROP\s+(?!${IS_CODE})[\w"]`, "i");
 var REPLACES = new RegExp(String.raw`\bCREATE\s+OR\s+(?:REPLACE|ALTER)\s+(?!(?:(?:LOCAL|GLOBAL)\s+)?TEMP(?:ORARY)?\s|(?:RECURSIVE\s+|CONSTRAINT\s+)?${IS_CODE})`, "i");
 var targetOf = (st) => statementTarget(st.pattern, st.statement) ?? bodyTarget(st.text);
@@ -17801,6 +17801,16 @@ function destroysData({ pattern, skeleton }) {
   return /^ALTER\b/.test(label) && !/^\s*ALTER\s+GROUP\b/i.test(skeleton) && ALTER_LOSES.test(skeleton.replace(DROPS_A_GENERATOR, " "));
 }
 var LOGIN_PROPERTY = /\b(?:RSA_PUBLIC_KEY\w*|PASSWORD|ACCESS\s+TOKEN|PAT|DISABLED(?!\s*=\s*TRUE\b)|MINS_TO_UNLOCK|DAYS_TO_EXPIRY|VALID\s+UNTIL|LOGIN|SUPERUSER|CREATEROLE|CREATEDB|REPLICATION|BYPASSRLS|IN\s+(?:ROLE|GROUP)|ADD\s+USER)\b/i;
+var ROUTINE_NAME = String.raw`((?:"[^"]+"|[\w$]+)(?:\.(?:"[^"]+"|[\w$]+))*)`;
+var STARTS = new RegExp(String.raw`^\s*(?:CALL|EXECUTE\s+TASK)\s+(?!IDENTIFIER\s*\()${ROUTINE_NAME}`, "i");
+var WRITES_PROCEDURE = new RegExp(String.raw`^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:SECURE|TEMP|TEMPORARY)\s+)*PROCEDURE\s+${ROUTINE_NAME}\s*\(`, "i");
+function runsUnseen({ pattern, text, skeleton }, parts) {
+  const label = bareLabel(pattern);
+  if (!/^CALL\b/.test(label) && !(/^EXECUTE\b/.test(label) && /\bEXECUTE\s+TASK\b/i.test(skeleton)))
+    return false;
+  const name = STARTS.exec(text)?.[1].toUpperCase();
+  return name === undefined || !parts.some((p) => WRITES_PROCEDURE.exec(p.original)?.[1].toUpperCase() === name && !/\bLANGUAGE\s+(?!SQL\b|PLPGSQL\b)/i.test(p.skeleton));
+}
 function givesAccess({ pattern, skeleton }) {
   const label = bareLabel(pattern);
   if (/^\s*REVOKE\b/i.test(skeleton))
@@ -17825,7 +17835,7 @@ function rolledBack(sql) {
   return /^(?:[\s;]|\\(?:set|timing|echo|pset)\b[^\n]*\n)*(?:BEGIN|START\s+TRANSACTION)\b[^;]*;[\s\S]*;\s*ROLLBACK\s*;?\s*$/i.test(bare) && (bare.match(/(?:^|;)\s*(?:COMMIT|END|PREPARE\s+TRANSACTION|ABORT|ROLLBACK)\b(?!\s+(?:\w+\s+)?TO\b)/gi) ?? []).length === 1;
 }
 function temporaryTables(sql, postgres) {
-  if (/\b(?:RENAME|SWAP|SEARCH_PATH)\b|\bUSE\s+(?!(?:ROLE|WAREHOUSE|SECONDARY)\b)|\bSET\s+SCHEMA\b/i.test(sql))
+  if (/\b(?:RENAME|SWAP|SEARCH_PATH|SET_CONFIG|EXECUTE)\b|\bUSE\s+(?!(?:ROLE|WAREHOUSE|SECONDARY)\b)|\bSET\s+SCHEMA\b|(?:^|;)\s*DO\b/i.test(stripSqlLiteralsAndComments(sql)))
     return new Set;
   const there = new Set;
   const untilCommit = new Set;
@@ -17876,7 +17886,7 @@ function sqlHold(sql, postgres, onDev = () => false, session = sql) {
   if (postgres && session !== null && rolledBack(runs))
     return null;
   const statements = [...destructiveStatements(runs, 0, true, false, postgres), ...writeStatements(runs)];
-  const losing = statements.filter((st) => (destroysData(st) || givesAccess(st)) && !onDev(st));
+  const losing = statements.filter((st) => (destroysData(st) || givesAccess(st) || runsUnseen(st, parts)) && !onDev(st));
   const temporary = losing.length && session !== null ? temporaryTables(session, postgres) : new Set;
   if (losing.some((st) => {
     const target = bodyTarget(st.text);
@@ -17943,13 +17953,18 @@ function snowHold(cmd) {
   const databases = /\b(?:USE|CREATE)\b/i.test(all) ? sessionDatabases(all, session) : [session];
   const onDev = (st) => {
     const verb = bareLabel(st.pattern);
+    const text = sqlSkeleton(st.text, false, false, true).skeleton;
     if (/^(?:COPY|PUT|REMOVE|RM)\b/.test(verb)) {
-      const load = verb.startsWith("COPY") && !/^COPY\s+INTO\s+'?@/i.test(st.text);
-      const stage = /(?:\s|\()'?@((?:"[^"]+"|[\w$]+)(?:\.(?:"[^"]+"|[\w$]+))*)/.exec(load ? st.text.replace(/^[\s\S]*?\bFROM\b/i, "") : st.text);
+      const load = verb.startsWith("COPY") && !/^COPY\s+INTO\s+'?@/i.test(text);
+      const stage = /(?:\s|\()'?@((?:"[^"]+"|[\w$]+)(?:\.(?:"[^"]+"|[\w$]+))*)/.exec(load ? text.replace(/^[\s\S]*?\bFROM\b/i, "") : text);
       return !!stage && inDev("stage", snowObjectParts(stage[1]), databases);
     }
+    if (/^(?:CALL|EXECUTE)\b/.test(verb)) {
+      const name = STARTS.exec(text)?.[1];
+      return !!name && inDev("procedure", snowObjectParts(name), databases);
+    }
     if (/^GRANT\b/.test(verb)) {
-      const object = /\bON\s+(?:(?:ALL|FUTURE)\s+(?:TABLES|VIEWS|SCHEMAS)\s+IN\s+(DATABASE|SCHEMA)|(TABLE|VIEW|SCHEMA))\s+((?:"[^"]+"|[\w$]+)(?:\.(?:"[^"]+"|[\w$]+))*)\s+TO\b/i.exec(st.text);
+      const object = /\bON\s+(?:(?:ALL|FUTURE)\s+(?:TABLES|VIEWS|SCHEMAS)\s+IN\s+(DATABASE|SCHEMA)|(TABLE|VIEW|SCHEMA))\s+((?:"[^"]+"|[\w$]+)(?:\.(?:"[^"]+"|[\w$]+))*)\s+TO\b/i.exec(text);
       return !!object && inDev(object[1] ?? object[2], snowObjectParts(object[3]), databases);
     }
     const target = targetOf(st);
@@ -18063,7 +18078,7 @@ function dbtHold(cmd, reason, dirs) {
   const command = dbtSubcommand(cmd.args) ?? "";
   const login = dbtDevLogin(cmd);
   const placed = lastFlag(cmd.args, ["--project-dir"]) ?? process.env.DBT_PROJECT_DIR;
-  const targets = (dirs ?? []).filter((d) => placed || dbtProjectRoot(d) !== null).map((d) => dbtTargetDatabase(cmd, d));
+  const targets = (dirs ?? []).filter((d) => placed ? existsSync2(join4(dbtProjectDir(cmd, d), "dbt_project.yml")) : dbtProjectRoot(d) !== null).map((d) => dbtTargetDatabase(cmd, d));
   const onDev = (t) => t !== null && devDatabasesOn(t.account).has(t.database);
   const allDev = targets.length > 0 && targets.every(onDev);
   if (command === "retry" || /^(?:run|build|seed|snapshot|clone)$/.test(command) && (cmd.args.some((a) => a === "--full-refresh" || a === "-f") || (cmd.env ?? []).some((v) => /^DBT_(?:ENGINE_)?FULL_REFRESH=/.test(v)))) {
@@ -18082,24 +18097,28 @@ function dbtHold(cmd, reason, dirs) {
   };
   if (allDev)
     return found !== undefined && sqlHold(found, false, staysOnDev) === "approve" ? "approve" : null;
-  if (!targets.some((t) => t !== null && !onDev(t)) && !/prod/i.test(named()))
+  if (targets.length < 2 && !targets.some((t) => t !== null) && !/prod/i.test(named()))
     return null;
   if (command !== "run-operation")
     return /^(?:run|build|clone)$/.test(command) ? "approve" : null;
-  return found !== undefined && sqlHold(found, false) === "approve" || /runs SQL that writes \(GRANT\b|builds DROP statements|calls adapter\.(?:drop|truncate)/.test(reason) ? "approve" : reason.includes(DBT_MACRO_MISSING) ? "unread" : null;
+  return found !== undefined && sqlHold(found, false) === "approve" || /runs SQL that writes \((?:GRANT|CALL|EXECUTE)\b|builds DROP statements|calls adapter\.(?:drop|truncate)/.test(reason) ? "approve" : reason.includes(DBT_MACRO_MISSING) ? "unread" : null;
 }
 var DESTROYS = /\bDestructive (?!(?:DuckDB|SQLite) SQL)|(?:Pulumi|CDK) destroy|permanently deletes|names a disk device|--force rewrites remote history|--mirror force-updates/;
+var KUBECTL_VERB = /^(?:annotate|api-resources|api-versions|apply|attach|auth|autoscale|certificate|cluster-info|completion|config|cordon|cp|create|debug|delete|describe|diff|drain|edit|events|exec|explain|expose|get|kustomize|label|logs|options|patch|plugin|port-forward|proxy|replace|rollout|run|scale|set|taint|top|uncordon|version|wait)$/;
 function kubectlDeletes(args) {
   const own = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
-  return own.includes("delete") ? own.slice(own.indexOf("delete") + 1) : null;
+  const verbs = own.flatMap((a, i) => KUBECTL_VERB.test(a) ? [i] : []);
+  const at = [verbs[0], verbs.find((i) => !own[i - 1]?.startsWith("-"))].find((i) => i !== undefined && own[i] === "delete");
+  return at === undefined ? null : own.slice(at + 1);
 }
 function losesNothing(cmd) {
   if (cmd.args.some((a) => /^--dry-?run(?:=(?:client|server|true))?$/.test(a)))
     return true;
   if (cmd.name === "kubectl") {
-    const objects = (kubectlDeletes(cmd.args) ?? []).filter((a, i, rest) => !a.startsWith("-") && !/^(?:-n|--namespace|-l|--selector)$/.test(rest[i - 1] ?? ""));
-    const kinds = objects[0]?.includes("/") ? objects.map((o) => o.split("/")[0]) : objects[0]?.split(",") ?? [];
-    return kinds.length > 0 && kinds.every((k) => /^(?:deployments?(?:\.apps)?|deploy|(?:replica|daemon)sets?(?:\.apps)?|rs|ds|pods?|po)$/.test(k));
+    const rest = kubectlDeletes(cmd.args) ?? [];
+    const [first = "", ...others] = rest.join(" ").replace(/^(?:(?:-n|--namespace|-l|--selector) \S+ |--[\w-]+=\S+ |--(?:force|now) )+/, "").split(" ");
+    const kinds = [...first.split("/")[0].split(","), ...others.filter((o) => o.includes("/") && !o.startsWith("-")).map((o) => o.split("/")[0])];
+    return kinds.every((k) => /^(?:deployments?(?:\.apps)?|deploy|(?:replica|daemon)sets?(?:\.apps)?|rs|ds|pods?|po)$/.test(k)) && !rest.some((a) => /^--all(?:=true)?$/.test(a) || a.split(/[,/]/).some((w) => /^(?:pvc|pv|persistentvolume(?:claim)?s?|ns|namespaces?)$/.test(w)));
   }
   if (cmd.name === "docker")
     return cmd.args[0] !== "volume" && !cmd.args.some((a) => /^(?:--volumes|-[a-z]*v[a-z]*)$/.test(a));

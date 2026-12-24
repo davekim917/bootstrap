@@ -11762,11 +11762,11 @@ const bareLabel = (pattern: string): string => pattern.replace(/^.*(?:→|\bCTE-
 // The clauses ALTER can drop that are rules about the data, not the data.
 const DROPS_A_RULE = String.raw`(?:CONSTRAINT|NOT\s+NULL|DEFAULT|UNIQUE|(?:PRIMARY|FOREIGN|CLUSTERING)\s+KEY|SEARCH\s+OPTIMIZATION|(?:ALL\s+)?ROW\s+ACCESS|(?:MASKING|AGGREGATION|PROJECTION|JOIN)\s+POLICY)\b`;
 // A dropped part, a column's new type (its values are rewritten) or a new Time Travel length.
-const ALTER_LOSES = new RegExp(String.raw`\bDROP\s+(?!${DROPS_A_RULE})|\bALTER\s+(?:COLUMN\s+)?(?:"[^"]*"|(?!(?:TABLE|COLUMN)\b)\S+)\s+(?:SET\s+DATA\s+)?TYPE\b|\bDATA_RETENTION_TIME_IN_DAYS\s*=`, 'i');
+const ALTER_LOSES = new RegExp(String.raw`\bDROP\s+(?!${DROPS_A_RULE})|\bALTER\s+(?:COLUMN\s+)?(?:"[^"]*"|(?!(?:TABLE|COLUMN)\b)\S+)\s+(?:SET\s+DATA\s+)?TYPE\b|\b(?:UN)?SET\b[^;]*\b(?:MIN_)?DATA_RETENTION_TIME_IN_DAYS\b|\bDROP\b[^;,]*\bCASCADE\b`, 'i');
 // A generated column that becomes an ordinary one keeps its values.
 const DROPS_A_GENERATOR = /\bALTER\s+(?:COLUMN\s+)?(?:"[^"]*"|\S+)\s+DROP\s+(?:EXPRESSION|IDENTITY)\b/gi;
-// Code, not data: it can be made again. A routine dropped with CASCADE can take columns along.
-const IS_CODE = String.raw`(?:INDEX|(?:SECURE\s+)?VIEW|TRIGGER|(?:FUNCTION|PROCEDURE)\b(?![^;]*\bCASCADE\b))\b`;
+// Code, not data: it can be made again. CASCADE can take a column or a materialized view along.
+const IS_CODE = String.raw`(?:INDEX|(?:SECURE\s+)?VIEW|TRIGGER|FUNCTION|PROCEDURE|ROUTINE)\b(?![^;]*\bCASCADE\b)`;
 const DROPS = new RegExp(String.raw`\bDROP\s+(?!${IS_CODE})[\w"]`, 'i');
 const REPLACES = new RegExp(String.raw`\bCREATE\s+OR\s+(?:REPLACE|ALTER)\s+(?!(?:(?:LOCAL|GLOBAL)\s+)?TEMP(?:ORARY)?\s|(?:RECURSIVE\s+|CONSTRAINT\s+)?${IS_CODE})`, 'i');
 
@@ -11797,6 +11797,18 @@ function destroysData({ pattern, skeleton }: FoundStatement): boolean {
 // What signs someone in or adds to what a login may do. Other properties of a user or role change neither.
 const LOGIN_PROPERTY = /\b(?:RSA_PUBLIC_KEY\w*|PASSWORD|ACCESS\s+TOKEN|PAT|DISABLED(?!\s*=\s*TRUE\b)|MINS_TO_UNLOCK|DAYS_TO_EXPIRY|VALID\s+UNTIL|LOGIN|SUPERUSER|CREATEROLE|CREATEDB|REPLICATION|BYPASSRLS|IN\s+(?:ROLE|GROUP)|ADD\s+USER)\b/i;
 
+const ROUTINE_NAME = String.raw`((?:"[^"]+"|[\w$]+)(?:\.(?:"[^"]+"|[\w$]+))*)`;
+const STARTS = new RegExp(String.raw`^\s*(?:CALL|EXECUTE\s+TASK)\s+(?!IDENTIFIER\s*\()${ROUTINE_NAME}`, 'i');
+const WRITES_PROCEDURE = new RegExp(String.raw`^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:SECURE|TEMP|TEMPORARY)\s+)*PROCEDURE\s+${ROUTINE_NAME}\s*\(`, 'i');
+
+/** Whether a statement starts a procedure or a task whose own statements the guard doesn't see: any the same input doesn't write out in SQL under that name. */
+function runsUnseen({ pattern, text, skeleton }: FoundStatement, parts: Array<{ skeleton: string; original: string }>): boolean {
+    const label = bareLabel(pattern);
+    if (!/^CALL\b/.test(label) && !(/^EXECUTE\b/.test(label) && /\bEXECUTE\s+TASK\b/i.test(skeleton))) return false;
+    const name = STARTS.exec(text)?.[1].toUpperCase();
+    return name === undefined || !parts.some(p => WRITES_PROCEDURE.exec(p.original)?.[1].toUpperCase() === name && !/\bLANGUAGE\s+(?!SQL\b|PLPGSQL\b)/i.test(p.skeleton));
+}
+
 /** Whether a statement lets someone in, or lets them do or see more, or takes off or replaces a key. A REVOKE does not count: a GRANT puts it back. */
 function givesAccess({ pattern, skeleton }: FoundStatement): boolean {
     const label = bareLabel(pattern);
@@ -11823,8 +11835,8 @@ function rolledBack(sql: string): boolean {
 
 /** The temporary tables that are there each time SQL names them: created by a statement of its own, and not yet dropped or gone with their transaction. */
 function temporaryTables(sql: string, postgres: boolean): Set<string> {
-    // A name that can come to mean another table proves nothing.
-    if (/\b(?:RENAME|SWAP|SEARCH_PATH)\b|\bUSE\s+(?!(?:ROLE|WAREHOUSE|SECONDARY)\b)|\bSET\s+SCHEMA\b/i.test(sql)) return new Set();
+    // A name that can come to mean another table proves nothing, and SQL run from a string can do that unseen.
+    if (/\b(?:RENAME|SWAP|SEARCH_PATH|SET_CONFIG|EXECUTE)\b|\bUSE\s+(?!(?:ROLE|WAREHOUSE|SECONDARY)\b)|\bSET\s+SCHEMA\b|(?:^|;)\s*DO\b/i.test(stripSqlLiteralsAndComments(sql))) return new Set();
     const there = new Set<string>();
     const untilCommit = new Set<string>();
     const elsewhere = new Set([...sql.matchAll(/"([^"]+)"/g)].map(m => m[1].toUpperCase()));
@@ -11871,7 +11883,7 @@ function sqlHold(sql: string, postgres: boolean, onDev: (st: FoundStatement) => 
     const runs = parts.some(defines) ? parts.filter(s => !defines(s)).map(s => s.original).join(';\n') : sql;
     if (postgres && session !== null && rolledBack(runs)) return null;
     const statements = [...destructiveStatements(runs, 0, true, false, postgres), ...writeStatements(runs)];
-    const losing = statements.filter(st => (destroysData(st) || givesAccess(st)) && !onDev(st));
+    const losing = statements.filter(st => (destroysData(st) || givesAccess(st) || runsUnseen(st, parts)) && !onDev(st));
     const temporary = losing.length && session !== null ? temporaryTables(session, postgres) : new Set<string>();
     if (losing.some(st => {
         const target = bodyTarget(st.text);
@@ -11952,15 +11964,20 @@ function snowHold(cmd: ResolvedCommand): Hold {
     const databases = /\b(?:USE|CREATE)\b/i.test(all) ? sessionDatabases(all, session) : [session];
     const onDev = (st: FoundStatement): boolean => {
         const verb = bareLabel(st.pattern);
+        const text = sqlSkeleton(st.text, false, false, true).skeleton;
         if (/^(?:COPY|PUT|REMOVE|RM)\b/.test(verb)) {
             // A load's stage follows FROM; every other form names the stage it writes or empties first.
-            const load = verb.startsWith('COPY') && !/^COPY\s+INTO\s+'?@/i.test(st.text);
-            const stage = /(?:\s|\()'?@((?:"[^"]+"|[\w$]+)(?:\.(?:"[^"]+"|[\w$]+))*)/.exec(load ? st.text.replace(/^[\s\S]*?\bFROM\b/i, '') : st.text);
+            const load = verb.startsWith('COPY') && !/^COPY\s+INTO\s+'?@/i.test(text);
+            const stage = /(?:\s|\()'?@((?:"[^"]+"|[\w$]+)(?:\.(?:"[^"]+"|[\w$]+))*)/.exec(load ? text.replace(/^[\s\S]*?\bFROM\b/i, '') : text);
             return !!stage && inDev('stage', snowObjectParts(stage[1]), databases);
+        }
+        if (/^(?:CALL|EXECUTE)\b/.test(verb)) {
+            const name = STARTS.exec(text)?.[1];
+            return !!name && inDev('procedure', snowObjectParts(name), databases);
         }
         if (/^GRANT\b/.test(verb)) {
             // Only what can sit in no other place than a database: a table, a view or a schema, or all of them in one.
-            const object = /\bON\s+(?:(?:ALL|FUTURE)\s+(?:TABLES|VIEWS|SCHEMAS)\s+IN\s+(DATABASE|SCHEMA)|(TABLE|VIEW|SCHEMA))\s+((?:"[^"]+"|[\w$]+)(?:\.(?:"[^"]+"|[\w$]+))*)\s+TO\b/i.exec(st.text);
+            const object = /\bON\s+(?:(?:ALL|FUTURE)\s+(?:TABLES|VIEWS|SCHEMAS)\s+IN\s+(DATABASE|SCHEMA)|(TABLE|VIEW|SCHEMA))\s+((?:"[^"]+"|[\w$]+)(?:\.(?:"[^"]+"|[\w$]+))*)\s+TO\b/i.exec(text);
             return !!object && inDev(object[1] ?? object[2], snowObjectParts(object[3]), databases);
         }
         const target = targetOf(st);
@@ -12088,7 +12105,7 @@ function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null): H
     const login = dbtDevLogin(cmd);
     // Every project the step may run in has to build in a listed dev database; a folder without a project builds nothing.
     const placed = lastFlag(cmd.args, ['--project-dir']) ?? process.env.DBT_PROJECT_DIR;
-    const targets = (dirs ?? []).filter(d => placed || dbtProjectRoot(d) !== null).map(d => dbtTargetDatabase(cmd, d));
+    const targets = (dirs ?? []).filter(d => placed ? existsSync(join(dbtProjectDir(cmd, d), 'dbt_project.yml')) : dbtProjectRoot(d) !== null).map(d => dbtTargetDatabase(cmd, d));
     const onDev = (t: { database: string; account?: string } | null) => t !== null && devDatabasesOn(t.account).has(t.database);
     const allDev = targets.length > 0 && targets.every(onDev);
     // A full refresh drops what it rebuilds, seeds included, and a retry may be one, so either runs only on a target certain to be dev.
@@ -12107,28 +12124,35 @@ function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null): H
         return !target || (parts !== null && (target.parts.length < parts || dev.has(target.parts[0])));
     };
     if (allDev) return found !== undefined && sqlHold(found, false, staysOnDev) === 'approve' ? 'approve' : null;
-    if (!targets.some(t => t !== null && !onDev(t)) && !/prod/i.test(named())) return null;
+    // One target that can't be worked out is judged by its name; among several it is not dev.
+    if (targets.length < 2 && !targets.some(t => t !== null) && !/prod/i.test(named())) return null;
     if (command !== 'run-operation') return /^(?:run|build|clone)$/.test(command) ? 'approve' : null;
-    return (found !== undefined && sqlHold(found, false) === 'approve') || /runs SQL that writes \(GRANT\b|builds DROP statements|calls adapter\.(?:drop|truncate)/.test(reason) ? 'approve'
+    return (found !== undefined && sqlHold(found, false) === 'approve') || /runs SQL that writes \((?:GRANT|CALL|EXECUTE)\b|builds DROP statements|calls adapter\.(?:drop|truncate)/.test(reason) ? 'approve'
         : reason.includes(DBT_MACRO_MISSING) ? 'unread' : null;
 }
 
 // How the other checks say a step deletes or overwrites something. A DuckDB or SQLite file is the session's own.
 const DESTROYS = /\bDestructive (?!(?:DuckDB|SQLite) SQL)|(?:Pulumi|CDK) destroy|permanently deletes|names a disk device|--force rewrites remote history|--mirror force-updates/;
 
-/** What follows `delete` in a kubectl command, wherever the word stands before `--`; null when it isn't there. */
+const KUBECTL_VERB = /^(?:annotate|api-resources|api-versions|apply|attach|auth|autoscale|certificate|cluster-info|completion|config|cordon|cp|create|debug|delete|describe|diff|drain|edit|events|exec|explain|expose|get|kustomize|label|logs|options|patch|plugin|port-forward|proxy|replace|rollout|run|scale|set|taint|top|uncordon|version|wait)$/;
+
+/** What follows the verb of a kubectl delete; null for any other command. A word after a flag may be the flag's value, so the first verb counts with such words and without them. */
 function kubectlDeletes(args: string[]): string[] | null {
     const own = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
-    return own.includes('delete') ? own.slice(own.indexOf('delete') + 1) : null;
+    const verbs = own.flatMap((a, i) => KUBECTL_VERB.test(a) ? [i] : []);
+    const at = [verbs[0], verbs.find(i => !own[i - 1]?.startsWith('-'))].find(i => i !== undefined && own[i] === 'delete');
+    return at === undefined ? null : own.slice(at + 1);
 }
-
 /** Of the steps the checks call destructive, those that lose nothing: a workload its definition brings back, a cache or token withdrawn, a dry run. */
 function losesNothing(cmd: ResolvedCommand): boolean {
     if (cmd.args.some(a => /^--dry-?run(?:=(?:client|server|true))?$/.test(a))) return true;
     if (cmd.name === 'kubectl') {
-        const objects = (kubectlDeletes(cmd.args) ?? []).filter((a, i, rest) => !a.startsWith('-') && !/^(?:-n|--namespace|-l|--selector)$/.test(rest[i - 1] ?? ''));
-        const kinds = objects[0]?.includes('/') ? objects.map(o => o.split('/')[0]) : objects[0]?.split(',') ?? [];
-        return kinds.length > 0 && kinds.every(k => /^(?:deployments?(?:\.apps)?|deploy|(?:replica|daemon)sets?(?:\.apps)?|rs|ds|pods?|po)$/.test(k));
+        const rest = kubectlDeletes(cmd.args) ?? [];
+        // A word before the kind could be a flag's value, so only these flags may stand there.
+        const [first = '', ...others] = rest.join(' ').replace(/^(?:(?:-n|--namespace|-l|--selector) \S+ |--[\w-]+=\S+ |--(?:force|now) )+/, '').split(' ');
+        const kinds = [...first.split('/')[0].split(','), ...others.filter(o => o.includes('/') && !o.startsWith('-')).map(o => o.split('/')[0])];
+        return kinds.every(k => /^(?:deployments?(?:\.apps)?|deploy|(?:replica|daemon)sets?(?:\.apps)?|rs|ds|pods?|po)$/.test(k))
+            && !rest.some(a => /^--all(?:=true)?$/.test(a) || a.split(/[,/]/).some(w => /^(?:pvc|pv|persistentvolume(?:claim)?s?|ns|namespaces?)$/.test(w)));
     }
     if (cmd.name === 'docker') return cmd.args[0] !== 'volume' && !cmd.args.some(a => /^(?:--volumes|-[a-z]*v[a-z]*)$/.test(a));
     if (cmd.name === 'cf' || cmd.name === 'cloudflare') return /^(?:purge-cache|invalidate|revoke[\w-]*)$/.test(cmd.args.find(a => CF_DESTRUCTIVE_VERB.test(a)) ?? '');
