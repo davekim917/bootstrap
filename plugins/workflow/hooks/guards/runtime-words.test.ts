@@ -20,8 +20,7 @@ const HELD: string[][] = [
     ['terraform', 'destroy', '-target=aws_s3_bucket.logs'],
     ['pulumi', 'destroy', '--stack', 'prod'],
     ['cdk', 'destroy', 'app'],
-    // `render delete x` and the like are not Render CLI commands, so the guard refuses them outright; render's rule is
-    // exercised with a command the CLI has.
+    // render's rule is exercised with a command its CLI has.
     ...Object.entries(PLATFORM_DESTRUCTIVE).filter(([cli]) => cli !== 'render').flatMap(([cli, verbs]) => [...verbs].map(verb => [cli, verb, 'x'])),
     ['render', 'services', 'delete', 'x'],
     ['heroku', 'pg:reset', 'DATABASE_URL'],

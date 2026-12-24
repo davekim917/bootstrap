@@ -47,6 +47,8 @@ beforeAll(() => {
     }
     writeFileSync(join(dir, 'delete.sql'), 'delete from orders where id = 1;');
     writeFileSync(join(dir, 'delete-check.sql'), 'select count(*) from orders;');
+    writeFileSync(join(dir, 'role.sql'), 'use role loader;');
+    writeFileSync(join(dir, 'dev-drop.sql'), 'use database dev_db;\ndrop table core.orders;');
     process.env.HOME = dir;
     process.env[DEV_SCOPE_FILE_ENV] = join(dir, 'dev-scope.local.json');
 });
@@ -246,6 +248,7 @@ describe('runs', () => {
         ['a read from a file named after a delete', `${PROD} -f delete-check.sql`],
         ['a rename in production', 'snow sql -c wh_prod -q "alter table shop_db.core.orders rename to shop_db.core.orders_old"'],
         ['a session moved to dev before the drop', 'snow sql -c wh_prod -q "use database dev_db; drop table core.orders"'],
+        ['a session moved to dev by the second of two files, after its role', 'snow sql -c wh_prod -f role.sql -f dev-drop.sql'],
         ['a session moved to dev after its role and warehouse', 'snow sql -c wh_prod -q "use role loader; use warehouse small_wh; use database dev_db; drop table core.orders"'],
         ['a dev table dropped by the CLI', 'snow object drop table dev_db.core.orders -c wh_prod'],
         ['a temporary table with a one-letter name', `${PROD} -c "select current_user; create temp table t (id int); drop table t"`],

@@ -8678,405 +8678,36 @@ var PLATFORM_DESTRUCTIVE = {
   flyctl: new Set(["delete", "destroy"]),
   doctl: new Set(["delete", "destroy"])
 };
-var LOG_FLAGS = {
-  "--direction": "value",
-  "--end": "value",
-  "--host": "value",
-  "--instance": "value",
-  "--level": "value",
-  "--limit": "value",
-  "--method": "value",
-  "--path": "value",
-  "--resources": "value",
-  "--start": "value",
-  "--status-code": "value",
-  "--tail": "switch",
-  "--task-id": "value",
-  "--task-run-id": "value",
-  "--text": "value",
-  "--type": "value"
-};
-var SERVICE_LIST_FLAGS = { "--environment-ids": "value", "--include-previews": "switch" };
-var DATASTORE_LIST_FLAGS = { "--environment": "value", "--project": "value" };
-var DATASTORE_GET_FLAGS = { ...DATASTORE_LIST_FLAGS, "--include-sensitive-connection-info": "switch" };
-var LOCAL_WORKFLOW_FLAGS = { "--local": "switch", "--port": "value" };
-var read = (flags = {}) => ({ kind: "read", flags });
-var menu = (flags = {}) => ({ kind: "menu", flags });
-var proof = (flags = {}) => ({ kind: "proof", flags });
-var RENDER_COMMANDS = new Map([
-  ["logs", read(LOG_FLAGS)],
-  ["whoami", read()],
-  ["workspaces", read()],
-  ["workspace", read()],
-  ["workspace set", read()],
-  ["help", read()],
-  ["docs", read()],
-  ["login", read()],
-  ["logout", read()],
-  ["skills", read()],
-  ["skills list", read({ "--scope": "value" })],
-  ["projects", menu()],
-  ["environments", menu()],
-  ["services", menu(SERVICE_LIST_FLAGS)],
-  ["services list", menu(SERVICE_LIST_FLAGS)],
-  ["services instances", read()],
-  ["deploys", menu()],
-  ["deploys list", menu()],
-  ["jobs", menu()],
-  ["jobs list", menu()],
-  ["postgres", menu()],
-  ["postgres list", read(DATASTORE_LIST_FLAGS)],
-  ["postgres get", read(DATASTORE_GET_FLAGS)],
-  ["keyvalues", menu()],
-  ["keyvalues list", read(DATASTORE_LIST_FLAGS)],
-  ["keyvalues get", read(DATASTORE_GET_FLAGS)],
-  ["workflows", menu()],
-  ["workflows list", menu()],
-  ["workflows tasks", menu()],
-  ["workflows tasks list", menu(LOCAL_WORKFLOW_FLAGS)],
-  ["workflows tasks runs", menu()],
-  ["workflows tasks runs list", read({ ...LOCAL_WORKFLOW_FLAGS, "--task": "value" })],
-  ["workflows tasks runs show", read(LOCAL_WORKFLOW_FLAGS)],
-  ["workflows versions", menu()],
-  ["workflows versions list", menu()],
-  ["blueprints", read()],
-  ["blueprints validate", read({ "--workspace": "value" })],
-  ["services update", proof({ "--auto-deploy": "switch" })],
-  ["restart", proof()],
-  ["deploys create", proof({ "--clear-cache": "switch", "--commit": "value", "--image": "value", "--wait": "switch" })],
-  ["deploys cancel", proof()],
-  ["jobs create", proof({ "--plan-id": "value", "--start-command": "value" })],
-  ["jobs cancel", proof()],
-  ["services delete", proof()],
-  ["postgres delete", proof()],
-  ["postgres suspend", proof()],
-  ["postgres resume", proof()],
-  ["keyvalues delete", proof()],
-  ["keyvalues suspend", proof()],
-  ["keyvalues resume", proof()]
-]);
-var RENDER_OPEN_READS = new Set(["logs", "whoami", "workspaces", "workspace", "projects", "environments", "help", "docs", "login", "logout", "skills"]);
-var RENDER_ALIASES = new Map([["pg", "postgres"], ["kv", "keyvalues"], ["keyvalue", "keyvalues"], ["service", "services"]]);
-var RENDER_SHORT = new Map([["o", "--output"], ["r", "--resources"], ["e", "--environment-ids"], ["w", "--workspace"]]);
-var RENDER_GLOBAL = { "--output": "value", "--confirm": "switch" };
-var RENDER_PLAIN_OUTPUT = new Set(["json", "yaml", "text"]);
 var RENDER_EXPANDS = /[[\]*?{}$`~]/;
 var RENDER_RESOURCE_ID_RE = /^[a-z]{3}-[a-z0-9]{20}(?:-[a-z])?$/;
 var RENDER_CHANGE_REASON = "Production change on Render";
-var RENDER_DEV_HOLD = "Held on dev Render resource";
-var RENDER_READ_HOLD = "Render read held";
-var RENDER_DATASTORE_DELETE = /^(?:postgres|keyvalues) delete$/;
-var RENDER_NOT_LEAF = new Set(["services list"]);
-var RENDER_CLI_VERSION = "2.28.0";
-var RENDER_CLI_TREE = new Set([
-  "blueprints",
-  "blueprints validate",
-  "completion",
-  "completion bash",
-  "completion fish",
-  "completion powershell",
-  "completion zsh",
-  "deploys",
-  "deploys cancel",
-  "deploys create",
-  "deploys list",
-  "docs",
-  "ea",
-  "ea objects",
-  "ea objects delete",
-  "ea objects get",
-  "ea objects list",
-  "ea objects put",
-  "ea sandboxes",
-  "ea sandboxes copy",
-  "ea sandboxes create",
-  "ea sandboxes exec",
-  "ea sandboxes list",
-  "ea sandboxes snapshots",
-  "ea sandboxes snapshots create",
-  "ea sandboxes snapshots delete",
-  "ea sandboxes snapshots get",
-  "ea sandboxes snapshots list",
-  "ea sandboxes stop",
-  "ea sandbox-groups",
-  "ea sandbox-groups list",
-  "environments",
-  "help",
-  "jobs",
-  "jobs cancel",
-  "jobs create",
-  "jobs list",
-  "keyvalues",
-  "keyvalues create",
-  "keyvalues delete",
-  "keyvalues get",
-  "keyvalues list",
-  "keyvalues resume",
-  "keyvalues suspend",
-  "keyvalues update",
-  "kv-cli",
-  "login",
-  "logout",
-  "logs",
-  "pgcli",
-  "postgres",
-  "postgres create",
-  "postgres delete",
-  "postgres get",
-  "postgres list",
-  "postgres resume",
-  "postgres suspend",
-  "postgres update",
-  "projects",
-  "psql",
-  "restart",
-  "services",
-  "services create",
-  "services delete",
-  "services instances",
-  "services update",
-  "skills",
-  "skills install",
-  "skills list",
-  "skills remove",
-  "skills update",
-  "ssh",
-  "whoami",
-  "workflows",
-  "workflows cancel",
-  "workflows create",
-  "workflows dev",
-  "workflows init",
-  "workflows list",
-  "workflows start",
-  "workflows tasks",
-  "workflows tasks list",
-  "workflows tasks runs",
-  "workflows tasks runs cancel",
-  "workflows tasks runs list",
-  "workflows tasks runs show",
-  "workflows tasks runs start",
-  "workflows versions",
-  "workflows versions list",
-  "workflows versions release",
-  "workspace",
-  "workspace current",
-  "workspaces",
-  "workspace set"
-]);
-var RENDER_KNOWN = new Set([...RENDER_CLI_TREE, ...RENDER_COMMANDS.keys()]);
-function renderUnknownCommand(args) {
-  const written = [];
-  let node = "";
-  let flags = RENDER_GLOBAL;
-  for (let i = 0;i < args.length; i++) {
-    const a = args[i];
-    if (a === "--" || RENDER_EXPANDS.test(a))
-      return null;
-    if (a === "-h" || a === "--help")
-      continue;
-    if (a.startsWith("-") && a !== "-") {
-      const at = a.startsWith("--") ? a.indexOf("=") : -1;
-      const flag = a.startsWith("--") ? at < 0 ? a : a.slice(0, at) : RENDER_SHORT.get(a[1]);
-      const arity = flag && Object.hasOwn(flags, flag) ? flags[flag] : undefined;
-      if (!arity)
-        return null;
-      if (arity === "value" && (a.startsWith("--") ? at < 0 : a.length === 2)) {
-        const value = args[++i];
-        if (value === undefined || RENDER_EXPANDS.test(value))
-          return null;
-      }
-      continue;
-    }
-    let word = node === "" ? RENDER_ALIASES.get(a) ?? a : a === "ls" ? "list" : a;
-    if (node === "workflows" && word === "runs")
-      word = "tasks runs";
-    const next = node === "" ? word : `${node} ${word}`;
-    written.push(a);
-    if (!RENDER_KNOWN.has(next))
-      return written.join(" ");
-    node = next;
-    if (![...RENDER_KNOWN].some((c) => c.startsWith(`${node} `)))
-      return null;
-    flags = { ...RENDER_GLOBAL, ...RENDER_COMMANDS.get(node)?.flags };
-  }
-  return null;
-}
-function renderLeaf(command) {
-  return !RENDER_NOT_LEAF.has(command) && ![...RENDER_KNOWN].some((c) => c.startsWith(`${command} `));
-}
-function renderUnknownFlag(args) {
+function renderWordsOf(args) {
+  const format = "(?:interactive|json|yaml|text)";
   const words = [];
-  let command = null;
-  let flags = RENDER_GLOBAL;
   for (let i = 0;i < args.length; i++) {
-    const a = args[i];
-    if (a === "--" || RENDER_EXPANDS.test(a))
-      return null;
-    if (a === "-h" || a === "--help")
-      continue;
-    if (!a.startsWith("-") || a === "-") {
-      words.push(command === null ? RENDER_ALIASES.get(a) ?? a : a);
-      continue;
-    }
-    const at = a.startsWith("--") ? a.indexOf("=") : -1;
-    const flag = a.startsWith("--") ? at < 0 ? a : a.slice(0, at) : RENDER_SHORT.get(a[1]) ?? a.slice(0, 2);
-    if (flag === "--help" || flag === "-h")
-      return null;
-    if (command === null && !(flag in RENDER_GLOBAL)) {
-      command = renderCommandOf([...words]);
-      if (command === null)
-        return null;
-      flags = { ...RENDER_GLOBAL, ...RENDER_COMMANDS.get(command).flags };
-    }
-    const arity = Object.hasOwn(flags, flag) ? flags[flag] : undefined;
-    if (!arity) {
-      const kind = command === null ? undefined : RENDER_COMMANDS.get(command).kind;
-      return command !== null && kind !== "proof" && renderLeaf(command) ? { command, flag } : null;
-    }
-    if (arity === "value" && (a.startsWith("--") ? at < 0 : a.length === 2)) {
-      const value = args[++i];
-      if (value === undefined || RENDER_EXPANDS.test(value))
-        return null;
-    }
+    if (args[i] === "--")
+      return [...words, ...args.slice(i)];
+    if (/^(?:-o|--output)$/.test(args[i]) && new RegExp(`^${format}$`).test(args[i + 1] ?? ""))
+      i++;
+    else if (!new RegExp(`^(?:--confirm(?:=(?:true|false))?|(?:-o=?|--output=)${format})$`).test(args[i]))
+      words.push(args[i]);
   }
-  return null;
+  return words;
 }
-function renderUnknownFlagFix(found) {
-  const known = Object.keys({ ...RENDER_GLOBAL, ...RENDER_COMMANDS.get(found.command).flags });
-  const meant = known.find((k) => k === found.flag.replace(/s$/, "") || k === `${found.flag}s`);
-  const hint = meant ? ` Did you mean \`${meant}\`?` : "";
-  return `\`render ${found.command}\` has no flag \`${found.flag}\` (Render CLI ${RENDER_CLI_VERSION}): the CLI stops with "unknown flag" and runs nothing.${hint} \`render ${found.command} --help\` lists its flags.`;
+function renderDeleted(args) {
+  const [group, verb, resource, ...more] = renderWordsOf(args);
+  return /^[a-z]+$/.test(group ?? "") && verb === "delete" && /^\w[\w-]*$/.test(resource ?? "") && !more.length ? resource : null;
 }
-function renderExpansionSafe(command) {
-  return RENDER_COMMANDS.get(command).kind !== "proof" && !RENDER_NOT_LEAF.has(command) && ![...RENDER_COMMANDS.keys()].some((c) => c.startsWith(`${command} `));
-}
-function renderShape(args) {
-  const words = [];
-  const values = new Map;
-  let help = false;
-  let flagsFor = RENDER_GLOBAL;
-  let command = null;
-  let expandedAt = -1;
-  let outputAt = -1;
-  const resolve = () => {
-    if (command !== null)
-      return true;
-    command = renderCommandOf(words);
-    if (command === null)
-      return false;
-    flagsFor = { ...RENDER_GLOBAL, ...RENDER_COMMANDS.get(command).flags };
-    return true;
-  };
-  for (let i = 0;i < args.length; i++) {
-    const a = args[i];
-    if (a === "--")
+function renderChangeReason(cmd) {
+  const { args } = cmd;
+  if (renderPsqlTexts(cmd) === null) {
+    const words = renderWordsOf(args);
+    const help = words.findIndex((a) => /^(?:-h|--help|--)$/.test(a));
+    const asksHelp = help >= 0 && words[help] !== "--" && !words[help - 1]?.startsWith("-") && !args.some((a) => RENDER_EXPANDS.test(a) || /^(?:-h|--help)=/.test(a));
+    if (asksHelp || words[0] === "help" || words[0] === "logs" || !args.includes("delete") && !(args.includes("create") && args.some((a) => /^(?:services|postgres|pg|keyvalues|kv)$/.test(a))))
       return null;
-    if (RENDER_EXPANDS.test(a)) {
-      if (!resolve() || !renderExpansionSafe(command))
-        return null;
-      expandedAt = i;
-      words.push(a);
-      continue;
-    }
-    if (a === "-h" || a === "--help") {
-      help = true;
-      continue;
-    }
-    if (!a.startsWith("-") || a === "-") {
-      words.push(command === null ? RENDER_ALIASES.get(a) ?? a : a);
-      continue;
-    }
-    const at = a.startsWith("--") ? a.indexOf("=") : -1;
-    const flag = a.startsWith("--") ? at < 0 ? a : a.slice(0, at) : RENDER_SHORT.get(a[1]);
-    if (!flag)
-      return null;
-    if (command === null && !(flag in RENDER_GLOBAL) && !resolve())
-      return null;
-    const arity = Object.hasOwn(flagsFor, flag) ? flagsFor[flag] : undefined;
-    if (!arity)
-      return null;
-    if (arity === "switch") {
-      if (!a.startsWith("--") || at >= 0 && !["true", "false"].includes(a.slice(at + 1)))
-        return null;
-      continue;
-    }
-    const value = a.startsWith("--") ? at < 0 ? args[++i] : a.slice(at + 1) : a.length > 2 ? a.slice(2).replace(/^=/, "") : args[++i];
-    if (value === undefined)
-      return null;
-    if (RENDER_EXPANDS.test(value)) {
-      if (command === null || !renderExpansionSafe(command))
-        return null;
-      expandedAt = i;
-    }
-    if (flag === "--output")
-      outputAt = i;
-    values.set(flag, value);
   }
-  if (!resolve())
-    return null;
-  const found = command;
-  return {
-    command: found,
-    entry: RENDER_COMMANDS.get(found),
-    operands: words.slice(found.split(" ").length),
-    output: values.get("--output"),
-    help,
-    expanded: expandedAt >= 0,
-    outputAfterExpansion: outputAt > expandedAt
-  };
-}
-function renderCommandOf(words) {
-  const path = words.map((w, i) => i > 0 && w === "ls" ? "list" : w);
-  if (path[0] === "workflows" && path[1] === "runs")
-    path.splice(1, 1, "tasks", "runs");
-  for (let n = Math.min(path.length, 4);n > 0; n--) {
-    const command = path.slice(0, n).join(" ");
-    if (RENDER_COMMANDS.has(command)) {
-      words.splice(0, words.length - (path.length - n), ...path.slice(0, n));
-      return command;
-    }
-  }
-  return null;
-}
-function renderHelpOnly(args) {
-  const at = args.findIndex((a) => a.startsWith("-"));
-  return at > 0 && args.slice(at).every((a) => a === "-h" || a === "--help") && RENDER_KNOWN.has(args.slice(0, at).join(" "));
-}
-function renderLeadRead(args) {
-  const end = args.findIndex((a) => a.startsWith("-") || RENDER_EXPANDS.test(a));
-  const words = (end < 0 ? args : args.slice(0, end)).map((a, i) => i === 0 ? RENDER_ALIASES.get(a) ?? a : a);
-  const command = renderCommandOf(words);
-  if (command === null || RENDER_COMMANDS.get(command).kind === "proof")
-    return null;
-  if (renderLeaf(command))
-    return command;
-  if (args.some((a) => RENDER_EXPANDS.test(a)))
-    return null;
-  const parent = RENDER_NOT_LEAF.has(command) ? command.split(" ")[0] : command;
-  const children = new Set([...RENDER_KNOWN].filter((c) => c.startsWith(`${parent} `)).map((c) => c.slice(parent.length + 1).split(" ")[0]));
-  return args.some((a) => children.has(a === "ls" ? "list" : a)) && !RENDER_NOT_LEAF.has(command) ? null : command;
-}
-function renderChangeReason(args) {
-  if (args.every((a) => ["-h", "--help", "-v", "--version"].includes(a)) || renderHelpOnly(args))
-    return null;
-  const shape = renderShape(args);
-  if (shape?.help && !shape.expanded)
-    return null;
-  if (shape && shape.entry.kind !== "proof") {
-    const subcommand = !RENDER_OPEN_READS.has(shape.command.split(" ")[0]) && shape.operands.length > 0 && [...RENDER_COMMANDS.keys()].some((c) => c.startsWith(`${shape.command} `));
-    if (!subcommand) {
-      if (shape.entry.kind === "read" || RENDER_PLAIN_OUTPUT.has(shape.output ?? "") && shape.outputAfterExpansion)
-        return null;
-      const where = shape.expanded ? ", after the last variable," : "";
-      return `${RENDER_READ_HOLD}: render ${shape.command} is a read, but with no plain output it can open an interactive menu that deploys. Add -o json (or yaml/text)${where} to read it without approval.`;
-    }
-  }
-  const lead = shape ? null : renderLeadRead(args);
-  if (lead)
-    return `${RENDER_READ_HOLD}: render ${lead} is a read, but the guard can't account for every word on the line, so it can't rule out a different command.`;
-  const words = shape?.command ?? args.filter((a) => !a.startsWith("-")).slice(0, 3).join(" ");
-  return `${RENDER_CHANGE_REASON} (render ${words || args.join(" ")}).`;
+  return `${RENDER_CHANGE_REASON} (render ${args.filter((a) => !a.startsWith("-")).slice(0, 3).join(" ")}).`;
 }
 var valued = (...names) => Object.fromEntries(names.map((n) => [n, true]));
 var flags = (...names) => Object.fromEntries(names.map((n) => [n, false]));
@@ -9087,15 +8718,12 @@ function parseOptions(args, table, stopAtOperand = false) {
     parsed.operands.push(args[i]);
     parsed.operandAt.push(i);
   };
-  const names = table.getoptLong ? [...Object.keys(table.long), ...Object.keys(table.short)] : Object.keys(table.long);
-  const fold = (name) => table.getoptLong && name.length > 1 ? name.toLowerCase() : name;
+  const names = Object.keys(table.long);
   const longName = (name) => Object.prototype.hasOwnProperty.call(table.long, name) ? name : table.short[name];
   const lookup = (written) => {
-    const key = table.getoptLong ? written.toLowerCase() : written;
-    const exact = names.find((n) => fold(n) === key);
-    if (exact !== undefined)
-      return longName(exact);
-    const prefixed = names.filter((n) => fold(n).startsWith(key));
+    if (names.includes(written))
+      return longName(written);
+    const prefixed = names.filter((n) => n.startsWith(written));
     return prefixed.length === 1 ? longName(prefixed[0]) : undefined;
   };
   for (let i = 0;i < args.length; i++) {
@@ -10568,16 +10196,11 @@ function xargsReplaceString(args) {
 var RUNTIME_PROBES = [
   ["push", "--force"],
   ["clean"],
-  ["alias.x", "!x"],
   ["--no-dry-run"],
   ["--force"],
   ["-f"],
-  ["--delete"],
-  ["-d"],
   ["--mirror"],
-  ["--prune"],
   ["+main"],
-  [":main"],
   ["destroy"],
   ["delete"],
   ["apply", "-auto-approve"],
@@ -10588,7 +10211,6 @@ var RUNTIME_PROBES = [
   ["cordon"],
   ["rm"],
   ["rb"],
-  ["rmi"],
   ["system", "prune"],
   ["volume", "rm"],
   ["s3", "rm"],
@@ -10602,7 +10224,6 @@ var RUNTIME_PROBES = [
   ["hosting:disable"],
   ["run", "--full-refresh"],
   ["--full-refresh"],
-  ["if=/dev/zero"],
   ["FLUSHALL"],
   ["db.x.drop()"],
   ["x; DROP TABLE x"],
@@ -11638,166 +11259,12 @@ function gitAlias(cmd) {
   const sub = cmd.args[gitSubcommandIndex(cmd.args)];
   return sub === undefined || /[$`]/.test(sub) || GIT_COMMANDS.has(sub) || gitOnlyPrints(cmd.args) ? null : sub;
 }
-var GIT_RISKY_CONFIG_KEY_RE = /^(?:alias\..+|remote\..+\.(?:mirror|push)|core\.(?:sshcommand|pager))$/i;
-var GIT_PAGER_RUNS_NOTHING = /^core\.pager=(?:cat)?$/i;
-var GIT_RISKY_CONFIG_SECTION_RE = /^(?:alias|remote(?:\..+)?|core)$/i;
-var GIT_EXEC_PATH_MOVED = "git with its exec path moved runs whatever that directory holds in place of its own commands, or an alias where one is missing. Run git with its installed exec path.";
 var GIT_NOT_OWN_COMMAND = "is not one of git's own commands, so git runs it as an alias";
 var GIT_PROGRAMS = new Set(["lfs", "filter-repo", "remote-http", "remote-https", "remote-ftp", "remote-ftps"]);
 var GIT_SLIPS = new Map([
   ["git", "`git git` repeats the word git, so git looks for an alias or git-git program named git; with none, it errors. Drop the extra `git` and run the command you meant."],
   ["rg", "`git rg` is not a git command. Search with `git grep`, or run `rg` on its own."]
 ]);
-var GIT_RISKY_CONFIG = "This sets git config (an alias, a remote's mirror or push refspecs, core.sshCommand or core.pager) that makes a later, ordinary-looking git command run something else: any command, a mirror push or a force-push. Get approval, or run the command it stands for directly.";
-function gitSetsRiskyConfig(cmd) {
-  if (cmd.name === "git" && gitOnlyPrints(cmd.args))
-    return false;
-  if (envSetsGitConfig(cmd.env ?? [], GIT_RISKY_CONFIG_KEY_RE))
-    return true;
-  if (cmd.name !== "git")
-    return false;
-  const risky = configKeyIs(GIT_RISKY_CONFIG_KEY_RE);
-  const sets = (a, fromEnv) => risky(a) && (fromEnv || !GIT_PAGER_RUNS_NOTHING.test(a));
-  if (gitOptionsSetConfig(cmd.args, sets))
-    return true;
-  const i = gitSubcommandIndex(cmd.args);
-  const rest = cmd.args.slice(i + 1);
-  switch (cmd.args[i]) {
-    case "config":
-      return gitConfigWrites(rest, GIT_RISKY_CONFIG_KEY_RE, GIT_RISKY_CONFIG_SECTION_RE, false);
-    case "remote": {
-      const verb = rest.findIndex((a) => !a.startsWith("-"));
-      return rest[verb] === "add" && parseOptions(rest.slice(verb + 1), GIT_REMOTE_ADD_OPTIONS).options.some(([n]) => n === "mirror");
-    }
-    case "clone":
-      return parseOptions(rest, GIT_CLONE_OPTIONS).options.some(([n]) => n === "mirror") || gitCloneConfig(rest).some((value) => sets(value, false));
-    default:
-      return false;
-  }
-}
-var PARALLEL_OPTIONS = {
-  getoptLong: true,
-  short: {
-    "0": "null",
-    B: "B",
-    C: "col-sep",
-    D: "debug",
-    E: "E",
-    H: "H",
-    I: "I",
-    J: "profile",
-    L: "L",
-    M: "controlmaster",
-    N: "max-replace-args",
-    P: "max-procs",
-    S: "sshlogin",
-    T: "T",
-    U: "U",
-    V: "version",
-    W: "W",
-    X: "X",
-    Y: "Y",
-    a: "arg-file",
-    d: "delimiter",
-    e: "eof",
-    g: "g",
-    h: "help",
-    i: "replace",
-    j: "max-procs",
-    k: "keep-order",
-    l: "max-lines",
-    m: "m",
-    n: "max-args",
-    o: "open-tty",
-    p: "interactive",
-    q: "quote",
-    r: "no-run-if-empty",
-    s: "max-chars",
-    t: "verbose",
-    u: "ungroup",
-    v: "v",
-    x: "exit"
-  },
-  long: {
-    ...valued("debug", "sql", "sql-master", "sqlmaster", "sql-worker", "sqlworker", "sql-and-worker", "sqlandworker", "joblog", "jl", "results", "result", "res", "parens", "rpl", "I", "extensionreplace", "er", "U", "basenamereplace", "bnr", "dirnamereplace", "dnr", "basenameextensionreplace", "bner", "seqreplace", "slotreplace", "delay", "ssh-delay", "sshdelay", "load", "nice", "tag-string", "tagstring", "ctag-string", "ctagstring", "sshlogin", "sshloginfile", "slf", "ssh", "transfer-file", "transferfile", "transfer-files", "transferfiles", "tf", "return", "trc", "basefile", "bf", "template", "tmpl", "B", "work-dir", "workdir", "wd", "W", "rsync-opts", "rsyncopts", "tmpdir", "tempdir", "use-compress-program", "compress-program", "usecompressprogram", "compressprogram", "use-decompress-program", "decompress-program", "usedecompressprogram", "decompressprogram", "H", "total-jobs", "totaljobs", "total", "arg-sep", "argsep", "arg-file-sep", "argfilesep", "trim", "env", "profile", "linkinputsource", "xapplyinputsource", "halt-on-error", "haltonerror", "halt", "limit", "memfree", "memsuspend", "retries", "timeout", "term-seq", "termseq", "max-procs", "maxprocs", "jobs", "delimiter", "max-chars", "maxchars", "arg-file", "argfile", "E", "process-slot-var", "processslotvar", "max-args", "maxargs", "max-replace-args", "maxreplaceargs", "col-sep", "colsep", "L", "min-version", "minversion", "semaphore-timeout", "semaphoretimeout", "st", "semaphore-name", "semaphorename", "id", "recstart", "recend", "block-size", "blocksize", "block", "block-timeout", "blocktimeout", "bt", "header", "shard", "bin", "group-by", "groupby", "filter", "_parset", "shell-completion", "shellcompletion", "_test"),
-    ...attached("replace", "eof", "max-lines", "maxlines"),
-    ...flags("xargs", "m", "X", "v", "resume", "resume-failed", "resumefailed", "retry-failed", "retryfailed", "silent", "keep-order", "keeporder", "no-keep-order", "nokeeporder", "nok", "no-k", "group", "g", "ungroup", "latest-line", "latestline", "ll", "line-buffer", "line-buffered", "linebuffer", "linebuffered", "lb", "tmux", "tmux-pane", "tmuxpane", "null", "quote", "plus", "noswap", "max-line-length-allowed", "maxlinelengthallowed", "number-of-cpus", "numberofcpus", "number-of-sockets", "numberofsockets", "number-of-cores", "numberofcores", "number-of-threads", "numberofthreads", "use-sockets-instead-of-threads", "usesocketsinsteadofthreads", "use-cores-instead-of-threads", "usecoresinsteadofthreads", "use-cpus-instead-of-cores", "usecpusinsteadofcores", "shell-quote", "shellquote", "shell_quote", "tag", "ctag", "color", "colour", "color-failed", "colour-failed", "colorfailed", "colourfailed", "color-fail", "colour-fail", "colorfail", "colourfail", "cf", "onall", "nonall", "filter-hosts", "filterhosts", "filter-host", "controlmaster", "transfer", "cleanup", "ctrl-c", "ctrlc", "no-ctrl-c", "no-ctrlc", "noctrlc", "compress", "open-tty", "tty", "T", "dry-run", "dryrun", "dr", "progress", "eta", "bar", "shuf", "recordenv", "record-env", "session", "plain", "tollef", "gnu", "link", "xapply", "will-cite", "willcite", "nn", "nonotice", "no-notice", "no-run-if-empty", "norunifempty", "csv", "help", "interactive", "verbose", "version", "show-limits", "showlimits", "exit", "semaphore", "fg", "bg", "wait", "shebang", "hashbang", "_pipe-means-argfiles", "Y", "skip-first-line", "skipfirstline", "_bug", "_unsafe", "pipe", "spreadstdin", "round-robin", "roundrobin", "round", "regexp", "regex", "remove-rec-sep", "removerecsep", "rrs", "output-as-files", "outputasfiles", "files", "output-as-files0", "outputasfiles0", "files0", "cat", "fifo", "pipe-part", "pipepart", "tee", "hgrp", "hostgrp", "hostgroup", "hostgroups", "embed")
-  }
-};
-var PARALLEL_ARG_COUNTS = new Set(["max-args", "maxargs", "max-replace-args", "maxreplaceargs"]);
-var PARALLEL_SEVERAL = new Set(["m", "X", "xargs", "L", "max-lines", "maxlines", "max-chars", "maxchars"]);
-var UNREAD_RUNNERS = new Set(["parallel", "sem"]);
-function runsGitConfigUnseen(cmd) {
-  if (UNREAD_RUNNERS.has(cmd.name)) {
-    const at = cmd.args.findIndex((a) => commandName(a) === "git" || /(?:^|[\s;&|(`])git\s/.test(a));
-    if (at < 0)
-      return false;
-    const end = cmd.args.findIndex((a, i) => i > at && /^::::?\+?$/.test(a));
-    const text = cmd.args.slice(at, end < 0 ? undefined : end).join(" ");
-    let several = text.includes("{=");
-    for (const [name, value] of parseOptions(cmd.args.slice(0, at), PARALLEL_OPTIONS).options) {
-      if (PARALLEL_ARG_COUNTS.has(name))
-        several ||= value !== "1";
-      else if (PARALLEL_SEVERAL.has(name))
-        several = true;
-    }
-    const placeholder = /\{[^{}\s]*\}/g;
-    let steps;
-    try {
-      steps = extractCommands(placeholder.test(text) ? text.replace(placeholder, FILLED) : `${text} ${FILLED}`);
-    } catch {
-      return true;
-    }
-    return steps.some((step) => gitConfigFillRisky(step, several));
-  }
-  if (cmd.name !== "git" || cmd.args[gitSubcommandIndex(cmd.args)] !== "config" || !cmd.args.some((a) => a.includes("$")))
-    return false;
-  const names = [...inputVariables(cmd.script?.command ?? cmd.raw)].filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
-  if (!names.length)
-    return false;
-  const read = new RegExp(`\\$(?:\\{(?:${names.join("|")})(?![A-Za-z0-9_])[^}]*\\}|(?:${names.join("|")})(?![A-Za-z0-9_]))`, "g");
-  const args = cmd.args.map((a) => a.replace(read, FILLED));
-  const words = argumentWords(cmd);
-  const several = args.some((a, i) => a !== cmd.args[i] && !(words.length === args.length && staysOneWord(words[i].word)));
-  return args.some((a, i) => a !== cmd.args[i]) && gitConfigFillRisky({ ...cmd, args }, several);
-}
-function gitConfigFillRisky(step, several) {
-  if (step.name !== "git" || step.args[gitSubcommandIndex(step.args)] !== "config")
-    return false;
-  return gitSetsRiskyConfig(step) || runtimeReach(step, several) !== null;
-}
-var READ_OPTIONS = {
-  short: Object.fromEntries([..."adeiNnprstu"].map((c) => [c, c])),
-  long: { ...valued("a", "d", "i", "n", "N", "p", "t", "u"), ...flags("e", "r", "s") }
-};
-var MAPFILE_OPTIONS = {
-  short: Object.fromEntries([..."dnOstuCc"].map((c) => [c, c])),
-  long: { ...valued("d", "n", "O", "s", "u", "C", "c"), ...flags("t") }
-};
-function inputVariables(line) {
-  const names = new Set;
-  let steps;
-  try {
-    steps = extractCommands(line);
-  } catch {
-    return names;
-  }
-  for (const step of steps) {
-    const table = step.name === "read" ? READ_OPTIONS : step.name === "mapfile" || step.name === "readarray" ? MAPFILE_OPTIONS : null;
-    if (table === null)
-      continue;
-    const { options, operands } = parseOptions(step.args, table);
-    for (const [option, value] of options)
-      if (option === "a" && value)
-        names.add(value);
-    if (step.name === "read")
-      for (const name of operands.length ? operands : ["REPLY"])
-        names.add(name);
-    else
-      names.add(operands.at(-1) ?? "MAPFILE");
-  }
-  return names;
-}
 function gitCloneConfig(rest) {
   return parseOptions(rest, GIT_CLONE_OPTIONS).options.flatMap(([name, value]) => name === "config" && value !== undefined ? [value] : []);
 }
@@ -11814,10 +11281,6 @@ var GIT_CLONE_OPTIONS = {
     ...valued("jobs", "template", "reference", "reference-if-able", "origin", "branch", "revision", "upload-pack", "depth", "shallow-since", "shallow-exclude", "separate-git-dir", "ref-format", "config", "server-option", "bundle-uri", "filter"),
     ...flags("verbose", "quiet", "progress", "reject-shallow", "no-checkout", "bare", "naked", "mirror", "local", "no-hardlinks", "shared", "recurse-submodules", "recursive", "dissociate", "single-branch", "tags", "shallow-submodules", "also-filter-submodules", "remote-submodules", "sparse", "ipv4", "ipv6")
   }
-};
-var GIT_REMOTE_ADD_OPTIONS = {
-  short: { f: "fetch", t: "track", m: "master" },
-  long: { ...valued("track", "master"), ...flags("fetch", "tags", "mirror") }
 };
 var GIT_CONFIG_SUBCOMMANDS = { list: false, edit: false, get: true, set: true, unset: true, "rename-section": true, "remove-section": true };
 function parseGitConfig(args) {
@@ -12027,12 +11490,8 @@ function mysqlLeavesDatabase(cmd, db) {
 }
 var LAB_RESOURCE_RE = /^lab-/;
 function renderProvenTarget(cmd, accepts) {
-  const shape = renderShape(cmd.args);
-  if (shape?.entry.kind !== "proof" || shape.output === "interactive" || shape.help)
-    return null;
-  if (shape.operands.length !== 1 || !accepts(shape.operands[0]))
-    return null;
-  return renderResourceIds(cmd.args).every(accepts) ? shape.operands[0] : null;
+  const target = renderDeleted(cmd.args);
+  return target !== null && accepts(target) ? target : null;
 }
 function labRenderTarget(cmd) {
   return renderProvenTarget(cmd, (r) => LAB_RESOURCE_RE.test(r) && !RENDER_RESOURCE_ID_RE.test(r));
@@ -12197,35 +11656,6 @@ function renderLiteralArgs(cmd) {
     return literal ? arg.replace(new RegExp(RENDER_EXPANDS.source, "g"), "_") : arg;
   });
 }
-function renderDevRead(args, listed) {
-  const [command, second, third, ...rest] = args;
-  if (args.length === 3 && RENDER_KNOWN.has(command) && listed.has(second) && /^(?:-h|--help)$/.test(third))
-    return second;
-  const output = (flag, value) => /^(?:-o|--output)$/.test(flag) && RENDER_PLAIN_OUTPUT.has(value ?? "");
-  if ((command === "deploys" || command === "jobs") && second === "list" && listed.has(third)) {
-    for (let i = 0;i < rest.length; i += 2) {
-      if (!output(rest[i], rest[i + 1]) && !(rest[i] === "--limit" && /^\d+$/.test(rest[i + 1] ?? "")))
-        return null;
-    }
-    return third;
-  }
-  if (command !== "psql" || !listed.has(second))
-    return null;
-  const flags = args.slice(2);
-  let sql = 0;
-  for (let i = 0;i < flags.length; i += 2) {
-    const value = flags[i + 1];
-    if (/^(?:-c|--command)$/.test(flags[i]) && value !== undefined && !value.includes("\\"))
-      sql++;
-    else if (!output(flags[i], value))
-      return null;
-  }
-  return sql === 1 ? second : null;
-}
-function runsAlone(cmd) {
-  const line = cmd.script?.command;
-  return line !== undefined && !changesShellState(line) && extractCommands(line).length === 1;
-}
 var PG_DIRECT_CLIENTS = new Set(["psql", "dropdb", "createdb", "pg_dump", "pg_dumpall", "pg_restore"]);
 function programCanDiffer(cmd) {
   const line = cmd.script?.command;
@@ -12237,32 +11667,6 @@ function programCanDiffer(cmd) {
   const before = (c) => looped || cmd.pos === undefined || c.pos === undefined || c.pos < cmd.pos;
   return !authOnly(cmd.env ?? []) || new RegExp(`(?:^|\\s)\\S*/${cmd.name}\\s`).test(cmd.raw) || changesShellState(line, (name) => name === "PGPASSWORD" && PG_DIRECT_CLIENTS.has(cmd.name), after) || extractCommands(line).some((c) => before(c) && ENVIRONMENT_CHANGERS.has(c.name) && !(c.name === "export" && c.args.length > 0 && authOnly(c.args))) || cmd.args.some((a) => a.search(COPY_PROGRAM) >= 0);
 }
-function renderDevTarget(cmd) {
-  if (!RENDER_UNDER_SAFE_WRAPPERS_RE.test(cmd.raw) || cmd.env?.length)
-    return null;
-  if (RENDER_DATASTORE_DELETE.test(renderShape(cmd.args)?.command ?? ""))
-    return null;
-  const listed = new Set(currentDevScope()?.render?.resources ?? []);
-  if (renderPsqlPrivilegeChange(cmd.args))
-    return null;
-  const args = renderLiteralArgs(cmd);
-  const accepts = (r) => listed.has(r);
-  const unread = args.some((a) => RENDER_EXPANDS.test(a)) || programCanDiffer(cmd) || cmd.args[0] === "psql" && !runsAlone(cmd);
-  const read = unread ? null : renderDevRead(args, listed);
-  const target = read && renderResourceIds(args).every(accepts) ? read : renderProvenTarget({ ...cmd, args }, accepts);
-  return target ? `render resource ${target}` : null;
-}
-function renderPsqlPrivilegeChange(args) {
-  if (args[0] !== "psql")
-    return null;
-  for (const word of args.slice(2)) {
-    const sql = word.replace(/^(?:--command=|-c)/, "");
-    const leaves = psqlLeavesDatabase(sql);
-    if (leaves)
-      return leaves;
-  }
-  return null;
-}
 function renderExpansionsAreSql(cmd) {
   if (!cmd.args.some((a) => RENDER_EXPANDS.test(a)))
     return true;
@@ -12270,107 +11674,12 @@ function renderExpansionsAreSql(cmd) {
   const quoted = (part) => part?.type === "SingleQuoted" || part?.type === "DoubleQuoted";
   return !!words && cmd.args.every((a, i) => !RENDER_EXPANDS.test(a) || cmd.args[0] === "psql" && /^(?:-c|--command)$/.test(cmd.args[i - 1] ?? "") && !a.startsWith("$") && !a.includes("@") && !!words[i].parts?.length && words[i].parts.every(quoted));
 }
-function onlyCopiesFromFiles(word) {
-  const metas = [...word.matchAll(/\\([A-Za-z!?]+)/g)];
-  return metas.length > 0 && metas.every((m) => m[1].toLowerCase() === "copy") && word.split(`
-`).filter((l) => l.includes("\\")).every((l) => /^\s*\\copy\s+[^\\]*?\bfrom\s+(?!program\b|p?stdin\b)(?:'[^'\\]*'|"[^"\\]*"|[^\s;'"\\]+)[^\\]*$/i.test(l));
-}
-function renderDevHeld(cmd, psqlrcAllowed = false) {
-  const raw = (cmd.env ?? []).every((e) => /^PGPASSWORD=/.test(e)) ? cmd.raw.replace(/^(?:PGPASSWORD=(?:'[^']*'|"(?:[^"\\]|\\.)*"|[^\s'"]+)\s+)+/, "") : cmd.raw;
-  if (!raw.startsWith(`${cmd.name} `) || programCanDiffer(cmd) || !renderEnvironmentProven(cmd, cmd.script?.command))
-    return null;
-  const listed = new Set(currentDevScope()?.render?.resources ?? []);
-  const ids = [...new Set(renderResourceIds(cmd.args))];
-  if (!ids.length || !ids.every((id) => listed.has(id)))
-    return null;
-  if (cmd.args.some((a) => a === "--" || a.includes("\\") && !(cmd.name === "psql" && onlyCopiesFromFiles(a))))
-    return null;
-  if (cmd.name === "render") {
-    if (!renderExpansionsAreSql(cmd))
-      return null;
-    const shape = renderShape(cmd.args);
-    return (shape ? shape.entry.kind === "proof" && shape.operands.length === 1 : !RENDER_EXPANDS.test(cmd.args[0]) && listed.has(cmd.args[1])) ? ids : null;
-  }
-  return pgStaysOnListedHost(cmd, ids, psqlrcAllowed) ? ids : null;
-}
 var isListedPgHost = (host, ids) => ids.some((id) => !!host?.startsWith(`${id}.`) && /^[a-z0-9-]+-postgres\.render\.com$/.test(host.slice(id.length + 1)));
-function readsOnlyPlainFiles(cmd) {
-  if (!cmd.args.some((a) => /^-[A-Za-z]*f/.test(a) || a.startsWith("--file")))
-    return false;
-  const input = sqlInputFor(cmd);
-  return !input.unreadable && input.texts.every((t) => !t.includes("\\") || onlyCopiesFromFiles(t));
-}
-function pgStaysOnListedHost(cmd, ids, psqlrcAllowed) {
-  if (cmd.chdir !== undefined || LIBPQ_REDIRECT_ENV.some((k) => LIVE_LOCAL_PG_HOST.env[k] !== undefined))
-    return false;
-  const literalWord = (w, i) => isLiteralShellWord(w) || cmd.name === "psql" && /^"[^"$`]*"$/.test(w) && onlyCopiesFromFiles(cmd.args[i]);
-  if (!writtenArgs(cmd)?.every(literalWord))
-    return false;
-  const target = cmd.name === "psql" ? psqlTarget(cmd.args, readsOnlyPlainFiles(cmd)) : cmd.name === "dropdb" ? dropdbTarget(cmd.args) : cmd.name === "pg_restore" ? pgRestoreTarget(cmd.args) : null;
-  return !!target && (psqlrcAllowed || target.noPsqlrc) && isListedPgHost(target.host, ids);
-}
-var renderDeletesDatastore = (cmd) => cmd.name === "dropdb" || RENDER_DATASTORE_DELETE.test(renderShape(cmd.args)?.command ?? "");
-function renderDevHoldReason(cmd, reason) {
-  const psqlLeaves = cmd.name === "psql" && reason.includes(SQL_WRITE) ? psqlLeavingStatement(cmd, false) : null;
-  const ids = reason.includes(RENDER_CHANGE_REASON) || psqlLeaves ? renderDevHeld(cmd) : null;
-  if (!ids)
-    return reason;
-  const privilege = cmd.name === "render" ? renderPsqlPrivilegeChange(cmd.args) : psqlLeaves;
-  const why = renderDeletesDatastore(cmd) ? "Render keeps no backup of a deleted datastore" : privilege && PG_CLUSTER_ROLE_LABELS.has(privilege) ? `it changes roles or objects the whole cluster holds (${privilege}), not only this database` : privilege === "\\connect" ? "its SQL connects to another database (\\connect), which the listing does not cover" : privilege && !PG_UNREADABLE_LABELS.has(privilege) ? `its SQL acts outside this database (${privilege}), which the listing does not cover` : privilege ? `it runs SQL the guard can't read (${privilege}), which could change roles or privileges` : "the guard can't confirm what this form does there";
-  return `${RENDER_DEV_HOLD} ${ids.join(", ")}: ${why}.`;
-}
 function renderDevPsqlFix(cmd) {
   if (cmd.name !== "psql" || !onlyListedRender(cmd) || cmd.args.some((a) => a === "--no-psqlrc" || /^-[A-Za-z]*X/.test(a)))
     return null;
   const ids = [...new Set(renderResourceIds(cmd.args))];
   return `Add -X: psql on dev database ${ids.join(", ")} is read as dev only with -X (--no-psqlrc), since a psqlrc file can connect somewhere other than the -h shown. Run the same command again with -X added.`;
-}
-function renderDevExpansionFix(cmd) {
-  const script = cmd.script;
-  if (!script || !cmd.args.some((a) => RENDER_EXPANDS.test(a)))
-    return null;
-  const words = renderWords(cmd);
-  if (!words)
-    return null;
-  script.view ??= viewShell(script.command);
-  const unread = [];
-  const args = [];
-  for (let i = 0;i < cmd.args.length; i++) {
-    if (!RENDER_EXPANDS.test(cmd.args[i])) {
-      args.push(cmd.args[i]);
-      continue;
-    }
-    let written = "";
-    for (const part of words[i].parts ?? []) {
-      if (part?.type === "Literal" || part?.type === "SingleQuoted") {
-        written += String(part.value ?? "");
-        continue;
-      }
-      if (part?.type !== "DoubleQuoted")
-        return null;
-      for (const inner of part.parts ?? []) {
-        if (inner?.type === "Literal") {
-          written += String(inner.value ?? "");
-          continue;
-        }
-        const text = String(inner?.text ?? "");
-        if (text.includes("@"))
-          return null;
-        if (!evalWord(`"${text}"`, script.view, words[i].pos).unresolved.length)
-          return null;
-        if (!unread.includes(text))
-          unread.push(text);
-        written += "_";
-      }
-    }
-    args.push(written);
-  }
-  const listed = new Set(currentDevScope()?.render?.resources ?? []);
-  const target = renderProvenTarget({ ...cmd, args }, (r) => listed.has(r));
-  if (target === null)
-    return null;
-  const named = unread.map((u) => `\`${clip(u, 80)}\``).join(", ");
-  return `${target} is listed as dev, but ${named} can't be read before the command runs, so the guard can't see what it does. Write the value out (a secret belongs in the service's environment instead) and it runs without approval.`;
 }
 function currentDevScope() {
   const file = deploymentFilePath(DEV_SCOPE_FILE, DEV_SCOPE_FILE_ENV);
@@ -12489,8 +11798,6 @@ function statementTarget(pattern, statement) {
   const parts = snowObjectParts(m[2]);
   return parts && { kind: (m[1] || "table").toLowerCase().replace(/\s+/g, " "), parts };
 }
-var TRUSTED_LOGIN_VALUE_FLAGS = new Set(["-c", "--connection", "-q", "--query", "-f", "--filename", "-D", "--variable", "--env", "--enable-templating", "-o", "--option", "--database", "--dbname", "--schema", "--schemaname", "--role", "--rolename", "--warehouse", "--format"]);
-var TRUSTED_LOGIN_BARE_FLAGS = new Set(["-i", "--stdin", "--silent", "-v", "--verbose", "--debug", "--enhanced-exit-codes", "--retain-comments", "--single-transaction"]);
 var DEV_LOGIN_MAX_HORIZON_MS = 3 * 24 * 60 * 60 * 1000;
 var TRUSTED_CONNECTION_KEYS = new Set(["account", "user", "role", "warehouse", "database", "schema", "authenticator", "private_key_path", "private_key_file"]);
 function trustedConnectionEntry(key, value) {
@@ -12528,8 +11835,6 @@ function trustedDevLogin(section, file, login) {
   return get("user")?.toUpperCase() === login.user.toUpperCase() && get("account")?.toUpperCase() === login.account.toUpperCase() && get("authenticator")?.toUpperCase() === "SNOWFLAKE_JWT" && Boolean(get("private_key_path") ?? get("private_key_file"));
 }
 var SNOW_ENVIRONMENT_NAME = /^(?:HOME|PATH|EXECIGNORE|SNOWFLAKE_\w*|PYTHON\w*|LD_\w+)$/;
-var SNOW_CONNECTOR_NAME = /^(?:TMPDIR|NETRC|VIRTUAL_ENV|EDITOR|_?SNOW\w*|SF_\w*|CORTEX_\w+|PRIVATE_KEY\w*|XDG_\w+|SSL\w*|REQUESTS_\w+|CURL_\w+|AWS_\w+|AZURE_\w+|IDENTITY_\w+|MANAGED_IDENTITY\w*|GOOGLE_\w+|PIP_\w+|CONDA_\w+|ARROW_\w+|[A-Za-z]+_[Pp][Rr][Oo][Xx][Yy])$/;
-var RENDER_ENVIRONMENT_NAME = /^(?:HOME|PATH|EXECIGNORE|RENDER_\w*|CURL_HOME|XDG_\w+|SSL_\w+|SSH_\w+|PG(?!PASSWORD$)\w+|LD_\w+)$/;
 var BASH_SPECIAL_NAME = /^(?:BASH\w*|RANDOM|SRANDOM|SECONDS|OPTIND|OPTARG|OPTERR|LINENO|HISTCMD|EPOCH\w+|FUNCNAME|FUNCNEST|GROUPS|DIRSTACK|COMP_\w+|IFS|OLDPWD|PWD|SHELLOPTS|PS4|PROMPT_COMMAND|ENV|CDPATH|GLOBIGNORE|HIST\w*|TMOUT|IGNOREEOF|POSIXLY_CORRECT|PPID|UID|EUID|SHLVL)$/;
 var BASH_BUILTINS2 = new Set([".", ":", "[", "alias", "bg", "bind", "break", "builtin", "caller", "cd", "command", "compgen", "complete", "compopt", "continue", "declare", "dirs", "disown", "echo", "enable", "eval", "exec", "exit", "export", "false", "fc", "fg", "getopts", "hash", "help", "history", "jobs", "kill", "let", "local", "logout", "mapfile", "popd", "printf", "pushd", "pwd", "read", "readarray", "readonly", "return", "set", "shift", "shopt", "source", "suspend", "test", "times", "trap", "true", "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait"]);
 var NEUTRAL_BUILTINS = new Set(["cd", "true", ":", "exit", "pwd", "type", "umask"]);
@@ -12585,7 +11890,7 @@ function staysOneWord(word) {
 function assignableName(name, steering) {
   return typeof name === "string" && /^[A-Za-z_]\w*$/.test(name) && !(name in process.env) && !steering.test(name) && !BASH_SPECIAL_NAME.test(name);
 }
-function stepEnvironmentProven(command, step, steering = SNOW_ENVIRONMENT_NAME, compounds = false, oneWord = new Set) {
+function stepEnvironmentProven(command, step, steering) {
   let script;
   try {
     script = parseShell(command);
@@ -12624,8 +11929,8 @@ function stepEnvironmentProven(command, step, steering = SNOW_ENVIRONMENT_NAME, 
     const name = nameOf(n);
     const args = (n.suffix ?? []).map((w) => String(w?.text ?? ""));
     const literal = (a) => staysOneWord(a) && !/[$`]/.test(withoutSingleQuoted(a));
-    const data = (a) => compounds ? assignsNothing(withoutSingleQuoted(a)) : runsNothing(a);
-    if (name === "echo" && compounds)
+    const data = (a) => assignsNothing(withoutSingleQuoted(a));
+    if (name === "echo")
       return !(n.prefix ?? []).length && quiet(n) && args.every(data);
     if (name === "printf") {
       return !(n.prefix ?? []).length && quiet(n) && args.length > 0 && literal(args[0]) && !shellUnquote(args[0]).startsWith("-") && !/%[^a-zA-Z%]*n/.test(shellUnquote(args[0])) && args.slice(1).every(data);
@@ -12681,19 +11986,17 @@ function stepEnvironmentProven(command, step, steering = SNOW_ENVIRONMENT_NAME, 
   const holds = (n) => typeof n.pos === "number" && typeof n.end === "number" && n.pos <= step.pos && step.pos < n.end;
   const reaches = (n) => {
     if (n.type === "Command") {
-      return n.pos === step.pos && words(n).every(assignsNothing) && (n.suffix ?? []).every((w) => staysOneWord(String(w?.text ?? "")) || [...oneWord].some((v) => ["$" + v, "${" + v + "}"].includes(String(w?.text))));
+      return n.pos === step.pos && words(n).every(assignsNothing) && (n.suffix ?? []).every((w) => staysOneWord(String(w?.text ?? "")));
     }
     if (n.type === "Pipeline") {
       return (n.commands ?? []).some((st) => {
         const c = st.command ?? st;
-        return (c.type === "Command" || compounds) && holds(c) && expandsSafely(st) && expandsSafely(c) && reaches(c);
+        return holds(c) && expandsSafely(st) && expandsSafely(c) && reaches(c);
       });
     }
     if (!quiet(n))
       return false;
     const body = n.body;
-    if (!compounds)
-      return n.type === "AndOr" && andOr(n);
     if ((n.type === "Subshell" || n.type === "BraceGroup") && body?.type === "CompoundList")
       return sequence(body.commands ?? []);
     if (n.type === "If") {
@@ -12719,41 +12022,8 @@ function stepEnvironmentProven(command, step, steering = SNOW_ENVIRONMENT_NAME, 
     return false;
   return sequence(script.commands ?? []);
 }
-function renderEnvironmentProven(cmd, line) {
-  return line !== undefined && stepEnvironmentProven(line, cmd, RENDER_ENVIRONMENT_NAME, true);
-}
-function trustedLoginConnection(cmd) {
-  let connection = null;
-  for (let i = 1;i < cmd.args.length; i++) {
-    const a = cmd.args[i];
-    const [flag, inline] = a.startsWith("--") && a.includes("=") ? [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] : /^-[fDo]./.test(a) ? [a.slice(0, 2), a.slice(2)] : [a, undefined];
-    if (TRUSTED_LOGIN_BARE_FLAGS.has(flag) && inline === undefined)
-      continue;
-    if (!TRUSTED_LOGIN_VALUE_FLAGS.has(flag))
-      return null;
-    const value = inline ?? cmd.args[++i];
-    if (value === undefined)
-      return null;
-    if (flag === "-c" || flag === "--connection") {
-      if (connection !== null || !SNOWFLAKE_NAME_RE.test(value))
-        return null;
-      connection = value;
-    }
-  }
-  return connection;
-}
-var DEV_ONLY_LOGIN = "dev-only login";
-var SNOW_TRANSACTION_BEGIN = /^BEGIN\s+(?:TRANSACTION|WORK)(?:\s+NAME\s*(?:[A-Za-z_][\w$]*|"[^"\n]*"))?$/i;
 var SNOW_BLOCK_BEGIN = /\bBEGIN\b/i;
 var SNOW_INDIRECT_SQL = /[$&]|<%|\{#|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bDECLARE\b|\bCALL\b|(?=D)(?<=^\s*)DO\b|[!\\]\w/im;
-function snowBlockBegin(texts) {
-  return texts.some((text) => {
-    const { skeleton, openAt } = sqlSkeleton(text);
-    if (openAt >= 0)
-      return SNOW_BLOCK_BEGIN.test(text);
-    return skeleton.split(";").some((statement) => SNOW_BLOCK_BEGIN.test(statement) && !SNOW_TRANSACTION_BEGIN.test(statement.trim()));
-  });
-}
 function shellExpandable(text) {
   let out = "";
   let double = false;
@@ -12778,69 +12048,16 @@ function shellExpandable(text) {
   }
   return out;
 }
-function snowLineVariables(step, command, anyUse = false) {
-  let script;
-  try {
-    script = parseShell(command);
-  } catch {
-    return null;
-  }
-  const assignments = [];
-  const statements = script.commands ?? [];
-  const at = statements.findIndex((st) => step.pos !== undefined && st.pos <= step.pos && step.pos < st.end);
-  const after = at < 0 ? Infinity : statements[at].end;
-  collectAssignmentNodes(at < 0 ? script : statements.slice(0, at + 1), assignments);
-  const names = new Set;
-  const checked = () => changesShellState(command, (name) => names.has(name), after) ? null : names;
-  if (!assignments.length)
-    return checked();
-  const own = statements.find((st) => st.command?.type === "Command" && st.command.pos === step.pos)?.command;
-  if (!own || step.pos === undefined)
-    return null;
-  const suffix = own.suffix ?? [];
-  const paths = suffix.filter((_, i) => /^(?:-f|--filename)$/.test(suffix[i - 1]?.text ?? ""));
-  const read = [];
-  const expandable = shellExpandable(command);
-  for (const r of own.redirects ?? []) {
-    if (r.target && [">", ">>", ">|", "&>", "&>>"].includes(r.operator ?? ""))
-      read.push([r.target.pos, r.target.end]);
-  }
-  for (const a of assignments) {
-    const name = a.name;
-    if (!assignableName(name, SNOW_ENVIRONMENT_NAME) || SNOW_CONNECTOR_NAME.test(name) || names.has(name) || a.append || a.index !== undefined || a.array !== undefined)
-      return null;
-    names.add(name);
-    const holder = statements.find((st) => st.pos <= a.pos && a.pos < st.end);
-    const set = holder?.command;
-    if (!holder || holder.background || holder.end > own.pos || set?.type !== "Command" || set.name !== undefined || (set.suffix ?? []).length || !(set.prefix ?? []).includes(a))
-      return null;
-    const value = String(a.text ?? "").slice(name.length + 1);
-    if (!/^[\w./@%+,:=-]+$/.test(/^(['"])(.*)\1$/.exec(value)?.[2] ?? value))
-      return null;
-    const mention = new RegExp("\\$\\{?[#!]?" + name + "(?!\\w)");
-    const exact = (w) => ["$" + name, "${" + name + "}"].some((e) => w.text === e || w.text === `"${e}"`);
-    if (paths.some((w) => mention.test(String(w.text ?? "")) && !exact(w)))
-      return null;
-    if (anyUse)
-      continue;
-    const spans = [...read, ...paths.filter(exact).map((w) => [w.pos, w.end])];
-    const uses = [...expandable.matchAll(new RegExp(mention.source, "g"))];
-    if (!uses.length || uses.some((u) => !spans.some(([start, end]) => start <= u.index && u.index < end)))
-      return null;
-  }
-  return checked();
-}
-function plainSnowSql(cmd, commands, command, files = false, shapes = false, waive = {}) {
+function plainSnowSql(cmd, commands, command) {
   if (cmd.name !== "snow" || cmd.args[0] !== "sql" || cmd.snowConfigFile !== undefined)
     return null;
   if ((cmd.env ?? []).length || cmd.chdir !== undefined || !SNOW_UNDER_SAFE_WRAPPERS_RE.test(cmd.raw))
     return null;
   if (Object.keys(process.env).some((k) => k.toUpperCase().startsWith("SNOWFLAKE_")))
     return null;
-  const variables = shapes ? snowLineVariables(cmd, command, waive.variables) : new Set;
-  if (variables === null || commands.some((c) => ENVIRONMENT_CHANGERS.has(c.name) || setsVariableByOption(c)) || !shapes && changesShellState(command))
+  if (commands.some((c) => ENVIRONMENT_CHANGERS.has(c.name) || setsVariableByOption(c)) || changesShellState(command))
     return null;
-  if (!stepEnvironmentProven(command, cmd, SNOW_ENVIRONMENT_NAME, true, variables))
+  if (!stepEnvironmentProven(command, cmd, SNOW_ENVIRONMENT_NAME))
     return null;
   let connection;
   for (let i = 1;i < cmd.args.length; i++) {
@@ -12848,7 +12065,7 @@ function plainSnowSql(cmd, commands, command, files = false, shapes = false, wai
     const [flag, inline] = a.startsWith("--") && a.includes("=") ? [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] : [a, undefined];
     if (SNOW_SQL_BARE_FLAGS.has(flag) && inline === undefined)
       continue;
-    if (!SNOW_SQL_VALUE_FLAGS.has(flag) && !(files && (flag === "-f" || flag === "--filename")))
+    if (!SNOW_SQL_VALUE_FLAGS.has(flag) && flag !== "-f" && flag !== "--filename")
       return null;
     const value = inline ?? cmd.args[++i];
     if (value === undefined)
@@ -12866,28 +12083,16 @@ function plainSnowSql(cmd, commands, command, files = false, shapes = false, wai
   const input = sqlInputFor(cmd);
   if (input.unreadable)
     return null;
-  const paths = new Set([...variables].flatMap((v) => ["$" + v, "${" + v + "}"]));
-  const texts = [];
-  for (const arg of input.texts) {
-    if (paths.has(arg))
-      continue;
-    if (!splitsLikeSnow(arg))
-      return null;
-    const text = shapes && arg.includes("--") ? sqlSkeleton(arg, false, false, true).skeleton : arg;
-    if (SNOW_INDIRECT_SQL.test(text))
-      return null;
-    texts.push(text);
-  }
-  if (!waive.scripting && (shapes ? snowBlockBegin(texts) : texts.some((t) => SNOW_BLOCK_BEGIN.test(t))))
+  if (input.texts.some((t) => !splitsLikeSnow(t) || SNOW_INDIRECT_SQL.test(t) || SNOW_BLOCK_BEGIN.test(t)))
     return null;
-  return { connection, texts };
+  return { connection, texts: input.texts };
 }
 function standingGrantOf(cmd, commands, command) {
   const scope = currentDevScope();
   const grants = scope?.standingGrants;
   if (!grants)
     return null;
-  const plain = plainSnowSql(cmd, commands, command, true);
+  const plain = plainSnowSql(cmd, commands, command);
   const held = new Set(plain ? grants[plain.connection] ?? [] : []);
   if (!plain || !held.size)
     return null;
@@ -12936,92 +12141,6 @@ function standingGrantOf(cmd, commands, command) {
     }
   }
   return used.size ? `standing grant ${[...used].join(", ")} on snowflake connection ${plain.connection}` : null;
-}
-function devScopeTargetOf(cmd, commands, command, topLevel = true, waive = {}) {
-  if (cmd.name === "render")
-    return topLevel && renderEnvironmentProven(cmd, command) ? renderDevTarget(cmd) : null;
-  if (cmd.name !== "snow" || cmd.args[0] !== "sql" || cmd.snowConfigFile !== undefined)
-    return null;
-  const scope = currentDevScope();
-  if (!scope)
-    return null;
-  if ((cmd.env ?? []).length || cmd.chdir !== undefined || !SNOW_UNDER_SAFE_WRAPPERS_RE.test(cmd.raw))
-    return null;
-  if (Object.keys(process.env).some((k) => k.toUpperCase().startsWith("SNOWFLAKE_")))
-    return null;
-  const changers = commands.filter((c) => ENVIRONMENT_CHANGERS.has(c.name) || setsVariableByOption(c));
-  if (!changers.every((c) => c.name === "set" && !c.env?.length && setsOnlyErrorOptions(c.args)))
-    return null;
-  const trusted = topLevel ? trustedLoginConnection(cmd) : null;
-  const trustedEntry = trusted === null ? undefined : scope.snowflake.find((e) => e.connection === trusted);
-  if (trustedEntry && !trustedEntry.connection.includes(".") && stepEnvironmentProven(command, cmd) && trustedDevLogin(snowConnectionSection(trustedEntry.connection), snowConnectionsFile(), trustedEntry.login)) {
-    return `snowflake connection ${trustedEntry.connection}, ${DEV_ONLY_LOGIN} ${trustedEntry.login.user}`;
-  }
-  const plain = plainSnowSql(cmd, commands, command, true, true, waive);
-  const entry = plain && scope.snowflake.find((e) => e.connection === plain.connection);
-  if (!plain || !entry)
-    return null;
-  const fromFile = cmd.args.some((a) => /^(?:-f|--filename)(?:=|$)/.test(a));
-  if (fromFile && plain.texts.some((t) => findDestructiveSqlStatement(t)))
-    return null;
-  const allowed = new Set(entry.databases.map((d) => d.toUpperCase()));
-  let matched = false;
-  for (const arg of plain.texts) {
-    const destructive = findDestructiveSqlStatement(arg) ? destructiveStatements(arg) : [];
-    const writes = writeStatements(arg).filter((w) => !destructive.some((d) => d.text === w.text));
-    if (!destructive.length && !writes.length && !findDestructiveSqlStatement(arg))
-      continue;
-    for (const st of [...destructive, ...writes]) {
-      const target = destructive.includes(st) ? statementTarget(st.pattern, st.statement) : writeTarget(st.text);
-      if (!target || !devStatementTargets(st, target, allowed))
-        return null;
-      if (/\bPURGE\s*=\s*TRUE\b/i.test(st.skeleton) && !COPY_VALIDATION_ONLY.test(topLevelOf(st.skeleton)))
-        return null;
-      const ident = String.raw`(?:"[^"]*"|[^\s".;]+)(?:\.(?:"[^"]*"|[^\s".;]+))*`;
-      const pauses = target.kind === "alert" && new RegExp(String.raw`^\s*ALTER\s+ALERT\s+(?:IF\s+EXISTS\s+)?${ident}\s+(?:SUSPEND|RESUME)\s*;?\s*$`, "i").test(st.skeleton) || target.kind === "pipe" && new RegExp(String.raw`^\s*ALTER\s+PIPE\s+(?:IF\s+EXISTS\s+)?${ident}\s+SET\s+PIPE_EXECUTION_PAUSED\s*=\s*(?:TRUE|FALSE)\s*;?\s*$`, "i").test(st.skeleton);
-      if (!pauses && /^(?:task|alert|pipe)$/.test(target.kind) && /^\s*(?:CREATE|ALTER)\b/i.test(st.skeleton)) {
-        if (/\bRESUME\s*;?\s*$/i.test(st.skeleton))
-          return null;
-        const body = target.kind === "task" ? taskBody(st.text, st.skeleton) : null;
-        if (!body && (target.kind !== "task" || /^\s*CREATE\b/i.test(st.skeleton) || /\bMODIFY\b/i.test(st.skeleton)))
-          return null;
-        if (body) {
-          if (egressIn(body.text))
-            return null;
-          for (const w of [...destructiveStatements(body.text), ...writeStatements(body.text)]) {
-            const inner = bodyTarget(w.text);
-            if (!inner || /^(?:task|alert|pipe)$/.test(inner.kind) || !devStatementTargets(w, inner, allowed))
-              return null;
-          }
-        }
-      }
-      matched = true;
-    }
-  }
-  return matched ? `snowflake connection ${entry.connection}, database ${entry.databases.join("/")}` : null;
-}
-var SNOW_DEV_HOLD = "Held on dev Snowflake connection";
-function snowSqlReason(reason) {
-  return reason.startsWith(`Snowflake ${SQL_WRITE} (`) || reason.startsWith("Destructive Snowflake SQL detected (");
-}
-function snowDevHoldReason(cmd, commands, command, reason) {
-  if (cmd.name !== "snow" || cmd.args[0] !== "sql" || sqlEgressOf(cmd))
-    return reason;
-  if (!snowSqlReason(reason) || onProduction({ cmd, reason, outer: cmd }))
-    return reason;
-  const waived = { variables: true, scripting: true };
-  const plain = plainSnowSql(cmd, commands, command, true, true, waived);
-  if (!plain || devScopeTargetOf(cmd, commands, command, true, waived) === null)
-    return reason;
-  const variables = snowLineVariables(cmd, command) === null ? [...snowLineVariables(cmd, command, true) ?? []] : [];
-  const held = [];
-  if (variables.length) {
-    held.push(`the line sets ${variables.map(code).join(", ")}, and a dev step runs without approval only when each variable the line sets ` + "is used just as its -f path or the file its output goes to. Drop the assignment, write the value out, " + `or use the variable only there (F=/path/query.sql; snow sql -c ${plain.connection} -f "$F" > "$F.out.json")`);
-  }
-  if (snowBlockBegin(plain.texts)) {
-    held.push("its SQL has a bare BEGIN, which can open a Snowflake Scripting block, and a block always needs approval. " + "If the statements need no block, open the transaction with BEGIN TRANSACTION (or START TRANSACTION) and end it with COMMIT; " + "then it runs without approval when every write is in a listed dev database");
-  }
-  return held.length ? `${SNOW_DEV_HOLD} ${plain.connection}: ${held.join(". Also, ")}.` : reason;
 }
 function readOr(read, gone) {
   try {
@@ -13114,7 +12233,7 @@ function mayWriteFiles(command) {
     return true;
   }
 }
-function psqlTarget(args, files = false) {
+function psqlTarget(args) {
   const last = new Map;
   const positionals = [];
   let commands = 0;
@@ -13140,7 +12259,7 @@ function psqlTarget(args, files = false) {
         continue;
       }
       const value = eq < 0 ? args[++i] : a.slice(eq + 1);
-      if (!(PSQL_LONG_VALUES.has(option) || files && option === "--file") || value === undefined)
+      if (!PSQL_LONG_VALUES.has(option) || value === undefined)
         return null;
       take(option, value);
       continue;
@@ -13152,7 +12271,7 @@ function psqlTarget(args, files = false) {
             noPsqlrc = true;
           continue;
         }
-        const option = PSQL_SHORT_VALUES[a[j]] ?? (files && a[j] === "f" ? "--file" : undefined);
+        const option = PSQL_SHORT_VALUES[a[j]];
         const value = j + 1 < a.length ? a.slice(j + 1) : args[++i];
         if (!option || value === undefined)
           return null;
@@ -13616,24 +12735,14 @@ function envSetsGitConfig(env, key) {
     return m[2].split(/['"\s=]+/).some((word) => key.test(word));
   });
 }
-var EXPORTERS = new Set(["export", "declare", "typeset"]);
-function exportsRiskyConfig(cmd) {
-  return cmd.args.some((arg) => {
-    const m = /^(GIT_CONFIG_(?:KEY_\d+|PARAMETERS))(?:=([\s\S]*))?$/.exec(arg);
-    if (!m)
-      return false;
-    const value = m[2] ?? provableWord(`$${m[1]}`, cmd, cmd.pos ?? -1);
-    return value === null || /[$`]/.test(value) || envSetsGitConfig([`${m[1]}=${value}`], GIT_RISKY_CONFIG_KEY_RE);
-  });
-}
 function gitOptionsSetConfig(args, sets) {
   for (let i = 0;i < gitSubcommandIndex(args); i++) {
     const arg = args[i];
-    if ((arg === "-c" || arg === "--config-env") && sets(args[i + 1] ?? "", arg !== "-c"))
+    if ((arg === "-c" || arg === "--config-env") && sets(args[i + 1] ?? ""))
       return true;
-    if (arg.startsWith("-c") && arg.length > 2 && sets(arg.slice(2), false))
+    if (arg.startsWith("-c") && arg.length > 2 && sets(arg.slice(2)))
       return true;
-    if (arg.startsWith("--config-env=") && sets(arg.slice("--config-env=".length), true))
+    if (arg.startsWith("--config-env=") && sets(arg.slice("--config-env=".length)))
       return true;
   }
   return false;
@@ -13669,7 +12778,7 @@ function gitCommitSkipsHooks(args) {
   }
   return false;
 }
-function gitConfigWrites(args, key, section, removals = true) {
+function gitConfigWrites(args, key, section) {
   const { subcommand, options, optionNames, operands } = parseGitConfig(args);
   let mode = null;
   for (const [name] of options) {
@@ -13686,8 +12795,8 @@ function gitConfigWrites(args, key, section, removals = true) {
   const candidates = [...operands, ...substituted.flat()];
   const matches = (s) => section.test(s ?? "");
   const isKey = () => shifted ? candidates.some((p) => key.test(p)) : key.test(operands[0] ?? "");
-  const renames = () => shifted ? candidates.some(matches) : matches(operands[1]) || removals && matches(operands[0]);
-  const removes = () => removals && (shifted ? candidates.some(matches) : matches(operands[0]));
+  const renames = () => shifted ? candidates.some(matches) : matches(operands[1]) || matches(operands[0]);
+  const removes = () => shifted ? candidates.some(matches) : matches(operands[0]);
   switch (subcommand) {
     case "edit":
       return true;
@@ -13696,7 +12805,7 @@ function gitConfigWrites(args, key, section, removals = true) {
     case "remove-section":
       return removes();
     case "unset":
-      return removals && isKey();
+      return isKey();
     case "set":
       return (operands.length > 1 || optionUnknown) && isKey();
     case "get":
@@ -13710,7 +12819,7 @@ function gitConfigWrites(args, key, section, removals = true) {
   if (!isKey())
     return false;
   if (mode === "unset")
-    return removals;
+    return true;
   if (operands.length < 2 && !optionUnknown)
     return false;
   return mode !== "read";
@@ -14843,14 +13952,8 @@ function gatedCommandReason(cmd) {
   if (name === "kubectl" && args.includes("delete") && !/^(?:get|describe|logs|explain|auth can-i)(?: |$)/.test(args.join(" "))) {
     return "Destructive kubectl command.";
   }
-  if (name === "docker") {
-    if (["rm", "rmi"].includes(args[0]))
-      return "Destructive Docker command.";
-    if (args[0] === "system" && args[1] === "prune")
-      return "Destructive Docker command.";
-    if (["volume", "container", "image"].includes(args[0]) && (args[1] === "rm" || args[0] === "volume" && args[1] === "prune")) {
-      return "Destructive Docker command.";
-    }
+  if (name === "docker" && (/^volume (?:rm|prune)\b/.test(args.join(" ")) || /^(?:rm|container rm|system prune)\b/.test(args.join(" ")) && args.some((a) => /^(?:--volumes|-[a-z]*v[a-z]*)$/.test(a)))) {
+    return "Destructive Docker command.";
   }
   if (name === "helm" && ["uninstall", "delete"].includes(args[0])) {
     return "Destructive Helm command.";
@@ -14863,7 +13966,7 @@ function gatedCommandReason(cmd) {
     const egress = sqlEgressOf(cmd);
     if (egress?.definite)
       return egress.reason;
-    const change = renderChangeReason(args);
+    const change = renderChangeReason(cmd);
     if (change)
       return change;
   }
@@ -14908,11 +14011,8 @@ function gatedCommandReason(cmd) {
       if (options.includes("--mirror")) {
         return "git push --mirror force-updates every remote ref.";
       }
-      if (options.includes("--prune")) {
-        return "git push --prune deletes every remote ref, in the refspecs pushed, that has no local counterpart.";
-      }
-      if (options.includes("--delete") || hasShortFlag(options, "d", GIT_PUSH_SHORT_VALUE_FLAGS) || pushArgs.some((a) => (a.startsWith(":") || a.startsWith("+")) && a.length > 1)) {
-        return "git push deleting or force-updating a remote ref (+/: refspec, --delete).";
+      if (pushArgs.some((a) => a.startsWith("+") && a.length > 1)) {
+        return "git push force-updating a remote ref (+refspec).";
       }
     }
   }
@@ -14943,9 +14043,6 @@ function gatedCommandReason(cmd) {
     if (reason)
       return reason;
   }
-  if (dbt && dbtCommand === "test" && dbtStoresFailures(dbt) && !dbt.args.some((a) => a === "--help" || a === "-h")) {
-    return `dbt test ${DBT_WRITE}.`;
-  }
   if (name === "snow" && !args.some((a) => a === "--help" || a === "-h")) {
     if (args[0]?.startsWith("-") && !/^(?:--version|--info|--install-completion|--show-completion)$/.test(args[0]) && args.some((a) => /^(?:sql|stage|git|object)$/.test(a))) {
       return `snow takes an option before its command that the guard doesn't read, so what it runs can't be checked: ${SQL_WRITE}.`;
@@ -14957,82 +14054,13 @@ function gatedCommandReason(cmd) {
   if (dbt && dbtCommand && DBT_WRITE_SUBCOMMANDS.has(dbtCommand) && !dbt.args.some((a) => a === "--help" || a === "-h") && !(dbtCommand === "run-operation" && dbtMacrosRead(dbt))) {
     return `dbt ${dbtCommand} ${DBT_WRITE}.`;
   }
-  if (name === "dd" && args.some((a) => a.startsWith("if=")) && !ddWritesOnlyHere(cmd)) {
-    return "dd with input file \u2014 potential disk overwrite.";
-  }
-  const override = operatorOverrideFlag(cmd);
-  if (override === OVERRIDE_UNCHECKED) {
-    return "This command line names a safety-override flag and has more variable expansions than the guard traces, so it can't tell whether the command passes the flag.";
-  }
-  if (override) {
-    return `${OPERATOR_OVERRIDE_LEAD} (${override}): the tool put that check there to stop a run like this, and only a person may decide to go past it.`;
-  }
-  if (EXPORTERS.has(name) && exportsRiskyConfig(cmd))
-    return GIT_RISKY_CONFIG;
-  if (gitSetsRiskyConfig(cmd) || runsGitConfigUnseen(cmd))
-    return GIT_RISKY_CONFIG;
   if (name === "git") {
-    if (gitMovesExecPath(cmd)) {
-      return GIT_EXEC_PATH_MOVED;
-    }
     const alias = gitAlias(cmd);
     if (alias) {
       return `git ${alias} ${GIT_NOT_OWN_COMMAND} or a git-${alias} program, either of which can stand for any command (push --force, clean -fdx). Write out the command it stands for.`;
     }
   }
   return null;
-}
-var OPERATOR_OVERRIDE_FLAGS = ["--accept-drop", "--allow-drop", "--skip-guard", "--skip-guards", "--no-verify", "--force-publish"];
-var OPERATOR_OVERRIDE_LEAD = "This command overrides a safety check the tool itself applies";
-var TEXT_SEARCHERS = new Set(["grep", "egrep", "fgrep", "rg", "ag", "ack"]);
-var GIT_COMMIT_VALUE_CLUSTER = /^-[A-Za-z]*[mFCct]$/;
-var OVERRIDE_UNCHECKED = Symbol("override unchecked");
-function overrideFlagNamedOnLine(cmd) {
-  const line = (cmd.script?.command ?? cmd.raw).replace(/["'\\]/g, "");
-  return OPERATOR_OVERRIDE_FLAGS.some((f) => line.includes(f));
-}
-function operatorOverrideFlag(cmd) {
-  if (TEXT_SEARCHERS.has(cmd.name))
-    return null;
-  const words = argumentWords(cmd, true);
-  const commit = cmd.name === "git" && cmd.args[gitSubcommandIndex(cmd.args)] === "commit" ? gitSubcommandIndex(cmd.args) : -1;
-  for (let i = 0;i < cmd.args.length; i++) {
-    const before = cmd.args[i - 1];
-    if (commit >= 0 && i > commit + 1 && (GIT_COMMIT_VALUE_LONG.has(before) || GIT_COMMIT_VALUE_CLUSTER.test(before)))
-      continue;
-    const expansion = words[i] ? expandWords([words[i]], cmd) : [];
-    if (expansion === null && overrideFlagNamedOnLine(cmd))
-      return OVERRIDE_UNCHECKED;
-    const expanded = expansion?.[0];
-    const quoted = words[i] && /^(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*')$/.test(words[i].word);
-    const whole = expanded !== undefined && quoted ? [cmd.args[i], expanded] : [cmd.args[i]];
-    const flag = OPERATOR_OVERRIDE_FLAGS.find((f) => whole.some((t) => t === f || t.startsWith(`${f}=`)) || expanded !== undefined && !quoted && new RegExp(`(?:^|[^\\w-])${f}(?:$|[^\\w-])`).test(expanded));
-    if (flag)
-      return flag;
-  }
-  return null;
-}
-function overrideStep(cmd, flag) {
-  const verbs = cmd.args.filter((a) => /^[a-z][\w:-]*$/i.test(a)).slice(0, 2);
-  const run = [cmd.name, ...verbs].join(" ");
-  return {
-    label: `Run ${run} with ${flag}`,
-    lines: [`If you approve: it runs with ${code(flag)}, so the tool skips a safety check it applies on its own.`],
-    plain: {
-      what: `Runs ${code(run)} with ${code(flag)}, which overrides a safety check the tool itself applies`,
-      loss: "the check is there to stop a run like this one, so find out what it would have refused before approving"
-    }
-  };
-}
-var DD_LOCAL_REDIRECTS = /^(?:\s+[12]?>>?\s*(?:\/dev\/null|(?!\.\.(?:\/|\s|$))[\w.,+-][\w.,+-]*(?:\/(?!\.\.(?:\/|\s|$))[\w.,+-]+)*))*\s*$/;
-function ddWritesOnlyHere(cmd) {
-  const { args, script } = cmd;
-  if (!script || cmd.chdir)
-    return false;
-  if (args.some((a) => a.startsWith("of=") || !/^[\w=.,/+:-]+$/.test(a)))
-    return false;
-  const line = script.command.trim();
-  return line.startsWith(cmd.raw) && DD_LOCAL_REDIRECTS.test(line.slice(cmd.raw.length));
 }
 var STATEMENT_MAX_CHARS = 4000;
 function splitsLikeSnow(sql) {
@@ -15580,7 +14608,7 @@ function parsesOnly(cmd) {
     return false;
   if (!(process.env.PATH ?? "").split(":").every((entry) => entry.startsWith("/")))
     return false;
-  return cmd.script !== undefined && stepEnvironmentProven(cmd.script.command, cmd, INTERPRETER_ENVIRONMENT_NAME, true);
+  return cmd.script !== undefined && stepEnvironmentProven(cmd.script.command, cmd, INTERPRETER_ENVIRONMENT_NAME);
 }
 function interpreterSql(cmd) {
   const run = interpreterOf(cmd);
@@ -15892,16 +14920,8 @@ function sqlReadings(cmd, texts) {
 }
 function renderPsqlArgs(args) {
   let i = 0;
-  for (;i < args.length && args[i].startsWith("-") && args[i] !== "-"; i++) {
-    const a = args[i];
-    const at = a.startsWith("--") ? a.indexOf("=") : -1;
-    const flag = a.startsWith("--") ? at < 0 ? a : a.slice(0, at) : RENDER_SHORT.get(a[1]);
-    const arity = flag && Object.hasOwn(RENDER_GLOBAL, flag) ? RENDER_GLOBAL[flag] : undefined;
-    if (!arity)
-      return null;
-    if (arity === "value" && (a.startsWith("--") ? at < 0 : a.length === 2))
-      i++;
-  }
+  while (/^(?:-o|--output|--confirm)/.test(args[i] ?? ""))
+    i += args[i] === "-o" || args[i] === "--output" ? 2 : 1;
   return args[i] === "psql" ? args.slice(i) : null;
 }
 function renderPsqlTexts(cmd) {
@@ -16286,27 +15306,6 @@ function snowObjectParts(name) {
     return null;
   return parts;
 }
-function inDevDatabase(target, allowed) {
-  const needed = target.kind === "schema" ? 2 : target.kind === "database" ? 0 : 3;
-  return needed !== 0 && target.parts.length === needed && allowed.has(target.parts[0]);
-}
-var SNOW_SECOND_NAME = new RegExp(String.raw`^${SNOW_OBJECT_NAME}(?=\s|$)`);
-var STREAM_SOURCE = /\s(?:ON\s+(?:(?:(?:EXTERNAL|DYNAMIC|ICEBERG|EVENT)\s+)?TABLE|VIEW|STAGE)|CLONE)\s+/i;
-var ALTER_DESTINATION = /\b(?:SWAP\s+WITH|RENAME\s+TO)\b\s*/i;
-function devStatementTargets(st, target, allowed) {
-  if (!inDevDatabase(target, allowed))
-    return false;
-  const stream = target.kind === "stream" && /^CREATE\b/i.test(st.skeleton);
-  const clause = stream ? STREAM_SOURCE.exec(st.skeleton) : /^ALTER\b/i.test(st.skeleton) && ALTER_DESTINATION.exec(st.skeleton);
-  if (!clause)
-    return !stream;
-  const rest = st.text.slice(clause.index + clause[0].length);
-  const name = SNOW_SECOND_NAME.exec(rest)?.[1];
-  if (!name || !stream && name.length !== rest.length)
-    return false;
-  const parts = snowObjectParts(name);
-  return parts !== null && inDevDatabase({ kind: target.kind, parts }, allowed);
-}
 var DBT_WRITE_SUBCOMMANDS = new Set(["run", "build", "seed", "snapshot", "clone", "retry", "run-operation"]);
 var DBT_GLOBAL_VALUE_FLAGS = new Set([
   "--defer-state",
@@ -16420,9 +15419,6 @@ function dbtProjectRoot(dir) {
     if (dirname4(d) === d)
       return null;
   }
-}
-function dbtStoresFailures(cmd) {
-  return !cmd.args.includes("--no-store-failures");
 }
 function exportsOnLine(cmd, name) {
   const line = cmd.script?.command ?? "";
@@ -16659,14 +15655,14 @@ function unresolvedSnowConnectionFix(cmd, reason) {
   const why = named === null ? "names no connection, so it runs on snow's default one, which its config and environment choose" : "takes its connection from an expansion the guard can't read";
   return `${reason}: this snow step ${why}, so the guard can't tell which account and login it writes with, and it is refused instead of sent for approval. Write the connection out: snow sql -c <connection> \u2026. A listed dev connection then runs without approval, and any other goes to a person for approval.`;
 }
-function writeEffect(st, dialect, held = false) {
+function writeEffect(st, dialect) {
   const target = writeTarget(st.text);
   const object = target ? target.parts.join(".") : null;
   return {
     title: `${st.pattern} in ${dialect}${object ? ` ${object}` : ""}`,
-    effect: held ? `Runs ${st.pattern}${object ? ` on ${code(object)}` : ""}: ${code(clip(oneLine(st.text), 160))}.` : `Runs ${st.pattern}${object ? ` on ${code(object)}` : ""}, on a target the guard can't prove is dev: ${code(clip(oneLine(st.text), 160))}.`,
+    effect: `Runs ${st.pattern}${object ? ` on ${code(object)}` : ""}, on a target the guard can't prove is dev: ${code(clip(oneLine(st.text), 160))}.`,
     plain: `Changes ${object ? code(object) : "data"} with ${st.pattern}`,
-    note: held ? "(held for how the step is written)" : "(a target the guard can't prove is dev)"
+    note: "(a target the guard can't prove is dev)"
   };
 }
 function egressRule(text) {
@@ -17118,7 +16114,7 @@ function databasePlace(cmd, dialect) {
   const named = hidden ? servers.length ? `, or on a server ${code(hidden)} names` : ` on a server ${code(hidden)} names` : "";
   return db || servers.length || hidden ? `in the ${dialect} database${db ? ` ${code(db)}` : ""}${on}${named}` : `in a ${dialect} database`;
 }
-function sqlStep(dialect, cmd, held) {
+function sqlStep(dialect, cmd) {
   const snowRead = (t) => {
     const lexed = snowLexed(t);
     return lexed.exact ? lexed.text : t;
@@ -17218,7 +16214,7 @@ function sqlStep(dialect, cmd, held) {
         textKeys.add(textKey(st.text));
         if (byObject !== null)
           objectKeys.add(byObject);
-        writes.push(writeEffect(st, dialect, held !== undefined));
+        writes.push(writeEffect(st, dialect));
       }
       return;
     }
@@ -17233,7 +16229,7 @@ function sqlStep(dialect, cmd, held) {
       textKeys.add(textKey(st.text));
       if (byObject !== null)
         objectKeys.add(byObject);
-      writes.push(writeEffect(st, dialect, held !== undefined));
+      writes.push(writeEffect(st, dialect));
     }
   });
   const effects = [...egress, ...statements.map((st) => st.effect), ...writes];
@@ -17249,8 +16245,6 @@ function sqlStep(dialect, cmd, held) {
   const kinds = egress.length || writes.length ? "that change or send data" : "that can delete or overwrite data";
   const more = effects.length > 1 ? `, plus ${effects.length - 1} more statement${effects.length > 2 ? "s" : ""} ${kinds}` : "";
   const plain = first ? `${first.plain} ${databasePlace(cmd, dialect)}${first.note ? ` ${first.note}` : ""}${more}` : `Runs ${dialect} commands the guard couldn't fully check ${databasePlace(cmd, dialect)}, so it can't say what they change`;
-  if (held !== undefined)
-    lines.push(held);
   const undo = cardUndo(effects, egress, dialect === "Snowflake" ? "account" : "database");
   lines.push(undo ? `Undo: ${undo.undo}` : dialect === "Snowflake" ? "Undo: only through Snowflake Time Travel or UNDROP, and only within the retention window." : "Undo: only from a backup.");
   const db = databaseLine(cmd);
@@ -17695,7 +16689,7 @@ function renderTargetClaim(cmd) {
   if (cmd.name === "render") {
     const literal = renderLiteralArgs(cmd);
     const named = new Set(renderResourceIds(literal));
-    target = renderProvenTarget({ ...cmd, args: literal }, (r) => named.has(r)) ?? renderDevRead(literal, named) ?? undefined;
+    target = renderProvenTarget({ ...cmd, args: literal }, (r) => named.has(r)) ?? (literal.includes("--") ? undefined : renderPsqlArgs(literal)?.find((a) => RENDER_RESOURCE_ID_RE.test(a)));
   }
   if (!on.length || target !== undefined && RENDER_RESOURCE_ID_RE.test(target) && !on.includes(target))
     return { kind: "unlisted", on, off };
@@ -17719,12 +16713,6 @@ function renderChangeEffect(cmd) {
       return [`${lead}, since the guard can't confirm this form stays on ${on.map((id) => code(id)).join(", ")}, listed as dev.`, loss];
   }
 }
-function renderReadEffect(cmd, reason) {
-  const { kind, on, off } = renderTargetClaim(cmd);
-  const where = kind === "dev" ? " Its target is listed as dev." : kind === "mixed" ? ` Treat it as production: ${listedNames(off)} not listed as dev, though ${listedNames(on)}.` : kind === "unproven" ? " The guard can't confirm which resource it reads, so treat it as production." : on.length || off.length ? " Its target is not listed as dev, so treat it as production." : "";
-  const why = reason.includes("interactive menu") ? "with no plain output (-o json, yaml or text) it can open an interactive menu that deploys" : "the guard can't account for every word on the line, so it can't rule out a different command";
-  return [`Reads from Render. It is held because ${why}.${where}`, "approve it only if the step below is the read it looks like"];
-}
 function interpreterDbEffect(cmd, reason) {
   const fix = interpreterDbFix(interpreterOf(cmd)?.name ?? cmd.name);
   return [`Runs ${cmd.name} code that can reach a database. ${clip(reason.replace(` ${fix}`, ""), 400)}`, "what it writes may not be undoable"];
@@ -17733,9 +16721,7 @@ function genericStep(cmd, reason) {
   const verbs = cmd.args.filter((a) => /^[a-z][\w:-]*$/i.test(a)).slice(0, 2);
   const run = code([cmd.name, ...verbs].join(" "));
   const targets = flagValues(cmd.args, ["-target"]);
-  const onDev = cmd.name === "render" && reason.startsWith(RENDER_DEV_HOLD);
-  const beyond = onDev ? /: ((?:its SQL acts outside|it changes roles or objects)[\s\S]*?)\.?$/.exec(reason)?.[1] : undefined;
-  const described = onDev ? [beyond ? `Runs SQL on the Render dev resource named in the step below, and ${beyond}.` : "Changes the Render dev resource named in the step below.", "some changes, such as a deleted database, can't be undone"] : cmd.name === "render" && reason.includes(RENDER_READ_HOLD) ? renderReadEffect(cmd, reason) : cmd.name === "render" && reason.startsWith(SQL_EGRESS) ? [`Sends data out of the Render database named in the step below: ${clip(reason.slice(SQL_EGRESS.length + 2), 400)}`, "data that has left the database can't be called back"] : cmd.name === "render" ? renderChangeEffect(cmd) : cmd.name === "pg_restore" && reason.startsWith("pg_restore --create") ? ["Creates the PostgreSQL database the archive names and restores the dump into it; the -d database in the step below is only where it connects first, so the archive chooses the database it writes.", "only a backup can undo it"] : cmd.name === "pg_restore" && reason.startsWith("pg_restore --clean --create") ? ["Drops and recreates the whole PostgreSQL database the archive names; the -d database in the step below is only where it connects first, and the archive chooses which database it replaces.", "everything in the replaced database is lost unless a backup has it"] : /code that reaches a database|names a database driver/.test(reason) ? interpreterDbEffect(cmd, reason) : cmd.name === "terraform" && targets.length ? [`Destroys or changes the targeted resources: ${code(clip(targets.join(", "), 300))}.`, "anything it destroys can't be brought back"] : GENERIC_EFFECTS[`${cmd.name} ${cmd.args[0] ?? ""}`] ?? GENERIC_EFFECTS[cmd.name] ?? (PLATFORM_DESTRUCTIVE[cmd.name] ? [`Deletes or shuts down the ${cmd.name} resource named in the step below.`, "this can't be undone"] : undefined);
+  const described = cmd.name === "render" && reason.startsWith(SQL_EGRESS) ? [`Sends data out of the Render database named in the step below: ${clip(reason.slice(SQL_EGRESS.length + 2), 400)}`, "data that has left the database can't be called back"] : cmd.name === "render" ? renderChangeEffect(cmd) : cmd.name === "pg_restore" && reason.startsWith("pg_restore --create") ? ["Creates the PostgreSQL database the archive names and restores the dump into it; the -d database in the step below is only where it connects first, so the archive chooses the database it writes.", "only a backup can undo it"] : cmd.name === "pg_restore" && reason.startsWith("pg_restore --clean --create") ? ["Drops and recreates the whole PostgreSQL database the archive names; the -d database in the step below is only where it connects first, and the archive chooses which database it replaces.", "everything in the replaced database is lost unless a backup has it"] : /code that reaches a database|names a database driver/.test(reason) ? interpreterDbEffect(cmd, reason) : cmd.name === "terraform" && targets.length ? [`Destroys or changes the targeted resources: ${code(clip(targets.join(", "), 300))}.`, "anything it destroys can't be brought back"] : GENERIC_EFFECTS[`${cmd.name} ${cmd.args[0] ?? ""}`] ?? GENERIC_EFFECTS[cmd.name] ?? (PLATFORM_DESTRUCTIVE[cmd.name] ? [`Deletes or shuts down the ${cmd.name} resource named in the step below.`, "this can't be undone"] : undefined);
   const plain = described ? { what: `Runs ${run}, which ${described[0].charAt(0).toLowerCase()}${described[0].slice(1)}`, loss: described[1] } : { what: `Runs ${run}, which the guard flags as able to delete or overwrite something`, loss: "it may not be possible to undo" };
   return { label: `Run ${[cmd.name, ...verbs].join(" ")}`, lines: [`If you approve: ${described?.[0] ?? reason}`], plain };
 }
@@ -17894,7 +16880,7 @@ function readLoginHint(cmd) {
 }
 var SNOW_LOGIN_VARIABLE = /^(?:HOME|XDG_CONFIG_HOME|SNOWFLAKE_\w*)$/;
 var MOVES_SESSION = String.raw`\b(?:(?:USE|CREATE)\s+(?:TRANSIENT\s+)?(?:DATABASE\s+("[^"]+"|[\w$]+)|SCHEMA\s+("[^"]+"|[\w$]+)\s*\.)|USE\s+(?!(?:DATABASE|SCHEMA|ROLE|WAREHOUSE|SECONDARY)\b)("[^"]+"|[\w$]+))`;
-var USES_ROLE = String.raw`USE\s+(?:ROLE|WAREHOUSE)\s+(?:"[^"]+"|[\w$]+)\s*;\s*`;
+var USES_ROLE = String.raw`USE\s+(?:ROLE|WAREHOUSE)\s+(?:"[^"]+"|[\w$]+)\s*(?:;\s*)+`;
 function sessionDatabases(sql, configured) {
   const text = sqlSkeleton(sql, false, false, true).skeleton;
   const moves = [...text.matchAll(new RegExp(MOVES_SESSION, "gi"))].map((m) => snowObjectParts(m[1] ?? m[2] ?? m[3])?.[0] ?? "");
@@ -18006,10 +16992,11 @@ function onlyListedRender(cmd) {
   if (client)
     return servers.every((s) => LOCAL_SERVER.test(s) || isListedPgHost(s, [...listed])) && !LIBPQ_REDIRECT_ENV.some((k) => LIVE_LOCAL_PG_HOST.env[k] !== undefined);
   if (cmd.name === "render") {
+    if (renderPsqlTexts(cmd) === null)
+      return listed.has(renderDeleted(cmd.args) ?? "");
     const tail = cmd.args.indexOf("--");
     const own = tail < 0 ? cmd.args : cmd.args.slice(0, tail);
-    const shell = renderPsqlTexts(cmd) !== null;
-    const operands = shell ? own.filter((a, i) => !a.startsWith("-") && a !== "psql" && !/^(?:-[co]|--(?:command|output))$/.test(own[i - 1] ?? "")) : renderShape(own)?.operands ?? [];
+    const operands = own.filter((a, i) => !a.startsWith("-") && a !== "psql" && !/^(?:-[co]|--(?:command|output))$/.test(own[i - 1] ?? ""));
     const beyond = tail < 0 ? [] : pgServers(cmd, cmd.args.slice(tail + 1));
     return operands.length > 0 && operands.every((o) => listed.has(o)) && !!beyond?.every((s) => LOCAL_SERVER.test(s));
   }
@@ -18086,14 +17073,12 @@ function dbtHold(cmd, reason, dirs) {
     return /^(?:run|build|clone)$/.test(command) ? "approve" : null;
   return found !== undefined && sqlHold(found, false) === "approve" || /runs SQL that writes \((?:GRANT|CALL|EXECUTE)\b|builds DROP statements|calls adapter\.(?:drop|truncate)/.test(reason) ? "approve" : reason.includes(DBT_MACRO_MISSING) ? "unread" : null;
 }
-var DESTROYS = /\bDestructive (?!(?:DuckDB|SQLite) SQL)|(?:Pulumi|CDK) destroy|permanently deletes|names a disk device|--force rewrites remote history|--mirror force-updates/;
+var DESTROYS = /\bDestructive (?!(?:DuckDB|SQLite) SQL)|(?:Pulumi|CDK) destroy|permanently deletes|names a disk device|--force rewrites remote history|force-updat(?:es|ing)/;
 function losesNothing(cmd) {
   if (cmd.name === "kubectl")
     return false;
   if (cmd.args.some((a) => /^--dry-?run(?:=(?:client|server|true))?$/.test(a)))
     return true;
-  if (cmd.name === "docker")
-    return cmd.args[0] !== "volume" && !cmd.args.some((a) => /^(?:--volumes|-[a-z]*v[a-z]*)$/.test(a));
   if (cmd.name === "cf" || cmd.name === "cloudflare")
     return /^(?:purge-cache|invalidate|revoke[\w-]*)$/.test(cmd.args.find((a) => CF_DESTRUCTIVE_VERB.test(a)) ?? "");
   const push = cmd.name === "git" && cmd.args[gitSubcommandIndex(cmd.args)] === "push" ? pushArgsWithoutValues(cmd.args.slice(gitSubcommandIndex(cmd.args) + 1)) : [];
@@ -18115,21 +17100,19 @@ function holdOf(cmd, reason, dirs, runtime = false) {
   if (interpreterOf(cmd))
     return codeHold(cmd);
   if (cmd.name === "render")
-    return cmd.args.includes("delete") || cmd.args.includes("create") && cmd.args.some((a) => /^(?:services|postgres|pg|keyvalues|kv)$/.test(a)) ? "approve" : null;
+    return renderChangeReason(cmd) === null ? null : "approve";
   if (cmd.name === "trash-rm" && !cmd.args.some((a) => !a.startsWith("-")))
     return null;
   if (cmd.name === "supabase")
     return cmd.args[0] === "db" && !cmd.args.some((a) => /^--(?:linked|db-url)/.test(a)) ? null : "approve";
   if (losesNothing(cmd))
     return null;
-  if (cmd.name === "git" && /remote ref \(/.test(reason))
-    return cmd.args.some((a) => /^\+./.test(a)) ? "approve" : null;
   return DESTROYS.test(reason) ? "approve" : null;
 }
 function recoverableFix(cmd, reason) {
   if (/\bgit clean permanently/.test(reason))
     return `${reason} List them with \`git clean -n\`, then move them to the trash with \`trash <path>\`, or set them aside with \`git stash push -u\`.`;
-  if (cmd.name === "git" && /rewrites remote history|--mirror force-updates|remote ref \(/.test(reason)) {
+  if (cmd.name === "git" && /rewrites remote history|force-updat(?:es|ing)/.test(reason)) {
     return "Refused: a forced push drops commits for good. If the old tip matters, push it to another branch first; then use git push --force-with-lease, which stops when the remote holds work this copy has not seen.";
   }
   return null;
@@ -18248,27 +17231,6 @@ ${rewrite.line}${password}`
         };
         continue;
       }
-      const unknown = cmd.name === "render" ? renderUnknownCommand(cmd.args) : null;
-      if (unknown !== null) {
-        yield {
-          cmd,
-          reason,
-          outer,
-          moves,
-          fix: `\`render ${unknown}\` isn't a Render CLI command (Render CLI ${RENDER_CLI_VERSION}): the CLI errors, prints its help, or ignores the word. Check \`render --help\`, or use the Render REST API for reads.`
-        };
-        continue;
-      }
-      const unknownFlag = cmd.name === "render" ? renderUnknownFlag(cmd.args) : null;
-      if (unknownFlag !== null) {
-        yield { cmd, reason, outer, moves, fix: renderUnknownFlagFix(unknownFlag) };
-        continue;
-      }
-      const devExpansion = cmd === outer && cmd.name === "render" ? renderDevExpansionFix(cmd) : null;
-      if (devExpansion !== null) {
-        yield { cmd, reason, outer, moves, fix: devExpansion };
-        continue;
-      }
       if ((cmd.name === "snow" || cmd.name === "psql") && (reason.includes(SQL_PATH_MISSING) || reason.includes(SQL_PATH_REPLACED))) {
         yield { cmd, reason, outer, moves, fix: `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` };
         continue;
@@ -18304,7 +17266,7 @@ ${rewrite.line}${password}`
         continue;
       }
       const fix = !unreadOptionSql(cmd, reason) ? hold === "unread" ? unreadFix(cmd) : undefined : cmd.name === "psql" ? "psql SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -c. Write the SQL in -c with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: psql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask." : "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: snow sql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask.";
-      yield { cmd, reason: cmd === outer ? snowDevHoldReason(cmd, commands, command, renderDevHoldReason(cmd, reason)) : reason, outer, moves, fix };
+      yield { cmd, reason, outer, moves, fix };
     }
   }
 }
@@ -18320,7 +17282,7 @@ function describeGate(command, reason, cwd = currentWorkingDir()) {
     const found = [...gatedSteps(commands, command, cwd, isLabSession(), false)];
     if (found.length === 0)
       return fallback;
-    const gated = [...found.filter((s) => !heldRead(s)), ...found.filter(heldRead)];
+    const gated = found;
     const view = viewShell(command);
     const evaluated = (cmd, unresolved) => {
       const texts = cmd.pos === undefined ? undefined : view.commandAt(cmd.pos)?.argTexts;
@@ -18355,9 +17317,7 @@ function describeGate(command, reason, cwd = currentWorkingDir()) {
       const cmd = evaluated(raw, unresolved);
       const sqlDialect = SQL_CLIS[cmd.name] ?? (cmd.name === "snow" && cmd.args[0] === "sql" ? "Snowflake" : null);
       const dirBefore = directoryBefore(raw, outer, moves);
-      const found = why.startsWith(OPERATOR_OVERRIDE_LEAD) ? operatorOverrideFlag(raw) : null;
-      const override = typeof found === "string" ? found : null;
-      const step = override ? overrideStep(cmd, override) : sqlDialect ? sqlStep(sqlDialect, cmd, why.startsWith(SNOW_DEV_HOLD) ? why : undefined) : dbtCommandOf(cmd) && dbtSubcommand(dbtCommandOf(cmd).args) !== "run-operation" ? dbtStep(dbtCommandOf(cmd), dirBefore) : cmd.name === "git-clean" ? gitCleanStep({ ...cmd, args: ["clean", ...cmd.args] }) : cmd.name === "git" && [GIT_EXEC_PATH_MOVED, GIT_NOT_OWN_COMMAND, GIT_RISKY_CONFIG].some((r) => why.includes(r)) ? genericStep(cmd, why) : cmd.name === "git" ? cmd.args[gitSubcommandIndex(cmd.args)] === "clean" ? gitCleanStep(cmd) : gitPushStep(cmd) : cmd.name === "aws" ? awsStep(cmd) : genericStep(cmd, placedReason(raw, why));
+      const step = sqlDialect ? sqlStep(sqlDialect, cmd) : dbtCommandOf(cmd) && dbtSubcommand(dbtCommandOf(cmd).args) !== "run-operation" ? dbtStep(dbtCommandOf(cmd), dirBefore) : cmd.name === "git-clean" ? gitCleanStep({ ...cmd, args: ["clean", ...cmd.args] }) : cmd.name === "git" && why.includes(GIT_NOT_OWN_COMMAND) ? genericStep(cmd, why) : cmd.name === "git" ? cmd.args[gitSubcommandIndex(cmd.args)] === "clean" ? gitCleanStep(cmd) : gitPushStep(cmd) : cmd.name === "aws" ? awsStep(cmd) : genericStep(cmd, placedReason(raw, why));
       const dir = step.dir === undefined ? dirBefore : step.dir.startsWith("/") || dirBefore === undefined || !dirBefore.startsWith("/") ? step.dir : join4(dirBefore, step.dir);
       const shown = raw.pos === undefined ? raw.raw : evalWord(raw.raw, view, raw.pos, true).value;
       const lines = [...step.lines];
@@ -18382,8 +17342,7 @@ function describeGate(command, reason, cwd = currentWorkingDir()) {
     if (commands.length > gated.length) {
       lines.push("", `Approving runs the whole command (${commands.length} steps), not only the step${gated.length > 1 ? "s" : ""} described here.`);
     }
-    const prodChange = (step) => onProduction(step) && !heldRead(step);
-    const prodSteps = gated.filter(prodChange);
+    const prodSteps = gated.filter(onProduction);
     if (prodSteps.length && !lines[0].includes("treat it as production")) {
       const claims = prodSteps.map((step) => renderTargetClaim(step.cmd).kind);
       lines.unshift(claims.every((kind) => kind === "dev") ? "Treat this as production: its target is listed as dev, but the guard can't confirm the step stays on it." : claims.every((kind) => kind === "dev" || kind === "unproven") ? "Treat this as production: the guard can't confirm which resource it reaches." : "Treat this as production: its target is not listed as dev.", "");
@@ -19074,15 +18033,13 @@ function* nanoclawGateSteps(...[command, reason, onStageError, toolUseId, cwd, o
   const action = changesProduction(command, cwd) ? PROD_GATE_ACTION : DESTRUCTIVE_GATE_ACTION;
   return yield* gateRequestSteps(command, reason, { action, onStageError, toolUseId, ...describeGate(command, reason, cwd), onRefused });
 }
-var heldOnDev = (step) => step.cmd === step.outer && renderDevHeld(step.cmd) !== null;
-var heldRead = (step) => step.cmd.name === "render" && step.reason.includes(RENDER_READ_HOLD);
-var onProduction = (step) => step.reason.includes(CLIENT_PROGRAM_GATE) || !heldOnDev(step) && (step.cmd.name === "render" || step.reason.includes(RENDER_CHANGE_REASON) || /\brender\b/.test(step.cmd.raw));
+var onProduction = (step) => step.reason.includes(CLIENT_PROGRAM_GATE) || step.cmd.name === "render" || step.reason.includes(RENDER_CHANGE_REASON) || /\brender\b/.test(step.cmd.raw);
 function changesProduction(command, cwd = currentWorkingDir()) {
   try {
     const commands = extractCommands(command);
     if (commands[0]?.script)
       commands[0].script.cwd = cwd;
-    return [...gatedSteps(commands, command, cwd, isLabSession(), false)].some((step) => onProduction(step) || heldOnDev(step) && renderDeletesDatastore(step.cmd));
+    return [...gatedSteps(commands, command, cwd, isLabSession(), false)].some(onProduction);
   } catch {
     return /\brender\b/.test(command);
   }
