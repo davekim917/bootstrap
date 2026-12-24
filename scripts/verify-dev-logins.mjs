@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// Keep the dev scope's facts fresh: which Render resources are dev, and which logins are dev-only.
+// Render: `render.environments` names the dev environments; `render.resources` is filled with what is in them now.
 // Vouch for each dev-scope login: walk every role its user holds (and PUBLIC) and confirm none can run SQL the
 // destructive guard would gate against anything outside the entry's dev databases. A pass sets `login.verifiedUntil`, which the destructive guard requires before it lets
 // that connection's SQL run without a card; a failure or an error removes it, so a lapsed check brings cards back.
@@ -382,10 +384,34 @@ export function duplicateConnections(scope) {
   return (scope.snowflake ?? []).map(e => e.connection).filter(c => (seen.has(c) ? true : (seen.add(c), false)));
 }
 
+// The guard rejects the whole file over an id of another shape.
+const RENDER_ID = /^[a-z]{3}-[a-z0-9]{20}(?:-[a-z])?$/;
+
+/** The ids of every service and database in `environments`. Throws unless Render answered in full for each of them. */
+export function renderResources(environments, get) {
+  const ids = environments.flatMap(environment => {
+    const found = get(`/v1/environments/${environment}`);
+    if (found?.id !== environment) throw new Error(`Render gave no environment ${environment}`);
+    return [found.serviceIds, found.databasesIds, found.redisIds].flat();
+  });
+  if (!ids.length) throw new Error('nothing is in the named environments');
+  if (!ids.every(id => RENDER_ID.test(id))) throw new Error('Render gave an id of an unknown shape');
+  return [...new Set(ids)].sort();
+}
+
+function renderGet(agent) {
+  return url => {
+    const out = execFileSync('onecli', ['run', '--agent', agent, '--', 'curl', '-sS', '--max-time', '60', `https://api.render.com${url}`], {
+      encoding: 'utf-8', timeout: 90_000, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return JSON.parse(out.replace(/^onecli: .*\n/gm, ''));
+  };
+}
+
 const SELF = fileURLToPath(import.meta.url);
 
 /**
- * Write one entry's login into the file as it is now, leaving every other entry as the file holds it. The re-read,
+ * Write one entry's login, or the Render part, into the file as it is now, leaving the rest as the file holds it. The re-read,
  * compare and rename run in a child process under flock(1) on a sibling lock file: the kernel releases the lock when
  * the last process holding it exits, killed or not, so there is no stale lock to break. A result is not written back
  * for an entry no longer in the file, when it is older than the one the file holds, or while the file lists a
@@ -406,9 +432,16 @@ export function publishEntry(file, entry, { holdMs = 0 } = {}) {
 function publishLocked(file, entry, holdMs) {
   const current = JSON.parse(fs.readFileSync(file, 'utf-8'));
   if (duplicateConnections(current).length) throw new Error(`${file} lists a connection twice; not publishing`);
-  const target = (current.snowflake ?? []).find(e => e.connection === entry.connection && e.login);
-  if (!target || Date.parse(target.login.lastCheckedAt ?? '') > Date.parse(entry.login.lastCheckedAt ?? '')) return;
-  target.login = structuredClone(entry.login);
+  if (entry.environments) {
+    const { environments, onecliAgent, refreshedAt } = current.render ?? {};
+    if (!isDeepStrictEqual([environments, onecliAgent], [entry.environments, entry.onecliAgent])) throw new Error(`${file} names other Render environments now; not publishing`);
+    if (refreshedAt > entry.refreshedAt) return;
+    Object.assign(current.render, { resources: entry.resources, refreshedAt: entry.refreshedAt });
+  } else {
+    const target = (current.snowflake ?? []).find(e => e.connection === entry.connection && e.login);
+    if (!target || Date.parse(target.login.lastCheckedAt ?? '') > Date.parse(entry.login.lastCheckedAt ?? '')) return;
+    target.login = structuredClone(entry.login);
+  }
   if (holdMs > 0) sleepSync(holdMs);
   const tmp = `${file}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, `${JSON.stringify(current, null, 2)}\n`);
@@ -448,13 +481,26 @@ function main() {
     console.error(`${file} lists connection ${[...new Set(twice)].join(', ')} more than once; fix the file, nothing was checked`);
     process.exit(1);
   }
+  let renderFailed = false;
+  if (scope.render?.environments) {
+    const { environments, onecliAgent, refreshedAt } = scope.render;
+    const startedAt = new Date().toISOString();
+    try {
+      const resources = renderResources(environments, renderGet(onecliAgent));
+      publishEntry(file, { environments, onecliAgent, resources, refreshedAt: startedAt });
+      console.log(`render: ${resources.length} dev resources in ${environments.length} environments`);
+    } catch (err) {
+      renderFailed = true;
+      console.error(`render: NOT refreshed — ${String(err?.message ?? err).split('\n')[0]}; the list of ${refreshedAt ?? 'an unknown date'} stands`);
+    }
+  }
   const failed = verifyAll(scope, {
     rowsFor: entry => sql => snowRows(entry.connection, sql),
     hours,
     publish: entry => publishEntry(file, entry),
     log: (entry, line, ok) => (ok ? console.log : console.error)(`${entry.connection}: ${line}`),
   });
-  process.exit(failed ? 1 : 0);
+  process.exit(failed || renderFailed ? 1 : 0);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) main();

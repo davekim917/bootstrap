@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { agentRunsNothing, agentSandboxOff, collectGrants, duplicateConnections, publishEntry, SnowTimeout, verifyAll, verifyEntry, writeGrantsOutside } from './verify-dev-logins.mjs';
+import { agentRunsNothing, agentSandboxOff, collectGrants, duplicateConnections, publishEntry, renderResources, SnowTimeout, verifyAll, verifyEntry, writeGrantsOutside } from './verify-dev-logins.mjs';
 
 const MODULE = process.env.VERIFY_DEV_LOGINS_MODULE || fileURLToPath(new URL('./verify-dev-logins.mjs', import.meta.url));
 
@@ -400,6 +400,80 @@ test('a connection listed twice: nothing is checked or published', () => {
     assert.equal(run.status, 1);
     assert.match(run.stderr, /lists connection a more than once/);
     assert.equal(fs.readFileSync(file, 'utf-8'), text);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const ENVIRONMENTS = ['evm-aaaaaaaaaaaaaaaaaaaa', 'evm-bbbbbbbbbbbbbbbbbbbb'];
+const renderId = (kind, letter) => `${kind}-${letter.repeat(20)}`;
+const renderAnswers = (first = {}, second = {}) => Object.fromEntries([first, second].map((held, i) =>
+  [`/v1/environments/${ENVIRONMENTS[i]}`, { id: ENVIRONMENTS[i], serviceIds: [], databasesIds: [], redisIds: [], ...held }]));
+
+test('the Render list is every service, database and key-value store of each named environment', () => {
+  const answers = renderAnswers({ serviceIds: [renderId('srv', 'a'), renderId('crn', 'a')] }, { databasesIds: [`${renderId('dpg', 'b')}-a`], redisIds: [renderId('red', 'b')] });
+  assert.deepEqual(renderResources(ENVIRONMENTS, url => answers[url]), [renderId('crn', 'a'), `${renderId('dpg', 'b')}-a`, renderId('red', 'b'), renderId('srv', 'a')]);
+});
+
+test('no Render list comes from an answer that is missing, partial, empty or holds an id the guard cannot read', () => {
+  const known = { serviceIds: [renderId('srv', 'a')] };
+  for (const [name, second, why] of [
+    ['not found', { id: undefined }, /no environment evm-bbbb/],
+    ['partial', { redisIds: undefined }, /unknown shape/],
+    ['odd id', { serviceIds: ['srv-short'] }, /unknown shape/],
+  ]) assert.throws(() => renderResources(ENVIRONMENTS, url => renderAnswers(known, second)[url]), why, name);
+  assert.throws(() => renderResources(ENVIRONMENTS, url => renderAnswers()[url]), /nothing is in the named environments/);
+});
+
+test('a run fills the Render list, and keeps the last good one, says so and still checks the logins when Render fails', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'render-scope-'));
+  try {
+    const file = path.join(dir, 'dev-scope.local.json');
+    const answers = path.join(dir, 'answers.json');
+    fs.writeFileSync(path.join(dir, 'snow'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, 'onecli'), `#!${process.execPath}
+const { argv } = process;
+console.log('onecli: gateway connected');
+console.log(JSON.stringify(argv[4] === 'ag-reader' && JSON.parse(require('fs').readFileSync('${answers}', 'utf8'))[argv.at(-1).replace('https://api.render.com', '')]));
+`, { mode: 0o755 });
+    const run = () => spawnSync(process.execPath, [MODULE, '--file', file], { encoding: 'utf-8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+    const scope = () => JSON.parse(fs.readFileSync(file, 'utf-8'));
+    const settings = { environments: ENVIRONMENTS, onecliAgent: 'ag-reader', note: 'kept' };
+    fs.writeFileSync(file, JSON.stringify({ snowflake: [], render: { ...settings, resources: [renderId('srv', 'z')] } }));
+
+    fs.writeFileSync(answers, JSON.stringify(renderAnswers({ serviceIds: [renderId('srv', 'a')] })));
+    const started = new Date().toISOString();
+    const good = run();
+    assert.equal(good.status, 0, good.stderr);
+    const { refreshedAt, ...rest } = scope().render;
+    assert.deepEqual(rest, { ...settings, resources: [renderId('srv', 'a')] });
+    assert.ok(refreshedAt >= started && refreshedAt <= new Date().toISOString());
+
+    fs.writeFileSync(file, JSON.stringify({ ...scope(), snowflake: [entryFor('a')] }));
+    fs.writeFileSync(answers, JSON.stringify(renderAnswers({ serviceIds: [renderId('srv', 'b')] }, { id: 'evm-other' })));
+    const bad = run();
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, new RegExp(`render: NOT refreshed — .*no environment ${ENVIRONMENTS[1]}; the list of ${refreshedAt} stands`));
+    assert.deepEqual(scope().render, { ...rest, refreshedAt });
+    assert.match(scope().snowflake[0].login.lastProblem, /check failed/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a Render list is published only for the settings it was read with, and never over a newer one', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'render-publish-'));
+  try {
+    const file = path.join(dir, 'dev-scope.local.json');
+    const render = { environments: ENVIRONMENTS, onecliAgent: 'ag-reader', resources: [renderId('srv', 'a')], refreshedAt: '2027-03-01T00:05:00.000Z' };
+    fs.writeFileSync(file, JSON.stringify({ snowflake: [], render }));
+    const read = { ...render, resources: [renderId('srv', 'b')], refreshedAt: '2027-03-01T00:06:00.000Z' };
+    assert.throws(() => publishEntry(file, { ...read, environments: ENVIRONMENTS.slice(1) }), /other Render environments now/);
+    assert.throws(() => publishEntry(file, { ...read, onecliAgent: 'ag-old' }), /other Render environments now/);
+    publishEntry(file, { ...read, refreshedAt: '2027-03-01T00:04:00.000Z' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf-8')).render, render);
+    publishEntry(file, read);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf-8')).render, read);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
