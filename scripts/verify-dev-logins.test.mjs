@@ -512,6 +512,51 @@ test('an owner who saves the file without the lock while a result is being writt
   }
 });
 
+test('a file that changes on every try is left as its owner has it, and the run fails', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'render-busy-'));
+  try {
+    const file = path.join(dir, 'dev-scope.local.json');
+    let edits = 0;
+    const save = () => {
+      fs.writeFileSync(`${file}.mine`, JSON.stringify({ snowflake: [entryFor('a')], note: edits += 1 }));
+      fs.renameSync(`${file}.mine`, file);
+    };
+    save();
+    const writer = spawn(process.execPath, [MODULE, '--publish-entry', file, '--hold-ms', '200'], { stdio: ['pipe', 'ignore', 'pipe'] });
+    writer.stdin.end(JSON.stringify(stamp('a', undefined)));
+    let stderr = '';
+    writer.stderr.on('data', chunk => (stderr += chunk));
+    const editing = setInterval(save, 20);
+    const status = await new Promise(resolve => writer.on('close', resolve));
+    clearInterval(editing);
+    assert.equal(status, 1);
+    assert.match(stderr, /kept changing while the result was being written/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf-8')), { snowflake: [entryFor('a')], note: edits });
+    assert.deepEqual(fs.readdirSync(dir), ['dev-scope.local.json']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an outcome that could not be published, good or bad, counts as a failure and stops no other check', () => {
+  const lines = [];
+  const published = [];
+  const failed = verifyAll({ snowflake: [entryFor('a'), entryFor('b'), entryFor('c')] }, {
+    rowsFor: e => (e.connection === 'a' ? prodWrite : devOnly),
+    hours: 24,
+    now: () => NOW,
+    publish: e => {
+      if (e.connection !== 'c') throw new Error('the file kept changing');
+      published.push(e.connection);
+    },
+    log: (e, line, ok) => lines.push([e.connection, ok, line]),
+    sleep: () => assert.fail('nothing timed out'),
+  });
+  assert.equal(failed, 2);
+  assert.deepEqual(published, ['c']);
+  assert.deepEqual(lines[1], ['a', false, 'NOT published — the file kept changing']);
+});
+
 test('a login entry is published as a login whatever other fields it holds', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-fields-'));
   try {

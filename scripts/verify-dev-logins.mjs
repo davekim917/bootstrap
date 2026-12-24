@@ -357,15 +357,21 @@ function checkOnce(entry, rows) {
 /**
  * Check every entry with a login once, publishing each outcome as it lands so a withdrawal takes effect at once; then
  * check again in full, after each wait in `waitsMs`, the entries whose check timed out. Only a retry that finishes
- * clean restores trust. Returns how many entries end the run untrusted.
+ * clean restores trust. Returns how many entries end the run untrusted or with an outcome that could not be published.
  */
 export function verifyAll(scope, { rowsFor, hours, publish, log = () => {}, now = () => new Date(), waitsMs = RETRY_WAITS_MS, sleep = sleepSync }) {
   const outcomes = new Map();
   const check = entry => {
     const result = checkOnce(entry, rowsFor(entry));
     log(entry, recordCheck(entry, result?.problem ?? null, { now: now(), hours }), !result);
-    publish(entry);
     outcomes.set(entry, result);
+    try {
+      publish(entry);
+    } catch (err) {
+      const problem = `NOT published — ${String(err?.message ?? err).split('\n')[0]}`;
+      log(entry, problem, false);
+      outcomes.set(entry, { problem, timedOut: result?.timedOut ?? false });
+    }
   };
   const entries = (scope.snowflake ?? []).filter(e => e.login);
   entries.forEach(check);
@@ -439,29 +445,35 @@ export function publishEntry(file, entry, { holdMs = 0 } = {}) {
 }
 
 function publishLocked(file, entry, holdMs) {
-  const text = fs.readFileSync(file, 'utf-8');
-  const current = JSON.parse(text);
+  // An editor doesn't take the lock: when the file has changed since it was read, start over on what it holds now.
+  for (let tries = 0; tries < 5; tries += 1) {
+    const text = fs.readFileSync(file, 'utf-8');
+    const next = withResult(file, JSON.parse(text), entry);
+    if (!next) return process.stdout.write(SKIPPED);
+    if (holdMs > 0) sleepSync(holdMs);
+    const tmp = `${file}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
+    if (fs.readFileSync(file, 'utf-8') === text) return fs.renameSync(tmp, file);
+    fs.rmSync(tmp);
+  }
+  throw new Error(`${file} kept changing while the result was being written; not published`);
+}
+
+/** The file's content with `entry` in it, or null when `entry` has nothing to say to it any more. */
+function withResult(file, current, entry) {
   if (duplicateConnections(current).length) throw new Error(`${file} lists a connection twice; not publishing`);
   // Every login's entry names its connection; the Render part has none.
   if (entry.connection === undefined) {
     const { environments, onecliAgent, refreshedAt } = current.render ?? {};
     if (!isDeepStrictEqual([environments, onecliAgent], [entry.environments, entry.onecliAgent])) throw new Error(`${file} names other Render environments now; not publishing`);
-    if (refreshedAt > entry.refreshedAt) return process.stdout.write(SKIPPED);
+    if (refreshedAt > entry.refreshedAt) return null;
     Object.assign(current.render, { resources: entry.resources, refreshedAt: entry.refreshedAt });
   } else {
     const target = (current.snowflake ?? []).find(e => e.connection === entry.connection && e.login);
-    if (!target || Date.parse(target.login.lastCheckedAt ?? '') > Date.parse(entry.login.lastCheckedAt ?? '')) return process.stdout.write(SKIPPED);
+    if (!target || Date.parse(target.login.lastCheckedAt ?? '') > Date.parse(entry.login.lastCheckedAt ?? '')) return null;
     target.login = structuredClone(entry.login);
   }
-  if (holdMs > 0) sleepSync(holdMs);
-  const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, `${JSON.stringify(current, null, 2)}\n`);
-  // An editor doesn't take the lock: when the file has changed since it was read, start over on what it holds now.
-  if (fs.readFileSync(file, 'utf-8') !== text) {
-    fs.rmSync(tmp);
-    return publishLocked(file, entry, 0);
-  }
-  fs.renameSync(tmp, file);
+  return current;
 }
 
 function sleepSync(ms) {
