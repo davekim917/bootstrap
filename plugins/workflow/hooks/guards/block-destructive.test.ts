@@ -410,9 +410,8 @@ describe('SQL gate: expanded destructive patterns are gated', () => {
 
         // CREATE OR REPLACE — Snowflake/Postgres idiomatic drop+recreate.
         [`snow sql -c prod -q "CREATE OR REPLACE TABLE foo (id INT)"`, 'CREATE OR REPLACE TABLE'],
-        [`snow sql -c prod -q "CREATE OR REPLACE VIEW v AS SELECT 1"`, 'CREATE OR REPLACE VIEW'],
         [`snow sql -c prod -q "CREATE OR REPLACE MATERIALIZED VIEW mv AS SELECT 1"`, 'CREATE OR REPLACE MATERIALIZED VIEW'],
-        // Replacing any other object drops the one there too.
+        // Replacing anything that isn't code drops the one there too.
         [`snow sql -c prod -q "create or replace database analytics"`, 'CREATE OR REPLACE DATABASE'],
         [`snow sql -c prod -q "create or replace schema analytics.core"`, 'CREATE OR REPLACE SCHEMA'],
         [`snow sql -c prod -q "create or replace transient table analytics.core.orders as select 1"`, 'CREATE OR REPLACE TRANSIENT TABLE'],
@@ -428,9 +427,8 @@ describe('SQL gate: expanded destructive patterns are gated', () => {
         [`psql -h db.example -c "MERGE INTO foo USING bar ON foo.id = bar.id WHEN MATCHED THEN DELETE"`, 'MERGE with DELETE'],
         [`snow sql -c prod -q "MERGE INTO foo USING bar ON foo.id = bar.id WHEN MATCHED THEN UPDATE SET foo.x = bar.x"`, 'MERGE with UPDATE'],
 
-        // ALTER ... DROP: a column with its data, or anything else but a rule about the data.
+        // ALTER TABLE ... DROP COLUMN deletes the column's data.
         [`psql -h db.example -c "ALTER TABLE foo DROP COLUMN bar"`, 'ALTER TABLE DROP COLUMN'],
-        [`psql -h db.example -c "ALTER SCHEMA s DROP FUNCTION f()"`, 'ALTER SCHEMA DROP'],
 
         // UPDATE without WHERE — rewrites every row.
         [`psql -h db.example -c "UPDATE foo SET col = 1"`, 'UPDATE without WHERE'],

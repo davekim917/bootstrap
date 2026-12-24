@@ -29,8 +29,15 @@ beforeAll(() => {
     }));
     mkdirSync(join(dir, '.dbt'));
     mkdirSync(join(dir, 'models'));
-    writeFileSync(join(dir, '.dbt', 'profiles.yml'), 'shop:\n  target: dev\n  outputs:\n    dev: { type: snowflake, account: ACME, database: dev_db }\n    live: { type: snowflake, account: ACME, database: shop_db }\n');
+    writeFileSync(join(dir, '.dbt', 'profiles.yml'), 'shop:\n  target: dev\n  outputs:\n    dev: { type: snowflake, account: ACME, database: dev_db }\n    live: { type: snowflake, account: ACME, database: shop_db }\nlive:\n  target: live\n  outputs:\n    live: { type: snowflake, account: ACME, database: shop_db }\n');
     writeFileSync(join(dir, 'models', 'dbt_project.yml'), 'name: shop\nprofile: shop\n');
+    for (const [name, target] of [['retry_live', 'live'], ['retry_dev', 'dev']]) {
+        mkdirSync(join(dir, name, 'target'), { recursive: true });
+        writeFileSync(join(dir, name, 'dbt_project.yml'), 'name: shop\nprofile: shop\n');
+        writeFileSync(join(dir, name, 'target', 'run_results.json'), JSON.stringify({ args: { which: 'build', full_refresh: true, target } }));
+    }
+    mkdirSync(join(dir, 'shop'));
+    writeFileSync(join(dir, 'shop', 'dbt_project.yml'), 'name: shop\nprofile: live\n');
     writeFileSync(join(dir, 'delete.sql'), 'delete from orders where id = 1;');
     writeFileSync(join(dir, 'delete-check.sql'), 'select count(*) from orders;');
     process.env.HOME = dir;
@@ -145,7 +152,17 @@ describe('asks a person', () => {
         ['a Docker volume deleted', 'docker volume rm prod-postgres-data'],
         ['a container deleted with its volumes', 'docker rm -fv shop-db'],
         ['a Cloudflare Worker deleted, whatever its name says', 'cf workers scripts delete revoke-sessions --force'],
-        ['a routine replaced', "snow sql -c wh_prod -q \"create or replace function shop_db.core.f() returns number as '1'\""],
+        ['a table dropped after its temporary namesake was renamed', `${PROD} -c "create temp table orders (id int); alter table orders rename to orders_tmp; drop table orders"`],
+        ['a table dropped in another schema than its temporary namesake', 'snow sql -c wh_prod -q "create temporary table orders (id int); use schema shop_db.core; drop table orders"'],
+        ['a delete after a dev server hands over to a named service', "psql -X -h dpg-aaaaaaaaaaaaaaaaaaaa-a.ohio-postgres.render.com -c '\\connect service=production' -c 'drop table orders'"],
+        ['a delete after any reconnect from a dev server', "psql -X -h dpg-aaaaaaaaaaaaaaaaaaaa-a.ohio-postgres.render.com -c '\\connect postgresql://dpg-aaaaaaaaaaaaaaaaaaaa-a.ohio-postgres.render.com/reporting' -c 'drop table scratch'"],
+        ['a grant on an external volume, which belongs to the account', 'snow sql -c wh_prod -q "use database dev_db; grant usage on external volume cloud_data to role analyst"'],
+        ['a tag taken off a column it masks', 'snow sql -c wh_prod -q "alter table shop_db.core.people modify column email unset tag gov.pii"'],
+        ['a dbt retry of a full refresh on production', 'dbt retry --project-dir retry_live'],
+        ['a dbt run that may be in a production project', 'cd models; cd ../shop; dbt run'],
+        ['a volume claim deleted after a global flag and its value', 'kubectl --request-timeout 30s delete pvc postgres-data -n production'],
+        ['a routine dropped with whatever depends on it', `${PROD} -c "drop function order_total cascade"`],
+        ['a materialized view replaced', 'snow sql -c wh_prod -q "create or replace materialized view shop_db.core.v as select 1"'],
         ['files overwritten on a production stage from a dev one', 'snow sql -c wh_prod -q "copy into @shop_db.core.exports from (select * from @dev_db.core.stage) overwrite = true"'],
         ['a disk overwritten', 'dd if=/dev/zero of=/dev/sda'],
     ])('%s', (_name, command) => {
@@ -200,7 +217,6 @@ describe('runs', () => {
         ['a dev table dropped by the CLI', 'snow object drop table dev_db.core.orders -c wh_prod'],
         ['a move to dev after a word in a string', `snow sql -c wh_prod -q "select 'update complete'; use database dev_db; drop table core.scratch"`],
         ['a temporary table with a one-letter name', `${PROD} -c "select current_user; create temp table t (id int); drop table t"`],
-        ['a reconnect to the same dev server', "psql -X -h dpg-aaaaaaaaaaaaaaaaaaaa-a.ohio-postgres.render.com -c '\\connect postgresql://dpg-aaaaaaaaaaaaaaaaaaaa-a.ohio-postgres.render.com/reporting' -c 'drop table scratch'"],
         ['files removed from a dev stage', 'snow sql -c wh_prod -q "remove @dev_db.core.stage"'],
         ['a dry run of a delete', 'aws s3 rm s3://shop-backups --recursive --dryrun'],
         ['connect access taken away', `${PROD} -c "revoke connect on database shop from analyst"`],
@@ -219,6 +235,15 @@ describe('runs', () => {
         ['a container deleted', 'docker rm -f web'],
         ['a volume claim deleted as a dry run', 'kubectl delete pvc postgres-data --dry-run=client'],
         ['a file overwritten on a dev stage', 'snow sql -c wh_prod -q "put file:///tmp/orders.csv @dev_db.core.incoming overwrite = true"'],
+        ['a routine replaced', "snow sql -c wh_prod -q \"create or replace function shop_db.core.f() returns number as '1'\""],
+        ['a view replaced and an index, a trigger and a function dropped', `${PROD} -c "create or replace view v as select 1; drop index i; drop trigger t on orders; drop function f(int)"`],
+        ['a view dropped by the CLI', 'snow object drop view shop_db.core.v -c wh_prod'],
+        ['a column named like a setting', 'snow sql -c wh_prod -q "alter table shop_db.core.orders add column data_retention_time_in_days int"'],
+        ['a generated column made an ordinary one', `${PROD} -c "alter table orders alter column total drop expression"`],
+        ['a temporary table after a change of role and warehouse', 'snow sql -c wh_prod -q "use role r; use warehouse w; create temporary table t (id int); drop table t"'],
+        ['a dbt retry on a dev target', 'dbt retry --project-dir retry_dev'],
+        ['a dbt run whose folders are all dev projects', 'cd models; cd ../retry_dev; dbt run'],
+        ['a Kubernetes deployment deleted after a global flag and its value', 'kubectl --request-timeout 30s delete deployment/web -n production'],
         ['a dev routine replaced, whatever its body would do', 'snow sql -c wh_prod -q "create or replace procedure dev_db.core.p() returns int language sql as \'begin delete from shop_db.core.orders; end\'"'],
         ['a forced push run dry', 'git push -n --force origin feature'],
         ['dbt on a target the guard cannot tell', 'dbt test'],

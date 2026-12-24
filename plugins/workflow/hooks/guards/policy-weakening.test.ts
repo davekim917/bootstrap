@@ -49,6 +49,8 @@ describe('a statement that weakens a data-protection policy is held', () => {
         ['ALTER ACCOUNT UNSET NETWORK_POLICY'],
         ['ALTER ACCOUNT SET NETWORK_POLICY = open_network'],
         ['ALTER USER example_user UNSET PASSWORD_POLICY'],
+        ['ALTER TABLE customers MODIFY COLUMN email UNSET TAG gov.pii'],
+        ['ALTER TABLE customers UNSET TAG gov.pii'],
         ['DROP TAG gov.pii'],
         ['SELECT 1; ALTER MASKING POLICY mask_email SET BODY -> val'],
         ["EXECUTE IMMEDIATE 'DROP MASKING POLICY mask_email'"],
