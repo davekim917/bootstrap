@@ -342,7 +342,7 @@ test('the installed hook finds the human turn at the end of a long session, stop
   const hook = fileURLToPath(new URL('../../../hooks/route-spawn.mjs', import.meta.url));
   const human = { type: 'user', message: { role: 'user', content: 'Use an opus subagent to review it.' } };
   const reply = { type: 'assistant', message: { role: 'assistant', model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'ok' }] } };
-  const spawn = (transcript, env = {}) => {
+  const spawn = (transcript, now = 0) => {
     const root = path.dirname(transcript);
     t.after(() => fs.rmSync(root, { recursive: true }));
     const log = path.join(root, 'log.jsonl');
@@ -350,7 +350,7 @@ test('the installed hook finds the human turn at the end of a long session, stop
       input: JSON.stringify({ tool_name: 'Agent', transcript_path: transcript, tool_input: { model: 'opus', description: 'd', prompt: 'p' } }),
       encoding: 'utf8',
       timeout: 30000,
-      env: { PATH: process.env.PATH, HOME: root, ORCHESTRATE_DISPATCH_LOG: log, ...env },
+      env: { PATH: process.env.PATH, HOME: root, ORCHESTRATE_DISPATCH_LOG: log, NODE_OPTIONS: `--import=data:text/javascript,performance.now=()=>${now}` },
     });
     assert.equal(r.status, 0, r.stderr);
     return { updated: r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.updatedInput : null, log: JSON.parse(fs.readFileSync(log, 'utf8')) };
@@ -362,9 +362,7 @@ test('the installed hook finds the human turn at the end of a long session, stop
   assert.equal('model' in beyondLimit, false);
   assert.match(beyondLimit.prompt, /runs on claude-sonnet-5-5\./);
 
-  const late = spawn(sparseTranscript([], 0, [{ ...human, message: { role: 'user', content: 'go on' } }, reply]), {
-    NODE_OPTIONS: '--import=data:text/javascript,performance.now=()=>6000',
-  });
+  const late = spawn(sparseTranscript([], 0, [{ ...human, message: { role: 'user', content: 'go on' } }, reply]), 6000);
   assert.equal(late.updated, null);
   assert.deepEqual([late.log.decision, late.log.error], ['unchanged', 'Error: transcript not read within 5000 ms']);
 });

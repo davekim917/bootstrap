@@ -130,7 +130,11 @@ test('the installed guard refuses a message to a stale helper and lets every oth
   fs.truncateSync(s.main, 0);
   fs.truncateSync(s.main, 600 * 1024 * 1024);
   fs.appendFileSync(s.main, Buffer.concat([Buffer.from('\n'), named]));
-  assert.equal(send('standing-helper'), null, 'named at the end of a long session');
+  const clock = (now) => ({ NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(`let calls = 0; performance.now = () => (${now});`)}` });
+  assert.equal(send('standing-helper', clock('0')), null, 'named at the end of a long session');
+  const lastLog = () => JSON.parse(fs.readFileSync(path.join(s.root, 'log.jsonl'), 'utf8').trim().split('\n').at(-1));
+  assert.equal(lastLog().decision, 'person-named');
   s.humanSays('Thanks. Ask it whether the cache test passed.');
-  assert.equal(send('standing-helper', { NODE_OPTIONS: '--import=data:text/javascript,performance.now=()=>6000' }), null, 'out of time');
+  assert.equal(send('standing-helper', clock('0'))?.permissionDecision, 'deny');
+  assert.equal(send('standing-helper', clock('calls++ ? 6000 : 0')), null, 'out of time once the helper is read');
 });

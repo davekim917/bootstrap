@@ -158,8 +158,8 @@ since the hook cannot see which model it runs on. A call that names no effort ta
 the parent's level when that is lower; the hook reads the parent's level from the `effort.level` field
 Claude Code puts in tool-use hook input, and a parent on a model without effort gets `high`. A model
 left omitted follows the client's native resolution rather than a workflow-owned fallback.
-The hook reads the transcript back from its end, at most 64 MB; a human turn further back counts as none. If it is
-still reading 5 seconds after it started, the spawn runs exactly as the agent called it, and the dispatch log says so.
+The hook looks at most 64 MB back from the transcript's end; a human turn further back counts as none. It starts no
+further read once it has run for 5 seconds: the spawn then runs exactly as the agent called it, and the dispatch log says so.
 
 A named role is never rewritten. Claude Code gives a per-call `model` precedence over a role's
 own `model` frontmatter, `inherit` included, and a role's effective definition can live where a
