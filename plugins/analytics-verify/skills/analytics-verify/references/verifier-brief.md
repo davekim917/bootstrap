@@ -263,7 +263,7 @@ a report whose block fails the schema gets no receipt, and its round still count
   headline usually leaves nothing standing).
 - **verifier:** your actual model and reasoning effort; write `unknown` for an effort you can't tell.
   `family` is the one verify named. The receipt compares both with what verify ran, so a report can't
-  claim another family or more effort than its run had.
+  claim another family or another effort than its run had; `unknown` claims none.
 
 ## Re-check rounds
 
