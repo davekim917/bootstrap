@@ -262,8 +262,9 @@ a report whose block fails the schema gets no receipt, and its round still count
   still true, not misleading and answers part of the question; `"no"` otherwise (a wrong-question
   headline usually leaves nothing standing).
 - **verifier:** your actual model and reasoning effort; write `unknown` for an effort you can't tell.
-  `family` is the one verify named. The receipt compares both with what verify ran, so a report can't
-  claim another family or more effort than its run had.
+  `family` is the one verify named; a report naming another gets no receipt. For a Codex run the receipt
+  takes the effort from the run's header: `unknown` is fine, naming another effort is not. For a subagent it
+  takes the lower of the effort asked for and the one you report.
 
 ## Re-check rounds
 

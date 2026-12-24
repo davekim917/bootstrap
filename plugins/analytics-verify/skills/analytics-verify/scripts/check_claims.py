@@ -3129,9 +3129,9 @@ def _round_problems(d, start, v, report):
                 out.append(f'the verdict says verifier family {who.get("family")}, but verify ran a '
                            f'{logged.get("family")} verifier: a report can\'t claim another family')
             if (start['runner'] == 'codex' and logged.get('effort') not in (None, 'unknown')
-                    and who.get('effort') != logged.get('effort')):
+                    and who.get('effort') not in ('unknown', logged.get('effort'))):
                 out.append(f'the verdict says effort {who.get("effort")}, but the run header says '
-                           f'{logged.get("effort")}: a report can\'t claim more effort than its run had')
+                           f'{logged.get("effort")}: a report can\'t claim another effort than its run had')
         out += [f'{gone}, an earlier round, is gone or no longer the bytes verify published, so this round\'s '
                 'Blocking IDs can\'t be checked against it: restore it as published' for gone in d.altered_before(start)]
         earlier = [(s['round'], old) for s, old in d.finished_before(start) if isinstance(old, dict)

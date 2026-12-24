@@ -3,11 +3,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { linesFromEnd } from './dispatch-lib.mjs';
+
 // Claude Code caches a sub-agent's prompt for one hour. Past that, the next
 // message re-writes the helper's whole history at the cache-write price.
 const CACHE_WINDOW_MS = 60 * 60 * 1000;
-const TAIL_START_BYTES = 256 * 1024;
-const TAIL_MAX_BYTES = 64 * 1024 * 1024;
 const AGENT_ID = /^(?:agent-)?([A-Za-z0-9_-]+)$/;
 
 /**
@@ -57,39 +57,18 @@ export function helperAliases(file) {
  * The last user or assistant record of a transcript, read from its end; undefined when that record is torn, or when
  * the file grew during the read, since a record appended meanwhile could be newer than the one found.
  */
-function lastTurnRecord(file) {
-  let fd;
+function lastTurnRecord(file, deadline) {
   try {
-    fd = fs.openSync(file, 'r');
-    const size = fs.fstatSync(fd).size;
-    const rec = lastTurnRecordUpTo(fd, size);
-    return fs.fstatSync(fd).size === size ? rec : undefined;
-  } catch {
-    return undefined;
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
-}
-
-function lastTurnRecordUpTo(fd, size) {
-  for (let want = TAIL_START_BYTES; ; want *= 2) {
-    const len = Math.min(want, size, TAIL_MAX_BYTES);
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, size - len);
-    const lines = buf.toString('utf8').split('\n');
-    if (len < size) lines.shift();
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (!lines[i].trim()) continue;
-      let rec;
-      try {
-        rec = JSON.parse(lines[i]);
-      } catch {
-        return undefined;
-      }
-      if (rec?.type === 'user' || rec?.type === 'assistant') return rec;
+    const { size } = fs.statSync(file);
+    for (const line of linesFromEnd(file, deadline)) {
+      if (!line.trim()) continue;
+      const rec = JSON.parse(line);
+      if (rec?.type === 'user' || rec?.type === 'assistant') return fs.statSync(file).size === size ? rec : undefined;
     }
-    if (len >= size || len >= TAIL_MAX_BYTES) return undefined;
+  } catch {
+    // Missing, torn, or not read in time.
   }
+  return undefined;
 }
 
 /**
@@ -97,10 +76,10 @@ function lastTurnRecordUpTo(fd, size) {
  * a final answer (`end_turn`) written more than the cache window ago. Anything else (a tool call, an incoming
  * message, a reply cut off mid-stream, a torn line) is not evidence the helper finished, so it is not stale.
  */
-export function staleHelper(file, now = Date.now()) {
-  const last = lastTurnRecord(file);
+export function staleHelper(file, { deadline } = {}) {
+  const last = lastTurnRecord(file, deadline);
   if (last?.type !== 'assistant' || last.message?.stop_reason !== 'end_turn') return undefined;
-  const idle = now - Date.parse(last.timestamp);
+  const idle = Date.now() - Date.parse(last.timestamp);
   if (!(idle > CACHE_WINDOW_MS)) return undefined;
   const u = last.message?.usage ?? {};
   return {

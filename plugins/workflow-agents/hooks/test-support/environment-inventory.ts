@@ -31,9 +31,12 @@ const INDIRECT_READS: Record<string, (sources: Map<string, string>) => string[]>
     // The local Postgres probe's host.env, read only for the names in LIBPQ_REDIRECT_ENV.
     'env: process.env,': libpqRedirects,
     'LIBPQ_REDIRECT_ENV.some(k => LIVE_LOCAL_PG_HOST.env[k]': libpqRedirects,
+    'LIBPQ_REDIRECT_ENV.find(k => LIVE_LOCAL_PG_HOST.env[k]': libpqRedirects,
     'LIBPQ_REDIRECT_ENV.some(k => host.env[k]': libpqRedirects,
     // Any SNOWFLAKE_ name, in any case.
     "Object.keys(process.env).some(k => k.toUpperCase().startsWith('SNOWFLAKE_'))": () => ['SNOWFLAKE_ACCOUNT', 'snowflake_account'],
+    // A variable on the owner's dev list, whose names no source holds. One stands for every name.
+    'process.env[variable]': () => ['EXAMPLE_LISTED_URL'],
     // Any name at all: whether a variable a command assigns is already set. One stands for every name.
     '!(name in process.env)': () => ['EXAMPLE_ASSIGNED_NAME'],
     // The whole environment, handed to the gws child. One stands for every name.

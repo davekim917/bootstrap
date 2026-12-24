@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "bootstrap-workflow-agents",
-      "version": "3.3.1",
+      "version": "3.4.1",
       "description": "One team delivery skill with seven steps, proportional independent review, and bounded safe publication.",
       "source": {
         "source": "local",
@@ -20,7 +20,7 @@
     },
     {
       "name": "bootstrap-orchestrate",
-      "version": "3.8.3",
+      "version": "3.8.4",
       "description": "The /orchestrate skill: delegate one task to a sub-agent of the model and effort you name, in one continuous thread. Also sets the effort and lifetime of every sub-agent spawn.",
       "source": {
         "source": "local",
@@ -90,7 +90,7 @@
     },
     {
       "name": "analytics-verify",
-      "version": "2.1.1",
+      "version": "2.1.3",
       "description": "Claim ledger, check script and independent verifier for analytics and research deliverables, with an always-on nudge to run it before numbers leave.",
       "source": {
         "source": "local",

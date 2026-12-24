@@ -13,13 +13,13 @@
       "name": "bootstrap-workflow",
       "source": "./plugins/workflow",
       "description": "One team delivery skill with seven steps, proportional independent review, and bounded safe publication.",
-      "version": "6.3.1"
+      "version": "6.4.1"
     },
     {
       "name": "bootstrap-orchestrate",
       "source": "./plugins/orchestrate",
       "description": "The /orchestrate skill: delegate one task to a sub-agent of the model and effort you name, in one continuous thread. Also sets the effort and lifetime of every sub-agent spawn.",
-      "version": "3.8.3"
+      "version": "3.8.4"
     },
     {
       "name": "wwpd",
@@ -49,7 +49,7 @@
       "name": "analytics-verify",
       "source": "./plugins/analytics-verify",
       "description": "Claim ledger, check script and independent verifier for analytics and research deliverables, with an always-on nudge to run it before numbers leave.",
-      "version": "2.1.1"
+      "version": "2.1.3"
     },
     {
       "name": "test-audit",

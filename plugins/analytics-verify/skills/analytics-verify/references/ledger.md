@@ -355,7 +355,7 @@ earlier rounds used.
 - the report wasn't started by `verify` for this deliverable, wasn't published by it with these exact
   bytes, started past the round budget or the wall clock, or names another round or deliverable;
 - the verdict claims another verifier family than `verify` ran, or (for codex) another effort than the
-  run header shows;
+  run header shows (`unknown` claims none: the stamp takes the effort from the header);
 - a round-two-or-later Blocking item breaks the freeze: `carried` with an ID the last finished round
   didn't raise, or a new item reusing an earlier ID; an earlier round's report that is gone or no
   longer the bytes `verify` published fails it too, since the freeze can't be checked;
