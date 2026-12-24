@@ -18,15 +18,15 @@
  * Also always blocks: unlink, shred, truncate, eval, shell -c wrappers,
  *                     find -exec rm, find -delete, xargs rm
  *
- * Infrastructure gates (require user approval, then allow on retry):
+ * Asks a person when a step of one of these destroys something (`holdOf` decides which):
  *   Databases: Snowflake, PostgreSQL, MySQL, DuckDB, MongoDB, SQLite, Redis
  *   Cloud: AWS, GCP/gcloud, Azure, DigitalOcean
  *   IaC: Terraform, Pulumi, CDK
  *   Containers: Docker, kubectl, Helm
  *   Platforms: Render, Railway, Fly.io, Heroku, Vercel, Netlify, Supabase
  *   Services: GitHub CLI, Cloudflare/wrangler, Firebase
- *   Data: dbt --full-refresh
- *   System: dd with if=
+ *   Data: dbt
+ *   System: a write to a disk device
  *
  * Known limitations:
  *   - Interpreter-based deletion (python -c os.remove, perl -e unlink) is not detected
@@ -46,7 +46,6 @@ import { accessSync, closeSync, lstatSync, constants as fsConstants, mkdirSync, 
 import { createHash, randomBytes } from 'crypto';
 import { endianness, homedir } from 'os';
 import { basename, dirname, join, normalize as pathNormalize, resolve as pathResolve } from 'path';
-import { parse } from 'unbash';
 import { fileURLToPath } from 'url';
 import { accountChangedSince, draftChangedSince, emailGateFields, type AccountBinding, type DraftBinding, type EmailCard, type EmailGateVerdict } from './email-gate-core';
 import { editRefusal, expandHome, filePathsFromPatch, firstProtectedPath, GATE_SETTING_FILES, GUARD_ROOTS, normalizeEditPath, realTarget } from './file-protection-core';
@@ -2213,318 +2212,48 @@ export const PLATFORM_DESTRUCTIVE: Record<string, Set<string>> = {
     doctl:   new Set(['delete', 'destroy']),
 };
 
-// Render's command tree, from `render <command> --help` (v2.22). Each entry lists the flags that command takes
-// besides the global -o/--output, --confirm and -h/--help, with whether each takes a value. A `read` needs no
-// approval; a `menu` read can open an interactive menu or form that deploys or runs an editor, so it needs an
-// explicit plain output; a `proof` change may run free on a resource listed as dev or lab. Every other command, flag,
-// spelling or word is a production change.
-type RenderFlags = Record<string, 'value' | 'switch'>;
-type RenderEntry = { kind: 'read' | 'menu' | 'proof'; flags: RenderFlags };
-const LOG_FLAGS: RenderFlags = {
-    '--direction': 'value', '--end': 'value', '--host': 'value', '--instance': 'value', '--level': 'value', '--limit': 'value',
-    '--method': 'value', '--path': 'value', '--resources': 'value', '--start': 'value', '--status-code': 'value', '--tail': 'switch',
-    '--task-id': 'value', '--task-run-id': 'value', '--text': 'value', '--type': 'value',
-};
-const SERVICE_LIST_FLAGS: RenderFlags = { '--environment-ids': 'value', '--include-previews': 'switch' };
-const DATASTORE_LIST_FLAGS: RenderFlags = { '--environment': 'value', '--project': 'value' };
-const DATASTORE_GET_FLAGS: RenderFlags = { ...DATASTORE_LIST_FLAGS, '--include-sensitive-connection-info': 'switch' };
-const LOCAL_WORKFLOW_FLAGS: RenderFlags = { '--local': 'switch', '--port': 'value' };
-const read = (flags: RenderFlags = {}): RenderEntry => ({ kind: 'read', flags });
-const menu = (flags: RenderFlags = {}): RenderEntry => ({ kind: 'menu', flags });
-const proof = (flags: RenderFlags = {}): RenderEntry => ({ kind: 'proof', flags });
-const RENDER_COMMANDS = new Map<string, RenderEntry>([
-    ['logs', read(LOG_FLAGS)], ['whoami', read()], ['workspaces', read()], ['workspace', read()], ['workspace set', read()],
-    ['help', read()], ['docs', read()], ['login', read()], ['logout', read()], ['skills', read()], ['skills list', read({ '--scope': 'value' })],
-    ['projects', menu()], ['environments', menu()],
-    ['services', menu(SERVICE_LIST_FLAGS)], ['services list', menu(SERVICE_LIST_FLAGS)], ['services instances', read()],
-    ['deploys', menu()], ['deploys list', menu()], ['jobs', menu()], ['jobs list', menu()],
-    ['postgres', menu()], ['postgres list', read(DATASTORE_LIST_FLAGS)], ['postgres get', read(DATASTORE_GET_FLAGS)],
-    ['keyvalues', menu()], ['keyvalues list', read(DATASTORE_LIST_FLAGS)], ['keyvalues get', read(DATASTORE_GET_FLAGS)],
-    ['workflows', menu()], ['workflows list', menu()], ['workflows tasks', menu()], ['workflows tasks list', menu(LOCAL_WORKFLOW_FLAGS)],
-    ['workflows tasks runs', menu()], ['workflows tasks runs list', read({ ...LOCAL_WORKFLOW_FLAGS, '--task': 'value' })],
-    ['workflows tasks runs show', read(LOCAL_WORKFLOW_FLAGS)], ['workflows versions', menu()], ['workflows versions list', menu()],
-    ['blueprints', read()], ['blueprints validate', read({ '--workspace': 'value' })],
-    ['services update', proof({ '--auto-deploy': 'switch' })],
-    ['restart', proof()], ['deploys create', proof({ '--clear-cache': 'switch', '--commit': 'value', '--image': 'value', '--wait': 'switch' })],
-    ['deploys cancel', proof()], ['jobs create', proof({ '--plan-id': 'value', '--start-command': 'value' })], ['jobs cancel', proof()],
-    ['services delete', proof()], ['postgres delete', proof()], ['postgres suspend', proof()], ['postgres resume', proof()],
-    ['keyvalues delete', proof()], ['keyvalues suspend', proof()], ['keyvalues resume', proof()],
-]);
-// Commands whose words after them are filters or local CLI state, never a subcommand.
-const RENDER_OPEN_READS = new Set(['logs', 'whoami', 'workspaces', 'workspace', 'projects', 'environments', 'help', 'docs', 'login', 'logout', 'skills']);
-const RENDER_ALIASES = new Map([['pg', 'postgres'], ['kv', 'keyvalues'], ['keyvalue', 'keyvalues'], ['service', 'services']]);
-const RENDER_SHORT = new Map([['o', '--output'], ['r', '--resources'], ['e', '--environment-ids'], ['w', '--workspace']]);
-const RENDER_GLOBAL: RenderFlags = { '--output': 'value', '--confirm': 'switch' };
-const RENDER_PLAIN_OUTPUT = new Set(['json', 'yaml', 'text']);
 const RENDER_EXPANDS = /[[\]*?{}$`~]/;
 export const RENDER_RESOURCE_ID_RE = /^[a-z]{3}-[a-z0-9]{20}(?:-[a-z])?$/;
 export const RENDER_CHANGE_REASON = 'Production change on Render';
-const RENDER_DEV_HOLD = 'Held on dev Render resource';
-const RENDER_READ_HOLD = 'Render read held';
-const RENDER_DATASTORE_DELETE = /^(?:postgres|keyvalues) delete$/;
-// `render services --help` shows its usage as `render services [subcommand]`: the CLI reads `list` as an argument to
-// `services`, whose children include update and delete, so `services list` is not a leaf there.
-const RENDER_NOT_LEAF = new Set(['services list']);
-
-// Every command path of the Render CLI the agent image installs, as `scripts/render-cli-tree.sh` prints it run in that
-// image. A word the CLI doesn't know there is not a command: it only errors, prints help, or (after `services`) is
-// ignored, so a line naming one is refused with a pointer to the help instead of carded as a production change.
-export const RENDER_CLI_VERSION = '2.28.0';
-export const RENDER_CLI_TREE: ReadonlySet<string> = new Set([
-    'blueprints', 'blueprints validate', 'completion', 'completion bash', 'completion fish', 'completion powershell',
-    'completion zsh', 'deploys', 'deploys cancel', 'deploys create', 'deploys list', 'docs', 'ea', 'ea objects',
-    'ea objects delete', 'ea objects get', 'ea objects list', 'ea objects put', 'ea sandboxes', 'ea sandboxes copy',
-    'ea sandboxes create', 'ea sandboxes exec', 'ea sandboxes list', 'ea sandboxes snapshots',
-    'ea sandboxes snapshots create', 'ea sandboxes snapshots delete', 'ea sandboxes snapshots get',
-    'ea sandboxes snapshots list', 'ea sandboxes stop', 'ea sandbox-groups', 'ea sandbox-groups list',
-    'environments', 'help', 'jobs', 'jobs cancel', 'jobs create', 'jobs list', 'keyvalues', 'keyvalues create',
-    'keyvalues delete', 'keyvalues get', 'keyvalues list', 'keyvalues resume', 'keyvalues suspend',
-    'keyvalues update', 'kv-cli', 'login', 'logout', 'logs', 'pgcli', 'postgres', 'postgres create',
-    'postgres delete', 'postgres get', 'postgres list', 'postgres resume', 'postgres suspend', 'postgres update',
-    'projects', 'psql', 'restart', 'services', 'services create', 'services delete', 'services instances',
-    'services update', 'skills', 'skills install', 'skills list', 'skills remove', 'skills update', 'ssh', 'whoami',
-    'workflows', 'workflows cancel', 'workflows create', 'workflows dev', 'workflows init', 'workflows list',
-    'workflows start', 'workflows tasks', 'workflows tasks list', 'workflows tasks runs',
-    'workflows tasks runs cancel', 'workflows tasks runs list', 'workflows tasks runs show',
-    'workflows tasks runs start', 'workflows versions', 'workflows versions list', 'workflows versions release',
-    'workspace', 'workspace current', 'workspaces', 'workspace set',
-]);
-const RENDER_KNOWN = new Set([...RENDER_CLI_TREE, ...RENDER_COMMANDS.keys()]);
-
-/** Null once a shell expansion, `--` or a flag outside the table comes first: what follows can't be read as a command. */
-export function renderUnknownCommand(args: string[]): string | null {
-    const written: string[] = [];
-    let node = '';
-    let flags: RenderFlags = RENDER_GLOBAL;
-    for (let i = 0; i < args.length; i++) {
-        const a = args[i];
-        if (a === '--' || RENDER_EXPANDS.test(a)) return null;
-        if (a === '-h' || a === '--help') continue;
-        if (a.startsWith('-') && a !== '-') {
-            const at = a.startsWith('--') ? a.indexOf('=') : -1;
-            const flag = a.startsWith('--') ? (at < 0 ? a : a.slice(0, at)) : RENDER_SHORT.get(a[1]);
-            const arity = flag && Object.hasOwn(flags, flag) ? flags[flag] : undefined;
-            if (!arity) return null;
-            if (arity === 'value' && (a.startsWith('--') ? at < 0 : a.length === 2)) {
-                const value = args[++i];
-                if (value === undefined || RENDER_EXPANDS.test(value)) return null;
-            }
-            continue;
-        }
-        let word = node === '' ? RENDER_ALIASES.get(a) ?? a : a === 'ls' ? 'list' : a;
-        if (node === 'workflows' && word === 'runs') word = 'tasks runs';
-        const next = node === '' ? word : `${node} ${word}`;
-        written.push(a);
-        if (!RENDER_KNOWN.has(next)) return written.join(' ');
-        node = next;
-        if (![...RENDER_KNOWN].some(c => c.startsWith(`${node} `))) return null;
-        flags = { ...RENDER_GLOBAL, ...RENDER_COMMANDS.get(node)?.flags };
-    }
-    return null;
-}
-
-/** Whether nothing in the CLI's tree sits below `command`, so a word after it can only be an operand or a flag. */
-function renderLeaf(command: string): boolean {
-    return !RENDER_NOT_LEAF.has(command) && ![...RENDER_KNOWN].some(c => c.startsWith(`${command} `));
-}
-
-/**
- * The read command and the flag the CLI rejects, when a read with no subcommand under it carries a flag outside its
- * table: the CLI stops at "unknown flag" and runs nothing. Null once a shell expansion or `--` comes before that flag,
- * or for a command that can change something, whose flag table is not kept complete.
- */
-export function renderUnknownFlag(args: string[]): { command: string; flag: string } | null {
+/** A render line's words up to `--` and from it on, without the options every command takes: --confirm and the output format. */
+function renderWordsOf(args: string[]): string[] {
+    const format = '(?:interactive|json|yaml|text)';
     const words: string[] = [];
-    let command: string | null = null;
-    let flags: RenderFlags = RENDER_GLOBAL;
     for (let i = 0; i < args.length; i++) {
-        const a = args[i];
-        if (a === '--' || RENDER_EXPANDS.test(a)) return null;
-        if (a === '-h' || a === '--help') continue;
-        if (!a.startsWith('-') || a === '-') {
-            words.push(command === null ? RENDER_ALIASES.get(a) ?? a : a);
-            continue;
-        }
-        const at = a.startsWith('--') ? a.indexOf('=') : -1;
-        const flag = a.startsWith('--') ? (at < 0 ? a : a.slice(0, at)) : RENDER_SHORT.get(a[1]) ?? a.slice(0, 2);
-        if (flag === '--help' || flag === '-h') return null;
-        if (command === null && !(flag in RENDER_GLOBAL)) {
-            command = renderCommandOf([...words]);
-            if (command === null) return null;
-            flags = { ...RENDER_GLOBAL, ...RENDER_COMMANDS.get(command)!.flags };
-        }
-        const arity = Object.hasOwn(flags, flag) ? flags[flag] : undefined;
-        if (!arity) {
-            const kind = command === null ? undefined : RENDER_COMMANDS.get(command)!.kind;
-            return command !== null && kind !== 'proof' && renderLeaf(command) ? { command, flag } : null;
-        }
-        if (arity === 'value' && (a.startsWith('--') ? at < 0 : a.length === 2)) {
-            const value = args[++i];
-            if (value === undefined || RENDER_EXPANDS.test(value)) return null;
-        }
+        if (args[i] === '--') return [...words, ...args.slice(i)];
+        if (/^(?:-o|--output)$/.test(args[i]) && new RegExp(`^${format}$`).test(args[i + 1] ?? '')) i++;
+        else if (!new RegExp(`^(?:--confirm(?:=(?:true|false))?|(?:-o=?|--output=)${format})$`).test(args[i])) words.push(args[i]);
     }
-    return null;
+    return words;
 }
 
-/** The refusal for a read the CLI would reject for an unknown flag, naming the flag it likely meant. */
-function renderUnknownFlagFix(found: { command: string; flag: string }): string {
-    const known = Object.keys({ ...RENDER_GLOBAL, ...RENDER_COMMANDS.get(found.command)!.flags });
-    const meant = known.find(k => k === found.flag.replace(/s$/, '') || k === `${found.flag}s`);
-    const hint = meant ? ` Did you mean \`${meant}\`?` : '';
-    return `\`render ${found.command}\` has no flag \`${found.flag}\` (Render CLI ${RENDER_CLI_VERSION}): the CLI stops with "unknown flag" and runs nothing.${hint} \`render ${found.command} --help\` lists its flags.`;
+/** The one resource `render <group> delete <resource>` names; null for any other line. */
+function renderDeleted(args: string[]): string | null {
+    const [group, verb, resource, ...more] = renderWordsOf(args);
+    return /^[a-z]+$/.test(group ?? '') && verb === 'delete' && /^\w[\w-]*$/.test(resource ?? '') && !more.length ? resource : null;
 }
 
-/**
- * Whether a word the shell expands can stand after `command`. It may become any number of words, flags included, so it
- * is read only after a read whose command path is already complete: one with no subcommand left for it to become.
- */
-function renderExpansionSafe(command: string): boolean {
-    return RENDER_COMMANDS.get(command)!.kind !== 'proof' && !RENDER_NOT_LEAF.has(command)
-        && ![...RENDER_COMMANDS.keys()].some(c => c.startsWith(`${command} `));
-}
-
-interface RenderShape {
-    command: string;
-    entry: RenderEntry;
-    operands: string[];
-    output: string | undefined;
-    help: boolean;
-    expanded: boolean;
-    /** The output flag in force was given after the last expanded word, so no expansion can override it. */
-    outputAfterExpansion: boolean;
-}
-
-/**
- * A render line read word by word against its own command's flags: the command its leading words name (aliases
- * resolved; only global flags may come before them), the words after it, and the output it asked for. Null when any
- * word is unaccounted for: a command or flag outside the table, a flag spelling it doesn't take, a word the shell
- * expands, or a `--` passthrough.
- */
-function renderShape(args: string[]): RenderShape | null {
-    const words: string[] = [];
-    const values = new Map<string, string>();
-    let help = false;
-    let flagsFor: RenderFlags = RENDER_GLOBAL;
-    let command: string | null = null;
-    let expandedAt = -1;
-    let outputAt = -1;
-    const resolve = (): boolean => {
-        if (command !== null) return true;
-        command = renderCommandOf(words);
-        if (command === null) return false;
-        flagsFor = { ...RENDER_GLOBAL, ...RENDER_COMMANDS.get(command)!.flags };
-        return true;
-    };
-    for (let i = 0; i < args.length; i++) {
-        const a = args[i];
-        if (a === '--') return null;
-        if (RENDER_EXPANDS.test(a)) {
-            if (!resolve() || !renderExpansionSafe(command!)) return null;
-            expandedAt = i;
-            words.push(a);
-            continue;
-        }
-        if (a === '-h' || a === '--help') {
-            help = true;
-            continue;
-        }
-        if (!a.startsWith('-') || a === '-') {
-            words.push(command === null ? RENDER_ALIASES.get(a) ?? a : a);
-            continue;
-        }
-        const at = a.startsWith('--') ? a.indexOf('=') : -1;
-        const flag = a.startsWith('--') ? (at < 0 ? a : a.slice(0, at)) : RENDER_SHORT.get(a[1]);
-        if (!flag) return null;
-        if (command === null && !(flag in RENDER_GLOBAL) && !resolve()) return null;
-        const arity = Object.hasOwn(flagsFor, flag) ? flagsFor[flag] : undefined;
-        if (!arity) return null;
-        if (arity === 'switch') {
-            if (!a.startsWith('--') || (at >= 0 && !['true', 'false'].includes(a.slice(at + 1)))) return null;
-            continue;
-        }
-        const value = a.startsWith('--') ? (at < 0 ? args[++i] : a.slice(at + 1)) : a.length > 2 ? a.slice(2).replace(/^=/, '') : args[++i];
-        if (value === undefined) return null;
-        if (RENDER_EXPANDS.test(value)) {
-            if (command === null || !renderExpansionSafe(command)) return null;
-            expandedAt = i;
-        }
-        if (flag === '--output') outputAt = i;
-        values.set(flag, value);
+/** What a held render step does: it deletes something, or creates something that is paid for, or runs SQL. Null for every other. */
+function renderChangeReason(cmd: ResolvedCommand): string | null {
+    const { args } = cmd;
+    if (renderPsqlTexts(cmd) === null) {
+        const words = renderWordsOf(args);
+        // After `--` a help word is an operand, and after another flag it may be that flag's value. An expanded word could hold --help=false.
+        const help = words.findIndex(a => /^(?:-h|--help|--)$/.test(a));
+        const asksHelp = help >= 0 && words[help] !== '--' && !words[help - 1]?.startsWith('-') && !args.some(a => RENDER_EXPANDS.test(a) || /^(?:-h|--help)=/.test(a));
+        // The words after `logs` are filters.
+        if (asksHelp || words[0] === 'help' || words[0] === 'logs' || !args.includes('delete') && !(args.includes('create') && args.some(a => /^(?:services|postgres|pg|keyvalues|kv)$/.test(a)))) return null;
     }
-    if (!resolve()) return null;
-    const found: string = command!;
-    return {
-        command: found,
-        entry: RENDER_COMMANDS.get(found)!,
-        operands: words.slice(found.split(' ').length),
-        output: values.get('--output'),
-        help,
-        expanded: expandedAt >= 0,
-        outputAfterExpansion: outputAt > expandedAt,
-    };
-}
-
-/** The longest known command the leading words name, with `ls` read as `list`; null when they name none. */
-function renderCommandOf(words: string[]): string | null {
-    const path = words.map((w, i) => (i > 0 && w === 'ls' ? 'list' : w));
-    if (path[0] === 'workflows' && path[1] === 'runs') path.splice(1, 1, 'tasks', 'runs');
-    for (let n = Math.min(path.length, 4); n > 0; n--) {
-        const command = path.slice(0, n).join(' ');
-        if (RENDER_COMMANDS.has(command)) {
-            words.splice(0, words.length - (path.length - n), ...path.slice(0, n));
-            return command;
-        }
-    }
-    return null;
-}
-
-/** A command path from the CLI's tree followed only by help flags: the CLI prints that command's help and runs nothing. */
-function renderHelpOnly(args: string[]): boolean {
-    const at = args.findIndex(a => a.startsWith('-'));
-    return at > 0 && args.slice(at).every(a => a === '-h' || a === '--help') && RENDER_KNOWN.has(args.slice(0, at).join(' '));
-}
-
-/** The read a line's leading words name, when they name one with nothing below it in the CLI's tree; null otherwise. */
-function renderLeadRead(args: string[]): string | null {
-    const end = args.findIndex(a => a.startsWith('-') || RENDER_EXPANDS.test(a));
-    const words = (end < 0 ? args : args.slice(0, end)).map((a, i) => (i === 0 ? RENDER_ALIASES.get(a) ?? a : a));
-    const command = renderCommandOf(words);
-    if (command === null || RENDER_COMMANDS.get(command)!.kind === 'proof') return null;
-    if (renderLeaf(command)) return command;
-    if (args.some(a => RENDER_EXPANDS.test(a))) return null;
-    const parent = RENDER_NOT_LEAF.has(command) ? command.split(' ')[0] : command;
-    const children = new Set([...RENDER_KNOWN].filter(c => c.startsWith(`${parent} `)).map(c => c.slice(parent.length + 1).split(' ')[0]));
-    return args.some(a => children.has(a === 'ls' ? 'list' : a)) && !RENDER_NOT_LEAF.has(command) ? null : command;
-}
-
-export function renderChangeReason(args: string[]): string | null {
-    if (args.every(a => ['-h', '--help', '-v', '--version'].includes(a)) || renderHelpOnly(args)) return null;
-    const shape = renderShape(args);
-    // An expanded word could hold --help=false, so help ends the check only on a line with none.
-    if (shape?.help && !shape.expanded) return null;
-    if (shape && shape.entry.kind !== 'proof') {
-        const subcommand = !RENDER_OPEN_READS.has(shape.command.split(' ')[0]) && shape.operands.length > 0
-            && [...RENDER_COMMANDS.keys()].some(c => c.startsWith(`${shape.command} `));
-        if (!subcommand) {
-            if (shape.entry.kind === 'read' || (RENDER_PLAIN_OUTPUT.has(shape.output ?? '') && shape.outputAfterExpansion)) return null;
-            const where = shape.expanded ? ', after the last variable,' : '';
-            return `${RENDER_READ_HOLD}: render ${shape.command} is a read, but with no plain output it can open an interactive menu that deploys. Add -o json (or yaml/text)${where} to read it without approval.`;
-        }
-    }
-    const lead = shape ? null : renderLeadRead(args);
-    if (lead) return `${RENDER_READ_HOLD}: render ${lead} is a read, but the guard can't account for every word on the line, so it can't rule out a different command.`;
-    const words = shape?.command ?? args.filter(a => !a.startsWith('-')).slice(0, 3).join(' ');
-    return `${RENDER_CHANGE_REASON} (render ${words || args.join(' ')}).`;
+    return `${RENDER_CHANGE_REASON} (render ${args.filter(a => !a.startsWith('-')).slice(0, 3).join(' ')}).`;
 }
 
 /**
  * A command's options as its own option table declares them: each short letter's long name, and how each long option
  * takes its value. `true`: from `=VALUE`, the rest of a short cluster, or else the next word. `'attached'`: only from
  * `=VALUE` or the rest of a cluster, as getopt reads an optional argument. `false`: none. `expand`: `--expand-NAME` is
- * NAME (curl). `getoptLong`: a `--` word is matched in lower case against every name, a one-letter one included, as
- * Perl's Getopt::Long reads it with bundling.
+ * NAME (curl).
  */
-type OptionTable = { short: Record<string, string>; long: Record<string, boolean | 'attached'>; expand?: boolean; getoptLong?: boolean };
+type OptionTable = { short: Record<string, string>; long: Record<string, boolean | 'attached'>; expand?: boolean };
 const valued = (...names: string[]): Record<string, boolean> => Object.fromEntries(names.map(n => [n, true]));
 const flags = (...names: string[]): Record<string, boolean> => Object.fromEntries(names.map(n => [n, false]));
 const attached = (...names: string[]): Record<string, 'attached'> => Object.fromEntries(names.map(n => [n, 'attached' as const]));
@@ -2549,14 +2278,11 @@ function parseOptions(args: string[], table: OptionTable, stopAtOperand = false)
         parsed.operands.push(args[i]);
         parsed.operandAt.push(i);
     };
-    const names = table.getoptLong ? [...Object.keys(table.long), ...Object.keys(table.short)] : Object.keys(table.long);
-    const fold = (name: string) => (table.getoptLong && name.length > 1 ? name.toLowerCase() : name);
+    const names = Object.keys(table.long);
     const longName = (name: string) => (Object.prototype.hasOwnProperty.call(table.long, name) ? name : table.short[name]);
     const lookup = (written: string): string | undefined => {
-        const key = table.getoptLong ? written.toLowerCase() : written;
-        const exact = names.find(n => fold(n) === key);
-        if (exact !== undefined) return longName(exact);
-        const prefixed = names.filter(n => fold(n).startsWith(key));
+        if (names.includes(written)) return longName(written);
+        const prefixed = names.filter(n => n.startsWith(written));
         return prefixed.length === 1 ? longName(prefixed[0]) : undefined;
     };
     for (let i = 0; i < args.length; i++) {
@@ -3943,12 +3669,11 @@ function xargsReplaceString(args: string[]): string | null {
 // it), a modifier, or text a client runs. A word filled in at run time is tried as each, so a rule whose words are
 // missing here lets xargs input or a find match choose them unseen; runtime-words.test.ts holds every rule to it.
 const RUNTIME_PROBES: string[][] = [
-    ['push', '--force'], ['clean'], ['alias.x', '!x'], ['--no-dry-run'], ['--force'], ['-f'], ['--delete'], ['-d'], ['--mirror'], ['--prune'],
-    ['+main'], [':main'],
+    ['push', '--force'], ['clean'], ['--no-dry-run'], ['--force'], ['-f'], ['--mirror'], ['+main'],
     ['destroy'], ['delete'], ['apply', '-auto-approve'], ['-auto-approve'], ['uninstall'], ['remove'], ['drain'], ['cordon'],
-    ['rm'], ['rb'], ['rmi'], ['system', 'prune'], ['volume', 'rm'], ['s3', 'rm'], ['ec2', 'terminate-instances'],
+    ['rm'], ['rb'], ['system', 'prune'], ['volume', 'rm'], ['s3', 'rm'], ['ec2', 'terminate-instances'],
     ['repo', 'delete'], ['db', 'reset'], ['pg:reset'], ['sites:delete'], ['projects:delete'], ['firestore:delete'],
-    ['hosting:disable'], ['run', '--full-refresh'], ['--full-refresh'], ['if=/dev/zero'], ['FLUSHALL'], ['db.x.drop()'],
+    ['hosting:disable'], ['run', '--full-refresh'], ['--full-refresh'], ['FLUSHALL'], ['db.x.drop()'],
     ['x; DROP TABLE x'], ['-c', 'x; DROP TABLE x'], ['sql', '-q', 'DROP TABLE x'],
     ...[...new Set(Object.values(PLATFORM_DESTRUCTIVE).flatMap(verbs => [...verbs]))].map(verb => [verb]),
 ];
@@ -5066,13 +4791,6 @@ function gitAlias(cmd: ResolvedCommand): string | null {
     return sub === undefined || /[$`]/.test(sub) || GIT_COMMANDS.has(sub) || gitOnlyPrints(cmd.args) ? null : sub;
 }
 
-// Config that makes a later, ordinary-looking git command do something else: an alias, a push that mirrors or follows
-// configured refspecs, or a program git runs for ssh or paging. core.hooksPath is refused outright (gitHookBypassReason).
-const GIT_RISKY_CONFIG_KEY_RE = /^(?:alias\..+|remote\..+\.(?:mirror|push)|core\.(?:sshcommand|pager))$/i;
-// `-c core.pager=cat`, or an empty pager, runs nothing but cat.
-const GIT_PAGER_RUNS_NOTHING = /^core\.pager=(?:cat)?$/i;
-const GIT_RISKY_CONFIG_SECTION_RE = /^(?:alias|remote(?:\..+)?|core)$/i;
-const GIT_EXEC_PATH_MOVED = 'git with its exec path moved runs whatever that directory holds in place of its own commands, or an alias where one is missing. Run git with its installed exec path.';
 const GIT_NOT_OWN_COMMAND = "is not one of git's own commands, so git runs it as an alias";
 // Programs often installed as `git <name>`, and git's transport helpers. Their work can't be written out as another command.
 const GIT_PROGRAMS = new Set(['lfs', 'filter-repo', 'remote-http', 'remote-https', 'remote-ftp', 'remote-ftps']);
@@ -5082,168 +4800,6 @@ const GIT_SLIPS = new Map([
     ['git', '`git git` repeats the word git, so git looks for an alias or git-git program named git; with none, it errors. Drop the extra `git` and run the command you meant.'],
     ['rg', '`git rg` is not a git command. Search with `git grep`, or run `rg` on its own.'],
 ]);
-const GIT_RISKY_CONFIG = 'This sets git config (an alias, a remote\'s mirror or push refspecs, core.sshCommand or core.pager) that makes a later, ordinary-looking git command run something else: any command, a mirror push or a force-push. Get approval, or run the command it stands for directly.';
-
-/** The command sets risky git config: with `-c`, `git config`, `git remote add --mirror`, `git clone` or its env. */
-function gitSetsRiskyConfig(cmd: ResolvedCommand): boolean {
-    if (cmd.name === 'git' && gitOnlyPrints(cmd.args)) return false;
-    if (envSetsGitConfig(cmd.env ?? [], GIT_RISKY_CONFIG_KEY_RE)) return true;
-    if (cmd.name !== 'git') return false;
-    const risky = configKeyIs(GIT_RISKY_CONFIG_KEY_RE);
-    const sets = (a: string, fromEnv: boolean) => risky(a) && (fromEnv || !GIT_PAGER_RUNS_NOTHING.test(a));
-    if (gitOptionsSetConfig(cmd.args, sets)) return true;
-    const i = gitSubcommandIndex(cmd.args);
-    const rest = cmd.args.slice(i + 1);
-    switch (cmd.args[i]) {
-        case 'config': return gitConfigWrites(rest, GIT_RISKY_CONFIG_KEY_RE, GIT_RISKY_CONFIG_SECTION_RE, false);
-        case 'remote': {
-            // `git remote [-v] add …`: git remote's own options come before its subcommand.
-            const verb = rest.findIndex(a => !a.startsWith('-'));
-            return rest[verb] === 'add' && parseOptions(rest.slice(verb + 1), GIT_REMOTE_ADD_OPTIONS).options.some(([n]) => n === 'mirror');
-        }
-        case 'clone': return parseOptions(rest, GIT_CLONE_OPTIONS).options.some(([n]) => n === 'mirror')
-            || gitCloneConfig(rest).some(value => sets(value, false));
-        default: return false;
-    }
-}
-
-// GNU parallel 20231122's options (Ubuntu noble's package), from options_completion_hash, each under every name it goes
-// by. It reads them with Getopt::Long's bundling and require_order.
-const PARALLEL_OPTIONS: OptionTable = {
-    getoptLong: true,
-    short: { '0': 'null', B: 'B', C: 'col-sep', D: 'debug', E: 'E', H: 'H', I: 'I', J: 'profile', L: 'L',
-        M: 'controlmaster', N: 'max-replace-args', P: 'max-procs', S: 'sshlogin', T: 'T', U: 'U', V: 'version', W: 'W',
-        X: 'X', Y: 'Y', a: 'arg-file', d: 'delimiter', e: 'eof', g: 'g', h: 'help', i: 'replace', j: 'max-procs',
-        k: 'keep-order', l: 'max-lines', m: 'm', n: 'max-args', o: 'open-tty', p: 'interactive', q: 'quote',
-        r: 'no-run-if-empty', s: 'max-chars', t: 'verbose', u: 'ungroup', v: 'v', x: 'exit' },
-    long: {
-        ...valued('debug', 'sql', 'sql-master', 'sqlmaster', 'sql-worker', 'sqlworker', 'sql-and-worker',
-            'sqlandworker', 'joblog', 'jl', 'results', 'result', 'res', 'parens', 'rpl', 'I', 'extensionreplace', 'er',
-            'U', 'basenamereplace', 'bnr', 'dirnamereplace', 'dnr', 'basenameextensionreplace', 'bner', 'seqreplace',
-            'slotreplace', 'delay', 'ssh-delay', 'sshdelay', 'load', 'nice', 'tag-string', 'tagstring', 'ctag-string',
-            'ctagstring', 'sshlogin', 'sshloginfile', 'slf', 'ssh', 'transfer-file', 'transferfile', 'transfer-files',
-            'transferfiles', 'tf', 'return', 'trc', 'basefile', 'bf', 'template', 'tmpl', 'B', 'work-dir', 'workdir',
-            'wd', 'W', 'rsync-opts', 'rsyncopts', 'tmpdir', 'tempdir', 'use-compress-program', 'compress-program',
-            'usecompressprogram', 'compressprogram', 'use-decompress-program', 'decompress-program',
-            'usedecompressprogram', 'decompressprogram', 'H', 'total-jobs', 'totaljobs', 'total', 'arg-sep', 'argsep',
-            'arg-file-sep', 'argfilesep', 'trim', 'env', 'profile', 'linkinputsource', 'xapplyinputsource',
-            'halt-on-error', 'haltonerror', 'halt', 'limit', 'memfree', 'memsuspend', 'retries', 'timeout', 'term-seq',
-            'termseq', 'max-procs', 'maxprocs', 'jobs', 'delimiter', 'max-chars', 'maxchars', 'arg-file', 'argfile',
-            'E', 'process-slot-var', 'processslotvar', 'max-args', 'maxargs', 'max-replace-args', 'maxreplaceargs',
-            'col-sep', 'colsep', 'L', 'min-version', 'minversion', 'semaphore-timeout', 'semaphoretimeout', 'st',
-            'semaphore-name', 'semaphorename', 'id', 'recstart', 'recend', 'block-size', 'blocksize', 'block',
-            'block-timeout', 'blocktimeout', 'bt', 'header', 'shard', 'bin', 'group-by', 'groupby', 'filter', '_parset',
-            'shell-completion', 'shellcompletion', '_test'),
-        ...attached('replace', 'eof', 'max-lines', 'maxlines'),
-        ...flags('xargs', 'm', 'X', 'v', 'resume', 'resume-failed', 'resumefailed', 'retry-failed', 'retryfailed',
-            'silent', 'keep-order', 'keeporder', 'no-keep-order', 'nokeeporder', 'nok', 'no-k', 'group', 'g', 'ungroup',
-            'latest-line', 'latestline', 'll', 'line-buffer', 'line-buffered', 'linebuffer', 'linebuffered', 'lb',
-            'tmux', 'tmux-pane', 'tmuxpane', 'null', 'quote', 'plus', 'noswap', 'max-line-length-allowed',
-            'maxlinelengthallowed', 'number-of-cpus', 'numberofcpus', 'number-of-sockets', 'numberofsockets',
-            'number-of-cores', 'numberofcores', 'number-of-threads', 'numberofthreads',
-            'use-sockets-instead-of-threads', 'usesocketsinsteadofthreads', 'use-cores-instead-of-threads',
-            'usecoresinsteadofthreads', 'use-cpus-instead-of-cores', 'usecpusinsteadofcores', 'shell-quote',
-            'shellquote', 'shell_quote', 'tag', 'ctag', 'color', 'colour', 'color-failed', 'colour-failed',
-            'colorfailed', 'colourfailed', 'color-fail', 'colour-fail', 'colorfail', 'colourfail', 'cf', 'onall',
-            'nonall', 'filter-hosts', 'filterhosts', 'filter-host', 'controlmaster', 'transfer', 'cleanup', 'ctrl-c',
-            'ctrlc', 'no-ctrl-c', 'no-ctrlc', 'noctrlc', 'compress', 'open-tty', 'tty', 'T', 'dry-run', 'dryrun', 'dr',
-            'progress', 'eta', 'bar', 'shuf', 'recordenv', 'record-env', 'session', 'plain', 'tollef', 'gnu', 'link',
-            'xapply', 'will-cite', 'willcite', 'nn', 'nonotice', 'no-notice', 'no-run-if-empty', 'norunifempty', 'csv',
-            'help', 'interactive', 'verbose', 'version', 'show-limits', 'showlimits', 'exit', 'semaphore', 'fg', 'bg',
-            'wait', 'shebang', 'hashbang', '_pipe-means-argfiles', 'Y', 'skip-first-line', 'skipfirstline', '_bug',
-            '_unsafe', 'pipe', 'spreadstdin', 'round-robin', 'roundrobin', 'round', 'regexp', 'regex', 'remove-rec-sep',
-            'removerecsep', 'rrs', 'output-as-files', 'outputasfiles', 'files', 'output-as-files0', 'outputasfiles0',
-            'files0', 'cat', 'fifo', 'pipe-part', 'pipepart', 'tee', 'hgrp', 'hostgrp', 'hostgroup', 'hostgroups',
-            'embed'),
-    },
-};
-// -n and -N set how many arguments one run takes. -m, -X and --xargs put several in one, and so do -L, -l and -s, which
-// the man page says imply -X.
-const PARALLEL_ARG_COUNTS = new Set(['max-args', 'maxargs', 'max-replace-args', 'maxreplaceargs']);
-const PARALLEL_SEVERAL = new Set(['m', 'X', 'xargs', 'L', 'max-lines', 'maxlines', 'max-chars', 'maxchars']);
-
-// Runners the guard doesn't read the command of, which fill in its words from their input or their `:::` lists.
-const UNREAD_RUNNERS = new Set(['parallel', 'sem']);
-
-/**
- * git config whose words a runner fills in where the guard can't see them: under parallel, or with a variable that a
- * `read`, `mapfile` or `readarray` on the line sets from its input (`… | while read k v; do git config "$k" "$v"; done`).
- * xargs and find are read through RUNTIME_PROBES instead.
- */
-function runsGitConfigUnseen(cmd: ResolvedCommand): boolean {
-    if (UNREAD_RUNNERS.has(cmd.name)) {
-        // Its command, given as words or one string, runs through a shell up to the first `:::` or `::::` list.
-        const at = cmd.args.findIndex(a => commandName(a) === 'git' || /(?:^|[\s;&|(`])git\s/.test(a));
-        if (at < 0) return false;
-        const end = cmd.args.findIndex((a, i) => i > at && /^::::?\+?$/.test(a));
-        const text = cmd.args.slice(at, end < 0 ? undefined : end).join(' ');
-        // A replacement string is quoted into one word, and -n 1 or -N 1 passes one argument a run. A larger -n or -N,
-        // an option that implies -X, or a `{= … =}` expression can put several in one.
-        let several = text.includes('{=');
-        for (const [name, value] of parseOptions(cmd.args.slice(0, at), PARALLEL_OPTIONS).options) {
-            if (PARALLEL_ARG_COUNTS.has(name)) several ||= value !== '1';
-            else if (PARALLEL_SEVERAL.has(name)) several = true;
-        }
-        const placeholder = /\{[^{}\s]*\}/g;
-        let steps: ResolvedCommand[];
-        try {
-            steps = extractCommands(placeholder.test(text) ? text.replace(placeholder, FILLED) : `${text} ${FILLED}`);
-        } catch {
-            return true;
-        }
-        return steps.some(step => gitConfigFillRisky(step, several));
-    }
-    if (cmd.name !== 'git' || cmd.args[gitSubcommandIndex(cmd.args)] !== 'config' || !cmd.args.some(a => a.includes('$'))) return false;
-    const names = [...inputVariables(cmd.script?.command ?? cmd.raw)].filter(n => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
-    if (!names.length) return false;
-    const read = new RegExp(`\\$(?:\\{(?:${names.join('|')})(?![A-Za-z0-9_])[^}]*\\}|(?:${names.join('|')})(?![A-Za-z0-9_]))`, 'g');
-    const args = cmd.args.map(a => a.replace(read, FILLED));
-    // A variable held in quotes stays one argument; unquoted, or as "${a[@]}", it splits into words.
-    const words = argumentWords(cmd);
-    const several = args.some((a, i) => a !== cmd.args[i] && !(words.length === args.length && staysOneWord(words[i].word)));
-    return args.some((a, i) => a !== cmd.args[i]) && gitConfigFillRisky({ ...cmd, args }, several);
-}
-
-/**
- * git config with FILLED where a runner puts words it reads, judged as xargs's are: risky when some fill from
- * RUNTIME_PROBES makes it a risky write, with `several` when one FILLED may stand for several words. Reads (`--get`,
- * `--list`, `get`, `list`) stay reads.
- */
-function gitConfigFillRisky(step: ResolvedCommand, several: boolean): boolean {
-    if (step.name !== 'git' || step.args[gitSubcommandIndex(step.args)] !== 'config') return false;
-    return gitSetsRiskyConfig(step) || runtimeReach(step, several) !== null;
-}
-
-// bash 5.2's read and mapfile (readarray) options, from `help read` and `help mapfile`: single letters only.
-const READ_OPTIONS: OptionTable = {
-    short: Object.fromEntries([...'adeiNnprstu'].map(c => [c, c])),
-    long: { ...valued('a', 'd', 'i', 'n', 'N', 'p', 't', 'u'), ...flags('e', 'r', 's') },
-};
-const MAPFILE_OPTIONS: OptionTable = {
-    short: Object.fromEntries([...'dnOstuCc'].map(c => [c, c])),
-    long: { ...valued('d', 'n', 'O', 's', 'u', 'C', 'c'), ...flags('t') },
-};
-
-/** The variables that `read`, `mapfile` or `readarray` on `line` set from their input. */
-function inputVariables(line: string): Set<string> {
-    const names = new Set<string>();
-    let steps: ResolvedCommand[];
-    try {
-        steps = extractCommands(line);
-    } catch {
-        return names;
-    }
-    for (const step of steps) {
-        const table = step.name === 'read' ? READ_OPTIONS : step.name === 'mapfile' || step.name === 'readarray' ? MAPFILE_OPTIONS : null;
-        if (table === null) continue;
-        const { options, operands } = parseOptions(step.args, table);
-        // `read -a NAME` reads into the array it names.
-        for (const [option, value] of options) if (option === 'a' && value) names.add(value);
-        if (step.name === 'read') for (const name of operands.length ? operands : ['REPLY']) names.add(name);
-        else names.add(operands.at(-1) ?? 'MAPFILE');
-    }
-    return names;
-}
 
 /** What `git clone <rest>` writes into the new repository's config: its -c and --config values. */
 function gitCloneConfig(rest: string[]): string[] {
@@ -5270,10 +4826,6 @@ const GIT_CLONE_OPTIONS: OptionTable = {
             'shared', 'recurse-submodules', 'recursive', 'dissociate', 'single-branch', 'tags', 'shallow-submodules',
             'also-filter-submodules', 'remote-submodules', 'sparse', 'ipv4', 'ipv6'),
     },
-};
-const GIT_REMOTE_ADD_OPTIONS: OptionTable = {
-    short: { f: 'fetch', t: 'track', m: 'master' },
-    long: { ...valued('track', 'master'), ...flags('fetch', 'tags', 'mirror') },
 };
 
 // git config's subcommands at v2.51.0 (builtin/config.c), named only as the first word after `config`: `list` and `edit`
@@ -5516,16 +5068,10 @@ function mysqlLeavesDatabase(cmd: ResolvedCommand, db: string): boolean {
 
 const LAB_RESOURCE_RE = /^lab-/;
 
-/**
- * The one resource a render command acts on, when `accepts` vouches for it and for every resource id the line names.
- * Only a `proof` command qualifies (one that acts on the resource it names and runs no other program), read word by
- * word against its own flags, with exactly one operand.
- */
+/** The one resource a render command deletes, when `accepts` vouches for it. */
 function renderProvenTarget(cmd: ResolvedCommand, accepts: (resource: string) => boolean): string | null {
-    const shape = renderShape(cmd.args);
-    if (shape?.entry.kind !== 'proof' || shape.output === 'interactive' || shape.help) return null;
-    if (shape.operands.length !== 1 || !accepts(shape.operands[0])) return null;
-    return renderResourceIds(cmd.args).every(accepts) ? shape.operands[0] : null;
+    const target = renderDeleted(cmd.args);
+    return target !== null && accepts(target) ? target : null;
 }
 
 function labRenderTarget(cmd: ResolvedCommand): string | null {
@@ -5561,11 +5107,6 @@ export function labTargetOf(cmd: ResolvedCommand, cwd: string = currentWorkingDi
         default:
             return LAB_SQL_CLIS.has(cmd.name) && !changesClusterRoles(cmd) ? labSqlTarget(cmd) : null;
     }
-}
-
-/** Boolean form of labTargetOf. */
-export function isLabTarget(cmd: ResolvedCommand, cwd: string = currentWorkingDir()): boolean {
-    return labTargetOf(cmd, cwd) !== null;
 }
 
 function logLabScope(message: string): void {
@@ -5753,39 +5294,10 @@ function renderLiteralArgs(cmd: ResolvedCommand): string[] {
     });
 }
 
-/** A read of a listed resource the command table can't take: help on it, its deploy or job list, or one line of SQL. */
-function renderDevRead(args: string[], listed: Set<string>): string | null {
-    const [command, second, third, ...rest] = args;
-    if (args.length === 3 && RENDER_KNOWN.has(command) && listed.has(second) && /^(?:-h|--help)$/.test(third)) return second;
-    const output = (flag: string, value?: string) => /^(?:-o|--output)$/.test(flag) && RENDER_PLAIN_OUTPUT.has(value ?? '');
-    if ((command === 'deploys' || command === 'jobs') && second === 'list' && listed.has(third)) {
-        for (let i = 0; i < rest.length; i += 2) {
-            if (!output(rest[i], rest[i + 1]) && !(rest[i] === '--limit' && /^\d+$/.test(rest[i + 1] ?? ''))) return null;
-        }
-        return third;
-    }
-    if (command !== 'psql' || !listed.has(second)) return null;
-    const flags = args.slice(2);
-    let sql = 0;
-    for (let i = 0; i < flags.length; i += 2) {
-        const value = flags[i + 1];
-        // psql runs a backslash command as its own program, so only plain SQL counts.
-        if (/^(?:-c|--command)$/.test(flags[i]) && value !== undefined && !value.includes('\\')) sql++;
-        else if (!output(flags[i], value)) return null;
-    }
-    return sql === 1 ? second : null;
-}
-
-/** Whether this is the line's only command: anything else there can change what it reads, or take what it prints and act on it. */
-function runsAlone(cmd: ResolvedCommand): boolean {
-    const line = cmd.script?.command;
-    return line !== undefined && !changesShellState(line) && extractCommands(line).length === 1;
-}
-
-/** Whether what runs can differ from what the line shows: a path or prefix, an earlier change on the line, or SQL that runs a program. */
 // Clients that read PGPASSWORD only as libpq's password.
 const PG_DIRECT_CLIENTS = new Set(['psql', 'dropdb', 'createdb', 'pg_dump', 'pg_dumpall', 'pg_restore']);
 
+/** Whether what runs can differ from what the line shows: a path or prefix, an earlier change on the line, or SQL that runs a program. */
 function programCanDiffer(cmd: ResolvedCommand): boolean {
     const line = cmd.script?.command;
     // For a direct Postgres client PGPASSWORD only authenticates, so setting it, as a prefix or by export, leaves the
@@ -5802,34 +5314,6 @@ function programCanDiffer(cmd: ResolvedCommand): boolean {
         || cmd.args.some(a => a.search(COPY_PROGRAM) >= 0);
 }
 
-function renderDevTarget(cmd: ResolvedCommand): string | null {
-    // An assignment, `env`, `sudo`, a package runner or a path can run another render, or this one against another host.
-    if (!RENDER_UNDER_SAFE_WRAPPERS_RE.test(cmd.raw) || cmd.env?.length) return null;
-    // Render keeps no backup of a deleted datastore, so even a listed dev one keeps its card.
-    if (RENDER_DATASTORE_DELETE.test(renderShape(cmd.args)?.command ?? '')) return null;
-    const listed = new Set(currentDevScope()?.render?.resources ?? []);
-    if (renderPsqlPrivilegeChange(cmd.args)) return null;
-    const args = renderLiteralArgs(cmd);
-    const accepts = (r: string) => listed.has(r);
-    const unread = args.some(a => RENDER_EXPANDS.test(a)) || programCanDiffer(cmd) || (cmd.args[0] === 'psql' && !runsAlone(cmd));
-    const read = unread ? null : renderDevRead(args, listed);
-    const target = read && renderResourceIds(args).every(accepts) ? read : renderProvenTarget({ ...cmd, args }, accepts);
-    return target ? `render resource ${target}` : null;
-}
-
-/** A role or privilege change in render psql's SQL, which keeps its card even on a listed dev database. */
-function renderPsqlPrivilegeChange(args: string[]): string | null {
-    if (args[0] !== 'psql') return null;
-    for (const word of args.slice(2)) {
-        const sql = word.replace(/^(?:--command=|-c)/, '');
-        // A grant on the dev database's own objects stays waived; a role, which the whole cluster holds, does not, and
-        // nor does SQL the scanner can't read (EXECUTE format(…), a body in another language), which may change one.
-        const leaves = psqlLeavesDatabase(sql);
-        if (leaves) return leaves;
-    }
-    return null;
-}
-
 /** Whether each word the guard can't read is quoted SQL for render psql: anywhere else it can be, or split into, another target or flag. */
 function renderExpansionsAreSql(cmd: ResolvedCommand): boolean {
     if (!cmd.args.some(a => RENDER_EXPANDS.test(a))) return true;
@@ -5839,131 +5323,16 @@ function renderExpansionsAreSql(cmd: ResolvedCommand): boolean {
         || (cmd.args[0] === 'psql' && /^(?:-c|--command)$/.test(cmd.args[i - 1] ?? '') && !a.startsWith('$') && !a.includes('@') && !!words[i].parts?.length && words[i].parts.every(quoted)));
 }
 
-/** The listed dev resources a held step acts on, when every resource it names is listed; null names no dev resource it can be sure of. */
-/** Whether every psql backslash command in a word is \copy loading a named file, which runs no program. */
-function onlyCopiesFromFiles(word: string): boolean {
-    const metas = [...word.matchAll(/\\([A-Za-z!?]+)/g)];
-    return metas.length > 0 && metas.every(m => m[1].toLowerCase() === 'copy')
-        && word.split('\n').filter(l => l.includes('\\')).every(l =>
-            /^\s*\\copy\s+[^\\]*?\bfrom\s+(?!program\b|p?stdin\b)(?:'[^'\\]*'|"[^"\\]*"|[^\s;'"\\]+)[^\\]*$/i.test(l));
-}
-
-function renderDevHeld(cmd: ResolvedCommand, psqlrcAllowed = false): string[] | null {
-    // A PGPASSWORD prefix is the one assignment that leaves the step where it is.
-    const raw = (cmd.env ?? []).every(e => /^PGPASSWORD=/.test(e)) ? cmd.raw.replace(/^(?:PGPASSWORD=(?:'[^']*'|"(?:[^"\\]|\\.)*"|[^\s'"]+)\s+)+/, '') : cmd.raw;
-    if (!raw.startsWith(`${cmd.name} `) || programCanDiffer(cmd) || !renderEnvironmentProven(cmd, cmd.script?.command)) return null;
-    const listed = new Set(currentDevScope()?.render?.resources ?? []);
-    const ids = [...new Set(renderResourceIds(cmd.args))];
-    if (!ids.length || !ids.every(id => listed.has(id))) return null;
-    // `--` hands psql or ssh its own arguments, and a backslash runs a program, so either can leave the named resource.
-    if (cmd.args.some(a => a === '--' || (a.includes('\\') && !(cmd.name === 'psql' && onlyCopiesFromFiles(a))))) return null;
-    if (cmd.name === 'render') {
-        if (!renderExpansionsAreSql(cmd)) return null;
-        const shape = renderShape(cmd.args);
-        return (shape ? shape.entry.kind === 'proof' && shape.operands.length === 1 : !RENDER_EXPANDS.test(cmd.args[0]) && listed.has(cmd.args[1])) ? ids : null;
-    }
-    return pgStaysOnListedHost(cmd, ids, psqlrcAllowed) ? ids : null;
-}
-
 const isListedPgHost = (host: string | undefined, ids: string[]): boolean =>
     ids.some(id => !!host?.startsWith(`${id}.`) && /^[a-z0-9-]+-postgres\.render\.com$/.test(host.slice(id.length + 1)));
 
-/**
- * Whether every SQL file a psql step reads with -f is readable and holds no backslash command other than \copy from a
- * named file: a file's \connect or \! would leave the listed host, as on the line.
- */
-function readsOnlyPlainFiles(cmd: ResolvedCommand): boolean {
-    if (!cmd.args.some(a => /^-[A-Za-z]*f/.test(a) || a.startsWith('--file'))) return false;
-    const input = sqlInputFor(cmd);
-    return !input.unreadable && input.texts.every(t => !t.includes('\\') || onlyCopiesFromFiles(t));
-}
-
-/** Whether a listed database is the client's one target, read as strictly as the scratch Postgres exemption reads it. */
-function pgStaysOnListedHost(cmd: ResolvedCommand, ids: string[], psqlrcAllowed: boolean): boolean {
-    if (cmd.chdir !== undefined || LIBPQ_REDIRECT_ENV.some(k => LIVE_LOCAL_PG_HOST.env[k] !== undefined)) return false;
-    // A double-quoted \copy that loads a named file keeps its backslash, and is still one literal word.
-    const literalWord = (w: string, i: number) => isLiteralShellWord(w)
-        || (cmd.name === 'psql' && /^"[^"$`]*"$/.test(w) && onlyCopiesFromFiles(cmd.args[i]));
-    if (!writtenArgs(cmd)?.every(literalWord)) return false;
-    const target = cmd.name === 'psql' ? psqlTarget(cmd.args, readsOnlyPlainFiles(cmd)) : cmd.name === 'dropdb' ? dropdbTarget(cmd.args) : cmd.name === 'pg_restore' ? pgRestoreTarget(cmd.args) : null;
-    return !!target && (psqlrcAllowed || target.noPsqlrc) && isListedPgHost(target.host, ids);
-}
-
-const renderDeletesDatastore = (cmd: ResolvedCommand): boolean =>
-    cmd.name === 'dropdb' || RENDER_DATASTORE_DELETE.test(renderShape(cmd.args)?.command ?? '');
-
 type GatedStep = { cmd: ResolvedCommand; reason: string; outer: ResolvedCommand };
-
-/** What a step held on listed dev resources says instead of calling itself production. */
-function renderDevHoldReason(cmd: ResolvedCommand, reason: string): string {
-    const psqlLeaves = cmd.name === 'psql' && reason.includes(SQL_WRITE)
-        ? psqlLeavingStatement(cmd, false) : null;
-    const ids = reason.includes(RENDER_CHANGE_REASON) || psqlLeaves ? renderDevHeld(cmd) : null;
-    if (!ids) return reason;
-    const privilege = cmd.name === 'render' ? renderPsqlPrivilegeChange(cmd.args) : psqlLeaves;
-    const why = renderDeletesDatastore(cmd) ? 'Render keeps no backup of a deleted datastore'
-        : privilege && PG_CLUSTER_ROLE_LABELS.has(privilege) ? `it changes roles or objects the whole cluster holds (${privilege}), not only this database`
-        : privilege === '\\connect' ? 'its SQL connects to another database (\\connect), which the listing does not cover'
-        : privilege && !PG_UNREADABLE_LABELS.has(privilege) ? `its SQL acts outside this database (${privilege}), which the listing does not cover`
-        : privilege ? `it runs SQL the guard can't read (${privilege}), which could change roles or privileges`
-        : "the guard can't confirm what this form does there";
-    return `${RENDER_DEV_HOLD} ${ids.join(', ')}: ${why}.`;
-}
 
 /** The refusal for a psql that only -X keeps off the dev hold: a card would leave the agent waiting on a person for a fix of its own. */
 function renderDevPsqlFix(cmd: ResolvedCommand): string | null {
     if (cmd.name !== 'psql' || !onlyListedRender(cmd) || cmd.args.some(a => a === '--no-psqlrc' || /^-[A-Za-z]*X/.test(a))) return null;
     const ids = [...new Set(renderResourceIds(cmd.args))];
     return `Add -X: psql on dev database ${ids.join(', ')} is read as dev only with -X (--no-psqlrc), since a psqlrc file can connect somewhere other than the -h shown. Run the same command again with -X added.`;
-}
-
-/**
- * Why a render proof command on a listed dev resource is refused rather than carded: its only obstacle is a variable or
- * command substitution the guard can't read, which writing out clears. Null when anything else stands in the way, or
- * when a word is literal text (a single-quoted `$`), which no rewrite can drop.
- */
-function renderDevExpansionFix(cmd: ResolvedCommand): string | null {
-    const script = cmd.script;
-    if (!script || !cmd.args.some(a => RENDER_EXPANDS.test(a))) return null;
-    const words = renderWords(cmd);
-    if (!words) return null;
-    script.view ??= viewShell(script.command);
-    const unread: string[] = [];
-    const args: string[] = [];
-    for (let i = 0; i < cmd.args.length; i++) {
-        if (!RENDER_EXPANDS.test(cmd.args[i])) {
-            args.push(cmd.args[i]);
-            continue;
-        }
-        let written = '';
-        for (const part of words[i].parts ?? []) {
-            if (part?.type === 'Literal' || part?.type === 'SingleQuoted') {
-                written += String(part.value ?? '');
-                continue;
-            }
-            // Unquoted, an expansion can split into several words, a second operand or a flag among them.
-            if (part?.type !== 'DoubleQuoted') return null;
-            for (const inner of part.parts ?? []) {
-                if (inner?.type === 'Literal') {
-                    written += String(inner.value ?? '');
-                    continue;
-                }
-                const text = String(inner?.text ?? '');
-                // "$@" and "${a[@]}" stay several words inside quotes.
-                if (text.includes('@')) return null;
-                if (!evalWord(`"${text}"`, script.view, words[i].pos).unresolved.length) return null;
-                if (!unread.includes(text)) unread.push(text);
-                // `_` can't appear in a resource id, so a written-out operand never reads as a listed one.
-                written += '_';
-            }
-        }
-        args.push(written);
-    }
-    const listed = new Set(currentDevScope()?.render?.resources ?? []);
-    const target = renderProvenTarget({ ...cmd, args }, r => listed.has(r));
-    if (target === null) return null;
-    const named = unread.map(u => `\`${clip(u, 80)}\``).join(', ');
-    return `${target} is listed as dev, but ${named} can't be read before the command runs, so the guard can't see what it does. Write the value out (a secret belongs in the service's environment instead) and it runs without approval.`;
 }
 
 function currentDevScope(): DevScope | null {
@@ -6127,10 +5496,6 @@ function statementTarget(pattern: string, statement: string): { kind: string; pa
     return parts && { kind: (m[1] || 'table').toLowerCase().replace(/\s+/g, ' '), parts };
 }
 
-// Options a trusted dev login may carry: they choose the SQL, its defaults and output, never the account, user,
-// credentials or config.
-const TRUSTED_LOGIN_VALUE_FLAGS = new Set(['-c', '--connection', '-q', '--query', '-f', '--filename', '-D', '--variable', '--env', '--enable-templating', '-o', '--option', '--database', '--dbname', '--schema', '--schemaname', '--role', '--rolename', '--warehouse', '--format']);
-const TRUSTED_LOGIN_BARE_FLAGS = new Set(['-i', '--stdin', '--silent', '-v', '--verbose', '--debug', '--enhanced-exit-codes', '--retain-comments', '--single-transaction']);
 // A verification older than this is not trusted, whatever date it names.
 const DEV_LOGIN_MAX_HORIZON_MS = 3 * 24 * 60 * 60 * 1000;
 
@@ -6189,13 +5554,6 @@ function trustedDevLogin(section: unknown, file: string, login: DevLogin | undef
 // Environment names that decide which config, binary or code snow runs with.
 // EXECIGNORE is not inherited, but this shell's PATH search for `snow` skips what it names.
 const SNOW_ENVIRONMENT_NAME = /^(?:HOME|PATH|EXECIGNORE|SNOWFLAKE_\w*|PYTHON\w*|LD_\w+)$/;
-// The other names snowflake-cli 3.34 and its connector read: their own, cloud identity, TLS and CA, and requests' proxy
-// variables in either case. A plain assignment reaches snow only when the shell already exports the name; a variable
-// the line sets for a -f path is refused these too.
-const SNOW_CONNECTOR_NAME = /^(?:TMPDIR|NETRC|VIRTUAL_ENV|EDITOR|_?SNOW\w*|SF_\w*|CORTEX_\w+|PRIVATE_KEY\w*|XDG_\w+|SSL\w*|REQUESTS_\w+|CURL_\w+|AWS_\w+|AZURE_\w+|IDENTITY_\w+|MANAGED_IDENTITY\w*|GOOGLE_\w+|PIP_\w+|CONDA_\w+|ARROW_\w+|[A-Za-z]+_[Pp][Rr][Oo][Xx][Yy])$/;
-// The same for the render CLI, the psql and ssh it starts, and curl to the Render API.
-// PGPASSWORD only authenticates, so it can't move a client to another server; every other PG variable can.
-const RENDER_ENVIRONMENT_NAME = /^(?:HOME|PATH|EXECIGNORE|RENDER_\w*|CURL_HOME|XDG_\w+|SSL_\w+|SSH_\w+|PG(?!PASSWORD$)\w+|LD_\w+)$/;
 // bash's own variables: an integer one (RANDOM, SECONDS, OPTIND) evaluates an assigned value as arithmetic, which can
 // assign any name, and BASH_CMDS/BASH_ALIASES repoint a command.
 const BASH_SPECIAL_NAME = /^(?:BASH\w*|RANDOM|SRANDOM|SECONDS|OPTIND|OPTARG|OPTERR|LINENO|HISTCMD|EPOCH\w+|FUNCNAME|FUNCNEST|GROUPS|DIRSTACK|COMP_\w+|IFS|OLDPWD|PWD|SHELLOPTS|PS4|PROMPT_COMMAND|ENV|CDPATH|GLOBIGNORE|HIST\w*|TMOUT|IGNOREEOF|POSIXLY_CORRECT|PPID|UID|EUID|SHLVL)$/;
@@ -6275,7 +5633,7 @@ function assignableName(name: unknown, steering: RegExp): name is string {
  * assignments to names the environment doesn't hold and a few commands that change no environment; the step's own
  * words expand nothing that assigns. A pipeline's other stages and anything after the step can't reach it.
  */
-function stepEnvironmentProven(command: string, step: ResolvedCommand, steering = SNOW_ENVIRONMENT_NAME, compounds = false, oneWord: ReadonlySet<string> = new Set()): boolean {
+function stepEnvironmentProven(command: string, step: ResolvedCommand, steering: RegExp): boolean {
     type Node = { type?: string; name?: unknown; prefix?: Node[]; suffix?: Node[]; commands?: Node[]; command?: Node; text?: string; index?: unknown; pos?: number; end?: number };
     let script: Node;
     try {
@@ -6323,10 +5681,9 @@ function stepEnvironmentProven(command: string, step: ResolvedCommand, steering 
         // printf's `-v NAME` and `%n` assign; a format that is neither prints and does nothing else.
         // Literal words only, so no value set earlier on the line can turn into an option or a format.
         const literal = (a: string) => staysOneWord(a) && !/[$`]/.test(withoutSingleQuoted(a));
-        // A login-less or Render step reads only its own line, as on main, so there an output command's words may hold a
-        // $(…), which runs in a subshell; nothing it prints assigns.
-        const data = (a: string) => (compounds ? assignsNothing(withoutSingleQuoted(a)) : runsNothing(a));
-        if (name === 'echo' && compounds) return !(n.prefix ?? []).length && quiet(n) && args.every(data);
+        // An output command's words may hold a $(…), which runs in a subshell; nothing it prints assigns.
+        const data = (a: string) => assignsNothing(withoutSingleQuoted(a));
+        if (name === 'echo') return !(n.prefix ?? []).length && quiet(n) && args.every(data);
         // printf takes `-v NAME` only first, and `%n` only from its format; the words after a literal format are data.
         if (name === 'printf') {
             return !(n.prefix ?? []).length && quiet(n) && args.length > 0 && literal(args[0])
@@ -6389,18 +5746,17 @@ function stepEnvironmentProven(command: string, step: ResolvedCommand, steering 
     const reaches = (n: Node): boolean => {
         if (n.type === 'Command') {
             return n.pos === step.pos && words(n).every(assignsNothing)
-                && (n.suffix ?? []).every(w => staysOneWord(String(w?.text ?? '')) || [...oneWord].some(v => ['$' + v, '${' + v + '}'].includes(String(w?.text))));
+                && (n.suffix ?? []).every(w => staysOneWord(String(w?.text ?? '')));
         }
         if (n.type === 'Pipeline') {
             return (n.commands ?? []).some(st => {
                 const c = st.command ?? st;
-                return (c.type === 'Command' || compounds) && holds(c) && expandsSafely(st) && expandsSafely(c) && reaches(c);
+                return holds(c) && expandsSafely(st) && expandsSafely(c) && reaches(c);
             });
         }
         if (!quiet(n)) return false;
         // A subshell or group runs its list in turn, as the line does; an `if` first runs its condition.
         const body = (n as { body?: Node }).body;
-        if (!compounds) return n.type === 'AndOr' && andOr(n);
         if ((n.type === 'Subshell' || n.type === 'BraceGroup') && body?.type === 'CompoundList') return sequence(body.commands ?? []);
         if (n.type === 'If') {
             const branches = n as { clause?: Node; then?: Node; else?: Node };
@@ -6424,57 +5780,8 @@ function stepEnvironmentProven(command: string, step: ResolvedCommand, steering 
     return sequence(script.commands ?? []);
 }
 
-/** True when nothing on the line can change the environment a Render dev step, or the psql, ssh or curl it is, inherits. */
-function renderEnvironmentProven(cmd: ResolvedCommand, line: string | undefined): boolean {
-    return line !== undefined && stepEnvironmentProven(line, cmd, RENDER_ENVIRONMENT_NAME, true);
-}
-
-/** The connection a `snow sql` step names, when every option it carries is one a trusted dev login may take. */
-function trustedLoginConnection(cmd: ResolvedCommand): string | null {
-    let connection: string | null = null;
-    for (let i = 1; i < cmd.args.length; i++) {
-        const a = cmd.args[i];
-        const [flag, inline] = a.startsWith('--') && a.includes('=') ? [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]
-            : /^-[fDo]./.test(a) ? [a.slice(0, 2), a.slice(2)] : [a, undefined];
-        if (TRUSTED_LOGIN_BARE_FLAGS.has(flag) && inline === undefined) continue;
-        if (!TRUSTED_LOGIN_VALUE_FLAGS.has(flag)) return null;
-        const value = inline ?? cmd.args[++i];
-        if (value === undefined) return null;
-        if (flag === '-c' || flag === '--connection') {
-            if (connection !== null || !SNOWFLAKE_NAME_RE.test(value)) return null;
-            connection = value;
-        }
-    }
-    return connection;
-}
-
-/**
- * The dev database a `snow sql` command is exempt under, or null. `commands` and
- * `command` are the whole command line, so anything set up around the call counts.
- */
-export const DEV_ONLY_LOGIN = 'dev-only login';
-
-// Snowflake opens a transaction with BEGIN TRANSACTION or BEGIN WORK, each with an optional NAME, as with START
-// TRANSACTION. A bare BEGIN can open a Snowflake Scripting block instead, so it is not one of them.
-// Read on the statement's skeleton, where a quoted name is blanked.
-const SNOW_TRANSACTION_BEGIN = /^BEGIN\s+(?:TRANSACTION|WORK)(?:\s+NAME\s*(?:[A-Za-z_][\w$]*|"[^"\n]*"))?$/i;
 const SNOW_BLOCK_BEGIN = /\bBEGIN\b/i;
 const SNOW_INDIRECT_SQL = /[$&]|<%|\{#|\bIDENTIFIER\s*\(|\bEXECUTE\b|\bDECLARE\b|\bCALL\b|(?=D)(?<=^\s*)DO\b|[!\\]\w/im;
-
-/**
- * Whether a `snow sql` step's SQL has a BEGIN that can open a Snowflake Scripting block: one outside literals and comments
- * that is not a whole statement opening a transaction. A literal or comment that never closes is read as it stands.
- */
-function snowBlockBegin(texts: string[]): boolean {
-    return texts.some(text => {
-        const { skeleton, openAt } = sqlSkeleton(text);
-        if (openAt >= 0) return SNOW_BLOCK_BEGIN.test(text);
-        return skeleton.split(';').some(statement => SNOW_BLOCK_BEGIN.test(statement) && !SNOW_TRANSACTION_BEGIN.test(statement.trim()));
-    });
-}
-
-/** Shape checks a dev `snow sql` step is judged without, to tell whether they alone hold it. Never part of a verdict. */
-type SnowShapeWaiver = { variables?: boolean; scripting?: boolean };
 
 /** `text` with each part the shell takes literally blanked in place: single-quoted and `$'…'` text, and escaped characters. */
 function shellExpandable(text: string): string {
@@ -6502,80 +5809,22 @@ function shellExpandable(text: string): string {
 }
 
 /**
- * The variables the line may set around a dev `snow sql` step: each set once, by an assignment that is a statement of its
- * own before the step, to a value that can't split, glob or expand, under a name the environment doesn't hold and snow
- * doesn't read, and used only as the step's -f path or as a file its output goes to. The shell exports none of them, so
- * none reaches snow, and the guard reads the -f path through the same assignment. Null when the line sets any other.
- * `anyUse` also takes a variable used elsewhere or not at all, to tell when that use is all that holds the step.
- */
-function snowLineVariables(step: ResolvedCommand, command: string, anyUse = false): Set<string> | null {
-    type Node = { type?: string; pos?: number; end?: number; command?: Node; commands?: Node[]; prefix?: Node[]; suffix?: Node[]; name?: unknown;
-        text?: string; background?: boolean; operator?: string; target?: Node; redirects?: Node[]; append?: unknown; index?: unknown; array?: unknown };
-    let script: Node;
-    try {
-        script = parseShell(command) as Node;
-    } catch {
-        return null;
-    }
-    const assignments: Node[] = [];
-    const statements = script.commands ?? [];
-    const at = statements.findIndex(st => step.pos !== undefined && st.pos! <= step.pos && step.pos < st.end!);
-    const after = at < 0 ? Infinity : statements[at].end!;
-    collectAssignmentNodes(at < 0 ? script : statements.slice(0, at + 1), assignments);
-    const names = new Set<string>();
-    const checked = () => changesShellState(command, name => names.has(name), after) ? null : names;
-    if (!assignments.length) return checked();
-    const own = statements.find(st => st.command?.type === 'Command' && st.command.pos === step.pos)?.command;
-    if (!own || step.pos === undefined) return null;
-    const suffix = own.suffix ?? [];
-    const paths = suffix.filter((_, i) => /^(?:-f|--filename)$/.test(suffix[i - 1]?.text ?? ''));
-    const read: Array<[number, number]> = [];
-    const expandable = shellExpandable(command);
-    for (const r of own.redirects ?? []) {
-        if (r.target && ['>', '>>', '>|', '&>', '&>>'].includes(r.operator ?? '')) read.push([r.target.pos!, r.target.end!]);
-    }
-    for (const a of assignments) {
-        const name = a.name;
-        if (!assignableName(name, SNOW_ENVIRONMENT_NAME) || SNOW_CONNECTOR_NAME.test(name) || names.has(name) || a.append || a.index !== undefined || a.array !== undefined) return null;
-        names.add(name);
-        const holder = statements.find(st => st.pos! <= a.pos! && a.pos! < st.end!);
-        const set = holder?.command;
-        if (!holder || holder.background || holder.end! > own.pos! || set?.type !== 'Command' || set.name !== undefined || (set.suffix ?? []).length
-            || !(set.prefix ?? []).includes(a)) return null;
-        const value = String(a.text ?? '').slice(name.length + 1);
-        if (!/^[\w./@%+,:=-]+$/.test(/^(['"])(.*)\1$/.exec(value)?.[2] ?? value)) return null;
-        // A -f word is read through the variable only when it is that expansion alone; written any other way, the guard
-        // still reads it through the assignment while bash may pass other text, so the variable can't be cleared.
-        const mention = new RegExp('\\$\\{?[#!]?' + name + '(?!\\w)');
-        const exact = (w: Node) => ['$' + name, '${' + name + '}'].some(e => w.text === e || w.text === `"${e}"`);
-        if (paths.some(w => mention.test(String(w.text ?? '')) && !exact(w))) return null;
-        if (anyUse) continue;
-        const spans = [...read, ...paths.filter(exact).map((w): [number, number] => [w.pos!, w.end!])];
-        const uses = [...expandable.matchAll(new RegExp(mention.source, 'g'))];
-        if (!uses.length || uses.some(u => !spans.some(([start, end]) => start <= u.index! && u.index! < end))) return null;
-    }
-    return checked();
-}
-
-/**
  * A top-level `snow sql` step whose connection and SQL the line shows plainly: one written-out connection, only the
  * options that change neither the account, user, role nor SQL, nothing on the line that changes its environment, no
  * templating, and SQL that splits as snow splits it with nothing run indirectly. Null for anything else.
  */
-function plainSnowSql(cmd: ResolvedCommand, commands: ResolvedCommand[], command: string, files = false, shapes = false, waive: SnowShapeWaiver = {}): { connection: string; texts: string[] } | null {
+function plainSnowSql(cmd: ResolvedCommand, commands: ResolvedCommand[], command: string): { connection: string; texts: string[] } | null {
     if (cmd.name !== 'snow' || cmd.args[0] !== 'sql' || cmd.snowConfigFile !== undefined) return null;
     if ((cmd.env ?? []).length || cmd.chdir !== undefined || !SNOW_UNDER_SAFE_WRAPPERS_RE.test(cmd.raw)) return null;
     if (Object.keys(process.env).some(k => k.toUpperCase().startsWith('SNOWFLAKE_'))) return null;
-    // A standing grant keeps the stricter reading: no variable on the line, and no BEGIN at all.
-    const variables = shapes ? snowLineVariables(cmd, command, waive.variables) : new Set<string>();
-    if (variables === null || commands.some(c => ENVIRONMENT_CHANGERS.has(c.name) || setsVariableByOption(c)) || (!shapes && changesShellState(command))) return null;
-    if (!stepEnvironmentProven(command, cmd, SNOW_ENVIRONMENT_NAME, true, variables)) return null;
+    if (commands.some(c => ENVIRONMENT_CHANGERS.has(c.name) || setsVariableByOption(c)) || changesShellState(command)) return null;
+    if (!stepEnvironmentProven(command, cmd, SNOW_ENVIRONMENT_NAME)) return null;
     let connection: string | undefined;
     for (let i = 1; i < cmd.args.length; i++) {
         const a = cmd.args[i];
         const [flag, inline] = a.startsWith('--') && a.includes('=') ? [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)] : [a, undefined];
         if (SNOW_SQL_BARE_FLAGS.has(flag) && inline === undefined) continue;
-        if (!SNOW_SQL_VALUE_FLAGS.has(flag) && !(files && (flag === '-f' || flag === '--filename'))) return null;
+        if (!SNOW_SQL_VALUE_FLAGS.has(flag) && flag !== '-f' && flag !== '--filename') return null;
         const value = inline ?? cmd.args[++i];
         if (value === undefined) return null;
         if (flag === '-c' || flag === '--connection') {
@@ -6588,18 +5837,8 @@ function plainSnowSql(cmd: ResolvedCommand, commands: ResolvedCommand[], command
     // The input the step's own checks read, so reading it again spends no second trace budget.
     const input = sqlInputFor(cmd);
     if (input.unreadable) return null;
-    // Every word is read as SQL too; a variable's own word is only ever the -f path snowLineVariables allows it to be.
-    const paths = new Set([...variables].flatMap(v => ['$' + v, '${' + v + '}']));
-    const texts: string[] = [];
-    for (const arg of input.texts) {
-        if (paths.has(arg)) continue;
-        if (!splitsLikeSnow(arg)) return null;
-        const text = shapes && arg.includes('--') ? sqlSkeleton(arg, false, false, true).skeleton : arg;
-        if (SNOW_INDIRECT_SQL.test(text)) return null;
-        texts.push(text);
-    }
-    if (!waive.scripting && (shapes ? snowBlockBegin(texts) : texts.some(t => SNOW_BLOCK_BEGIN.test(t)))) return null;
-    return { connection, texts };
+    if (input.texts.some(t => !splitsLikeSnow(t) || SNOW_INDIRECT_SQL.test(t) || SNOW_BLOCK_BEGIN.test(t))) return null;
+    return { connection, texts: input.texts };
 }
 
 /**
@@ -6611,7 +5850,7 @@ function standingGrantOf(cmd: ResolvedCommand, commands: ResolvedCommand[], comm
     const grants = scope?.standingGrants;
     if (!grants) return null;
     // A file the guard reads is judged like SQL on the line; one it can't read leaves the input unreadable.
-    const plain = plainSnowSql(cmd, commands, command, true);
+    const plain = plainSnowSql(cmd, commands, command);
     const held = new Set(plain ? grants[plain.connection] ?? [] : []);
     if (!plain || !held.size) return null;
     // Roles as Snowflake stores them: an unquoted name is stored upper-cased, so a mixed-case entry matches only its quoted name.
@@ -6652,103 +5891,6 @@ function standingGrantOf(cmd: ResolvedCommand, commands: ResolvedCommand[], comm
         }
     }
     return used.size ? `standing grant ${[...used].join(', ')} on snowflake connection ${plain.connection}` : null;
-}
-
-export function devScopeTargetOf(cmd: ResolvedCommand, commands: ResolvedCommand[], command: string, topLevel = true, waive: SnowShapeWaiver = {}): string | null {
-    if (cmd.name === 'render') return topLevel && renderEnvironmentProven(cmd, command) ? renderDevTarget(cmd) : null;
-    if (cmd.name !== 'snow' || cmd.args[0] !== 'sql' || cmd.snowConfigFile !== undefined) return null;
-    const scope = currentDevScope();
-    if (!scope) return null;
-    if ((cmd.env ?? []).length || cmd.chdir !== undefined || !SNOW_UNDER_SAFE_WRAPPERS_RE.test(cmd.raw)) return null;
-    // snow inherits this process's environment, where SNOWFLAKE_* can repoint a named connection.
-    if (Object.keys(process.env).some(k => k.toUpperCase().startsWith('SNOWFLAKE_'))) return null;
-    const changers = commands.filter(c => ENVIRONMENT_CHANGERS.has(c.name) || setsVariableByOption(c));
-    // stepEnvironmentProven reads every statement before the step itself, so only the trusted path may keep an error-option `set`.
-    if (!changers.every(c => c.name === 'set' && !c.env?.length && setsOnlyErrorOptions(c.args))) return null;
-
-    // An xargs or find step's words are not the ones read here.
-    const trusted = topLevel ? trustedLoginConnection(cmd) : null;
-    const trustedEntry = trusted === null ? undefined : scope.snowflake.find(e => e.connection === trusted);
-    if (trustedEntry && !trustedEntry.connection.includes('.') && stepEnvironmentProven(command, cmd)
-        && trustedDevLogin(snowConnectionSection(trustedEntry.connection), snowConnectionsFile(), trustedEntry.login)) {
-        return `snowflake connection ${trustedEntry.connection}, ${DEV_ONLY_LOGIN} ${trustedEntry.login!.user}`;
-    }
-    const plain = plainSnowSql(cmd, commands, command, true, true, waive);
-    const entry = plain && scope.snowflake.find(e => e.connection === plain.connection);
-    if (!plain || !entry) return null;
-    const fromFile = cmd.args.some(a => /^(?:-f|--filename)(?:=|$)/.test(a));
-    if (fromFile && plain.texts.some(t => findDestructiveSqlStatement(t))) return null;
-
-    const allowed = new Set(entry.databases.map(d => d.toUpperCase()));
-    let matched = false;
-    for (const arg of plain.texts) {
-        const destructive = findDestructiveSqlStatement(arg) ? destructiveStatements(arg) : [];
-        const writes = writeStatements(arg).filter(w => !destructive.some(d => d.text === w.text));
-        if (!destructive.length && !writes.length && !findDestructiveSqlStatement(arg)) continue;
-        for (const st of [...destructive, ...writes]) {
-            const target = destructive.includes(st) ? statementTarget(st.pattern, st.statement) : writeTarget(st.text);
-            if (!target || !devStatementTargets(st, target, allowed)) return null;
-            // A load that purges deletes files from whatever stage it reads, which the table's name says nothing about.
-            if (/\bPURGE\s*=\s*TRUE\b/i.test(st.skeleton) && !COPY_VALIDATION_ONLY.test(topLevelOf(st.skeleton))) return null;
-            // A task, alert or pipe runs a statement of its own, which its name says nothing about. Creating one or changing
-            // what it runs has that statement judged too; RESUME starts whatever it already holds, so it keeps its card.
-            // Dropping, suspending or setting a property starts nothing, as on main.
-            // Suspending or resuming an alert, and pausing or unpausing a pipe, ran card-free on main and keep doing so.
-            // An identifier part is a quoted name (blanked to spaces in the skeleton) or an unquoted one.
-            const ident = String.raw`(?:"[^"]*"|[^\s".;]+)(?:\.(?:"[^"]*"|[^\s".;]+))*`;
-            const pauses = (target.kind === 'alert' && new RegExp(String.raw`^\s*ALTER\s+ALERT\s+(?:IF\s+EXISTS\s+)?${ident}\s+(?:SUSPEND|RESUME)\s*;?\s*$`, 'i').test(st.skeleton))
-                || (target.kind === 'pipe' && new RegExp(String.raw`^\s*ALTER\s+PIPE\s+(?:IF\s+EXISTS\s+)?${ident}\s+SET\s+PIPE_EXECUTION_PAUSED\s*=\s*(?:TRUE|FALSE)\s*;?\s*$`, 'i').test(st.skeleton));
-            if (!pauses && /^(?:task|alert|pipe)$/.test(target.kind) && /^\s*(?:CREATE|ALTER)\b/i.test(st.skeleton)) {
-                if (/\bRESUME\s*;?\s*$/i.test(st.skeleton)) return null;
-                const body = target.kind === 'task' ? taskBody(st.text, st.skeleton) : null;
-                if (!body && (target.kind !== 'task' || /^\s*CREATE\b/i.test(st.skeleton) || /\bMODIFY\b/i.test(st.skeleton))) return null;
-                if (body) {
-                    if (egressIn(body.text)) return null;
-                    for (const w of [...destructiveStatements(body.text), ...writeStatements(body.text)]) {
-                        const inner = bodyTarget(w.text);
-                        if (!inner || /^(?:task|alert|pipe)$/.test(inner.kind) || !devStatementTargets(w, inner, allowed)) return null;
-                    }
-                }
-            }
-            matched = true;
-        }
-    }
-    return matched ? `snowflake connection ${entry.connection}, database ${entry.databases.join('/')}` : null;
-}
-
-const SNOW_DEV_HOLD = 'Held on dev Snowflake connection';
-
-/** Whether a `snow sql` step is held only for what its SQL does: a write or a destructive statement. */
-function snowSqlReason(reason: string): boolean {
-    return reason.startsWith(`Snowflake ${SQL_WRITE} (`) || reason.startsWith('Destructive Snowflake SQL detected (');
-}
-
-/**
- * The reason a `snow sql` write on a listed dev connection gives when only how the line is written holds it: a variable
- * the line sets and uses elsewhere or not at all, or a bare BEGIN. It names that and how to write the step so it runs
- * without approval. Anything else that holds it (a target, the environment, an export, a name snow reads) leaves
- * `reason` as it is. Wording only: the verdict is devScopeTargetOf's.
- */
-function snowDevHoldReason(cmd: ResolvedCommand, commands: ResolvedCommand[], command: string, reason: string): string {
-    if (cmd.name !== 'snow' || cmd.args[0] !== 'sql' || sqlEgressOf(cmd)) return reason;
-    // Only the SQL reasons, and none the production route reads from the text, which the new reason would drop.
-    if (!snowSqlReason(reason) || onProduction({ cmd, reason, outer: cmd })) return reason;
-    const waived = { variables: true, scripting: true };
-    const plain = plainSnowSql(cmd, commands, command, true, true, waived);
-    if (!plain || devScopeTargetOf(cmd, commands, command, true, waived) === null) return reason;
-    const variables = snowLineVariables(cmd, command) === null ? [...snowLineVariables(cmd, command, true) ?? []] : [];
-    const held = [];
-    if (variables.length) {
-        held.push(`the line sets ${variables.map(code).join(', ')}, and a dev step runs without approval only when each variable the line sets `
-            + 'is used just as its -f path or the file its output goes to. Drop the assignment, write the value out, '
-            + `or use the variable only there (F=/path/query.sql; snow sql -c ${plain.connection} -f "$F" > "$F.out.json")`);
-    }
-    if (snowBlockBegin(plain.texts)) {
-        held.push('its SQL has a bare BEGIN, which can open a Snowflake Scripting block, and a block always needs approval. '
-            + 'If the statements need no block, open the transaction with BEGIN TRANSACTION (or START TRANSACTION) and end it with COMMIT; '
-            + 'then it runs without approval when every write is in a listed dev database');
-    }
-    return held.length ? `${SNOW_DEV_HOLD} ${plain.connection}: ${held.join('. Also, ')}.` : reason;
 }
 
 // ── Local scratch Postgres exemption ─────────────────────────────────────────
@@ -6890,7 +6032,7 @@ function mayWriteFiles(command: string): boolean {
  * whether -X skips the startup files. Null when an option is one the guard doesn't place, no -c gives the SQL, or the
  * dbname is a connection string libpq would expand.
  */
-function psqlTarget(args: string[], files = false): { host?: string; port?: string; noPsqlrc: boolean } | null {
+function psqlTarget(args: string[]): { host?: string; port?: string; noPsqlrc: boolean } | null {
     const last = new Map<string, string>();
     const positionals: string[] = [];
     let commands = 0;
@@ -6913,7 +6055,7 @@ function psqlTarget(args: string[], files = false): { host?: string; port?: stri
                 continue;
             }
             const value = eq < 0 ? args[++i] : a.slice(eq + 1);
-            if (!(PSQL_LONG_VALUES.has(option) || (files && option === '--file')) || value === undefined) return null;
+            if (!PSQL_LONG_VALUES.has(option) || value === undefined) return null;
             take(option, value);
             continue;
         }
@@ -6923,7 +6065,7 @@ function psqlTarget(args: string[], files = false): { host?: string; port?: stri
                     if (a[j] === 'X') noPsqlrc = true;
                     continue;
                 }
-                const option = PSQL_SHORT_VALUES[a[j]] ?? (files && a[j] === 'f' ? '--file' : undefined);
+                const option = PSQL_SHORT_VALUES[a[j]];
                 const value = j + 1 < a.length ? a.slice(j + 1) : args[++i];
                 if (!option || value === undefined) return null;
                 take(option, value);
@@ -7422,28 +6564,15 @@ function envSetsGitConfig(env: string[], key: RegExp): boolean {
     });
 }
 
-const EXPORTERS = new Set(['export', 'declare', 'typeset']);
-
-/** An export, declare or typeset that hands git risky config, or names a config key whose value the line doesn't show. */
-function exportsRiskyConfig(cmd: ResolvedCommand): boolean {
-    return cmd.args.some((arg) => {
-        const m = /^(GIT_CONFIG_(?:KEY_\d+|PARAMETERS))(?:=([\s\S]*))?$/.exec(arg);
-        if (!m) return false;
-        const value = m[2] ?? provableWord(`$${m[1]}`, cmd, cmd.pos ?? -1);
-        return value === null || /[$`]/.test(value) || envSetsGitConfig([`${m[1]}=${value}`], GIT_RISKY_CONFIG_KEY_RE);
-    });
-}
-
 /**
- * A `-c key=value` or `--config-env key=ENVVAR` before git's subcommand that `sets` picks; `fromEnv` when the value is
- * the named variable's.
+ * A `-c key=value` or `--config-env key=ENVVAR` before git's subcommand that `sets` picks.
  */
-function gitOptionsSetConfig(args: string[], sets: (assignment: string, fromEnv: boolean) => boolean): boolean {
+function gitOptionsSetConfig(args: string[], sets: (assignment: string) => boolean): boolean {
     for (let i = 0; i < gitSubcommandIndex(args); i++) {
         const arg = args[i];
-        if ((arg === '-c' || arg === '--config-env') && sets(args[i + 1] ?? '', arg !== '-c')) return true;
-        if (arg.startsWith('-c') && arg.length > 2 && sets(arg.slice(2), false)) return true;
-        if (arg.startsWith('--config-env=') && sets(arg.slice('--config-env='.length), true)) return true;
+        if ((arg === '-c' || arg === '--config-env') && sets(args[i + 1] ?? '')) return true;
+        if (arg.startsWith('-c') && arg.length > 2 && sets(arg.slice(2))) return true;
+        if (arg.startsWith('--config-env=') && sets(arg.slice('--config-env='.length))) return true;
     }
     return false;
 }
@@ -7483,9 +6612,9 @@ function gitCommitSkipsHooks(args: string[]): boolean {
 
 /**
  * `git config <args>` writes config whose key `key`, or section `section`, matches: sets it, renames a section to it,
- * or, with `removals`, unsets, removes or renames it away.
+ * or unsets, removes or renames it away.
  */
-function gitConfigWrites(args: string[], key: RegExp, section: RegExp, removals = true): boolean {
+function gitConfigWrites(args: string[], key: RegExp, section: RegExp): boolean {
     const { subcommand, options, optionNames, operands } = parseGitConfig(args);
     // git config takes ONE action option; a later one replaces an earlier one and
     // `--no-<action>` clears it, leaving the positional form to decide.
@@ -7508,13 +6637,13 @@ function gitConfigWrites(args: string[], key: RegExp, section: RegExp, removals 
     // Every form names the key first; what follows is a value or a value-pattern.
     const isKey = () => (shifted ? candidates.some((p) => key.test(p)) : key.test(operands[0] ?? ''));
     // A rename to the section adds its keys; removing it, or renaming it away, drops them.
-    const renames = () => (shifted ? candidates.some(matches) : matches(operands[1]) || (removals && matches(operands[0])));
-    const removes = () => removals && (shifted ? candidates.some(matches) : matches(operands[0]));
+    const renames = () => (shifted ? candidates.some(matches) : matches(operands[1]) || matches(operands[0]));
+    const removes = () => (shifted ? candidates.some(matches) : matches(operands[0]));
     switch (subcommand) {
         case 'edit': return true;
         case 'rename-section': return renames();
         case 'remove-section': return removes();
-        case 'unset': return removals && isKey();
+        case 'unset': return isKey();
         case 'set': return (operands.length > 1 || optionUnknown) && isKey();
         case 'get':
         case 'list': return false;
@@ -7522,7 +6651,7 @@ function gitConfigWrites(args: string[], key: RegExp, section: RegExp, removals 
     if (mode === 'rename') return renames();
     if (mode === 'remove') return removes();
     if (!isKey()) return false;
-    if (mode === 'unset') return removals;
+    if (mode === 'unset') return true;
     // Every write takes a value after the key: one name alone is read, unless an option the line doesn't show may change that.
     if (operands.length < 2 && !optionUnknown) return false;
     // `git config --get <key> <value-pattern>` is a read with a filter.
@@ -8648,12 +7777,10 @@ function gatedCommandReason(cmd: ResolvedCommand): string | { reason: string; co
     if (name === 'kubectl' && args.includes('delete') && !/^(?:get|describe|logs|explain|auth can-i)(?: |$)/.test(args.join(' '))) {
         return 'Destructive kubectl command.';
     }
-    if (name === 'docker') {
-        if (['rm', 'rmi'].includes(args[0])) return 'Destructive Docker command.';
-        if (args[0] === 'system' && args[1] === 'prune') return 'Destructive Docker command.';
-        if (['volume', 'container', 'image'].includes(args[0]) && (args[1] === 'rm' || (args[0] === 'volume' && args[1] === 'prune'))) {
-            return 'Destructive Docker command.';
-        }
+    // Only a volume holds anything a new container or image would not bring back.
+    if (name === 'docker' && (/^volume (?:rm|prune)\b/.test(args.join(' '))
+        || (/^(?:rm|container rm|system prune)\b/.test(args.join(' ')) && args.some(a => /^(?:--volumes|-[a-z]*v[a-z]*)$/.test(a))))) {
+        return 'Destructive Docker command.';
     }
     if (name === 'helm' && ['uninstall', 'delete'].includes(args[0])) {
         return 'Destructive Helm command.';
@@ -8669,7 +7796,7 @@ function gatedCommandReason(cmd: ResolvedCommand): string | { reason: string; co
     if (name === 'render') {
         const egress = sqlEgressOf(cmd);
         if (egress?.definite) return egress.reason;
-        const change = renderChangeReason(args);
+        const change = renderChangeReason(cmd);
         if (change) return change;
     }
 
@@ -8729,13 +7856,9 @@ function gatedCommandReason(cmd: ResolvedCommand): string | { reason: string; co
             if (options.includes('--mirror')) {
                 return 'git push --mirror force-updates every remote ref.';
             }
-            if (options.includes('--prune')) {
-                return 'git push --prune deletes every remote ref, in the refspecs pushed, that has no local counterpart.';
-            }
-            // `+refspec` is per-ref force; `:refspec` deletes the remote ref.
-            if (options.includes('--delete') || hasShortFlag(options, 'd', GIT_PUSH_SHORT_VALUE_FLAGS) ||
-                pushArgs.some(a => (a.startsWith(':') || a.startsWith('+')) && a.length > 1)) {
-                return 'git push deleting or force-updating a remote ref (+/: refspec, --delete).';
+            // `+refspec` is per-ref force.
+            if (pushArgs.some(a => a.startsWith('+') && a.length > 1)) {
+                return 'git push force-updating a remote ref (+refspec).';
             }
         }
     }
@@ -8783,9 +7906,6 @@ function gatedCommandReason(cmd: ResolvedCommand): string | { reason: string; co
         const reason = dbtMacroReason(dbt);
         if (reason) return reason;
     }
-    if (dbt && dbtCommand === 'test' && dbtStoresFailures(dbt) && !dbt.args.some(a => a === '--help' || a === '-h')) {
-        return `dbt test ${DBT_WRITE}.`;
-    }
     if (name === 'snow' && !args.some(a => a === '--help' || a === '-h')) {
         // An option before the command that the CLI reference doesn't list hides which command runs.
         if (args[0]?.startsWith('-') && !/^(?:--version|--info|--install-completion|--show-completion)$/.test(args[0])
@@ -8802,26 +7922,7 @@ function gatedCommandReason(cmd: ResolvedCommand): string | { reason: string; co
         return `dbt ${dbtCommand} ${DBT_WRITE}.`;
     }
 
-    // ── dd (disk overwrite) ──────────────────────────────────────────────
-
-    if (name === 'dd' && args.some(a => a.startsWith('if=')) && !ddWritesOnlyHere(cmd)) {
-        return 'dd with input file — potential disk overwrite.';
-    }
-
-    const override = operatorOverrideFlag(cmd);
-    if (override === OVERRIDE_UNCHECKED) {
-        return 'This command line names a safety-override flag and has more variable expansions than the guard traces, so it can\'t tell whether the command passes the flag.';
-    }
-    if (override) {
-        return `${OPERATOR_OVERRIDE_LEAD} (${override}): the tool put that check there to stop a run like this, and only a person may decide to go past it.`;
-    }
-
-    if (EXPORTERS.has(name) && exportsRiskyConfig(cmd)) return GIT_RISKY_CONFIG;
-    if (gitSetsRiskyConfig(cmd) || runsGitConfigUnseen(cmd)) return GIT_RISKY_CONFIG;
     if (name === 'git') {
-        if (gitMovesExecPath(cmd)) {
-            return GIT_EXEC_PATH_MOVED;
-        }
         const alias = gitAlias(cmd);
         if (alias) {
             return `git ${alias} ${GIT_NOT_OWN_COMMAND} or a git-${alias} program, either of which can stand for any command (push --force, clean -fdx). Write out the command it stands for.`;
@@ -8829,78 +7930,6 @@ function gatedCommandReason(cmd: ResolvedCommand): string | { reason: string; co
     }
 
     return null;
-}
-
-// ── Operator override of a safety check ──────────────────────────────────────
-// A flag a tool offers so a person can override its own safety check. It is read
-// on every command, not a list of tools: the flag means the same on any script.
-export const OPERATOR_OVERRIDE_FLAGS = ['--accept-drop', '--allow-drop', '--skip-guard', '--skip-guards', '--no-verify', '--force-publish'];
-const OPERATOR_OVERRIDE_LEAD = 'This command overrides a safety check the tool itself applies';
-// Their words are patterns to find, so searching for one of these flags is not passing it.
-const TEXT_SEARCHERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack']);
-const GIT_COMMIT_VALUE_CLUSTER = /^-[A-Za-z]*[mFCct]$/;
-
-/** The override flag `cmd` passes, as a whole word or as `--flag=value`; a git commit message is not passing one. */
-const OVERRIDE_UNCHECKED = Symbol('override unchecked');
-
-/**
- * Past the expansion budget a variable can't be read, so the command can't be shown free of a flag: it holds when the
- * line names one anywhere, quotes and backslashes taken out.
- */
-function overrideFlagNamedOnLine(cmd: ResolvedCommand): boolean {
-    const line = (cmd.script?.command ?? cmd.raw).replace(/["'\\]/g, '');
-    return OPERATOR_OVERRIDE_FLAGS.some(f => line.includes(f));
-}
-
-function operatorOverrideFlag(cmd: ResolvedCommand): string | typeof OVERRIDE_UNCHECKED | null {
-    if (TEXT_SEARCHERS.has(cmd.name)) return null;
-    const words = argumentWords(cmd, true);
-    const commit = cmd.name === 'git' && cmd.args[gitSubcommandIndex(cmd.args)] === 'commit' ? gitSubcommandIndex(cmd.args) : -1;
-    for (let i = 0; i < cmd.args.length; i++) {
-        const before = cmd.args[i - 1];
-        if (commit >= 0 && i > commit + 1 && (GIT_COMMIT_VALUE_LONG.has(before) || GIT_COMMIT_VALUE_CLUSTER.test(before))) continue;
-        const expansion = words[i] ? expandWords([words[i]], cmd) : [];
-        if (expansion === null && overrideFlagNamedOnLine(cmd)) return OVERRIDE_UNCHECKED;
-        const expanded = expansion?.[0];
-        // Only a word that is one quoted span keeps its value whole. Any other value is split by IFS, which a script can
-        // set to any character, so it passes a flag wherever one stands between non-word characters. That can hold on
-        // a flag the command does not pass, but never passes one unseen.
-        const quoted = words[i] && /^(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*')$/.test(words[i].word);
-        const whole = expanded !== undefined && quoted ? [cmd.args[i], expanded] : [cmd.args[i]];
-        const flag = OPERATOR_OVERRIDE_FLAGS.find(f => whole.some(t => t === f || t.startsWith(`${f}=`))
-            || (expanded !== undefined && !quoted && new RegExp(`(?:^|[^\\w-])${f}(?:$|[^\\w-])`).test(expanded)));
-        if (flag) return flag;
-    }
-    return null;
-}
-
-function overrideStep(cmd: ResolvedCommand, flag: string): StepCard {
-    const verbs = cmd.args.filter(a => /^[a-z][\w:-]*$/i.test(a)).slice(0, 2);
-    const run = [cmd.name, ...verbs].join(' ');
-    return {
-        label: `Run ${run} with ${flag}`,
-        lines: [`If you approve: it runs with ${code(flag)}, so the tool skips a safety check it applies on its own.`],
-        plain: {
-            what: `Runs ${code(run)} with ${code(flag)}, which overrides a safety check the tool itself applies`,
-            loss: 'the check is there to stop a run like this one, so find out what it would have refused before approving',
-        },
-    };
-}
-
-// The redirects a stdout-only dd may carry: stdout or stderr, written or appended, to /dev/null or a plain relative file.
-const DD_LOCAL_REDIRECTS = /^(?:\s+[12]?>>?\s*(?:\/dev\/null|(?!\.\.(?:\/|\s|$))[\w.,+-][\w.,+-]*(?:\/(?!\.\.(?:\/|\s|$))[\w.,+-]+)*))*\s*$/;
-
-/**
- * True when a dd names no `of=` and is the whole command line, followed by nothing but redirects of its own stdout or
- * stderr to /dev/null or a plain relative file. A pipe, a group, a subshell, a function, an earlier `exec >` or a
- * descriptor copy (`1>&2`) can each send its output somewhere the command's own redirects don't show.
- */
-function ddWritesOnlyHere(cmd: ResolvedCommand): boolean {
-    const { args, script } = cmd;
-    if (!script || cmd.chdir) return false;
-    if (args.some(a => a.startsWith('of=') || !/^[\w=.,/+:-]+$/.test(a))) return false;
-    const line = script.command.trim();
-    return line.startsWith(cmd.raw) && DD_LOCAL_REDIRECTS.test(line.slice(cmd.raw.length));
 }
 
 // ── Approval description ─────────────────────────────────────────────────────
@@ -9148,11 +8177,6 @@ const DB_CLIENT_LAUNCH = /\b(?:subprocess\.\w+|os\.(?:system|popen)|check_output
 const CODE_LITERAL = /[rRbBfFuU]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\[\s\S])*`)/g;
 // A literal that reads as a SQL statement, not prose: its verb is followed by what the statement needs.
 const SQL_STATEMENT_SHAPE = /^\s*(?:(?:--[^\n]*\n|\/\*[\s\S]*?\*\/)\s*)*(?:INSERT\s+(?:INTO|OVERWRITE|ALL|FIRST)\b|EXPLAIN\b|REFRESH\s+MATERIALIZED\b|COMMIT\s+PREPARED\b|UPDATE\s+(?:ONLY\s+)?(?:"[^"\n]+"|[^\s"]+)(?:\.(?:"[^"\n]+"|[^\s".]+))*\s+(?:AS\s+\w+\s+|\w+\s+)?SET\b|DELETE\s+FROM\b|MERGE\s+INTO\b|COMMENT\s+(?:IF\s+EXISTS\s+)?ON\b|(?:CREATE|ALTER|DROP|UNDROP)\s+(?:OR\s+REPLACE\s+)?[A-Z]+\b\s+\S|TRUNCATE\s+\S|(?:GRANT|REVOKE)\s+[\s\S]*\b(?:ON|TO|FROM)\b|COPY\s+(?:INTO\s+)?\S+[\s\S]*\b(?:FROM|TO)\b|CALL\s+\S+\s*\(|PUT\s+'?file:|GET\s+@|REMOVE\s+@|EXECUTE\s+IMMEDIATE\b|DO\s+\$|SELECT\b|WITH\b|BEGIN\b)/i;
-
-/** The body of each string literal in `code`, with an f-string's or template's placeholders read as a plain value. */
-function codeLiterals(code: string): string[] {
-    return codeLiteralsAt(code).map(l => l.body);
-}
 
 /** codeLiterals, each with the offset its literal starts at. */
 function codeLiteralsAt(code: string): Array<{ body: string; index: number }> {
@@ -9459,7 +8483,7 @@ function parsesOnly(cmd: ResolvedCommand): boolean {
     if (INTERPRETER_PRELOADS.some(name => process.env[name])) return false;
     // An empty or relative PATH entry finds another program once the line enters a directory.
     if (!(process.env.PATH ?? '').split(':').every(entry => entry.startsWith('/'))) return false;
-    return cmd.script !== undefined && stepEnvironmentProven(cmd.script.command, cmd, INTERPRETER_ENVIRONMENT_NAME, true);
+    return cmd.script !== undefined && stepEnvironmentProven(cmd.script.command, cmd, INTERPRETER_ENVIRONMENT_NAME);
 }
 
 /** The SQL an interpreter step's code spells out, each where it is; null when the step runs no code that reaches a database. */
@@ -9753,19 +8777,10 @@ function sqlReadings(cmd: ResolvedCommand, texts: string[]): Array<{ text: strin
     return out;
 }
 
-/**
- * render psql's words from `psql` on, read past the global flags render takes before a command with renderShape's
- * flag tables; null for any other render line. */
+/** render psql's words from `psql` on, past the global flags render takes before a command; null for any other render line. */
 function renderPsqlArgs(args: string[]): string[] | null {
     let i = 0;
-    for (; i < args.length && args[i].startsWith('-') && args[i] !== '-'; i++) {
-        const a = args[i];
-        const at = a.startsWith('--') ? a.indexOf('=') : -1;
-        const flag = a.startsWith('--') ? (at < 0 ? a : a.slice(0, at)) : RENDER_SHORT.get(a[1]);
-        const arity = flag && Object.hasOwn(RENDER_GLOBAL, flag) ? RENDER_GLOBAL[flag] : undefined;
-        if (!arity) return null;
-        if (arity === 'value' && (a.startsWith('--') ? at < 0 : a.length === 2)) i++;
-    }
+    while (/^(?:-o|--output|--confirm)/.test(args[i] ?? '')) i += args[i] === '-o' || args[i] === '--output' ? 2 : 1;
     return args[i] === 'psql' ? args.slice(i) : null;
 }
 
@@ -10127,29 +9142,6 @@ function snowObjectParts(name: string): string[] | null {
     return parts as string[];
 }
 
-/** True when a statement's target is a schema, or an object in a schema, named fully inside one of the `allowed` databases. */
-function inDevDatabase(target: { kind: string; parts: string[] }, allowed: Set<string>): boolean {
-    const needed = target.kind === 'schema' ? 2 : target.kind === 'database' ? 0 : 3;
-    return needed !== 0 && target.parts.length === needed && allowed.has(target.parts[0]);
-}
-
-const SNOW_SECOND_NAME = new RegExp(String.raw`^${SNOW_OBJECT_NAME}(?=\s|$)`);
-const STREAM_SOURCE = /\s(?:ON\s+(?:(?:(?:EXTERNAL|DYNAMIC|ICEBERG|EVENT)\s+)?TABLE|VIEW|STAGE)|CLONE)\s+/i;
-const ALTER_DESTINATION = /\b(?:SWAP\s+WITH|RENAME\s+TO)\b\s*/i;
-
-function devStatementTargets(st: FoundStatement, target: { kind: string; parts: string[] }, allowed: Set<string>): boolean {
-    if (!inDevDatabase(target, allowed)) return false;
-    // Creating the first stream can enable change tracking on its source.
-    const stream = target.kind === 'stream' && /^CREATE\b/i.test(st.skeleton);
-    const clause = stream ? STREAM_SOURCE.exec(st.skeleton) : /^ALTER\b/i.test(st.skeleton) && ALTER_DESTINATION.exec(st.skeleton);
-    if (!clause) return !stream;
-    const rest = st.text.slice(clause.index + clause[0].length);
-    const name = SNOW_SECOND_NAME.exec(rest)?.[1];
-    if (!name || (!stream && name.length !== rest.length)) return false;
-    const parts = snowObjectParts(name);
-    return parts !== null && inDevDatabase({ kind: target.kind, parts }, allowed);
-}
-
 const DBT_WRITE_SUBCOMMANDS = new Set(['run', 'build', 'seed', 'snapshot', 'clone', 'retry', 'run-operation']);
 // dbt's global options (dbt-core cli/main.py global_flags, params.py) that take a value; the subcommand-only ones that
 // dbt also accepts there are kept for older versions.
@@ -10235,14 +9227,6 @@ function dbtProjectRoot(dir: string): string | null {
         if (existsSync(join(d, 'dbt_project.yml'))) return d;
         if (dirname(d) === d) return null;
     }
-}
-
-/**
- * Whether a dbt test step may store its failures in tables. Any test, or the project, can turn store_failures on in
- * config the guard doesn't read, so only an explicit --no-store-failures rules it out.
- */
-function dbtStoresFailures(cmd: ResolvedCommand): boolean {
-    return !cmd.args.includes('--no-store-failures');
 }
 
 /** Whether the line exports a name `name` matches, or turns on allexport, before a step could inherit it. */
@@ -10490,15 +9474,14 @@ function unresolvedSnowConnectionFix(cmd: ResolvedCommand, reason: string): stri
 }
 
 /** What a write statement does, for its card. */
-function writeEffect(st: { pattern: string; text: string }, dialect: string, held = false): SqlEffect {
+function writeEffect(st: { pattern: string; text: string }, dialect: string): SqlEffect {
     const target = writeTarget(st.text);
     const object = target ? target.parts.join('.') : null;
     return {
         title: `${st.pattern} in ${dialect}${object ? ` ${object}` : ''}`,
-        effect: held ? `Runs ${st.pattern}${object ? ` on ${code(object)}` : ''}: ${code(clip(oneLine(st.text), 160))}.`
-            : `Runs ${st.pattern}${object ? ` on ${code(object)}` : ''}, on a target the guard can't prove is dev: ${code(clip(oneLine(st.text), 160))}.`,
+        effect: `Runs ${st.pattern}${object ? ` on ${code(object)}` : ''}, on a target the guard can't prove is dev: ${code(clip(oneLine(st.text), 160))}.`,
         plain: `Changes ${object ? code(object) : 'data'} with ${st.pattern}`,
-        note: held ? '(held for how the step is written)' : "(a target the guard can't prove is dev)",
+        note: "(a target the guard can't prove is dev)",
     };
 }
 
@@ -11005,7 +9988,7 @@ function databasePlace(cmd: ResolvedCommand, dialect: string): string {
     return db || servers.length || hidden ? `in the ${dialect} database${db ? ` ${code(db)}` : ''}${on}${named}` : `in a ${dialect} database`;
 }
 
-function sqlStep(dialect: string, cmd: ResolvedCommand, held?: string): StepCard {
+function sqlStep(dialect: string, cmd: ResolvedCommand): StepCard {
     // psql may read a backslash command as running to the end of its line, which the gate also checks; a statement
     // only that reading finds was guessed at, not parsed.
     const snowRead = (t: string) => {
@@ -11112,7 +10095,7 @@ function sqlStep(dialect: string, cmd: ResolvedCommand, held?: string): StepCard
                 if (egressIn(st.text) || fileArgs.has(st.text.trim()) || textKeys.has(textKey(st.text)) || (byObject !== null && objectKeys.has(byObject))) continue;
                 textKeys.add(textKey(st.text));
                 if (byObject !== null) objectKeys.add(byObject);
-                writes.push(writeEffect(st, dialect, held !== undefined));
+                writes.push(writeEffect(st, dialect));
             }
             return;
         }
@@ -11126,7 +10109,7 @@ function sqlStep(dialect: string, cmd: ResolvedCommand, held?: string): StepCard
             if (byObject !== null && destructiveElsewhere.has(byObject) && !statements.some(s => s.reading === reading && objectKey(s.text) === byObject)) continue;
             textKeys.add(textKey(st.text));
             if (byObject !== null) objectKeys.add(byObject);
-            writes.push(writeEffect(st, dialect, held !== undefined));
+            writes.push(writeEffect(st, dialect));
         }
     });
     const effects = [...egress, ...statements.map(st => st.effect), ...writes];
@@ -11144,7 +10127,6 @@ function sqlStep(dialect: string, cmd: ResolvedCommand, held?: string): StepCard
     const plain = first
         ? `${first.plain} ${databasePlace(cmd, dialect)}${first.note ? ` ${first.note}` : ''}${more}`
         : `Runs ${dialect} commands the guard couldn't fully check ${databasePlace(cmd, dialect)}, so it can't say what they change`;
-    if (held !== undefined) lines.push(held);
     const undo = cardUndo(effects, egress, dialect === 'Snowflake' ? 'account' : 'database');
     lines.push(undo ? `Undo: ${undo.undo}` : dialect === 'Snowflake'
         ? 'Undo: only through Snowflake Time Travel or UNDROP, and only within the retention window.'
@@ -11605,7 +10587,6 @@ const GENERIC_EFFECTS: Record<string, [effect: string, loss: string]> = {
     render: ['Changes the Render service, database or job named in the step below, which is not listed as dev, so treat it as production.', "some changes, such as a deleted database, can't be undone"],
 };
 
-/** A held Render read's card: it says the step reads, why it is held, and whether its target is listed as dev. */
 /** The resource ids a render step names, split by whether the dev list holds them. */
 function renderListing(cmd: ResolvedCommand): { on: string[]; off: string[] } {
     const listed = new Set(currentDevScope()?.render?.resources ?? []);
@@ -11620,8 +10601,7 @@ type RenderTargetClaim = { kind: 'dev' | 'mixed' | 'unproven' | 'unlisted'; on: 
 
 /**
  * What a step's card may say about the dev list. `dev` (or `mixed`) needs the step's one target to be a listed id that
- * the command provably acts on (a `proof` command, or a read `renderDevRead` knows), with nothing on the line able to
- * send it elsewhere; `unlisted` needs no listed id, or such a target that is unlisted. Every other form is `unproven`.
+ * the command provably acts on, with nothing on the line able to send it elsewhere; `unlisted` needs no listed id, or such a target that is unlisted. Every other form is `unproven`.
  */
 function renderTargetClaim(cmd: ResolvedCommand): RenderTargetClaim {
     const { on, off } = renderListing(cmd);
@@ -11629,7 +10609,7 @@ function renderTargetClaim(cmd: ResolvedCommand): RenderTargetClaim {
     if (cmd.name === 'render') {
         const literal = renderLiteralArgs(cmd);
         const named = new Set(renderResourceIds(literal));
-        target = renderProvenTarget({ ...cmd, args: literal }, r => named.has(r)) ?? renderDevRead(literal, named) ?? undefined;
+        target = renderProvenTarget({ ...cmd, args: literal }, r => named.has(r)) ?? (literal.includes('--') ? undefined : renderPsqlArgs(literal)?.find(a => RENDER_RESOURCE_ID_RE.test(a)));
     }
     if (!on.length || (target !== undefined && RENDER_RESOURCE_ID_RE.test(target) && !on.includes(target))) return { kind: 'unlisted', on, off };
     const proven = target !== undefined && on.includes(target) && !cmd.args.some(a => a.includes('\\'))
@@ -11655,18 +10635,6 @@ function renderChangeEffect(cmd: ResolvedCommand): [effect: string, loss: string
     }
 }
 
-function renderReadEffect(cmd: ResolvedCommand, reason: string): [effect: string, loss: string] {
-    const { kind, on, off } = renderTargetClaim(cmd);
-    const where = kind === 'dev' ? ' Its target is listed as dev.'
-        : kind === 'mixed' ? ` Treat it as production: ${listedNames(off)} not listed as dev, though ${listedNames(on)}.`
-        : kind === 'unproven' ? " The guard can't confirm which resource it reads, so treat it as production."
-        : on.length || off.length ? ' Its target is not listed as dev, so treat it as production.' : '';
-    const why = reason.includes('interactive menu')
-        ? 'with no plain output (-o json, yaml or text) it can open an interactive menu that deploys'
-        : "the guard can't account for every word on the line, so it can't rule out a different command";
-    return [`Reads from Render. It is held because ${why}.${where}`, 'approve it only if the step below is the read it looks like'];
-}
-
 /** An interpreter step that reaches a database: what it does. How it could have run without a card goes once, at the card's end. */
 function interpreterDbEffect(cmd: ResolvedCommand, reason: string): [effect: string, loss: string] {
     const fix = interpreterDbFix(interpreterOf(cmd)?.name ?? cmd.name);
@@ -11677,14 +10645,8 @@ function genericStep(cmd: ResolvedCommand, reason: string): StepCard {
     const verbs = cmd.args.filter(a => /^[a-z][\w:-]*$/i.test(a)).slice(0, 2);
     const run = code([cmd.name, ...verbs].join(' '));
     const targets = flagValues(cmd.args, ['-target']);
-    const onDev = cmd.name === 'render' && reason.startsWith(RENDER_DEV_HOLD);
-    // A hold for SQL that reaches past the listed database says what it reaches.
-    const beyond = onDev ? /: ((?:its SQL acts outside|it changes roles or objects)[\s\S]*?)\.?$/.exec(reason)?.[1] : undefined;
-    const described: [effect: string, loss: string] | undefined = onDev
-        ? [beyond ? `Runs SQL on the Render dev resource named in the step below, and ${beyond}.` : 'Changes the Render dev resource named in the step below.', "some changes, such as a deleted database, can't be undone"]
-        : cmd.name === 'render' && reason.includes(RENDER_READ_HOLD)
-        ? renderReadEffect(cmd, reason)
-        : cmd.name === 'render' && reason.startsWith(SQL_EGRESS)
+    const described: [effect: string, loss: string] | undefined =
+        cmd.name === 'render' && reason.startsWith(SQL_EGRESS)
         ? [`Sends data out of the Render database named in the step below: ${clip(reason.slice(SQL_EGRESS.length + 2), 400)}`, "data that has left the database can't be called back"]
         : cmd.name === 'render'
         ? renderChangeEffect(cmd)
@@ -11893,7 +10855,7 @@ const SNOW_LOGIN_VARIABLE = /^(?:HOME|XDG_CONFIG_HOME|SNOWFLAKE_\w*)$/;
 const MOVES_SESSION = String.raw`\b(?:(?:USE|CREATE)\s+(?:TRANSIENT\s+)?(?:DATABASE\s+("[^"]+"|[\w$]+)|SCHEMA\s+("[^"]+"|[\w$]+)\s*\.)|USE\s+(?!(?:DATABASE|SCHEMA|ROLE|WAREHOUSE|SECONDARY)\b)("[^"]+"|[\w$]+))`;
 
 // A statement that changes who runs the SQL or on what, never the database.
-const USES_ROLE = String.raw`USE\s+(?:ROLE|WAREHOUSE)\s+(?:"[^"]+"|[\w$]+)\s*;\s*`;
+const USES_ROLE = String.raw`USE\s+(?:ROLE|WAREHOUSE)\s+(?:"[^"]+"|[\w$]+)\s*(?:;\s*)+`;
 
 /** The databases a Snowflake session may be in: the configured one, unless a USE comes first (after its role and warehouse), and each one USE and CREATE name. */
 function sessionDatabases(sql: string, configured: string): string[] {
@@ -12013,10 +10975,10 @@ function onlyListedRender(cmd: ResolvedCommand): boolean {
     if (sql.some(t => /\\c(?:onnect)?(?![a-z])/.test(t))) return false;
     if (client) return servers!.every(s => LOCAL_SERVER.test(s) || isListedPgHost(s, [...listed])) && !LIBPQ_REDIRECT_ENV.some(k => LIVE_LOCAL_PG_HOST.env[k] !== undefined);
     if (cmd.name === 'render') {
+        if (renderPsqlTexts(cmd) === null) return listed.has(renderDeleted(cmd.args) ?? '');
         const tail = cmd.args.indexOf('--');
         const own = tail < 0 ? cmd.args : cmd.args.slice(0, tail);
-        const shell = renderPsqlTexts(cmd) !== null;
-        const operands = shell ? own.filter((a, i) => !a.startsWith('-') && a !== 'psql' && !/^(?:-[co]|--(?:command|output))$/.test(own[i - 1] ?? '')) : renderShape(own)?.operands ?? [];
+        const operands = own.filter((a, i) => !a.startsWith('-') && a !== 'psql' && !/^(?:-[co]|--(?:command|output))$/.test(own[i - 1] ?? ''));
         const beyond = tail < 0 ? [] : pgServers(cmd, cmd.args.slice(tail + 1));
         return operands.length > 0 && operands.every(o => listed.has(o)) && !!beyond?.every(s => LOCAL_SERVER.test(s));
     }
@@ -12107,13 +11069,12 @@ function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null): H
 }
 
 // How the other checks say a step deletes or overwrites something. A DuckDB or SQLite file is the session's own.
-const DESTROYS = /\bDestructive (?!(?:DuckDB|SQLite) SQL)|(?:Pulumi|CDK) destroy|permanently deletes|names a disk device|--force rewrites remote history|--mirror force-updates/;
+const DESTROYS = /\bDestructive (?!(?:DuckDB|SQLite) SQL)|(?:Pulumi|CDK) destroy|permanently deletes|names a disk device|--force rewrites remote history|force-updat(?:es|ing)/;
 
-/** Of the steps the checks call destructive, those that lose nothing: a container, a cache or token withdrawn, a dry run. */
+/** Of the steps the checks call destructive, those that lose nothing: a cache or token withdrawn, a dry run. */
 function losesNothing(cmd: ResolvedCommand): boolean {
     if (cmd.name === 'kubectl') return false;
     if (cmd.args.some(a => /^--dry-?run(?:=(?:client|server|true))?$/.test(a))) return true;
-    if (cmd.name === 'docker') return cmd.args[0] !== 'volume' && !cmd.args.some(a => /^(?:--volumes|-[a-z]*v[a-z]*)$/.test(a));
     if (cmd.name === 'cf' || cmd.name === 'cloudflare') return /^(?:purge-cache|invalidate|revoke[\w-]*)$/.test(cmd.args.find(a => CF_DESTRUCTIVE_VERB.test(a)) ?? '');
     const push = cmd.name === 'git' && cmd.args[gitSubcommandIndex(cmd.args)] === 'push' ? pushArgsWithoutValues(cmd.args.slice(gitSubcommandIndex(cmd.args) + 1)) : [];
     return hasShortFlag(push, 'n', GIT_PUSH_SHORT_VALUE_FLAGS);
@@ -12131,19 +11092,18 @@ function holdOf(cmd: ResolvedCommand, reason: string, dirs: string[] | null, run
     const dbt = dbtCommandOf(cmd);
     if (dbt) return dbtHold(dbt, reason, dirs);
     if (interpreterOf(cmd)) return codeHold(cmd);
-    if (cmd.name === 'render') return cmd.args.includes('delete') || (cmd.args.includes('create') && cmd.args.some(a => /^(?:services|postgres|pg|keyvalues|kv)$/.test(a))) ? 'approve' : null;
+    if (cmd.name === 'render') return renderChangeReason(cmd) === null ? null : 'approve';
     // With no name or pattern trash-rm only prints its usage.
     if (cmd.name === 'trash-rm' && !cmd.args.some(a => !a.startsWith('-'))) return null;
     if (cmd.name === 'supabase') return cmd.args[0] === 'db' && !cmd.args.some(a => /^--(?:linked|db-url)/.test(a)) ? null : 'approve';
     if (losesNothing(cmd)) return null;
-    if (cmd.name === 'git' && /remote ref \(/.test(reason)) return cmd.args.some(a => /^\+./.test(a)) ? 'approve' : null;
     return DESTROYS.test(reason) ? 'approve' : null;
 }
 
 /** For a step whose own words offer a way back: the refusal that names it, so nobody is asked to approve the loss. */
 function recoverableFix(cmd: ResolvedCommand, reason: string): string | null {
     if (/\bgit clean permanently/.test(reason)) return `${reason} List them with \`git clean -n\`, then move them to the trash with \`trash <path>\`, or set them aside with \`git stash push -u\`.`;
-    if (cmd.name === 'git' && /rewrites remote history|--mirror force-updates|remote ref \(/.test(reason)) {
+    if (cmd.name === 'git' && /rewrites remote history|force-updat(?:es|ing)/.test(reason)) {
         return 'Refused: a forced push drops commits for good. If the old tip matters, push it to another branch first; then use git push --force-with-lease, which stops when the remote holds work this copy has not seen.';
     }
     return null;
@@ -12161,7 +11121,7 @@ function unreadFix(cmd: ResolvedCommand): string {
 
 /**
  * Yield each command the gate decides on, with its reason, in order: gated by
- * checkGatedCommand, held by holdOf, and not exempted as a dev-scope, local scratch Postgres or lab target. evaluateBashCommand
+ * checkGatedCommand, held by holdOf, and not exempted as a local scratch Postgres or lab target. evaluateBashCommand
  * gates on the first; the description describes the same ones.
  */
 function* gatedSteps(
@@ -12271,24 +11231,6 @@ function* gatedSteps(
                 };
                 continue;
             }
-            const unknown = cmd.name === 'render' ? renderUnknownCommand(cmd.args) : null;
-            if (unknown !== null) {
-                yield {
-                    cmd, reason, outer, moves,
-                    fix: `\`render ${unknown}\` isn't a Render CLI command (Render CLI ${RENDER_CLI_VERSION}): the CLI errors, prints its help, or ignores the word. Check \`render --help\`, or use the Render REST API for reads.`,
-                };
-                continue;
-            }
-            const unknownFlag = cmd.name === 'render' ? renderUnknownFlag(cmd.args) : null;
-            if (unknownFlag !== null) {
-                yield { cmd, reason, outer, moves, fix: renderUnknownFlagFix(unknownFlag) };
-                continue;
-            }
-            const devExpansion = cmd === outer && cmd.name === 'render' ? renderDevExpansionFix(cmd) : null;
-            if (devExpansion !== null) {
-                yield { cmd, reason, outer, moves, fix: devExpansion };
-                continue;
-            }
             if ((cmd.name === 'snow' || cmd.name === 'psql') && (reason.includes(SQL_PATH_MISSING) || reason.includes(SQL_PATH_REPLACED))) {
                 yield { cmd, reason, outer, moves, fix: `${reason} Write the file in one call, then run it in the next with its path written out, and the guard reads it first.` };
                 continue;
@@ -12329,7 +11271,7 @@ function* gatedSteps(
                 : cmd.name === 'psql'
                     ? "psql SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -c. Write the SQL in -c with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: psql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask."
                     : "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: snow sql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask.";
-            yield { cmd, reason: cmd === outer ? snowDevHoldReason(cmd, commands, command, renderDevHoldReason(cmd, reason)) : reason, outer, moves, fix };
+            yield { cmd, reason, outer, moves, fix };
         }
     }
 }
@@ -12349,7 +11291,7 @@ export function describeGate(command: string, reason: string, cwd: string = curr
         if (commands[0]?.script) commands[0].script.cwd = cwd;
         const found = [...gatedSteps(commands, command, cwd, isLabSession(), false)];
         if (found.length === 0) return fallback;
-        const gated = [...found.filter(s => !heldRead(s)), ...found.filter(heldRead)];
+        const gated = found;
         const view = viewShell(command);
 
         const evaluated = (cmd: ResolvedCommand, unresolved: Set<string>): ResolvedCommand => {
@@ -12386,14 +11328,11 @@ export function describeGate(command: string, reason: string, cwd: string = curr
             const cmd = evaluated(raw, unresolved);
             const sqlDialect = SQL_CLIS[cmd.name] ?? (cmd.name === 'snow' && cmd.args[0] === 'sql' ? 'Snowflake' : null);
             const dirBefore = directoryBefore(raw, outer, moves);
-            const found = why.startsWith(OPERATOR_OVERRIDE_LEAD) ? operatorOverrideFlag(raw) : null;
-            const override = typeof found === 'string' ? found : null;
             const step: StepCard =
-                override ? overrideStep(cmd, override)
-                : sqlDialect ? sqlStep(sqlDialect, cmd, why.startsWith(SNOW_DEV_HOLD) ? why : undefined)
+                sqlDialect ? sqlStep(sqlDialect, cmd)
                 : dbtCommandOf(cmd) && dbtSubcommand(dbtCommandOf(cmd)!.args) !== 'run-operation' ? dbtStep(dbtCommandOf(cmd)!, dirBefore)
                 : cmd.name === 'git-clean' ? gitCleanStep({ ...cmd, args: ['clean', ...cmd.args] })
-                : cmd.name === 'git' && [GIT_EXEC_PATH_MOVED, GIT_NOT_OWN_COMMAND, GIT_RISKY_CONFIG].some(r => why.includes(r)) ? genericStep(cmd, why)
+                : cmd.name === 'git' && why.includes(GIT_NOT_OWN_COMMAND) ? genericStep(cmd, why)
                 : cmd.name === 'git' ? (cmd.args[gitSubcommandIndex(cmd.args)] === 'clean' ? gitCleanStep(cmd) : gitPushStep(cmd))
                 : cmd.name === 'aws' ? awsStep(cmd)
                 : genericStep(cmd, placedReason(raw, why));
@@ -12420,8 +11359,7 @@ export function describeGate(command: string, reason: string, cwd: string = curr
         if (commands.length > gated.length) {
             lines.push('', `Approving runs the whole command (${commands.length} steps), not only the step${gated.length > 1 ? 's' : ''} described here.`);
         }
-        const prodChange = (step: GatedStep): boolean => onProduction(step) && !heldRead(step);
-        const prodSteps = gated.filter(prodChange);
+        const prodSteps = gated.filter(onProduction);
         if (prodSteps.length && !lines[0].includes('treat it as production')) {
             const claims = prodSteps.map(step => renderTargetClaim(step.cmd).kind);
             lines.unshift(claims.every(kind => kind === 'dev')
@@ -13677,12 +12615,8 @@ export function* nanoclawGateSteps(...[command, reason, onStageError, toolUseId,
     return yield* gateRequestSteps(command, reason, { action, onStageError, toolUseId, ...describeGate(command, reason, cwd), onRefused });
 }
 
-const heldOnDev = (step: GatedStep): boolean => step.cmd === step.outer && renderDevHeld(step.cmd) !== null;
-
-const heldRead = (step: GatedStep): boolean => step.cmd.name === 'render' && step.reason.includes(RENDER_READ_HOLD);
-
 const onProduction = (step: GatedStep): boolean => step.reason.includes(CLIENT_PROGRAM_GATE)
-    || (!heldOnDev(step) && (step.cmd.name === 'render' || step.reason.includes(RENDER_CHANGE_REASON) || /\brender\b/.test(step.cmd.raw)));
+    || step.cmd.name === 'render' || step.reason.includes(RENDER_CHANGE_REASON) || /\brender\b/.test(step.cmd.raw);
 
 /**
  * Whether the gate needs an owner's or admin's click: a step that may change Render production, being a render step or
@@ -13693,7 +12627,7 @@ export function changesProduction(command: string, cwd: string = currentWorkingD
     try {
         const commands = extractCommands(command);
         if (commands[0]?.script) commands[0].script.cwd = cwd;
-        return [...gatedSteps(commands, command, cwd, isLabSession(), false)].some(step => onProduction(step) || (heldOnDev(step) && renderDeletesDatastore(step.cmd)));
+        return [...gatedSteps(commands, command, cwd, isLabSession(), false)].some(onProduction);
     } catch {
         return /\brender\b/.test(command);
     }

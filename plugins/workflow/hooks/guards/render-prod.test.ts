@@ -3,12 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { spawnSync } from 'child_process';
-
 import {
     DEV_SCOPE_FILE_ENV,
-    RENDER_CLI_TREE,
-    RENDER_CLI_VERSION,
     changesProduction,
     describeGate,
     evaluateBashCommand,
@@ -116,6 +112,8 @@ describe('a read whose command is complete before a variable needs no approval',
         ['a job listing with --output=', 'render jobs list ${SVC} --output=json'],
         ['logs for a service held in a variable', 'render logs -r $SVC --limit 20'],
         ['a database read', 'render postgres get $DB -o json'],
+        ['ids xargs adds to a listing', 'cat ids | xargs -n1 render deploys list -o json'],
+        ['a filter word after a global flag', 'render -o json logs --text delete'],
         ['help on a listing with no variable', 'render deploys list --help'],
     ])('%s', (_name, command) => {
         expect(verdict(command)).toBe('allow');
@@ -148,15 +146,6 @@ describe('words around a Render command', () => {
         ['local CLI state', 'render workspace bogus'],
     ])('a read stays allowed: %s', (_name, command) => {
         expect(verdict(command)).toBe('allow');
-    });
-
-    const live = spawnSync('render', ['--version'], { encoding: 'utf8' });
-    test.skipIf(/^render v(\S+)/m.exec(live.stdout ?? '')?.[1] !== RENDER_CLI_VERSION)('the tree matches the installed CLI of the pinned version', () => {
-        const out = spawnSync('bash', [join(import.meta.dir, '../../../../scripts/render-cli-tree.sh')], { encoding: 'utf8' });
-        expect(out.status).toBe(0);
-        const [version, ...paths] = out.stdout.trim().split('\n');
-        expect(version).toBe(RENDER_CLI_VERSION);
-        expect(paths).toEqual([...RENDER_CLI_TREE].sort());
     });
 });
 
@@ -352,6 +341,9 @@ describe('deleting, creating or destroying data on Render outside the dev list i
         ['a read followed by a write', `render psql ${PROD_DB} -c 'select 1; delete from accounts'`],
         ['SQL in psql arguments passed through', `render psql ${PROD_DB} -- -c 'delete from accounts'`],
         ['a help word given as a flag value', 'render postgres create --name --help --confirm'],
+        ['a help word that is an operand', 'render ea objects delete --yes -- reports/a.csv --help'],
+        ['a help word taken back', `render services delete ${PROD} --help --help=false`],
+        ['ids xargs adds to a delete', 'cat ids | xargs render services delete'],
     ])('%s', (_label, command) => {
         expect(verdict(command)).toBe('gate');
         expect(changesProduction(command, '/tmp')).toBe(true);
