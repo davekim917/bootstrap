@@ -26,7 +26,7 @@ beforeAll(() => {
     writeFileSync(join(dir, 'dev-scope.local.json'), JSON.stringify({
         snowflake: [{ connection: 'wh_dev', databases: ['dev_db'] }, { connection: 'wh_prod', databases: ['dev_db'] }],
         render: { resources: ['dpg-aaaaaaaaaaaaaaaaaaaa-a', 'srv-aaaaaaaaaaaaaaaaaaaa'] },
-        databaseUrlVariables: { SHOP_DEV_URL: 'docs/logins.md' },
+        databaseUrlVariables: { SHOP_DEV_URL: { database: 'shop_dev', shown: 'docs/logins.md' } },
     }));
     mkdirSync(join(dir, '.dbt'));
     mkdirSync(join(dir, 'models'));
@@ -271,11 +271,20 @@ describe('a variable the owner lists as dev', () => {
         expect(v.reason).toContain(hint);
     });
 
-    test.each(['PGHOST', 'PGSERVICE'])('does not count while %s is set in the environment', name => {
+    test.each([
+        ['PGHOST', 'db.example', 'PGHOST is set in this environment'],
+        ['PGSERVICE', 'shop', 'PGSERVICE is set in this environment'],
+        ['SHOP_DEV_URL', 'postgres://app@db.example/shop', "doesn't name the database it is listed for, shop_dev"],
+        ['SHOP_DEV_URL', 'postgres://app@db.example/shop_dev?dbname=shop', "doesn't name the database it is listed for, shop_dev"],
+        ['SHOP_DEV_URL', 'postgres://app@db.example', "doesn't name the database it is listed for, shop_dev"],
+        ['SHOP_DEV_URL', 'postgres://app@db.example/shop_dev', ''],
+    ])('with %s=%s in the environment', (name, value, hint) => {
         const before = process.env[name];
-        process.env[name] = 'elsewhere';
+        process.env[name] = value;
         try {
-            expect(verdict(STEP).reason).toContain(`${name} is set in this environment`);
+            const v = verdict(STEP);
+            expect(v.action).toBe(hint ? 'block' : 'allow');
+            expect(v.reason ?? '').toContain(hint);
         } finally {
             if (before === undefined) delete process.env[name];
             else process.env[name] = before;
