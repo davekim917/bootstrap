@@ -15,7 +15,7 @@ import {
 /**
  * LAB-SCOPED EXEMPTION.
  *
- * Two predicates must BOTH hold for a tier-2 gate to become an allow:
+ * Two predicates must BOTH hold for a step that needs approval to run without it:
  *   1. lab session  — NANOCLAW_INSTRUCTIONS_PROFILE === 'lab'
  *   2. lab target   — the resolved command names a LAB-* or configured extra repo
  *                     under the configured lab org, a `lab-`/`lab_` database, or
@@ -25,7 +25,7 @@ import {
  * point BOOTSTRAP_LAB_SCOPE_FILE at a fixture naming a fictional org.
  *
  * The three-way matrix below is the contract: lab+lab allows, lab+prod holds,
- * prod-session+lab holds. Tier 1 (the hard blocks) is never exempted.
+ * prod-session+lab holds. Refusals, a forced push included, are never exempted.
  */
 
 const PROFILE = 'NANOCLAW_INSTRUCTIONS_PROFILE';
@@ -87,12 +87,14 @@ writeFileSync(join(LAB_NAMED_WORKTREE, '.git'), `gitdir: ${SIBLING_WORKTREE_DIR}
 symlinkSync(join(SIBLING, '.git'), join(LAB_CLONE, 'shared'));
 afterAll(() => rmSync(CHECKOUTS, { recursive: true, force: true }));
 
+// A forced push is refused wherever it goes, so its target decides nothing about the verdict.
+const FORCED_PUSH = /\bgit\b.* push (?:-f|--force|\S+ \+)/;
+
 // (command, cwd) pairs whose target IS a lab target.
 const LAB_TARGETS: Array<[string, string]> = [
   // git — bare remote resolved through a lab worktree checkout
   ['git push --force origin main', LAB_WORKTREE],
   ['git push -f', LAB_WORKTREE],
-  ['git push origin --delete scratch', LAB_WORKTREE],
   ['git push origin +main', LAB_WORKTREE],
   // git — explicit lab URL, cwd irrelevant
   ['git push --force https://github.com/Lab-Org/LAB-APP.git main', '/tmp'],
@@ -121,6 +123,11 @@ const LAB_TARGETS: Array<[string, string]> = [
   ['render postgres delete lab-app-db', '/tmp'],
   // gh — LAB-* repos only
   ['gh repo delete Lab-Org/LAB-APP --yes', '/tmp'],
+];
+
+// Lab targets of steps nobody has to approve.
+const UNHELD_LAB_TARGETS: Array<[string, string]> = [
+  ['git push origin --delete scratch', LAB_WORKTREE],
   // git config — a write that lands in a lab clone's own config, wherever it is run from
   ['git config alias.st status', LAB_CLONE],
   [`git config --file ${LAB_CLONE}/.git/config alias.st status`, '/tmp'],
@@ -169,8 +176,14 @@ const NON_LAB_TARGETS: Array<[string, string]> = [
   ['gh repo delete Lab-Org/APP --yes', LAB_WORKTREE],
   // other platform CLIs are not in the exemption at all
   ['fly apps destroy lab-app-api', LAB_WORKTREE],
-  ['kubectl delete deployment lab-app-api', LAB_WORKTREE],
   ['aws s3 rb s3://lab-app --force', LAB_WORKTREE],
+  // a program from a moved exec path can act on any checkout
+  ['GIT_EXEC_PATH=/tmp/x git push --force origin main', LAB_CLONE],
+];
+
+// Steps that are not lab targets and that nobody has to approve.
+const UNHELD_NON_LAB_TARGETS: Array<[string, string]> = [
+  ['kubectl delete deployment lab-app-api', LAB_WORKTREE],
   // config every repository reads belongs to the user or the machine, not to a lab repository
   ["git config --global core.sshCommand 'ssh -i key'", LAB_CLONE],
   ['git config --system alias.st status', LAB_CLONE],
@@ -200,9 +213,8 @@ const NON_LAB_TARGETS: Array<[string, string]> = [
   [`git --git-dir=${SIBLING}/.git remote add --mirror=push lab https://github.com/Lab-Org/LAB-APP`, LAB_CLONE],
   // no repository there to write to
   ['git config alias.st status', LAB_WORKTREE],
-  // an alias, or a program from a moved exec path, can act on any checkout
+  // an alias can act on any checkout
   [`git -C ${LAB_CLONE} sync`, LAB_CLONE],
-  ['GIT_EXEC_PATH=/tmp/x git push --force origin main', LAB_CLONE],
   // a clone writes into the checkout it makes, whatever its source
   [`git clone -c alias.st=status https://github.com/Lab-Org/LAB-APP.git ${CHECKOUTS}/worktrees/APP2`, LAB_CLONE],
   [`git clone --mirror https://github.com/Lab-Org/LAB-APP.git ${CHECKOUTS}/worktrees/APP-MIRROR`, LAB_CLONE],
@@ -243,13 +255,13 @@ describe('predicate 1 — lab session', () => {
 });
 
 describe('predicate 2 — lab target (pure; independent of the session)', () => {
-  for (const [command, cwd] of LAB_TARGETS) {
+  for (const [command, cwd] of [...LAB_TARGETS, ...UNHELD_LAB_TARGETS]) {
     test(`matches: ${command}`, () => {
       const cmds = extractCommands(command);
       expect(cmds.some(c => labTargetOf(c, cwd) !== null)).toBe(true);
     });
   }
-  for (const [command, cwd] of NON_LAB_TARGETS) {
+  for (const [command, cwd] of [...NON_LAB_TARGETS, ...UNHELD_NON_LAB_TARGETS]) {
     test(`does not match: ${command}`, () => {
       const cmds = extractCommands(command);
       expect(cmds.some(c => labTargetOf(c, cwd) !== null)).toBe(false);
@@ -257,8 +269,8 @@ describe('predicate 2 — lab target (pure; independent of the session)', () => 
   }
 });
 
-describe('lab session + lab target → allow', () => {
-  for (const [command, cwd] of LAB_TARGETS) {
+describe('lab session + lab target → allow, except what is refused everywhere', () => {
+  for (const [command, cwd] of [...LAB_TARGETS, ...UNHELD_LAB_TARGETS].filter(([c]) => !FORCED_PUSH.test(c))) {
     test(`allows: ${command}`, () => {
       inLab();
       expect(evaluateBashCommand(command, { cwd }).action).toBe('allow');
@@ -299,52 +311,24 @@ describe('lab session + lab target → allow', () => {
     expect(evaluateBashCommand(command, { cwd: LAB_WORKTREE }).action).toBe('gate');
   });
 
-  test('a step xargs runs under env -C takes its target from that directory', () => {
-    inLab();
-    const prod = 'xargs -a /dev/null env -C /prod/repo git push --force origin main';
-    expect(evaluateBashCommand(prod, { cwd: LAB_WORKTREE }).action).toBe('gate');
-    const viaShell = "xargs -a /dev/null env -C /prod/repo sh -c 'git push --force origin main'";
-    expect(evaluateBashCommand(viaShell, { cwd: LAB_WORKTREE }).action).toBe('gate');
-    const runtime = "printf '%s\\n' 'push --force https://github.com/Prod-Org/APP.git main' | xargs git";
-    expect(evaluateBashCommand(runtime, { cwd: LAB_WORKTREE }).action).toBe('gate');
-    const lab = `xargs -a /dev/null -I{} env -C ${LAB_WORKTREE} git push --force origin main`;
-    expect(evaluateBashCommand(lab, { cwd: '/tmp' }).action).toBe('allow');
-  });
-
-  test('a step holding a word xargs reads or find matches gets no lab exemption', () => {
-    inLab();
-    // Appended words are only known at run time, so the target they may name is too.
-    expect(evaluateBashCommand(`xargs -a /dev/null env -C ${LAB_WORKTREE} git push --force origin main`, { cwd: '/tmp' }).action).toBe('gate');
-    // -execdir, or a cd to a match, runs it in a directory only the matches decide.
-    expect(evaluateBashCommand('find / -name .git -execdir git clean -fdx \\;', { cwd: LAB_WORKTREE }).action).toBe('gate');
-    expect(evaluateBashCommand("find / -name .git -exec sh -c 'cd \"$1\"; git clean -fdx' _ {} \\;", { cwd: LAB_WORKTREE }).action).toBe('gate');
-  });
-
-  test('git clean is exempt only in a lab work tree, whatever its words name', () => {
-    inLab();
-    expect(evaluateBashCommand('git clean -fd -e lab-org/LAB-X .', { cwd: PROD_WORKTREE }).action).toBe('gate');
-    expect(evaluateBashCommand(`GIT_WORK_TREE=${PROD_WORKTREE} git clean -fd`, { cwd: LAB_WORKTREE }).action).toBe('gate');
-    expect(evaluateBashCommand('git clean -fd', { cwd: LAB_WORKTREE }).action).toBe('allow');
-    expect(evaluateBashCommand(`export GIT_WORK_TREE=${PROD_WORKTREE}; git clean -fd`, { cwd: LAB_WORKTREE }).action).toBe('gate');
-    expect(evaluateBashCommand(`export GIT_DIR=${PROD_WORKTREE}/.git; git clean -fd`, { cwd: LAB_WORKTREE }).action).toBe('gate');
-    expect(evaluateBashCommand(`export GIT_WORK_TREE=${PROD_WORKTREE}; GIT_WORK_TREE=${LAB_WORKTREE} git clean -fd`, { cwd: LAB_WORKTREE }).action).toBe('allow');
-  });
-
-  test('a cd before a step xargs or find runs moves its target', () => {
-    inLab();
-    const inScript = "printf x | xargs sh -c 'cd /prod/repo; git push --force origin main'";
-    expect(evaluateBashCommand(inScript, { cwd: LAB_WORKTREE }).action).toBe('gate');
-    const before = 'cd /prod/repo && find . -maxdepth 0 -exec git push --force origin main \\;';
-    expect(evaluateBashCommand(before, { cwd: LAB_WORKTREE }).action).toBe('gate');
-    const topLevel = 'cd /prod/repo && git push --force origin main';
-    expect(evaluateBashCommand(topLevel, { cwd: LAB_WORKTREE }).action).toBe('gate');
-    const unknown = 'cd "$REPO" && git push --force origin main';
-    expect(evaluateBashCommand(unknown, { cwd: LAB_WORKTREE }).action).toBe('gate');
-    const intoLab = `cd ${LAB_WORKTREE}/src && git push --force origin main`;
-    expect(evaluateBashCommand(intoLab, { cwd: LAB_WORKTREE }).action).toBe('allow');
-    const scriptIntoLab = `printf x | xargs sh -c 'cd ${LAB_WORKTREE}; git push --force origin main'`;
-    expect(evaluateBashCommand(scriptIntoLab, { cwd: LAB_WORKTREE }).action).toBe('allow');
-  });
+  for (const command of [
+    ...LAB_TARGETS.map(([c]) => c).filter(c => FORCED_PUSH.test(c)),
+    'git clean -fd',
+    `GIT_WORK_TREE=${PROD_WORKTREE} git clean -fd`,
+    'xargs -a /dev/null env -C /prod/repo git push --force origin main',
+    "xargs -a /dev/null env -C /prod/repo sh -c 'git push --force origin main'",
+    `xargs -a /dev/null -I{} env -C ${LAB_WORKTREE} git push --force origin main`,
+    "find / -name .git -exec sh -c 'cd \"$1\"; git clean -fdx' _ {} \\;",
+    'find / -name .git -execdir git clean -fdx \\;',
+    "printf x | xargs sh -c 'cd /prod/repo; git push --force origin main'",
+    'cd /prod/repo && find . -maxdepth 0 -exec git push --force origin main \\;',
+    'cd "$REPO" && git push --force origin main',
+  ]) {
+    test(`refused in a lab checkout too: ${command}`, () => {
+      inLab();
+      expect(evaluateBashCommand(command, { cwd: LAB_WORKTREE }).action).toBe('block');
+    });
+  }
 
   test('inside xargs, a lab step does not exempt a later non-lab step', () => {
     inLab();
@@ -362,7 +346,7 @@ describe('lab session + non-lab target → unchanged', () => {
       inLab();
       const inside = evaluateBashCommand(command, { cwd }).action;
       expect(inside).toBe(outside);
-      expect(inside).toBe(REFUSED_NON_LAB_TARGETS.has(command) ? 'block' : 'gate');
+      expect(inside).toBe(REFUSED_NON_LAB_TARGETS.has(command) || FORCED_PUSH.test(command) ? 'block' : 'gate');
     });
   }
 
@@ -401,12 +385,6 @@ describe('tier 1 is never exempted, lab or not', () => {
       expect(evaluateBashCommand(command, { cwd: LAB_WORKTREE }).action).toBe('block');
     });
   }
-
-  test('dd stays gated in a lab session', () => {
-    inLab();
-    expect(evaluateBashCommand('dd if=/dev/zero of=/workspace/worktrees/LAB-APP/f', { cwd: LAB_WORKTREE }).action)
-      .toBe('gate');
-  });
 });
 
 describe('non-lab session + lab target → unchanged', () => {
@@ -415,7 +393,7 @@ describe('non-lab session + lab target → unchanged', () => {
   for (const [command, cwd] of LAB_TARGETS) {
     test(`still not exempt: ${command}`, () => {
       outsideLab();
-      expect(evaluateBashCommand(command, { cwd }).action).toBe(NO_HOST.has(command) ? 'block' : 'gate');
+      expect(evaluateBashCommand(command, { cwd }).action).toBe(NO_HOST.has(command) || FORCED_PUSH.test(command) ? 'block' : 'gate');
     });
   }
 
@@ -431,15 +409,9 @@ describe('non-lab session + lab target → unchanged', () => {
   });
 });
 
-describe('cwd defaults to process.cwd() when the adapter has none', () => {
-  test('no cwd option and a non-lab process cwd → gate', () => {
-    inLab();
-    expect(evaluateBashCommand('git push --force origin main').action).toBe('gate');
-  });
-});
-
 describe('lab scope comes from local config and fails closed', () => {
-  const explicitLabUrl = 'git push --force https://github.com/lab-org/LAB-APP.git main';
+  const deleteLabRepo = 'gh repo delete lab-org/LAB-APP --yes';
+  const isLabPush = (url: string) => extractCommands(`git push --force ${url} main`).some(c => labTargetOf(c, '/tmp') !== null);
 
   function withScopeFile(path: string, body: () => void): void {
     const previous = process.env[LAB_SCOPE_FILE_ENV];
@@ -452,18 +424,17 @@ describe('lab scope comes from local config and fails closed', () => {
     }
   }
 
-  test('a missing config file means no lab org: explicit lab URLs stay gated', () => {
+  test('a missing config file means no lab org: a lab repo stays gated', () => {
     withScopeFile(join(scopeDir, 'absent.json'), () => {
       inLab();
-      expect(evaluateBashCommand(explicitLabUrl, { cwd: '/tmp' }).action).toBe('gate');
-      expect(evaluateBashCommand('gh repo delete lab-org/LAB-APP --yes', { cwd: '/tmp' }).action).toBe('gate');
+      expect(evaluateBashCommand(deleteLabRepo, { cwd: '/tmp' }).action).toBe('gate');
     });
   });
 
   test('an empty override disables any lab org rather than falling back', () => {
     withScopeFile('', () => {
       inLab();
-      expect(evaluateBashCommand(explicitLabUrl, { cwd: '/tmp' }).action).toBe('gate');
+      expect(evaluateBashCommand(deleteLabRepo, { cwd: '/tmp' }).action).toBe('gate');
     });
   });
 
@@ -472,32 +443,27 @@ describe('lab scope comes from local config and fails closed', () => {
     writeFileSync(bad, '{"org": "lab org with spaces"}');
     withScopeFile(bad, () => {
       inLab();
-      expect(evaluateBashCommand(explicitLabUrl, { cwd: '/tmp' }).action).toBe('gate');
+      expect(evaluateBashCommand(deleteLabRepo, { cwd: '/tmp' }).action).toBe('gate');
     });
   });
 
   test('extra repos are writable but never deletable without approval', () => {
     inLab();
-    expect(
-      evaluateBashCommand('git push --force https://github.com/lab-org/TEAM-WIKI.git main', { cwd: '/tmp' }).action,
-    ).toBe('allow');
+    expect(isLabPush('https://github.com/lab-org/TEAM-WIKI.git')).toBe(true);
     expect(evaluateBashCommand('gh repo delete lab-org/TEAM-WIKI --yes', { cwd: '/tmp' }).action).toBe('gate');
   });
 
   test('a dotted sibling of a lab repo is not that lab repo', () => {
     inLab();
     for (const repo of ['TEAM-WIKI.production', 'LAB-APP.prod', 'LAB-APP.git.bak']) {
-      expect(
-        evaluateBashCommand(`git push --force https://github.com/lab-org/${repo}.git main`, { cwd: '/tmp' }).action,
-      ).toBe('gate');
+      expect(isLabPush(`https://github.com/lab-org/${repo}.git`)).toBe(false);
+      expect(evaluateBashCommand(`gh repo delete lab-org/${repo} --yes`, { cwd: '/tmp' }).action).toBe('gate');
     }
-    expect(
-      evaluateBashCommand('git push --force https://github.com/lab-org/LAB-APP.git main', { cwd: '/tmp' }).action,
-    ).toBe('allow');
+    expect(isLabPush('https://github.com/lab-org/LAB-APP.git')).toBe(true);
+    expect(evaluateBashCommand(deleteLabRepo, { cwd: '/tmp' }).action).toBe('allow');
   });
 
   test('a lab org path on another host is not a lab repo', () => {
-    inLab();
     for (const url of [
       'https://example.com/lab-org/TEAM-WIKI.git',
       'https://example.com/lab-org/LAB-APP.git',
@@ -505,7 +471,7 @@ describe('lab scope comes from local config and fails closed', () => {
       'https://github.com.example.net/lab-org/LAB-APP.git',
       'git@example.com:lab-org/LAB-APP.git',
     ]) {
-      expect(evaluateBashCommand(`git push --force ${url} main`, { cwd: '/tmp' }).action).toBe('gate');
+      expect(isLabPush(url)).toBe(false);
     }
     for (const url of [
       'https://github.com/lab-org/LAB-APP',
@@ -513,7 +479,7 @@ describe('lab scope comes from local config and fails closed', () => {
       'ssh://git@ssh.github.com:443/lab-org/LAB-APP.git',
       'git@github.com:lab-org/LAB-APP.git',
     ]) {
-      expect(evaluateBashCommand(`git push --force ${url} main`, { cwd: '/tmp' }).action).toBe('allow');
+      expect(isLabPush(url)).toBe(true);
     }
   });
 
@@ -522,12 +488,12 @@ describe('lab scope comes from local config and fails closed', () => {
     writeFileSync(file, JSON.stringify({ org: 'lab-org1' }));
     withScopeFile(file, () => {
       inLab();
-      const url = 'git push --force https://github.com/lab-org1/LAB-APP.git main';
-      expect(evaluateBashCommand(url, { cwd: '/tmp' }).action).toBe('allow');
+      const command = 'gh repo delete lab-org1/LAB-APP --yes';
+      expect(evaluateBashCommand(command, { cwd: '/tmp' }).action).toBe('allow');
       const { atime, mtime } = statSync(file);
       writeFileSync(file, JSON.stringify({ org: 'lab-org2' }));
       utimesSync(file, atime, mtime);
-      expect(evaluateBashCommand(url, { cwd: '/tmp' }).action).toBe('gate');
+      expect(evaluateBashCommand(command, { cwd: '/tmp' }).action).toBe('gate');
     });
   });
 
@@ -536,9 +502,9 @@ describe('lab scope comes from local config and fails closed', () => {
     writeFileSync(other, JSON.stringify({ org: 'second-org' }));
     withScopeFile(other, () => {
       inLab();
-      expect(evaluateBashCommand(explicitLabUrl, { cwd: '/tmp' }).action).toBe('gate');
+      expect(evaluateBashCommand(deleteLabRepo, { cwd: '/tmp' }).action).toBe('gate');
       expect(
-        evaluateBashCommand('git push --force https://github.com/second-org/LAB-APP.git main', { cwd: '/tmp' }).action,
+        evaluateBashCommand('gh repo delete second-org/LAB-APP --yes', { cwd: '/tmp' }).action,
       ).toBe('allow');
     });
   });
@@ -572,13 +538,13 @@ describe('parseLabScope', () => {
 });
 
 describe('the approval description skips exempt steps', () => {
-  test('an exempt lab push is not described; the step that was gated is', () => {
+  test('an exempt lab step is not described; the step that was gated is', () => {
     inLab();
-    const command = 'git push -f https://github.com/lab-org/LAB-APP.git main && git push --delete https://github.com/example-corp/widget.git stale-branch';
+    const command = 'gh repo delete lab-org/LAB-APP --yes && gh repo delete example-corp/widget --yes';
     const verdict = evaluateBashCommand(command, { cwd: '/tmp' });
     expect(verdict.action).toBe('gate');
     const card = describeGate(command, verdict.reason!, '/tmp');
-    expect(card.label).toBe('Delete remote branch stale-branch on https://github.com/example-corp/widget.git');
-    expect(card.summary).not.toContain('LAB-APP.git main`');
+    expect(card.summary).toContain('example-corp/widget');
+    expect(card.label + card.summary).not.toContain('LAB-APP');
   });
 });

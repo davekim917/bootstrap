@@ -31,13 +31,17 @@ const HIDDEN: Array<[string, (stmt: string) => string]> = [
     ['a RESULTSET assignment', s => `BEGIN LET r RESULTSET := (${s}); RETURN TABLE(r); END;`],
     ['an ASYNC child job', s => `BEGIN ASYNC (${s}); AWAIT ALL; END;`],
     ["a // comment after a quoted '--'", s => `SELECT '--'; ${s.replace(' ', ' // note\n ')}`],
-    ['a || concatenation in EXECUTE IMMEDIATE', s => `EXECUTE IMMEDIATE '${s.slice(0, 4)}' || '${s.slice(4)}'`],
-    ['a nested || concatenation', s => `EXECUTE IMMEDIATE $$ BEGIN EXECUTE IMMEDIATE '${s.slice(0, 4)}' || '${s.slice(4)}'; END; $$`],
     ['nested doubled quotes', s => `EXECUTE IMMEDIATE 'EXECUTE IMMEDIATE ''${s}'''`],
     ['a CASE expression in a CASE condition', s => `BEGIN CASE WHEN CASE WHEN TRUE THEN TRUE ELSE FALSE END THEN ${s}; END CASE; END;`],
     ['a CASE expression in an IF condition', s => `BEGIN IF (CASE WHEN TRUE THEN 1 ELSE 0 END = 1) THEN ${s}; END IF; END;`],
     ['a RESULTSET declaration', s => `DECLARE r RESULTSET DEFAULT (${s}); BEGIN RETURN TABLE(r); END;`],
     ['a nested block after a label', s => `BEGIN <<inner>> BEGIN ${s}; END inner; END;`],
+];
+
+// SQL put together at run time, which the guard refuses rather than reads.
+const ASSEMBLED: typeof HIDDEN = [
+    ['a || concatenation in EXECUTE IMMEDIATE', s => `EXECUTE IMMEDIATE '${s.slice(0, 4)}' || '${s.slice(4)}'`],
+    ['a nested || concatenation', s => `EXECUTE IMMEDIATE $$ BEGIN EXECUTE IMMEDIATE '${s.slice(0, 4)}' || '${s.slice(4)}'; END; $$`],
     ['a hex escape in EXECUTE IMMEDIATE', s => `EXECUTE IMMEDIATE '\\x${s.charCodeAt(0).toString(16)}${s.slice(1)}'`],
     ['a unicode escape in EXECUTE IMMEDIATE', s => `EXECUTE IMMEDIATE '\\u00${s.charCodeAt(0).toString(16)}${s.slice(1)}'`],
     ['a // comment inside EXECUTE IMMEDIATE', s => `EXECUTE // note\n IMMEDIATE '${s.slice(0, 4)}' || '${s.slice(4)}'`],
@@ -58,17 +62,18 @@ describe('a destructive statement hidden behind scripting, comments or dynamic S
     );
 });
 
-describe('EXECUTE IMMEDIATE of SQL the guard cannot read is held', () => {
+describe('EXECUTE IMMEDIATE of SQL the guard cannot read is refused', () => {
     test.each([
-        ['BEGIN EXECUTE IMMEDIATE :stmt; END;'],
-        ['EXECUTE IMMEDIATE FROM @example_stage/job.sql'],
-        ["EXECUTE IMMEDIATE CONCAT('SEL', 'ECT 1')"],
-        ['BEGIN EXECUTE IMMEDIATE "STMT"; END;'],
-    ])('%s', (sql) => {
+        ...ASSEMBLED.flatMap(([how, wrap]) => DESTRUCTIVE.map(stmt => [`${how}: ${stmt}`, wrap(stmt)])),
+        ['an escaped newline', String.raw`EXECUTE IMMEDIATE 'SELECT 1;\nDROP TABLE example_db.core.orders'`],
+        ['a bind variable', 'BEGIN EXECUTE IMMEDIATE :stmt; END;'],
+        ['a staged file', 'EXECUTE IMMEDIATE FROM @example_stage/job.sql'],
+        ['a function call', "EXECUTE IMMEDIATE CONCAT('SEL', 'ECT 1')"],
+        ['a quoted identifier', 'BEGIN EXECUTE IMMEDIATE "STMT"; END;'],
+    ])('%s', (_how, sql) => {
         const result = evaluate(sql);
-        expect(result.action).toBe('gate');
-        expect(result.reason).toStartWith('Destructive');
-        expect(result.reason).toMatch(/^Destructive Snowflake SQL detected \(EXECUTE IMMEDIATE/);
+        expect(result.action).toBe('block');
+        expect(result.reason).toContain("can't read the SQL");
     });
 });
 
@@ -120,7 +125,7 @@ describe('a statement word inside a comment or literal passes, beside a backslas
     });
 });
 
-// Not destructive, but off a dev target a write takes the card every write does.
+// It overwrites rows, so it is held, by the rule for writes.
 test('an UPDATE with a WHERE on a positional parameter is a write, not a destructive statement', () => {
     const result = evaluate("UPDATE example_db.core.orders SET status = 'closed' WHERE id = $1 AND note LIKE '%\\\\%'");
     expect(result.action).toBe('gate');
@@ -138,10 +143,7 @@ describe('a statement after a literal or comment that holds ;, a comment marker,
         ["a // comment holding an apostrophe", "SELECT 1 // it's here\n; DROP TABLE example_db.core.orders"],
         ["a /* */ comment holding an apostrophe", "SELECT 1 /* it's */; TRUNCATE TABLE example_db.core.orders"],
         ['a backtick, which Snowflake does not quote with', 'SELECT `x; y` FROM t; DROP TABLE example_db.core.orders'],
-        ["an escaped newline in EXECUTE IMMEDIATE", String.raw`EXECUTE IMMEDIATE 'SELECT 1;\nDROP TABLE example_db.core.orders'`],
         ['an UPDATE whose only WHERE is inside a name holding $', 'UPDATE example_db.core.orders SET status = old$where$flag'],
-        ['a DROP between names holding $$', "EXECUTE IMMEDIATE 'BEGIN SELECT 1 AS a$$b; DROP TABLE example_db.core.orders; SELECT 1 AS c$$; END;'"],
-        ['the same at top level', 'SELECT 1 AS a$$b; DROP TABLE example_db.core.orders; SELECT 1 AS c$$;'],
     ])('%s', (_name, sql) => {
         const result = evaluate(sql);
         expect(result.action).toBe('gate');
@@ -150,19 +152,27 @@ describe('a statement after a literal or comment that holds ;, a comment marker,
     });
 });
 
-describe('a scripting statement too large to scan one start at a time holds, quickly', () => {
-    const cases: Array<[string, string]> = [
-        ['10,000 CASE branches', `BEGIN SELECT CASE ${'WHEN x = 1 THEN TRUNCATE(x, 2) '.repeat(10_000)}ELSE 0 END FROM t; END;`],
-        ['10,000 CASE branches each followed by a statement verb', `BEGIN SELECT CASE ${'WHEN x = 1 THEN ALTER '.repeat(10_000)}ELSE 0 END FROM t; END;`],
-        ['600 statement verbs after THEN', `BEGIN CASE WHEN TRUE THEN ${'UPDATE t SET a = 1 WHERE id = 1 ELSE '.repeat(600)}SELECT 1; END CASE; END;`],
+describe('a DROP that Snowflake reads as a statement and the guard cannot place is refused', () => {
+    test.each([
+        ['between names holding $$', "EXECUTE IMMEDIATE 'BEGIN SELECT 1 AS a$$b; DROP TABLE example_db.core.orders; SELECT 1 AS c$$; END;'"],
+        ['at top level', 'SELECT 1 AS a$$b; DROP TABLE example_db.core.orders; SELECT 1 AS c$$;'],
+    ])('%s', (_name, sql) => {
+        expect(evaluate(sql).action).toBe('block');
+    });
+});
+
+describe('a scripting statement too large to scan one start at a time is held or refused, quickly', () => {
+    const cases: Array<[string, string, 'gate' | 'block', string]> = [
+        ['10,000 CASE branches', `BEGIN SELECT CASE ${'WHEN x = 1 THEN TRUNCATE(x, 2) '.repeat(10_000)}ELSE 0 END FROM t; END;`, 'block', "can't read the SQL"],
+        ['10,000 CASE branches each followed by a statement verb', `BEGIN SELECT CASE ${'WHEN x = 1 THEN ALTER '.repeat(10_000)}ELSE 0 END FROM t; END;`, 'block', "can't read the SQL"],
+        ['600 statement verbs after THEN', `BEGIN CASE WHEN TRUE THEN ${'UPDATE t SET a = 1 WHERE id = 1 ELSE '.repeat(600)}SELECT 1; END CASE; END;`, 'gate', 'SQL too complex to scan'],
     ];
-    test.each(cases)('%s', (_name, sql) => {
+    test.each(cases)('%s', (_name, sql, action, why) => {
         const started = performance.now();
         const result = evaluate(sql);
         expect(performance.now() - started).toBeLessThan(1000);
-        expect(result.action).toBe('gate');
-        expect(result.reason).toStartWith('Destructive');
-        expect(result.reason).toContain('SQL too complex to scan');
+        expect(result.action).toBe(action);
+        expect(result.reason).toContain(why);
     });
 });
 
@@ -181,12 +191,12 @@ describe('snow SQL is read as Snowflake runs it: block comments dropped, both si
     });
 
     test.each([
-        ['an insert split by a block comment', 'INS/**/ERT INTO example_db.core.orders SELECT 1'],
+        ['an update split by a block comment', "UP/**/DATE example_db.core.orders SET status = 'closed' WHERE id = 1"],
         ['a write after the flow operator', "SELECT 1 AS id ->> UPDATE example_db.core.orders SET status = 'closed' WHERE id = 1"],
     ])('%s is held as a write', (_name, sql) => {
         const result = evaluate(sql);
         expect(result.action).toBe('gate');
-        expect(result.reason).toMatch(/^Snowflake SQL that writes, on a target not proven dev \((?:INSERT|UPDATE)\)/);
+        expect(result.reason).toMatch(/^Snowflake SQL that writes, on a target not proven dev \(UPDATE\)/);
     });
 
     test.each([

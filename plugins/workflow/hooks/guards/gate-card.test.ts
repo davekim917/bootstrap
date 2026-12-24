@@ -20,37 +20,37 @@ describe('destructive approval description', () => {
     test.each([
         {
             name: 'dbt full refresh resolves the model variable and flags --empty',
-            command: 'cd /work/dbt; M=orders_daily; timeout 900 dbt run --select $M --empty --full-refresh',
+            command: 'cd /work/dbt; M=orders_daily; timeout 900 dbt run --select $M --empty --full-refresh --target prod',
             label: 'Rebuild dbt model orders_daily from scratch (--full-refresh)',
-            has: ['--select orders_daily', 'zero rows', "the profile's default", 'Directory: `/work/dbt`'],
+            has: ['--select orders_daily', 'zero rows', 'dbt target: `prod`', 'Directory: `/work/dbt`'],
         },
         {
             name: 'a command find -exec runs is described like the same command at top level',
-            command: 'find . -name repo -exec git push --force origin main \\;',
-            label: 'Force-push main to origin',
-            has: ['is overwritten with this local history', 'find -exec runs a command that needs approval'],
+            command: 'find . -name repo -exec terraform destroy \\;',
+            label: 'Run terraform destroy',
+            has: ['Destroys every resource this Terraform state manages', 'find -exec runs a command that needs approval'],
         },
         {
             name: 'a command xargs runs is placed in the directory it runs in, not one a later cd moves to',
-            command: 'cd /work/dbt; xargs dbt run --full-refresh --select orders < vars; cd /tmp',
+            command: 'cd /work/dbt; xargs dbt run --target prod --full-refresh --select orders < vars; cd /tmp',
             label: 'Rebuild dbt models chosen at run time from scratch (--full-refresh)',
             has: ['Directory: `/work/dbt`'],
         },
         {
             name: 'a command xargs runs through env -C is placed in that directory',
-            command: 'cd /safe; xargs env -C /prod dbt run --full-refresh --select orders < vars',
+            command: 'cd /safe; xargs env -C /prod dbt run --target prod --full-refresh --select orders < vars',
             label: 'Rebuild dbt models chosen at run time from scratch (--full-refresh)',
             has: ['Directory: `/prod`'],
         },
         {
             name: 'a command an xargs shell script runs after its own cd is placed in that directory',
-            command: "cd /safe; xargs -a /dev/null sh -c 'cd /prod; dbt run --full-refresh --select orders'",
+            command: "cd /safe; xargs -a /dev/null sh -c 'cd /prod; dbt run --target prod --full-refresh --select orders'",
             label: 'Rebuild dbt model orders from scratch (--full-refresh)',
             has: ['Directory: `/prod`'],
         },
         {
             name: 'find -execdir says the command runs in each match\'s directory',
-            command: 'cd /safe; find /prod -name marker -execdir dbt run --full-refresh --select orders \\;',
+            command: 'cd /safe; find /prod -name marker -execdir dbt run --target prod --full-refresh --select orders \\;',
             label: 'Rebuild dbt model orders from scratch (--full-refresh)',
             has: ['Directory: `the directory of each match`'],
         },
@@ -67,32 +67,14 @@ describe('destructive approval description', () => {
             has: ['Permanently deletes every trashed item whose original path or file name matches', 'an absolute path matches every copy trashed from that path', 'a bare file name every item of that name'],
         },
         {
-            name: 'git clean names what it deletes, that it skips the trash, and what -e keeps',
-            command: 'cd /work/app && git clean -fdx -e .env',
-            label: 'Permanently delete untracked and ignored files (git clean)',
-            has: ['and directories are deleted, skipping the trash', 'such as `.env`', 'Kept: files matching `.env`', 'Directory: `/work/app`'],
-        },
-        {
-            name: 'git clean with a pathspec says matching directories go too, -d or not',
-            command: 'git clean -f untracked-dir',
-            label: 'Permanently delete untracked files under untracked-dir (git clean)',
-            has: ['untracked files and directories under `untracked-dir` are deleted'],
-        },
-        {
-            name: 'git clean reads an abbreviated --exclude as a kept pattern, and composes -C for the directory',
-            command: 'git -C /srv -C prod clean -fd --e keep',
-            label: 'Permanently delete untracked files (git clean)',
-            has: ['Kept: files matching `keep`', 'Directory: `/srv/prod`'],
-        },
-        {
-            name: 'dbt --select= and --selector forms name the selection',
-            command: 'dbt run --full-refresh --select=orders',
+            name: 'dbt --select= names the selection',
+            command: 'dbt run --target prod --full-refresh --select=orders',
             label: 'Rebuild dbt model orders from scratch (--full-refresh)',
             has: [],
         },
         {
             name: 'dbt selector',
-            command: 'dbt run --full-refresh --selector nightly',
+            command: 'dbt run --target prod --full-refresh --selector nightly',
             label: 'Rebuild dbt models chosen by selector nightly from scratch (--full-refresh)',
             has: [],
         },
@@ -115,24 +97,6 @@ describe('destructive approval description', () => {
             has: ['every row in', 'connection `dev` · role `BUILDER`', 'Time Travel'],
         },
         {
-            name: 'branch deletion names the branch and remote',
-            command: 'cd /work/repo && git push -q origin --delete feature-x',
-            label: 'Delete remote branch feature-x on origin',
-            has: ['Pull requests from it close'],
-        },
-        {
-            name: 'force push names the remote ref of a src:dst refspec',
-            command: 'git push -f origin main:prod',
-            label: 'Force-push prod to origin',
-            has: ['discarded for everyone'],
-        },
-        {
-            name: 'force push of every branch says so',
-            command: 'git push --all --force origin',
-            label: 'Force-push every local branch to origin',
-            has: [],
-        },
-        {
             name: 'aws names every id',
             command: 'aws ec2 terminate-instances --instance-ids i-123 i-456',
             label: 'AWS ec2 terminate-instances',
@@ -143,12 +107,6 @@ describe('destructive approval description', () => {
             command: 'aws --profile rm s3 rm s3://prod/key',
             label: 'Delete S3 object s3://prod/key',
             has: [],
-        },
-        {
-            name: '--prune names the refspec it prunes, which can be tags',
-            command: "git push --prune origin 'refs/tags/*:refs/tags/*'",
-            label: "Delete remote refs on origin that don't exist locally (--prune)",
-            has: ['`refs/tags/*:refs/tags/*`', 'include tags'],
         },
         {
             name: 'terraform -target narrows the effect',
@@ -163,75 +121,50 @@ describe('destructive approval description', () => {
     });
 
     test.each([
-        ['a loop variable', 'for b in a b; do git push origin --delete $b; done', '$b'],
-        ['an assignment in a subshell', 'B=keep; (B=gone); git push origin --delete $B', '$B'],
-        ['an assignment after ||', 'B=keep; true || B=gone; git push origin --delete $B', '$B'],
-        ['an assignment in a branch', 'B=keep; if false; then B=gone; fi; git push origin --delete $B', '$B'],
-        ['an append', 'B=keep; B+=-more; git push origin --delete $B', '$B'],
-        ['a read', 'B=keep; read B; git push origin --delete $B', '$B'],
-        ['a let', 'B=keep; let B=5; git push origin --delete $B', '$B'],
-        ['a background assignment', 'B=keep; B=gone & git push origin --delete $B', '$B'],
-        ['an && assignment the step is not chained to', 'B=keep; false && B=gone; git push origin --delete $B', '$B'],
-        ['a quoted declare', 'B=keep; declare "B=gone"; git push origin --delete $B', '$B'],
+        ['a loop variable', 'for b in a b; do dbt run --target prod --select $b; done', '$b'],
+        ['an assignment in a subshell', 'B=keep; (B=gone); dbt run --target prod --select $B', '$B'],
+        ['an assignment after ||', 'B=keep; true || B=gone; dbt run --target prod --select $B', '$B'],
+        ['an assignment in a branch', 'B=keep; if false; then B=gone; fi; dbt run --target prod --select $B', '$B'],
+        ['an append', 'B=keep; B+=-more; dbt run --target prod --select $B', '$B'],
+        ['a read', 'B=keep; read B; dbt run --target prod --select $B', '$B'],
+        ['a let', 'B=keep; let B=5; dbt run --target prod --select $B', '$B'],
+        ['a background assignment', 'B=keep; B=gone & dbt run --target prod --select $B', '$B'],
+        ['an && assignment the step is not chained to', 'B=keep; false && B=gone; dbt run --target prod --select $B', '$B'],
+        ['a quoted declare', 'B=keep; declare "B=gone"; dbt run --target prod --select $B', '$B'],
     ])('does not resolve %s', (_name, command, variable) => {
         const c = card(command);
         expect(c.summary).not.toContain('keep');
         expect(c.summary).toContain(`\`${variable}\` is only known when the command runs`);
     });
 
-    test('a relative git -C resolves against the directory the command starts in', () => {
-        expect(card('cd /srv && git -C repo clean -fd').summary).toContain('Directory: `/srv/repo`');
-        expect(card('env -C /srv git -C repo clean -fd').summary).toContain('Directory: `/srv/repo`');
-    });
-
-    test('git clean names the work tree GIT_WORK_TREE sets', () => {
-        expect(card('cd /repo && GIT_DIR=/repo/.git GIT_WORK_TREE=/srv/staging git clean -fd').summary).toContain('Directory: `/srv/staging`');
-        expect(card('GIT_WORK_TREE=/srv/staging git --work-tree=/srv/other clean -fd').summary).toContain('Directory: `/srv/other`');
-    });
-
-    test('the last -e rule for a pattern decides what the card says', () => {
-        const removed = card("git clean -f -e foo -e '!foo'");
-        expect(removed.summary).toContain('Also deleted: files matching `foo`');
-        expect(removed.summary).not.toContain('Kept:');
-        const kept = card("git clean -f -e '!foo' -e foo");
-        expect(kept.summary).toContain('Kept: files matching `foo`');
-        expect(kept.summary).not.toContain('Also deleted');
-    });
-
-    test('a negated -e pattern reverses what the card says', () => {
-        const x = card("git clean -f -X -e '!secret.env'");
-        expect(x.summary).toContain('Kept: files matching `secret.env`');
-        expect(x.summary).not.toContain('Also deleted');
-        const plain = card("git clean -f -e '!secret.env'");
-        expect(plain.summary).toContain('Also deleted: files matching `secret.env`, which -e un-ignores');
-        expect(plain.summary).not.toContain('Kept:');
-    });
-
-    test('git clean -X says an -e pattern is deleted, not kept', () => {
-        const c = card('git clean -f -X -e secret.env');
-        expect(c.summary).toContain('Also deleted: files matching `secret.env`');
-        expect(c.summary).not.toContain('Kept:');
-    });
-
     test('an && assignment holds only for the rest of its chain', () => {
-        const c = card('cd /work/dbt && M=orders_daily; dbt run --select $M --full-refresh');
+        const c = card('cd /work/dbt && M=orders_daily; dbt run --select $M --full-refresh --target prod');
         expect(c.summary).toContain('`$M` is only known when the command runs');
-        expect(card('cd /work/dbt && M=orders_daily && dbt run --select $M --full-refresh').label)
+        expect(card('cd /work/dbt && M=orders_daily && dbt run --select $M --full-refresh --target prod').label)
             .toBe('Rebuild dbt model orders_daily from scratch (--full-refresh)');
     });
 
     test('says approval runs the whole command, not just the gated step', () => {
-        const c = card('echo start && dbt run --full-refresh --select orders && echo done');
+        const c = card('echo start && dbt run --target prod --full-refresh --select orders && echo done');
         expect(c.summary).toContain('Approving runs the whole command (3 steps)');
     });
 
     test('reads the default dbt target from the project profile', () => {
-        const project = join(scratch, 'dbt-project');
+        const home = join(scratch, 'dbt-home');
+        const project = join(home, 'project');
+        mkdirSync(join(home, '.dbt'), { recursive: true });
         mkdirSync(project);
         writeFileSync(join(project, 'dbt_project.yml'), "name: demo\nprofile: 'demo'\n");
-        writeFileSync(join(project, 'profiles.yml'), 'other:\n  target: prod\ndemo:\n  target: dev\n  outputs: {}\n');
-        const c = card(`cd ${project} && dbt build --full-refresh`);
-        expect(c.summary).toContain("`dev` (the profile's default");
+        writeFileSync(join(home, '.dbt', 'profiles.yml'), 'other:\n  target: dev\ndemo:\n  target: prod\n  outputs:\n    prod:\n      type: snowflake\n      database: shop_db\n');
+        const saved = process.env.HOME;
+        process.env.HOME = home;
+        try {
+            const c = card(`cd ${project} && dbt build --full-refresh`);
+            expect(c.summary).toContain("`prod` (the profile's default");
+        } finally {
+            if (saved === undefined) delete process.env.HOME;
+            else process.env.HOME = saved;
+        }
     });
 
     test('a non-gated command falls back to the reason, under a plain line saying the guard could not tell what it does', () => {
@@ -334,21 +267,6 @@ SQL`);
 describe('every card opens with one plain sentence', () => {
     test.each([
         [
-            'git clean -x',
-            'cd /work/app && git clean -fdx',
-            "Permanently deletes every file not saved in Git in `/work/app`, including ignored files, which often hold secrets and local data; they skip the trash and can't be recovered.",
-        ],
-        [
-            'force push',
-            'git push -f origin main',
-            "Overwrites the history of the branch `main` on the shared copy `origin` with this copy's; work others saved there that this copy doesn't have is lost for everyone.",
-        ],
-        [
-            'remote branch delete',
-            'git push origin --delete feature-x',
-            'Deletes the branch `feature-x` from the shared copy `origin`; work saved only on it is lost unless someone has a copy, and its pull requests close.',
-        ],
-        [
             'DROP TABLE',
             'psql -h db.example.test -d app -c "DROP TABLE app.orders"',
             'Deletes the table `app.orders` and all its data in the PostgreSQL database `app` on `db.example.test`; only a backup can bring back what it deletes or overwrites.',
@@ -386,7 +304,7 @@ describe('every card opens with one plain sentence', () => {
     });
 
     test('says how many more gated steps the card describes', () => {
-        const c = card('git push -f origin main && git clean -fd');
+        const c = card('terraform destroy && aws s3 rb s3://example-bucket');
         expect(c.summary.split('\n')[0]).toEndWith(' The command has 1 more step like this, described below.');
     });
 });
@@ -610,7 +528,7 @@ gws gmail +send --to sam@example.com --subject "Export" --body "$BODY" --html`;
         const command = `B=hi && echo ${'export '.repeat(8000)} && gws gmail +send --to a@example.com --body "${'$B'.repeat(40)}"`;
         const started = performance.now();
         evaluateEmailSend(command, INTERACTIVE);
-        describeGate(`T=x; echo ${'unset '.repeat(8000)}; git push origin --delete $T`, 'reason');
+        describeGate(`T=x; echo ${'unset '.repeat(8000)}; dbt run --target prod --select $T`, 'reason');
         expect(performance.now() - started).toBeLessThan(3000);
     });
 

@@ -9,8 +9,8 @@ import { DEV_SCOPE_FILE_ENV, devLoginTestHooks, evaluateBashCommand } from './bl
  * TRUSTED DEV LOGIN. A dev-scope entry may name the login its connection signs in as. When the Snowflake CLI's own
  * config shows that connection signing in as that user on that account, and a grants check vouched for the login
  * recently, any SQL on the connection skips approval: Snowflake itself refuses writes outside the dev databases.
- * Anything that could point the command at another login keeps the card. The container mounts that config
- * read-only; these tests stand in for the mount through `devLoginTestHooks`, except where they test it.
+ * On any other login, a statement that destroys data keeps its card. The container mounts that config read-only;
+ * these tests stand in for the mount through `devLoginTestHooks`, except where they test it.
  */
 
 let dir = '';
@@ -80,6 +80,15 @@ test('a verified dev login does not run a template the guard cannot read: it is 
     const result = evaluateBashCommand(`snow sql -c acme_dev -q '<% ctx.env.q %>' --env 'q=drop table t'`, { cwd: '/tmp' });
     expect(result.action).toBe('block');
     expect(result.code).toBe('snow-template');
+});
+
+test('a refused step on another login of the same account names the verified one to try', () => {
+    const refused = () => evaluateBashCommand('python3 gen.py > /tmp/q9.sql; snow sql -c acme_admin -f /tmp/q9.sql', { cwd: '/tmp' });
+    expect(refused().action).toBe('block');
+    expect(refused().reason).toContain('try -c acme_dev');
+    writeConnections(GOOD_CONNECTIONS.replace(/(\[acme_admin\][^[]*account = ")[^"]*/, '$1OTHER-ACCOUNT'));
+    expect(refused().action).toBe('block');
+    expect(refused().reason).not.toContain('acme_dev');
 });
 
 describe('a verified dev login runs any SQL without a card', () => {
@@ -154,22 +163,12 @@ describe('a verified dev login runs any SQL without a card', () => {
     });
 });
 
-// Data sent out of the account takes a card even on a dev login, when the SQL spells it out.
-describe('a dev login and data leaving the account', () => {
-    test('a COPY INTO an external location takes the card on a dev login', () => {
-        const result = evaluateBashCommand(`snow sql -c acme_dev -q "copy into 's3://example-bucket/x' from dev_db.s.t"`, { cwd: '/tmp' });
-        expect(result.action).toBe('gate');
-        expect(result.reason).toStartWith('Data leaving the account');
-    });
-});
-
 describe('anything that could point the command at another login keeps the card', () => {
     afterEach(() => {
         writeScope({ user: 'AGENT_DEV_USER', account: 'ACME-DEV1', verifiedUntil: hours(24) });
         writeConnections(GOOD_CONNECTIONS);
     });
     test.each([
-        ['an account override', 'snow sql -c acme_dev -a OTHER-ACCT -q "drop table t"'],
         ['a long account override', 'snow sql -c acme_dev --account=OTHER-ACCT -q "drop table t"'],
         ['an account override beside attached options', 'snow sql -c acme_dev -ooutput_format=csv --account=OTHER-ACCT -q "drop table t"'],
         ['the admin connection attached to its option', 'snow sql -c acme_dev -cacme_admin -q "drop table t"'],
@@ -180,117 +179,83 @@ describe('anything that could point the command at another login keeps the card'
         ['a temporary connection', 'snow sql -x --account A --user U -q "drop table t"'],
         ['a config file', 'snow sql --config-file /tmp/c.toml -c acme_dev -q "drop table t"'],
         ['two connections', 'snow sql -c acme_dev -c acme_admin -q "drop table t"'],
-        ['two connections, the trusted one last', 'snow sql -c acme_admin -c acme_dev -q "drop table t"'],
         ['the admin connection', 'snow sql -c acme_admin -q "drop table t"'],
         ['SNOWFLAKE_HOME on the command', 'SNOWFLAKE_HOME=/tmp/sf snow sql -c acme_dev -q "drop table t"'],
         ['HOME set on the line', 'HOME=/tmp/h; snow sql -c acme_dev -q "drop table t"'],
-        ['PATH set on the line', 'PATH=/tmp/bin; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop over PATH', 'for PATH in /tmp/bin; do snow sql -c acme_dev -q "drop table t"; done'],
-        ['a HOME default', 'echo ${HOME:=/tmp/h}; snow sql -c acme_dev -q "drop table t"'],
-        ['arithmetic', '(( HOME = 1 )); snow sql -c acme_dev -q "drop table t"'],
-        ['an arithmetic expansion', 'n=$((HOME=1)); snow sql -c acme_dev -q "drop table t"'],
-        ['old-style arithmetic', 'echo $[HOME=1]; snow sql -c acme_dev -q "drop table t"'],
-        ['arithmetic in an array subscript', 'echo ${a[HOME=1]}; snow sql -c acme_dev -q "drop table t"'],
-        ['arithmetic in a substring offset', 'echo ${x:HOME=1}; snow sql -c acme_dev -q "drop table t"'],
-        ['a [[ ]] test', '[[ HOME -eq 1 ]]; snow sql -c acme_dev -q "drop table t"'],
-        ['an indexed assignment', 'a[HOME=1]=x; snow sql -c acme_dev -q "drop table t"'],
-        ['printf -v', `printf -v X '%s' 1; snow sql -c acme_dev -q "drop table t"`],
-        ['a builtin outside the neutral set before the step', `hash -p /tmp/bin/snow snow; snow sql -c acme_dev -q "drop table t"`],
-        ['echo writing a file', `echo x > /tmp/h/.snowflake/connections.toml; snow sql -c acme_dev -q "drop table t"`],
-        ['echo appending to a file', `echo x >> /tmp/h/.snowflake/config.toml; snow sql -c acme_dev -q "drop table t"`],
-        ['echo writing through a duplicated descriptor', `echo x >&3; snow sql -c acme_dev -q "drop table t"`],
-        ['echo reading a here-string', `echo x <<< y; snow sql -c acme_dev -q "drop table t"`],
-        ['echo running a command substitution', 'echo $(touch /tmp/x); snow sql -c acme_dev -q "drop table t"'],
-        ['echo running a backtick substitution', 'echo `touch /tmp/x`; snow sql -c acme_dev -q "drop table t"'],
-        ['echo running a process substitution', 'echo <(touch /tmp/x); snow sql -c acme_dev -q "drop table t"'],
-        ['echo with an assignment prefix', 'X=1 echo hi; snow sql -c acme_dev -q "drop table t"'],
-        ['printf assigning through %n', `printf '%n' HOME; snow sql -c acme_dev -q "drop table t"`],
-        ['printf assigning through %n in a loop body', `for n in a; do printf '%n' PATH; done; snow sql -c acme_dev -q "drop table t"`],
-        ['a loop over an integer variable, whose value is arithmetic', `for RANDOM in 'HOME=0'; do :; done; snow sql -c acme_dev -q "drop table t"`],
-        ['assigning an integer variable an arithmetic value', `OPTIND='PATH=0'; snow sql -c acme_dev -q "drop table t"`],
-        ['echo of arithmetic built by brace expansion', 'echo {$,}[HOME=1]; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop word building a subscript by brace expansion', 'for n in {$,}{a[HOME=1]}; do :; done; snow sql -c acme_dev -q "drop table t"'],
-        ['an external command with arithmetic built by brace expansion', 'ls {$,}[HOME=1]; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop over OLDPWD', 'for OLDPWD in /x; do :; done; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop over the command hash', 'for BASH_CMDS in /tmp/evil; do :; done; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop over HOME before the step', 'for HOME in /tmp/h; do echo; done; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop over a name the environment holds', 'for DEV_LOGIN_TEST_EXPORTED in x; do echo; done; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop over a command substitution', 'for n in $(touch /tmp/x); do echo $n; done; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop over a backtick substitution', 'for n in `touch /tmp/x`; do echo $n; done; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop writing a file', 'for n in a; do echo $n; done > /tmp/f; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop body writing a file', 'for n in a; do echo $n > /tmp/f; done; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop body running a builtin', 'for n in a; do hash -p /tmp/evil snow; done; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop body running its variable', 'for n in /tmp/evil; do $n; done; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop nested in a loop', 'for n in a; do for m in b; do echo; done; done; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop with no word list', 'for n; do echo $n; done; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop joined to the step by &&', 'for n in a; do echo; done && snow sql -c acme_dev -q "drop table t"'],
-        ['an arithmetic loop', 'for ((i=0; i<1; i++)); do echo; done; snow sql -c acme_dev -q "drop table t"'],
-        ['a while loop', 'while false; do echo; done; snow sql -c acme_dev -q "drop table t"'],
-        ['echo in a brace group', '{ echo hi; }; snow sql -c acme_dev -q "drop table t"'],
-        ['echo in a subshell', '( echo hi ); snow sql -c acme_dev -q "drop table t"'],
-        ['echo storing a descriptor number in HOME', 'echo hi {HOME}>/dev/null; snow sql -c acme_dev -q "drop table t"'],
-        ['printf storing a descriptor number in PATH', 'printf ok {PATH}>&2; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop storing a descriptor number in PATH', 'for n in a; do :; done {PATH}>/dev/null; snow sql -c acme_dev -q "drop table t"'],
-        ['true storing a descriptor number in HOME', 'true {HOME}>/dev/null; snow sql -c acme_dev -q "drop table t"'],
-        ['cd storing a descriptor number in HOME', 'cd /tmp {HOME}>/dev/null && snow sql -c acme_dev -q "drop table t"'],
-        ['EXECIGNORE set on the line', 'EXECIGNORE=/usr/local/bin/snow; snow sql -c acme_dev -q "drop table t"'],
-        ['a loop over EXECIGNORE', 'for EXECIGNORE in /usr/local/bin/snow; do :; done; snow sql -c acme_dev -q "drop table t"'],
-        ['test -v with an array subscript', `test -v 'a[HOME=1]'; snow sql -c acme_dev -q "drop table t"`],
-        ['jobs -x running a command', `jobs -x export HOME=/tmp/other; snow sql -c acme_dev -q "drop table t"`],
-        ['arithmetic in a redirect', `ls > $((HOME=1)); snow sql -c acme_dev -q "drop table t"`],
-        ['arithmetic in an array assignment', `a=( $((HOME=1)) ); snow sql -c acme_dev -q "drop table t"`],
-        ['printf with an option held in a variable', `OPT=-v; printf "$OPT" HOME /tmp/other; snow sql -c acme_dev -q "drop table t"`],
-        ['printf with a quoted option', `printf '-v' HOME /tmp/other; snow sql -c acme_dev -q "drop table t"`],
-        ['printf with an escaped option', `printf \\-v HOME /tmp/other; snow sql -c acme_dev -q "drop table t"`],
-        ['printf with a brace-expanded option', `printf {-v,} HOME /tmp/other; snow sql -c acme_dev -q "drop table t"`],
-        ['printf with a globbed option', `printf -[v] HOME /tmp/other; snow sql -c acme_dev -q "drop table t"`],
-        ['a builtin that changes shell state', 'shopt -s lastpipe; snow sql -c acme_dev -q "drop table t"'],
-        ['hash repointing snow', 'hash -p /tmp/evil snow; snow sql -c acme_dev -q "drop table t"'],
-        ['set -a, which exports what the line assigns', 'set -a; X=1; snow sql -c acme_dev -q "drop table t"'],
-        ['set -k, which hands the step assignments among its arguments', 'set -k; snow sql -c acme_dev --format HOME=/tmp/h -q "drop table t"'],
-        ['set -e with a redirect that assigns PATH', 'set -e >/tmp/x$[PATH=10]; snow sql -c acme_dev -q "drop table prod_db.s.t"'],
-        ['set -e with a here-string that assigns PATH', 'set -e <<<$[PATH=10]; snow sql -c acme_dev -q "drop table prod_db.s.t"'],
-        ['set -e storing a descriptor number in PATH', 'set -e {PATH}>/dev/null; snow sql -c acme_dev -q "drop table prod_db.s.t"'],
-        ['set -o allexport', 'set -o allexport; snow sql -c acme_dev -q "drop table t"'],
-        ['set -x, which expands PS4', 'set -x; snow sql -c acme_dev -q "drop table t"'],
-        ['set -e beside -a', 'set -e -a; snow sql -c acme_dev -q "drop table t"'],
-        ['set -eo with an option outside the error ones', 'set -eo posix; snow sql -c acme_dev -q "drop table t"'],
-        ['set replacing the positional parameters', 'set -- -e; snow sql -c acme_dev -q "drop table t"'],
-        ['set with an assignment prefix', 'HOME=/tmp/h set -e; snow sql -c acme_dev -q "drop table t"'],
-        ['a file named by an unquoted variable, which can split into options', "A=/tmp/w; cat > $A/freeze.sql <<'EOF'\ndrop table dev_db.s.t;\nEOF\ncd /tmp; timeout 600 snow sql -c acme_dev -f $A/freeze.sql --format csv > $A/freeze.out 2>&1"],
-        ['cd and a loop writing files before the step', 'cd /tmp/w && for i in 1 2; do timeout 900 python3 load.py --apply > /tmp/gen/fx$i.json 2>&1; echo "exit $?"; done; snow sql -c acme_dev -q "drop schema if exists dev_db.lane" 2>&1 | tail -2'],
-        ['a loop writing a file from a brace group before the step', [
-            "mkdir -p /tmp/w && cd /tmp/w && for M in a b; do T=$(echo $M | tr '-' '_'); { echo \"create or replace table dev_db.s.t_$T as\"; sed -e 's/x/y/' /tmp/in_$M.sql; echo ';'; } > run_$T.sql; done; grep -n x run_*.sql",
-            "cat > /tmp/q.sql <<'EOF'\ncreate or replace table dev_db.s.t as select * from dev_db.s.t;\nEOF",
-            "cat > /tmp/q.sql <<'EOF'\nselect count(*) from dev_db.s.t;\nEOF",
-            'snow sql -c acme_dev -f /tmp/q.sql 2>&1 | grep -v "New version"',
-        ].join('\n')],
-        ['exit with arithmetic that assigns', 'cd /tmp/w || exit $((HOME=1)); snow sql -c acme_dev -q "drop table t"'],
-        ['type with arithmetic that assigns', 'type $[PATH=1]; snow sql -c acme_dev -q "drop table t"'],
-        ['a command name that expands', '$CMD x; snow sql -c acme_dev -q "drop table t"'],
-        ['arithmetic in an external command', 'ls $((HOME=1)); snow sql -c acme_dev -q "drop table t"'],
-        ['assigning any name the environment holds', 'DEV_LOGIN_TEST_EXPORTED=x; snow sql -c acme_dev -q "drop table t"'],
-        ['a subshell holding the step', '( snow sql -c acme_dev -q "drop table t" )'],
-        ['a loop over a shell variable', 'for i in 1 2; do snow sql -c acme_dev -q "drop table t$i"; done'],
-        ['PYTHONPATH named on the line', 'PYTHONPATH=/tmp/x; snow sql -c acme_dev -q "drop table t"'],
-        ['a SNOWFLAKE_ name on the line', 'SNOWFLAKE_HOME=/tmp/sf; snow sql -c acme_dev -q "drop table t"'],
-        ['a coprocess', 'coproc snow sql -c acme_dev -q "drop table t"'],
-        ['a step xargs runs', `echo t | xargs -I{} snow sql -c acme_dev -q "drop table {}"`],
-        ['a literal step xargs runs', `echo t | xargs -I{} snow sql -c acme_dev -q "drop table t"`],
-        ['a literal step find runs', `find /tmp -maxdepth 0 -exec snow sql -c acme_dev -q "drop table t" \\;`],
-        ['a step find runs', `find /tmp -name q.sql -exec snow sql -c acme_dev -f {} \\;`],
         ['an exported variable', 'export SNOWFLAKE_CONNECTIONS_ACME_DEV_USER=ADMIN_USER; snow sql -c acme_dev -q "drop table t"'],
-        ['an unquoted variable that splits into more options', `R='DEV_RW --user ADMIN_USER'; snow sql -c acme_dev --role $R -q "drop table t"`],
-        ['an unquoted command substitution', 'snow sql -c acme_dev --role $(cat /tmp/r) -q "drop table t"'],
-        ['an unquoted glob', 'snow sql -c acme_dev --role DEV* -q "drop table t"'],
-        ['"$@" in the step', 'snow sql -c acme_dev --role "$@" -q "drop table t"'],
-        ['a function named snow', 'snow() { command snow "$@"; }; snow sql -c acme_dev -q "drop table t"'],
     ])('%s', (_name, command) => {
         expect(verdict(command)).toBe('gate');
     });
 
+    test.each([
+        ['a loop over PATH', 'for PATH in /tmp/bin; do snow sql -c acme_admin -q "drop table t"; done'],
+        ['a HOME default', 'echo ${HOME:=/tmp/h}; snow sql -c acme_admin -q "drop table t"'],
+        ['arithmetic', '(( HOME = 1 )); snow sql -c acme_admin -q "drop table t"'],
+        ['an arithmetic expansion', 'n=$((HOME=1)); snow sql -c acme_admin -q "drop table t"'],
+        ['old-style arithmetic', 'echo $[HOME=1]; snow sql -c acme_admin -q "drop table t"'],
+        ['arithmetic in an array subscript', 'echo ${a[HOME=1]}; snow sql -c acme_admin -q "drop table t"'],
+        ['arithmetic in a substring offset', 'echo ${x:HOME=1}; snow sql -c acme_admin -q "drop table t"'],
+        ['a [[ ]] test', '[[ HOME -eq 1 ]]; snow sql -c acme_admin -q "drop table t"'],
+        ['an indexed assignment', 'a[HOME=1]=x; snow sql -c acme_admin -q "drop table t"'],
+        ['echo writing through a duplicated descriptor', `echo x >&3; snow sql -c acme_admin -q "drop table t"`],
+        ['echo reading a here-string', `echo x <<< y; snow sql -c acme_admin -q "drop table t"`],
+        ['echo running a command substitution', 'echo $(touch /tmp/x); snow sql -c acme_admin -q "drop table t"'],
+        ['echo running a backtick substitution', 'echo `touch /tmp/x`; snow sql -c acme_admin -q "drop table t"'],
+        ['echo running a process substitution', 'echo <(touch /tmp/x); snow sql -c acme_admin -q "drop table t"'],
+        ['echo of arithmetic built by brace expansion', 'echo {$,}[HOME=1]; snow sql -c acme_admin -q "drop table t"'],
+        ['a loop word building a subscript by brace expansion', 'for n in {$,}{a[HOME=1]}; do :; done; snow sql -c acme_admin -q "drop table t"'],
+        ['an external command with arithmetic built by brace expansion', 'ls {$,}[HOME=1]; snow sql -c acme_admin -q "drop table t"'],
+        ['a loop over a command substitution', 'for n in $(touch /tmp/x); do echo $n; done; snow sql -c acme_admin -q "drop table t"'],
+        ['a loop over a backtick substitution', 'for n in `touch /tmp/x`; do echo $n; done; snow sql -c acme_admin -q "drop table t"'],
+        ['a loop writing a file', 'for n in a; do echo $n; done > /tmp/f; snow sql -c acme_admin -q "drop table t"'],
+        ['a loop body writing a file', 'for n in a; do echo $n > /tmp/f; done; snow sql -c acme_admin -q "drop table t"'],
+        ['a loop body running a builtin', 'for n in a; do hash -p /tmp/evil snow; done; snow sql -c acme_admin -q "drop table t"'],
+        ['a loop body running its variable', 'for n in /tmp/evil; do $n; done; snow sql -c acme_admin -q "drop table t"'],
+        ['a loop nested in a loop', 'for n in a; do for m in b; do echo; done; done; snow sql -c acme_admin -q "drop table t"'],
+        ['a loop with no word list', 'for n; do echo $n; done; snow sql -c acme_admin -q "drop table t"'],
+        ['a loop joined to the step by &&', 'for n in a; do echo; done && snow sql -c acme_admin -q "drop table t"'],
+        ['an arithmetic loop', 'for ((i=0; i<1; i++)); do echo; done; snow sql -c acme_admin -q "drop table t"'],
+        ['a while loop', 'while false; do echo; done; snow sql -c acme_admin -q "drop table t"'],
+        ['echo in a brace group', '{ echo hi; }; snow sql -c acme_admin -q "drop table t"'],
+        ['echo in a subshell', '( echo hi ); snow sql -c acme_admin -q "drop table t"'],
+        ['echo storing a descriptor number in HOME', 'echo hi {HOME}>/dev/null; snow sql -c acme_admin -q "drop table t"'],
+        ['printf storing a descriptor number in PATH', 'printf ok {PATH}>&2; snow sql -c acme_admin -q "drop table t"'],
+        ['a loop storing a descriptor number in PATH', 'for n in a; do :; done {PATH}>/dev/null; snow sql -c acme_admin -q "drop table t"'],
+        ['true storing a descriptor number in HOME', 'true {HOME}>/dev/null; snow sql -c acme_admin -q "drop table t"'],
+        ['cd storing a descriptor number in HOME', 'cd /tmp {HOME}>/dev/null && snow sql -c acme_admin -q "drop table t"'],
+        ['test -v with an array subscript', `test -v 'a[HOME=1]'; snow sql -c acme_admin -q "drop table t"`],
+        ['arithmetic in a redirect', `ls > $((HOME=1)); snow sql -c acme_admin -q "drop table t"`],
+        ['arithmetic in an array assignment', `a=( $((HOME=1)) ); snow sql -c acme_admin -q "drop table t"`],
+        ['set -e with a redirect that assigns PATH', 'set -e >/tmp/x$[PATH=10]; snow sql -c acme_admin -q "drop table prod_db.s.t"'],
+        ['set -e with a here-string that assigns PATH', 'set -e <<<$[PATH=10]; snow sql -c acme_admin -q "drop table prod_db.s.t"'],
+        ['set -e storing a descriptor number in PATH', 'set -e {PATH}>/dev/null; snow sql -c acme_admin -q "drop table prod_db.s.t"'],
+        ['a file named by an unquoted variable, which can split into options', "A=/tmp/w; cat > $A/freeze.sql <<'EOF'\ndrop table dev_db.s.t;\nEOF\ncd /tmp; timeout 600 snow sql -c acme_admin -f $A/freeze.sql --format csv > $A/freeze.out 2>&1"],
+        ['cd and a loop writing files before the step', 'cd /tmp/w && for i in 1 2; do timeout 900 python3 load.py --apply > /tmp/gen/fx$i.json 2>&1; echo "exit $?"; done; snow sql -c acme_admin -q "drop schema if exists dev_db.lane" 2>&1 | tail -2'],
+        ['exit with arithmetic that assigns', 'cd /tmp/w || exit $((HOME=1)); snow sql -c acme_admin -q "drop table t"'],
+        ['type with arithmetic that assigns', 'type $[PATH=1]; snow sql -c acme_admin -q "drop table t"'],
+        ['a command name that expands', '$CMD x; snow sql -c acme_admin -q "drop table t"'],
+        ['arithmetic in an external command', 'ls $((HOME=1)); snow sql -c acme_admin -q "drop table t"'],
+        ['a subshell holding the step', '( snow sql -c acme_admin -q "drop table t" )'],
+        ['a loop over a shell variable', 'for i in 1 2; do snow sql -c acme_admin -q "drop table t$i"; done'],
+        ['a coprocess', 'coproc snow sql -c acme_admin -q "drop table t"'],
+        ['a step xargs runs', `echo t | xargs -I{} snow sql -c acme_admin -q "drop table {}"`],
+        ['a literal step xargs runs', `echo t | xargs -I{} snow sql -c acme_admin -q "drop table t"`],
+        ['a literal step find runs', `find /tmp -maxdepth 0 -exec snow sql -c acme_admin -q "drop table t" \\;`],
+        ['an unquoted variable that splits into more options', `R='DEV_RW --user ADMIN_USER'; snow sql -c acme_admin --role $R -q "drop table t"`],
+        ['an unquoted command substitution', 'snow sql -c acme_admin --role $(cat /tmp/r) -q "drop table t"'],
+        ['an unquoted glob', 'snow sql -c acme_admin --role DEV* -q "drop table t"'],
+        ['"$@" in the step', 'snow sql -c acme_admin --role "$@" -q "drop table t"'],
+        ['a function named snow', 'snow() { command snow "$@"; }; snow sql -c acme_admin -q "drop table t"'],
+    ])('a drop on another login is found: %s', (_name, command) => {
+        expect(verdict(command)).toBe('gate');
+    });
+
     test('arithmetic in the step itself blocks, since a substitution builds that SQL', () => {
-        expect(verdict('snow sql -c acme_dev -q "drop table t$((HOME=1))"')).toBe('block');
+        expect(verdict('snow sql -c acme_admin -q "drop table t$((HOME=1))"')).toBe('block');
+    });
+
+    test('a file find names at run time blocks, since its SQL is unread', () => {
+        expect(verdict('find /tmp -name q.sql -exec snow sql -c acme_admin -f {} \\;')).toBe('block');
     });
 
     test('a function named snow that runs SQL it is passed blocks, since that SQL is unread', () => {
@@ -392,7 +357,6 @@ describe('the connection as NanoClaw stages it, with a query tag', () => {
 
 
     test.each([
-        ['an env assignment on the step', 'TZ=UTC snow sql -c acme_dev -q "drop table prod_db.s.t"'],
         ['a SNOWFLAKE_ name on the line', 'SNOWFLAKE_CONNECTIONS_ACME_DEV_USER=ADMIN_USER snow sql -c acme_dev -q "drop table prod_db.s.t"'],
         ['an account override', 'cd /tmp && snow sql -c acme_dev --account OTHER-ACCT -q "drop table prod_db.s.t" > /tmp/o.csv'],
         ['a connection with no trusted login, on a non-dev statement', 'cd /tmp && snow sql -c acme_admin -q "drop table prod_db.s.t" > /tmp/o.csv 2>&1; cat /tmp/o.csv'],
@@ -480,18 +444,15 @@ describe('a dbt step that signs in as the verified dev login', () => {
 
     beforeAll(() => {
         project = join(dir, 'project');
-        mkdirSync(join(project, 'macros'), { recursive: true });
+        mkdirSync(project, { recursive: true });
         mkdirSync(join(home, '.dbt'), { recursive: true });
         writeFileSync(join(project, 'dbt_project.yml'), 'name: acme\nprofile: acme\n');
-        writeFileSync(join(project, 'macros', 'unload.sql'), "{% macro unload() %}{% do run_query(\"copy into 's3://example-bucket/x/' from t\") %}{% endmacro %}\n");
-        writeFileSync(join(project, 'macros', 'wipe.sql'), "{% macro wipe() %}{% do run_query('drop table prod_db.core.t') %}{% endmacro %}\n");
     });
     beforeEach(() => {
         writeScope({ user: 'AGENT_DEV_USER', account: 'ACME-DEV1', verifiedUntil: hours(24) });
         writeProfiles(PROFILES);
     });
 
-    // The form the refusal asks for.
     const PINNED = () => `dbt --target dev run --profiles-dir ${join(home, '.dbt')}`;
 
     test.each([
@@ -508,68 +469,12 @@ describe('a dbt step that signs in as the verified dev login', () => {
         expect(run(command.replace('PINNED', PINNED()).replace('@dbt', join(home, '.dbt')))).toBe('allow');
     });
 
-    test.each([
-        ['a full refresh', 'dbt run --full-refresh'],
-        ['the target only after the subcommand', 'dbt run --full-refresh --target dev'],
-        ['the profiles directory not first after the subcommand', 'dbt --target dev run --full-refresh --profiles-dir @dbt'],
-        ['another profiles directory in a variable', 'X="--profiles-dir /srv/profiles"; PINNED --full-refresh $X'],
-        ['an option made from a variable', 'X=profiles; PINNED --full-refresh --$X-dir /srv/profiles'],
-        ['a runner', 'uv run dbt run --full-refresh'],
-    ])('is refused with the way to pin it: %s', (_name, command) => {
-        const result = evaluateBashCommand(command.replace('PINNED', PINNED()).replace('@dbt', join(home, '.dbt')), { cwd: project });
-        expect(result.action).toBe('block');
-        expect(result.reason).toContain(PINNED());
-    });
-
     test('a plain build in the dev database still runs as written', () => {
         expect(run('dbt build --select orders')).toBe('allow');
     });
 
-    test('only the account the login was checked on counts, not one the scope entry names for dbt', () => {
-        writeProfiles(PROFILES.replace('account: ACME-DEV1', 'account: acme'));
-        writeFileSync(scopeFile, JSON.stringify({ snowflake: [{ connection: 'acme_dev', databases: ['dev_db'], dbtAccounts: ['acme'], login: { user: 'AGENT_DEV_USER', account: 'ACME-DEV1', verifiedUntil: hours(24) } }] }));
-        expect(run(`${PINNED()} --full-refresh`)).toBe('gate');
-    });
-
-    test.each([
-        ['another login\'s target', 'dbt --target admin run --profiles-dir @dbt --full-refresh'],
-        ['another login\'s target after the subcommand', 'dbt run --full-refresh --target admin'],
-        ['a target that carries a password too', 'dbt --target password run --profiles-dir @dbt --full-refresh'],
-        ['another profiles directory later', 'dbt --target dev run --profiles-dir @dbt --full-refresh --profiles-dir /srv/profiles'],
-        ['another profiles directory, quoted apart', "dbt --target dev run --profiles-dir @dbt --full-refresh --profiles''-dir /srv/profiles"],
-        ['another profiles directory in the environment', 'DBT_PROFILES_DIR=/srv/profiles dbt run --full-refresh'],
-        ['another profiles directory under dbt\'s newer name', 'DBT_ENGINE_PROFILES_DIR=/srv/profiles dbt run --full-refresh'],
-        ['a target from the environment', 'DBT_TARGET=admin dbt run --full-refresh'],
-        ['a target exported first', 'export DBT_TARGET=admin; dbt run --full-refresh'],
-        ['a folder the line does not spell out', 'cd /srv/dbt*/ && dbt run --full-refresh --target dev'],
-        ['a folder in a variable the line does not set', 'cd "$P" && dbt run --full-refresh'],
-        ['a target in a variable', 'dbt --target $T run --profiles-dir @dbt --full-refresh'],
-        ['a retry, whose target is the saved run\'s', 'dbt --target dev retry --profiles-dir @dbt'],
-        ['a macro held for the SQL in it', 'dbt --target dev run-operation --profiles-dir @dbt wipe'],
-        ['a macro that sends data out', 'dbt --target dev run-operation --profiles-dir @dbt unload'],
-    ])('keeps its card: %s', (_name, command) => {
-        expect(run(command.replace('@dbt', join(home, '.dbt')))).toBe('gate');
-    });
-
-    test.each([
-        ['whose default target is another login', 'dbt run --full-refresh', PROFILES.replace('target: dev', 'target: admin')],
-        ['with a second profile that has another default target', 'dbt run --full-refresh', PROFILES + 'other:\n  target: admin\n  outputs: {}\n'],
-        ['with a second profile whose dev target is another login', 'PINNED --full-refresh', PROFILES + 'other:\n  outputs:\n    dev: { type: snowflake, account: ACME-DEV1, user: ADMIN_USER }\n'],
-        ['that reads its user from the environment', 'PINNED --full-refresh', PROFILES.replace('user: AGENT_DEV_USER', "user: \"{{ env_var('DBT_USER') }}\"")],
-        ['on another account', 'PINNED --full-refresh', PROFILES.replace('account: ACME-DEV1', 'account: ACME-PROD')],
-    ])('keeps its card with a profiles file %s', (_name, command, text) => {
-        writeProfiles(text);
-        expect(run(command.replace('PINNED', PINNED()))).toBe('gate');
-    });
-
-    test('keeps its card when the agent can write the profiles file, or the login was not checked lately', () => {
-        devLoginTestHooks.configLocked = realConfigLocked;
-        try {
-            expect(run(`${PINNED()} --full-refresh`)).toBe('gate');
-        } finally {
-            devLoginTestHooks.configLocked = () => true;
-        }
-        writeScope({ user: 'AGENT_DEV_USER', account: 'ACME-DEV1', verifiedUntil: hours(-1) });
+    test('keeps its card with a profiles file on another account', () => {
+        writeProfiles(PROFILES.replace('account: ACME-DEV1', 'account: ACME-PROD'));
         expect(run(`${PINNED()} --full-refresh`)).toBe('gate');
     });
 });

@@ -1,0 +1,181 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
+import { DEV_SCOPE_FILE_ENV, evaluateBashCommand } from './block-destructive-core';
+
+/**
+ * WHAT STILL ASKS A PERSON. Production data destroyed or overwritten, a service or database deleted, access given out,
+ * paid resources created. SQL the guard can't read is refused when it goes to a database not listed as dev, never sent
+ * for approval. Everything else runs.
+ */
+
+const PROD = 'psql -h db.prod.example -U app -d shop';
+let dir = '';
+const saved: Record<string, string | undefined> = {};
+
+beforeAll(() => {
+    for (const k of ['HOME', DEV_SCOPE_FILE_ENV]) saved[k] = process.env[k];
+    dir = mkdtempSync(join(tmpdir(), 'holds-test-'));
+    mkdirSync(join(dir, '.snowflake'));
+    writeFileSync(join(dir, '.snowflake', 'connections.toml'), [
+        '[wh_dev]', 'account = "ACME"', 'user = "DEV_USER"', 'database = "dev_db"', '',
+        '[wh_prod]', 'account = "ACME"', 'user = "PROD_USER"', 'database = "shop_db"', '',
+    ].join('\n'));
+    writeFileSync(join(dir, 'dev-scope.local.json'), JSON.stringify({
+        snowflake: [{ connection: 'wh_dev', databases: ['dev_db'] }, { connection: 'wh_prod', databases: ['dev_db'] }],
+        render: { resources: ['dpg-aaaaaaaaaaaaaaaaaaaa-a', 'srv-aaaaaaaaaaaaaaaaaaaa'] },
+    }));
+    writeFileSync(join(dir, 'delete.sql'), 'delete from orders where id = 1;');
+    writeFileSync(join(dir, 'delete-check.sql'), 'select count(*) from orders;');
+    process.env.HOME = dir;
+    process.env[DEV_SCOPE_FILE_ENV] = join(dir, 'dev-scope.local.json');
+});
+
+afterAll(() => {
+    for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+    }
+    rmSync(dir, { recursive: true, force: true });
+});
+
+const verdict = (command: string) => evaluateBashCommand(command, { cwd: dir });
+
+describe('asks a person', () => {
+    test.each([
+        ['rows deleted in a production Postgres', `${PROD} -c "delete from orders where id = 1"`],
+        ['rows overwritten in a production Postgres', `${PROD} -c "update orders set total = 0 where id = 1"`],
+        ['an upsert that overwrites', `${PROD} -c "insert into orders (id) values (1) on conflict (id) do update set total = 0"`],
+        ['a delete committed inside a chain that rolls back', `${PROD} -c "begin; delete from orders; commit and chain; rollback;"`],
+        ['a delete between two transactions that roll back', `${PROD} <<'SQL'\nbegin;\nrollback;\ndelete from orders;\nbegin;\nrollback;\nSQL`],
+        ['a table dropped before a temporary one takes its name', `${PROD} -c "drop table orders; create temp table orders (id int)"`],
+        ['a table dropped again after its temporary namesake', `${PROD} -c "create temp table orders (id int); drop table orders; drop table orders"`],
+        ['a delete after connecting from dev to another server', "psql -h dpg-aaaaaaaaaaaaaaaaaaaa-a.ohio-postgres.render.com -c '\\connect postgresql://db.prod.example/shop' -c 'drop table orders'"],
+        ['a delete passed through after a read', "render psql dpg-bbbbbbbbbbbbbbbbbbbb-a -c 'select 1' -- -c'drop table orders'"],
+        ['a drop before the session moves to dev', 'snow sql -c wh_prod -q "drop table orders; use database dev_db"'],
+        ['a stage named by schema, in the production session', 'snow sql -c wh_prod -q "copy into dev_db.core.t from @dev_db.stage purge = true"'],
+        ['a grant on a table named like the dev database', 'snow sql -c wh_prod -q "grant select on table dev_db to role analyst"'],
+        ['a production database dropped while a dev one is named', 'snow object drop database shop_db -c wh_prod --database dev_db'],
+        ['a production database dropped after an option', 'snow object drop database --connection wh_dev shop_db'],
+        ['a drop after a quoted switch back to production', `snow sql -c wh_prod -q 'use database dev_db; use database "SHOP_DB"; drop table orders'`],
+        ['a service dropped', 'snow sql -c wh_prod -q "drop service shop_db.core.web"'],
+        ['a service dropped by the CLI', 'snow object drop service shop_db.core.web -c wh_prod'],
+        ['a grant on an integration, which belongs to the account', 'snow sql -c wh_dev -q "grant usage on integration partner_storage to role analyst"'],
+        ['a drop in a cluster of psql options', "render psql dpg-bbbbbbbbbbbbbbbbbbbb-a -c 'select 1' -- -Xc 'drop table orders'"],
+        ['a table dropped after the commit that ended its temporary namesake', `${PROD} -c "begin; create temp table orders (id int) on commit drop; commit; drop table orders"`],
+        ['a dev task whose block deletes in production', 'snow sql -c wh_dev -q "create task dev_db.core.t warehouse = wh as begin delete from shop_db.core.orders; end;"'],
+        ['a share opened after an unload', 'snow sql -c wh_prod -q "copy into @s from orders; alter share orders_share add accounts = other"'],
+        ['an event table dropped', 'snow sql -c wh_prod -q "drop event table events"'],
+        ['a role replaced', 'snow sql -c wh_prod -q "create or replace role analyst"'],
+        ['a script that deletes on a server it names', `python3 -c "import psycopg2; psycopg2.connect('host=db.prod.example dbname=shop').cursor().execute('delete from orders')"`],
+        ['a paid service created with an option first', 'render -o json services create --name api --type web_service --image docker.io/demo/shop:1 --plan starter --confirm'],
+        ['a column dropped', `${PROD} -c "alter table orders drop column total"`],
+        ['a delete read from a file', `${PROD} -f delete.sql`],
+        ['a delete that is committed before a rollback', `${PROD} -c "begin; delete from orders; commit; begin; rollback;"`],
+        ['a delete beside SQL that is built at run time', `${PROD} -f /dev/stdin <<'SQL'\ndelete from orders;\ndo $x$ begin execute format('drop table %I', 'orders'); end $x$;\nSQL`],
+        ['a delete through render psql', 'render psql dpg-bbbbbbbbbbbbbbbbbbbb-a -c "delete from orders"'],
+        ['a production database dropped', 'dropdb -h db.prod.example shop'],
+        ['a production Snowflake table dropped', 'snow sql -c wh_prod -q "drop table shop_db.core.orders"'],
+        ['a production Snowflake table replaced', 'snow sql -c wh_prod -q "create or replace table shop_db.core.orders as select 1"'],
+        ['a dev task that deletes in production', 'snow sql -c wh_dev -q "create or replace task dev_db.core.t warehouse = wh as delete from shop_db.core.orders"'],
+        ['a dev load that empties a production stage', 'snow sql -c wh_dev -q "copy into dev_db.core.t from @shop_db.core.s purge = true"'],
+        ['dbt on production by an exported target', 'export DBT_TARGET=prod; dbt build'],
+        ['a merge that overwrites', 'snow sql -c wh_prod -q "merge into shop_db.core.orders o using dev_db.core.n n on o.id = n.id when matched then update set o.total = n.total"'],
+        ['an unqualified name on a connection whose own database is production', 'snow sql -c wh_prod -q "drop table orders"'],
+        ['a production table on a connection listed for dev', 'snow sql -c wh_dev -q "drop table shop_db.core.orders"'],
+        ['dbt on a production target', 'dbt run --target prod --select orders'],
+        ['a script that deletes on a production connection', `python3 - <<'PY'\nimport subprocess\nsubprocess.run(['snow', 'sql', '-c', 'wh_prod', '-q', "delete from shop_db.core.orders where id = 1"])\nPY`],
+        ['a script pointed at production by a variable', `DATABASE_URL="$SHOP_PROD_URL" node -e "import pg from 'pg'; await db.query('delete from orders where id = 1')"`],
+        ['a table dropped in a production MySQL', 'mysql -h db.prod.example -e "drop table orders"'],
+        ['a login created', `createuser -h db.prod.example app_reader`],
+        ['default access changed for new tables', `${PROD} -c "alter default privileges in schema public grant select on tables to app_reader"`],
+        ['a routine that deletes, created and called', `${PROD} -c 'create function f() returns void language plpgsql as $f$ begin delete from orders; end $f$; select f()'`],
+        ['a drop on a dev connection moved to another login', 'export SNOWFLAKE_CONNECTIONS_WH_DEV_USER=ADMIN; snow sql -c wh_dev -q "drop table orders"'],
+        ['a dev connection read from another config file', 'snow --config-file=/srv/other.toml sql -c wh_dev -q "update orders set total = 0 where id = 1"'],
+        ['a Render database deleted', 'render postgres delete dpg-bbbbbbbbbbbbbbbbbbbb-a --confirm'],
+        ['a bucket emptied', 'aws s3 rm s3://shop-backups --recursive'],
+        ['the trash emptied', 'trash-empty'],
+        ['a grant on production', 'snow sql -c wh_prod -q "grant select on table shop_db.core.orders to role analyst"'],
+        ['a login key set', "snow sql -c wh_prod -q \"alter user app_svc set rsa_public_key = 'x'\""],
+        ['a user dropped', 'snow sql -c wh_prod -q "drop user app_svc"'],
+        ['a role dropped', 'snow sql -c wh_prod -q "drop role analyst"'],
+        ['a login key taken off', 'snow sql -c wh_prod -q "alter user app_svc unset rsa_public_key_2"'],
+        ['a stored secret replaced', "snow sql -c wh_prod -q \"alter secret shop_db.core.api_key set secret_string = 'x'\""],
+        ['a Postgres role dropped', `${PROD} -c "drop role app_reader"`],
+        ['a Postgres login dropped', 'dropuser -h db.prod.example app_reader'],
+        ['row security turned off', `${PROD} -c "alter table orders disable row level security"`],
+        ['a masking policy taken off', 'snow sql -c wh_prod -q "alter table shop_db.core.people modify column email unset masking policy"'],
+        ['data shared with another account', 'snow sql -c wh_prod -q "alter share orders_share add accounts = other"'],
+        ['a paid service created', 'render services create --name api --type web_service'],
+    ])('%s', (_name, command) => {
+        expect(verdict(command).action).toBe('gate');
+    });
+});
+
+describe('is refused with the way to write it', () => {
+    test.each([
+        ['production SQL from a variable', 'snow sql -c wh_prod -q "$SQL"', '-f <file>'],
+        ['production SQL from another program', `python3 make.py | ${PROD}`, '-f <file>'],
+        ['production SQL built at run time', `${PROD} -c 'do $x$ begin execute format($q$truncate %I$q$, tbl); end $x$'`, '-f <file>'],
+        ['a script run from a stage', 'snow stage execute @shop_db.core.code/x.sql -c wh_prod', '-f <file>'],
+        ['a script run from a repository', 'snow git execute @shop_db.core.repo/branches/main/x.sql -c wh_prod', '-f <file>'],
+        ['a file passed through render psql', "render psql dpg-bbbbbbbbbbbbbbbbbbbb-a -c 'select 1' -- -f later.sql", 'after -c in single quotes'],
+        ['Jinja on production', 'snow sql -c wh_prod --enable-templating JINJA -q "select 1"', 'Leave out --enable-templating'],
+        ['snow with an option before its command', 'snow --debug sql -c wh_prod -q "drop table orders"', 'Put the options after the command'],
+        ['production SQL from a variable through render psql', 'render psql dpg-bbbbbbbbbbbbbbbbbbbb-a -c "$SQL"', 'after -c in single quotes'],
+        ['a production file that is not there yet', `${PROD} -f later.sql`, 'Write the file in one call'],
+        ['git clean', 'git -C /srv/app clean -fd', 'trash <path>'],
+        ['a force push', 'git push --force origin feature', '--force-with-lease'],
+        ['a forced refspec', 'git push origin +feature', '--force-with-lease'],
+    ])('%s', (_name, command, hint) => {
+        const v = verdict(command);
+        expect(v.action).toBe('block');
+        expect(v.reason).toContain(hint);
+    });
+
+    test('a refusal anywhere on the line comes before an approval', () => {
+        expect(verdict('aws s3 rm s3://shop-backups --recursive; git clean -fd').action).toBe('block');
+    });
+});
+
+describe('runs', () => {
+    test.each([
+        ['a drop in a dev database', 'snow sql -c wh_prod -q "drop table dev_db.core.orders"'],
+        ['a drop in the database a dev connection opens', 'snow sql -c wh_dev -q "drop table orders"'],
+        ['a temporary table replaced beside production reads', 'snow sql -c wh_prod -q "create or replace temporary table t as select * from shop_db.core.orders; delete from t"'],
+        ['a write to a dev Postgres', 'psql -h dpg-aaaaaaaaaaaaaaaaaaaa-a.ohio-postgres.render.com -d shop -c "delete from orders"'],
+        ['any form of render psql on a dev database', "render psql dpg-aaaaaaaaaaaaaaaaaaaa-a -c '\\dt' -- -d shop"],
+        ['new rows, tables and columns in production', `${PROD} -c "create table n (id int); alter table orders add column note text; insert into n values (1)"`],
+        ['a constraint dropped in production', `${PROD} -c "alter table orders drop constraint orders_total_check"`],
+        ['a routine created, whatever its body would do', `${PROD} -c 'create function f() returns void language plpgsql as $f$ begin delete from orders; end $f$'`],
+        ['a merge that only adds', 'snow sql -c wh_prod -q "merge into shop_db.core.orders o using dev_db.core.n n on o.id = n.id when not matched then insert (id) values (n.id)"'],
+        ['a rehearsal that rolls back', `${PROD} <<'SQL'\n\\set ON_ERROR_STOP 1\nbegin;\ndelete from orders;\nrollback;\nSQL`],
+        ['a macro run dry', `dbt run-operation purge_orders --target prod --args '{dry_run: true}'`],
+        ['a read from a file named after a delete', `${PROD} -f delete-check.sql`],
+        ['a rename in production', 'snow sql -c wh_prod -q "alter table shop_db.core.orders rename to shop_db.core.orders_old"'],
+        ['a session moved to dev before the drop', 'snow sql -c wh_prod -q "use database dev_db; drop table core.orders"'],
+        ['a dev table dropped by the CLI', 'snow object drop table dev_db.core.orders -c wh_prod'],
+        ['a move to dev after a word in a string', `snow sql -c wh_prod -q "select 'update complete'; use database dev_db; drop table core.scratch"`],
+        ['a temporary table with a one-letter name', `${PROD} -c "select current_user; create temp table t (id int); drop table t"`],
+        ['a reconnect to the same dev server', "psql -h dpg-aaaaaaaaaaaaaaaaaaaa-a.ohio-postgres.render.com -c '\\connect postgresql://dpg-aaaaaaaaaaaaaaaaaaaa-a.ohio-postgres.render.com/reporting' -c 'drop table scratch'"],
+        ['files removed from a dev stage', 'snow sql -c wh_prod -q "remove @dev_db.core.stage"'],
+        ['a dry run of a delete', 'aws s3 rm s3://shop-backups --recursive --dryrun'],
+        ['connect access taken away', `${PROD} -c "revoke connect on database shop from analyst"`],
+        ['access taken away, which a grant puts back', 'snow sql -c wh_prod -q "revoke select on table shop_db.core.orders from role analyst"'],
+        ['a comment on a login', "snow sql -c wh_prod -q \"alter user app_svc set comment = 'key 2 is live'\""],
+        ['a grant inside a dev database', 'snow sql -c wh_prod -q "grant select on table dev_db.core.orders to role analyst"'],
+        ['dbt on a dev target', 'dbt build --target dev --full-refresh'],
+        ['dbt on a target the guard cannot tell', 'dbt test'],
+        ['a script whose test creates and drops tables', `node -e "import pg from 'pg'; await db.query('drop table orders')"`],
+        ['a script that looks for destructive words on production', `python3 -c "import subprocess; bad = ['DELETE FROM', 'DROP TABLE']; subprocess.run(['snow', 'sql', '-c', 'wh_prod', '-f', 'q.sql'])"`],
+        ['a script that watches production for destructive statements', `python3 -c "import subprocess; rows = subprocess.run(['snow', 'sql', '-c', 'wh_prod', '-q', 'select query_text from shop_db.core.log']); hits = [r for r in rows if r.startswith('INSERT OVERWRITE')]"`],
+        ['a Render deploy and a restart', 'render deploys create srv-bbbbbbbbbbbbbbbbbbbb --confirm; render restart srv-bbbbbbbbbbbbbbbbbbbb'],
+        ['a remote branch deleted', 'git push origin --delete feature'],
+        ['trash help', 'trash-rm --help'],
+        ['words only known when the line runs', "printf '%s\\n' main | xargs git push origin"],
+    ])('%s', (_name, command) => {
+        expect(verdict(command).action).toBe('allow');
+    });
+});

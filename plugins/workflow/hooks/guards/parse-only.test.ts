@@ -7,8 +7,8 @@ import { evaluateBashCommand } from './block-destructive-core';
 import { evaluateBashCommand as vendoredEvaluate } from '../../../workflow-agents/hooks/guards/block-destructive-core';
 
 /**
- * A step that only parses a file runs none of its SQL, so it gets no database card. Every form that can still run code
- * keeps the card.
+ * A step that only parses a file runs none of its SQL, so a delete on production in that file asks nobody. Every form
+ * that can still run the file asks a person.
  */
 
 const PRELOAD_VARIABLES = ['NODE_OPTIONS', 'RUBYOPT'];
@@ -22,13 +22,13 @@ beforeAll(() => {
     }
     dir = mkdtempSync(join(tmpdir(), 'parse-only-test-'));
     const files: Record<string, string> = {
-        'apply.mjs': "import fs from 'node:fs';\nfs.writeFileSync('ran', '');\nconst { default: pg } = await import('pg');\nawait new pg.Client().query('INSERT INTO widgets VALUES (1)');\n",
-        'apply.cjs': "require('fs').writeFileSync('ran', '');\nconst pg = require('pg');\nnew pg.Client().query('INSERT INTO widgets VALUES (1)');\n",
-        'apply.rb': "File.write('ran', '')\nsystem('psql', '-c', 'INSERT INTO widgets VALUES (1)')\n",
-        'apply.py': "open('ran', 'w').close()\nimport psycopg2\npsycopg2.connect('').cursor().execute('INSERT INTO widgets VALUES (1)')\n",
-        'apply.pl': "BEGIN { open(my $f, '>', 'ran'); }\nsystem('psql', '-c', 'INSERT INTO widgets VALUES (1)') if 0;\n",
-        'apply.sh': "echo > ran\npsql -h db.example -c 'INSERT INTO widgets VALUES (1)'\n",
-        'apply.php': "<?php file_put_contents('ran', ''); system(\"psql -c 'INSERT INTO widgets VALUES (1)'\");\n",
+        'apply.mjs': "import fs from 'node:fs';\nfs.writeFileSync('ran', '');\nconst { default: pg } = await import('pg');\nawait new pg.Client(process.env.SHOP_PROD_URL).query('DELETE FROM widgets');\n",
+        'apply.cjs': "require('fs').writeFileSync('ran', '');\nconst pg = require('pg');\nnew pg.Client(process.env.SHOP_PROD_URL).query('DELETE FROM widgets');\n",
+        'apply.rb': "File.write('ran', '')\nsystem('psql', ENV['SHOP_PROD_URL'], '-c', 'DELETE FROM widgets')\n",
+        'apply.py': "open('ran', 'w').close()\nimport os, psycopg2\npsycopg2.connect(os.environ['SHOP_PROD_URL']).cursor().execute('DELETE FROM widgets')\n",
+        'apply.pl': "BEGIN { open(my $f, '>', 'ran'); }\nsystem('psql', $ENV{SHOP_PROD_URL}, '-c', 'DELETE FROM widgets') if 0;\n",
+        'apply.sh': "echo > ran\npsql -h db.prod.example -c 'DELETE FROM widgets'\n",
+        'apply.php': "<?php file_put_contents('ran', ''); system(\"psql \" . getenv('SHOP_PROD_URL') . \" -c 'DELETE FROM widgets'\");\n",
         'pre.cjs': "require('fs').writeFileSync('ran', '');\n",
         'pre.mjs': "import fs from 'node:fs';\nfs.writeFileSync('ran', '');\n",
         'env.sh': "export NODE_OPTIONS='--require ./pre.cjs'\n",
@@ -100,7 +100,7 @@ const RUNS = [
     ['bun, which ignores --check', 'bun --check apply.cjs'],
 ];
 
-describe('a step that only parses gets no database card', () => {
+describe('a step that only parses runs', () => {
     test.each(PARSES)('%s', (_name, command) => {
         expect(actions(command)).toEqual(['allow', 'allow']);
         // A command that failed would leave no marker either, so a parse has to succeed.
@@ -117,7 +117,7 @@ describe('a step that only parses gets no database card', () => {
     });
 });
 
-describe('a step that can still run code keeps its card', () => {
+describe('a step that can still run code asks a person', () => {
     test.each(RUNS)('%s', (_name, command) => {
         expect(actions(command)).toEqual(['gate', 'gate']);
         expect(realRun(command).ran).toBe(true);
@@ -130,8 +130,8 @@ describe('a step that can still run code keeps its card', () => {
         ['--experimental-loader', 'node --check --experimental-loader=./pre.mjs apply.mjs'],
         ['--test', 'node --check --test apply.cjs'],
         ['--input-type', 'node --check --input-type=module apply.mjs'],
-        ['--eval', "node --check --eval \"require('pg').query('INSERT INTO widgets VALUES (1)')\""],
-        ['-p', "node --check -p \"require('pg').query('INSERT INTO widgets VALUES (1)')\""],
+        ['--eval', "node --check --eval \"require('pg').connect(process.env.SHOP_PROD_URL).query('DELETE FROM widgets')\""],
+        ['-p', "node --check -p \"require('pg').connect(process.env.SHOP_PROD_URL).query('DELETE FROM widgets')\""],
         ['NODE_OPTIONS assigned earlier, which a shell that already exports it passes on', "NODE_OPTIONS='--require ./pre.cjs'; node --check apply.cjs"],
         ['npx, which can fetch another node', 'npx node --check apply.mjs'],
         ['a file named by a variable', 'F=apply.mjs; node --check "$F"'],

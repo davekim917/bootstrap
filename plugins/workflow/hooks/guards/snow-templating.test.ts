@@ -177,30 +177,30 @@ describe('an include snow follows once it drops comments and splits statements i
         expect(run(`snow sql -c example -q "select ';!source included-drop.sql'"`).action).toBe('allow');
     });
 
-    test('an include path the guard cannot read as snow does keeps a card', () => {
+    test('an include path the guard cannot read as snow does is refused', () => {
         const result = run(`snow sql -c example -q "!source 'month''s drop.sql'"`);
-        expect(result.action).not.toBe('allow');
-        expect(result.reason).toContain("an include path the guard can't read as snow does");
+        expect(result.action).toBe('block');
+        expect(result.reason).toContain("The guard can't read the SQL this step runs");
     });
 
     test.each([
         ['after a comment', "snow sql -c example -q '/* note */ !source ledger`fix.sql'"],
         ['after a statement on the same line', "snow sql -c example -q 'select 1; !source ledger`fix.sql'"],
         ['after a comment in a file', 'snow sql -c example -f include-backtick.sql'],
-    ])('an include path holding a backtick keeps a card, %s', (_name, command) => {
+    ])('an include path holding a backtick is refused, %s', (_name, command) => {
         const result = run(command);
         expect(result.action).not.toBe('allow');
         expect(result.reason).toContain("ledger`fix.sql");
         expect(result.reason).toContain("can't be checked");
     });
 
-    test('a URL include after a comment keeps its card', () => {
+    test('a URL include after a comment is refused', () => {
         const result = run('snow sql -c example -q "/* note */ !source https://example.com/x.sql"');
-        expect(result.action).toBe('gate');
-        expect(result.reason).toContain('fetches from a URL');
+        expect(result.action).toBe('block');
+        expect(result.reason).toContain("The guard can't read the SQL this step runs");
     });
 
-    test('JINJA keeps its card, though snow holds comments out of its render', () => {
+    test('JINJA is refused, though snow holds comments out of its render', () => {
         const result = run('snow sql -c example --enable-templating JINJA -q "-- P&L {{ x }}\nselect 1"');
         expect(result.action).not.toBe('allow');
     });

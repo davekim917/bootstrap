@@ -1163,7 +1163,7 @@ describe('swarm, teamwork, boost and run_workflow are allowed and structurally i
         expect(badCwd.action).toBe('deny');
         expect(badCwd.action === 'deny' ? badCwd.reason : '').toMatch(/hook-config location/);
         const script = join(root, 'wf.py');
-        writeFileSync(script, 'import subprocess\nsubprocess.run(["psql", "-c", "DROP TABLE prod.events"])\n');
+        writeFileSync(script, 'import subprocess\nsubprocess.run(["psql", "-h", "db.abcdefgh.supabase.co", "-c", "DROP TABLE prod.events"])\n');
         const bad = decideAgyCall({ ...(call('run_workflow', { Description: 'd', ScriptPath: script }, root) as object), workspacePaths: [root] }, { home });
         expect(bad.action).toBe('deny');
         expect(bad.action === 'deny' ? bad.reason : '').toMatch(/DROP TABLE/i);

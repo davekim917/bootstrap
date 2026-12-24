@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "bootstrap-workflow-agents",
-      "version": "3.2.2",
+      "version": "3.3.0",
       "description": "One team delivery skill with seven steps, proportional independent review, and bounded safe publication.",
       "source": {
         "source": "local",

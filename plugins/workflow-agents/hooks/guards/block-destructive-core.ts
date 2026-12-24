@@ -1625,10 +1625,6 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
         if (seen.has(f)) continue;
         seen.add(f);
         if (f === '/dev/null' || (commandFiles.has(f) && namesStdin(f))) continue;
-        // A file something may write before it is read is still read as it stands: what it holds now can block.
-        if (writesOwnOutput(cmd) || texts.some(t => SQL_CLIENT_FILE_WRITE.test(t))) {
-            unreadable ??= `${f}, which the client may write itself`;
-        }
         const candidates = sqlPathCandidates(f, cmd);
         if (candidates === null) unreadable ??= `${f}, ${SQL_PATH_UNPROVEN}`;
         const writes = writesTo(f, cmd);
@@ -1638,7 +1634,7 @@ export function sqlInputOf(cmd: ResolvedCommand): SqlInput {
         }
         // A file that isn't there may be generated on the line by a writer the guard doesn't model (cp, curl, a script).
         // A written-out path keeps running on every client but snow and psql, where `-` is psql's own stdin.
-        const named = /[$`]/.test(f) || (commandFiles.has(f) && (cmd.name === 'snow' || (cmd.name === 'psql' && f !== '-' && !catReads(f))));
+        const named = /[$`]/.test(f) || (commandFiles.has(f) && cmd.name === 'snow') || (cmd.name === 'psql' && f !== '-' && !catReads(f));
         if (candidates && !writes.length && named && !isThere(f)) {
             unreadable ??= `${f}, ${SQL_PATH_MISSING}`;
         }
@@ -4408,16 +4404,6 @@ function scriptContextOf(ast: any, commands: ResolvedCommand[], command: string)
     return { writes, replaced, pipedInto, cds, links, command };
 }
 
-// A SQL client's own ways of writing a file: psql's \o, \w, \g, \copy, \lo_export and a \! shell command; snow's GET; COPY … TO and INTO OUTFILE,
-// which a database on this host writes where the client can read; sqlite3's .output, .once, .save and .backup.
-const SQL_CLIENT_FILE_WRITE = /\\(?:(?:o|out|w|write|g|gx|copy|lo_export)\b|!)|\bGET\b|\bCOPY\b[\s\S]*?\bTO\b|\bINTO\s+(?:OUT|DUMP)FILE\b|(?=\.)(?<=^\s*)\.(?:output|once|save|backup)\b/im;
-const SQL_CLIENT_OUTPUT_OPTION = /^(?:-o|--output|-L|--log-file|--tee)(?:=|$)/;
-
-/** True when a SQL client's options name a file it writes its output or a log to. */
-function writesOwnOutput(cmd: ResolvedCommand): boolean {
-    return cmd.args.some(a => SQL_CLIENT_OUTPUT_OPTION.test(a) || cmd.name === 'psql' && /^-[a-zA-Z]*[oL]/.test(a));
-}
-
 /** Regex-based fallback for when the AST parser fails */
 export function fallbackExtract(command: string): ResolvedCommand[] {
     return command
@@ -6131,7 +6117,7 @@ function statementTarget(pattern: string, statement: string): { kind: string; pa
         : pattern === 'TRUNCATE' ? s.match(new RegExp(String.raw`^TRUNCATE\s+(?:(TABLE)\s+)?(?:IF\s+EXISTS\s+)?` + name + String.raw`\s*$`, 'i'))
         : pattern === 'DELETE FROM' ? s.match(new RegExp(String.raw`^DELETE\s+FROM()\s+` + name + String.raw`(?:\s|$)`, 'i'))
         : pattern === 'CREATE OR REPLACE' ? s.match(new RegExp(String.raw`^CREATE\s+OR\s+REPLACE\s+((?:(?:TEMP|TEMPORARY|EXTERNAL|MATERIALIZED|TRANSIENT|SECURE)\s+)*\w+)\s+(?:IF\s+NOT\s+EXISTS\s+)?` + name + String.raw`(?:\s|\(|$)`, 'i'))
-        : pattern === 'INSERT OVERWRITE' ? s.match(new RegExp(String.raw`^INSERT\s+OVERWRITE\s+(?:INTO\s+)?(?:(TABLE)\s+)?` + name + String.raw`(?:\s|\(|$)`, 'i'))
+        : pattern === 'INSERT OVERWRITE' ? s.match(new RegExp(String.raw`^INSERT\s+OVERWRITE\s+(?:INTO\s+)?(?:(TABLE)\s+)?(?!INTO\s)` + name + String.raw`(?:\s|\(|$)`, 'i'))
         : pattern === 'MERGE' ? s.match(new RegExp(String.raw`^MERGE\s+INTO()\s+` + name + String.raw`(?:\s|$)`, 'i'))
         : pattern === 'ALTER ... DROP' ? s.match(new RegExp(String.raw`^ALTER\s+(\w+)\s+(?:IF\s+EXISTS\s+)?` + name + String.raw`\s`, 'i'))
         : pattern === 'UPDATE without WHERE' ? s.match(new RegExp(String.raw`^UPDATE()\s+` + name + String.raw`\s`, 'i'))
@@ -9471,16 +9457,14 @@ function parsesOnly(cmd: ResolvedCommand): boolean {
     return cmd.script !== undefined && stepEnvironmentProven(cmd.script.command, cmd, INTERPRETER_ENVIRONMENT_NAME, true);
 }
 
-function readInterpreterDb(cmd: ResolvedCommand): InterpreterDbVerdict {
-    const none = { reason: null, placed: null };
+/** The SQL an interpreter step's code spells out, each where it is; null when the step runs no code that reaches a database. */
+function interpreterSql(cmd: ResolvedCommand): { run: { name: string }; read: InterpreterCode; code: string; sql: Array<{ body: string; at: number | CodePlace }> } | null {
     const run = interpreterOf(cmd);
-    if (!run || parsesOnly(cmd)) return none;
+    if (!run || parsesOnly(cmd)) return null;
     const read = interpreterCode(cmd, run);
     const code = read.sources.map(s => s.text).join('\n');
-    const how = `${run.name} code that reaches a database`;
-    const fix = interpreterDbFix(run.name);
     // Only SQL the code spells out is judged: SQL it builds, loads from a computed path or can't be read is left alone.
-    if (!importsDbDriver(run.name, code) && !launchesDbClient(code)) return none;
+    if (!importsDbDriver(run.name, code) && !launchesDbClient(code)) return null;
     // Each literal keeps the offset it starts at; only the statement a card quotes is located.
     const outer = [...code.matchAll(CODE_LITERAL)];
     const literals: Array<{ body: string; at: number | CodePlace }> = codeLiteralsAt(code).map(l => ({ body: l.body, at: l.index }));
@@ -9492,6 +9476,16 @@ function readInterpreterDb(cmd: ResolvedCommand): InterpreterDbVerdict {
         const files = readSqlFiles(expandPath(f.body), cmd);
         for (const r of files) if (typeof r.content === 'string') sql.push({ body: r.content, at: { name: files.length === 1 ? r.path : 'the SQL file the code opens', line: 1 } });
     }
+    return { run, read, code, sql };
+}
+
+function readInterpreterDb(cmd: ResolvedCommand): InterpreterDbVerdict {
+    const none = { reason: null, placed: null };
+    const found = interpreterSql(cmd);
+    if (!found) return none;
+    const { run, read, sql } = found;
+    const how = `${run.name} code that reaches a database`;
+    const fix = interpreterDbFix(run.name);
     for (const { body, at } of sql) {
         if (!SQL_STATEMENT_SHAPE.test(body)) continue;
         // A location that can't be worked out leaves the reason as it is: the card stays, without the location.
@@ -9756,8 +9750,7 @@ function sqlReadings(cmd: ResolvedCommand, texts: string[]): Array<{ text: strin
 
 /**
  * render psql's words from `psql` on, read past the global flags render takes before a command with renderShape's
- * flag tables; null for any other render line. Only the credential scan reads this far.
- */
+ * flag tables; null for any other render line. */
 function renderPsqlArgs(args: string[]): string[] | null {
     let i = 0;
     for (; i < args.length && args[i].startsWith('-') && args[i] !== '-'; i++) {
@@ -9773,17 +9766,13 @@ function renderPsqlArgs(args: string[]): string[] | null {
 
 /** The SQL a `render psql` step passes with -c or --command; null for any other step. */
 function renderPsqlTexts(cmd: ResolvedCommand): string[] | null {
-    return cmd.name === 'render' && cmd.args[0] === 'psql' ? psqlCommandTexts(cmd.args) : null;
+    const words = cmd.name === 'render' ? renderPsqlArgs(cmd.args) : null;
+    return words && psqlCommandTexts(words);
 }
 
 /** The -c and --command values among render psql's words. */
 function psqlCommandTexts(args: string[]): string[] {
-    const texts: string[] = [];
-    args.forEach((a, i) => {
-        if ((a === '-c' || a === '--command') && args[i + 1] !== undefined) texts.push(args[i + 1]);
-        else if (a.startsWith('--command=')) texts.push(a.slice('--command='.length));
-    });
-    return texts;
+    return optionValuesAt('psql', args, ['-c', '--command']).map(v => args[v.at].slice(v.skip));
 }
 
 type SqlEgress = { definite: true; reason: string } | { definite: false };
@@ -10256,7 +10245,7 @@ function exportsOnLine(cmd: ResolvedCommand, name: RegExp): boolean {
     const line = cmd.script?.command ?? '';
     if (/\bset\s+-\w*a|\bset\s+-o\s+allexport\b/.test(line)) return true;
     return [...line.matchAll(/\b(?:export|declare\s+-\w*x\w*|typeset\s+-\w*x\w*)\s+([^;&|\n]*)/g)]
-        .some(m => m[1].split(/\s+/).some(w => name.test(w.split('=')[0])));
+        .some(m => m[1].replace(/["'\\]/g, '').split(/\s+/).some(w => name.test(w.split('=')[0])));
 }
 
 /** The value Click keeps for a repeated option: the last. */
@@ -11294,8 +11283,13 @@ function macroDevDatabases(cmd: ResolvedCommand): Set<string> {
     const targets = dirs.map(d => dbtTargetDatabase(cmd, d));
     const account = targets[0]?.account;
     if (!scope || !targets.length || account === undefined || targets.some(t => t?.account === undefined || accountKey(t.account) !== accountKey(account))) return new Set();
-    return new Set(scope.snowflake
-        .filter(e => [snowConnectionAccount(e.connection), ...(e.dbtAccounts ?? [])].some(a => a !== null && accountKey(a) === accountKey(account)))
+    return devDatabasesOn(account);
+}
+
+/** The listed dev databases, on one account when it is given: a name says nothing on another account than the one it is listed for. */
+function devDatabasesOn(account?: string): Set<string> {
+    return new Set((currentDevScope()?.snowflake ?? [])
+        .filter(e => account === undefined || [snowConnectionAccount(e.connection), ...(e.dbtAccounts ?? [])].some(a => a !== null && accountKey(a) === accountKey(account)))
         .flatMap(e => e.databases.map(d => d.toUpperCase())));
 }
 
@@ -11753,9 +11747,360 @@ function directoriesAfter(dirs: string[] | null, change: ResolvedCommand): strin
     if (operands.length !== 1 || !target || /^[-+~]|[$`*?[]/.test(target)) return null;
     return [...new Set([...dirs, ...dirs.map(d => pathResolve(d, target))])];
 }
+// ── What still needs an approver ─────────────────────────────────────────────
+// The checks above flag far more than anyone has to decide. A flagged step goes to an approver only when it is
+// recognised as production data destroyed or overwritten, a service or database deleted, or access or paid resources
+// handed out. SQL the guard can't read is refused with the way to write it when it goes to a database not listed as
+// dev. Everything else runs. A new check belongs here only with an example of the loss it prevents.
+
+/** Why a flagged step stays held: for an approver, or because its SQL can't be read. Null when it runs. */
+type Hold = 'approve' | 'unread' | null;
+
+const bareLabel = (pattern: string): string => pattern.replace(/^.*(?:→|\bCTE-wrapped|\bEXPLAIN ANALYZE)\s+/, '');
+const HOLDS_DATA = String.raw`(?:DATABASE(?!\s+ROLE\b)|SCHEMA|(?:(?:TRANSIENT|HYBRID|ICEBERG|UNLOGGED|EVENT)\s+)*TABLE|SERVICE|STAGE|OWNED|TABLESPACE)\b`;
+const DROPS_DATA = new RegExp(String.raw`\bDROP\s+${HOLDS_DATA}`, 'i');
+const REPLACES_DATA = new RegExp(String.raw`\bCREATE\s+OR\s+REPLACE\s+${HOLDS_DATA}`, 'i');
+// Every other DROP clause of ALTER TABLE removes a rule about the data, not the data.
+const DROPS_COLUMN = /\bALTER\s+(?:ICEBERG\s+)?TABLE\b[\s\S]*\bDROP\s+(?!(?:CONSTRAINT|NOT|DEFAULT|PRIMARY|UNIQUE|FOREIGN|CLUSTERING|SEARCH|IDENTITY|EXPRESSION|ALL|ROW|AGGREGATION|MASKING|TAG)\b)/i;
+
+/** The object a statement acts on, as written. */
+const targetOf = (st: FoundStatement) => statementTarget(st.pattern, st.statement) ?? bodyTarget(st.text);
+
+/** How many parts a full name of this kind has; null for a kind that belongs to the account, not to a database. */
+function fullNameParts(kind: string): number | null {
+    if (/^database$/i.test(kind)) return 1;
+    if (/^schema$/i.test(kind)) return 2;
+    return /\b(?:account|integration|warehouse|role|user|share|resource|monitor|compute|pool|volume|listing|connection|failover|replication|group)\b/i.test(kind) ? null : 3;
+}
+
+/** Whether a statement deletes or overwrites stored data. */
+function destroysData({ pattern, skeleton }: FoundStatement): boolean {
+    const label = bareLabel(pattern);
+    if (/^(?:TRUNCATE|DELETE|UPDATE|INSERT OVERWRITE|COPY … PURGE|REMOVE|RM)\b/.test(label)) return true;
+    if (/^MERGE\b/.test(label)) return /\bWHEN\s+(?:MATCHED|NOT\s+MATCHED\s+BY\s+SOURCE)\b/i.test(skeleton);
+    if (/^INSERT\b/.test(label)) return /\bON\s+(?:CONFLICT\b[\s\S]*\bDO\s+UPDATE|DUPLICATE\s+KEY)\b/i.test(skeleton);
+    if (/^DROP\b/.test(label)) return DROPS_DATA.test(skeleton);
+    if (/^CREATE\b/.test(label)) return REPLACES_DATA.test(skeleton);
+    return /^ALTER\b/.test(label) && DROPS_COLUMN.test(skeleton);
+}
+
+const LOGIN_PROPERTY = /\b(?:RSA_PUBLIC_KEY\w*|PASSWORD|DEFAULT_ROLE|DEFAULT_SECONDARY_ROLES|ACCESS\s+TOKEN|PAT|LOGIN|SUPERUSER|CREATEROLE|CREATEDB|REPLICATION|BYPASSRLS|IN\s+(?:ROLE|GROUP)|ADD\s+USER)\b/i;
+
+/** Whether a statement lets someone in, lets them do or see more, or destroys a login or key. A REVOKE does not count: a GRANT puts it back. */
+function givesAccess({ pattern, skeleton }: FoundStatement): boolean {
+    const label = bareLabel(pattern);
+    if (/^\s*REVOKE\b/i.test(skeleton)) return false;
+    // A dropped login, or a key taken off or replaced, can't be put back as it was.
+    if (/^(?:DROP ROLE|DROP USER)\b/.test(label) || /^\s*DROP\s+(?:USER|(?:DATABASE\s+|APPLICATION\s+)?ROLE|GROUP|INTEGRATION|SECRET)\b(?!\s+MAPPING)/i.test(skeleton)
+        || /\b(?:ALTER\s+SECRET|CREATE\s+OR\s+REPLACE\s+(?:SECRET|USER|ROLE))\b/i.test(skeleton)) return true;
+    if (/^(?:GRANT|REASSIGN OWNED|DISABLE ROW LEVEL|NO FORCE ROW LEVEL|DROP ROW SECURITY POLICY|DROP POLICY|ALTER POLICY|CREATE POLICY)\b/.test(label)) return true;
+    if (/^ALTER\b/.test(label) && /\bDROP\s+(?:ALL\s+)?ROW\s+ACCESS\s+POLIC(?:Y|IES)\b/i.test(skeleton)) return true;
+    if (/^ALTER\b/.test(label) && /\bOWNER\s+TO\b|\bDEFAULT\s+PRIVILEGES\b[\s\S]*\bGRANT\b/i.test(skeleton)) return true;
+    if (/^ALTER \.\.\. (?:UNSET|SET) POLICY\b/.test(label)) return /POLICY\b/i.test(skeleton);
+    if (/\bCREATE\s+(?:OR\s+REPLACE\s+)?USER\b(?!\s+MAPPING)/i.test(skeleton) || /\bALTER\s+(?:API\s+|SECURITY\s+)?INTEGRATION\b[\s\S]*\bROLES?_LIST\b/i.test(skeleton)) return true;
+    return /\b(?:CREATE|ALTER)\s+(?:OR\s+REPLACE\s+)?(?:USER|ROLE|GROUP)\b/i.test(skeleton) && LOGIN_PROPERTY.test(skeleton);
+}
+
+// Of what sendsData finds, only this reaches another party: a share or listing they can read, or a message.
+const REACHES_OTHERS = new Set(['a share', 'a grant to a share', 'a reader account', 'replication to another account', 'a listing', 'an email or notification']);
+
+/** Whether SQL is a rehearsal: one transaction from the first statement to the last, which undoes it. Postgres only: Snowflake commits DDL on its own. */
+function rolledBack(sql: string): boolean {
+    const bare = stripSqlLiteralsAndComments(sql);
+    return /^(?:[\s;]|\\(?:set|timing|echo|pset)\b[^\n]*\n)*(?:BEGIN|START\s+TRANSACTION)\b[^;]*;[\s\S]*;\s*ROLLBACK\s*;?\s*$/i.test(bare)
+        && (bare.match(/(?:^|;)\s*(?:COMMIT|END|PREPARE\s+TRANSACTION|ABORT|ROLLBACK)\b(?!\s+(?:\w+\s+)?TO\b)/gi) ?? []).length === 1;
+}
+
+/** The temporary tables SQL creates and is still using wherever it names them: created before any other mention, dropped at most once and last. */
+function temporaryTables(sql: string): Set<string> {
+    const bare = stripSqlLiteralsAndComments(sql).toUpperCase();
+    const names = [...bare.matchAll(/\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:LOCAL|GLOBAL)\s+)?TEMP(?:ORARY)?\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w$."]+)/g)];
+    return new Set(names.filter(m => {
+        const name = `(?<![\\w$])${m[1].replace(/[$."]/g, '\\$&')}(?![\\w$])`;
+        const mentions = (text: string) => new RegExp(name).test(text);
+        const after = bare.slice(m.index + m[0].length);
+        // Dropped by name, or by the commit it was created to end with.
+        const [, ...gone] = after.split(new RegExp(/^[^;]*\bON\s+COMMIT\s+DROP\b/.test(after) ? ';\\s*(?:COMMIT|END)\\b' : `\\bDROP\\s+TABLE\\s+(?:IF\\s+EXISTS\\s+)?${name}`));
+        return !mentions(bare.slice(0, m.index)) && !gone.some(mentions) && gone.length < 2;
+    }).map(m => m[1]));
+}
+
+/** The hold one text of SQL needs; `onDev` says which statements act only on a listed dev database, `written` is the SQL before any rewriting. */
+function sqlHold(sql: string, postgres: boolean, onDev: (st: FoundStatement) => boolean = () => false, written = sql): Hold {
+    // One plain word is a file name or an option's value, not a statement.
+    if (/^[\w./~-]+$/.test(sql)) return null;
+    // Creating a routine runs nothing in its body, unless the same text goes on to call it.
+    const parts = sqlStatements(sql, true, sqlSkeleton(sql, false, postgres));
+    const definition = /^\s*(?:CREATE|DROP|ALTER|COMMENT|GRANT|REVOKE)\b/i;
+    const called = new Set(parts.filter(p => !definition.test(p.skeleton)).flatMap(p => p.skeleton.match(/(?<![\w$])[\w$]+(?="?\s*\()/g) ?? []).map(n => n.toUpperCase()));
+    const defines = (s: { skeleton: string }): boolean => {
+        const name = /^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:SECURE|TEMP|TEMPORARY)\s+)*(?:FUNCTION|PROCEDURE)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[\w$"]+\.)*"?([\w$]+)/i.exec(s.skeleton)?.[1];
+        return name !== undefined && !called.has(name.toUpperCase());
+    };
+    const runs = parts.some(defines) ? parts.filter(s => !defines(s)).map(s => s.original).join(';\n') : sql;
+    if (postgres && rolledBack(runs)) return null;
+    const statements = [...destructiveStatements(runs, 0, true, false, postgres), ...writeStatements(runs)];
+    const temporary = temporaryTables(written);
+    const onTemporary = (st: FoundStatement): boolean => {
+        const target = bodyTarget(st.text)?.parts;
+        return !!target && temporary.has(target.join('.').toUpperCase());
+    };
+    if (statements.some(st => (destroysData(st) || givesAccess(st)) && !onTemporary(st) && !onDev(st))) return 'approve';
+    if (parts.some(p => {
+        const egress = egressIn(p.original);
+        return egress && egress !== 'unreadable' && REACHES_OTHERS.has(egress.pattern);
+    })) return 'approve';
+    return statements.some(st => PG_UNREADABLE_LABELS.has(bareLabel(st.pattern))) ? 'unread' : null;
+}
+
+/** A loss the guard can name goes to an approver, whatever stands unread beside it: the card says what it could not read. */
+const strictest = (holds: Hold[]): Hold => holds.includes('approve') ? 'approve' : holds.includes('unread') ? 'unread' : null;
+
+/** The connection a snow step writes out; null when it names none, or names it through an expansion. */
+function snowConnectionOf(cmd: ResolvedCommand): string | null {
+    const name = cmd.args.flatMap((a, i) => a === '-c' || a === '--connection' ? cmd.args[i + 1] ?? [] : a.startsWith('--connection=') ? a.slice(13) : /^-c./.test(a) ? a.slice(2) : []).pop();
+    return name !== undefined && SNOWFLAKE_NAME_RE.test(name) ? name : null;
+}
+
+/** For a refused snow step: the verified dev login on the same account, which runs any SQL unread and may see the same tables. */
+function readLoginHint(cmd: ResolvedCommand): string {
+    const connection = cmd.name === 'snow' ? snowConnectionOf(cmd) : null;
+    const account = connection === null ? undefined : snowConnectionSection(connection)?.account;
+    const dev = account === undefined ? undefined : currentDevScope()?.snowflake.find(e => e.login && e.connection !== connection
+        && snowConnectionSection(e.connection)?.account === account && trustedDevLogin(snowConnectionSection(e.connection), snowConnectionsFile(), e.login));
+    return dev ? ` If it only reads, try -c ${dev.connection}: SQL on that login isn't checked.` : '';
+}
+
+// A variable that moves the client to another config, account or login.
+const SNOW_LOGIN_VARIABLE = /^(?:HOME|XDG_CONFIG_HOME|SNOWFLAKE_\w*)$/;
+
+function snowHold(cmd: ResolvedCommand): Hold {
+    const connection = snowConnectionOf(cmd);
+    // An option that names another login, account or config makes the connection's name say nothing.
+    const itself = !/\s--config-file\b/.test(cmd.raw) && !cmd.args.some(a => /^(?:-x$|--(?:temporary-connection|account|user|username|host|config-file|private-key|token|password|authenticator))/.test(a))
+        && !(cmd.env ?? []).some(e => SNOW_LOGIN_VARIABLE.test(e.split('=')[0])) && !/(?:^|[;&\n])\s*HOME=/.test(cmd.script?.command ?? '') && !exportsOnLine(cmd, SNOW_LOGIN_VARIABLE)
+        && !Object.keys(process.env).some(k => k.toUpperCase().startsWith('SNOWFLAKE_'));
+    const entry = itself ? currentDevScope()?.snowflake.find(e => e.connection === connection) : undefined;
+    if (entry?.login && trustedDevLogin(snowConnectionSection(entry.connection), snowConnectionsFile(), entry.login)) return null;
+    const allowed = new Set(entry?.databases.map(d => d.toUpperCase()));
+    const configured = lastFlag(cmd.args, ['--database', '--dbname']) ?? (connection === null ? undefined : snowConnectionSection(connection)?.database);
+    const session = typeof configured === 'string' ? configured.toUpperCase() : '';
+    /** Whether an object sits in a listed dev database: the one its full name writes out, else each the session may be in. */
+    const inDev = (kind: string, name: string[] | null, databases = [session]): boolean => {
+        const parts = fullNameParts(kind);
+        return parts !== null && !!name?.length && (name.length >= parts ? allowed.has(name[0]) : databases.every(d => allowed.has(d)));
+    };
+    if (cmd.args[0] !== 'sql') {
+        const [group = '', verb, kind = ''] = cmd.args;
+        // An option before the command, or a script run from a stage or repository: the guard sees neither the login nor the SQL.
+        if (group.startsWith('-') || (/^(?:stage|git)$/.test(group) && verb === 'execute')) return 'unread';
+        const object = group === 'object' && verb === 'drop' && /^(?:database|schema|table|event-table|stage|service)$/.test(kind);
+        if (!object && !(group === 'stage' && /^(?:drop|remove)$/.test(verb))) return null;
+        // A word after an option may be the option's value, so only a name that can be nothing else counts as dev.
+        const [name, ...rest] = cmd.args.slice(object ? 3 : 2).filter((a, i, words) => !a.startsWith('-') && !words[i - 1]?.startsWith('-'));
+        const known = name !== undefined && (!rest.length || verb === 'remove');
+        return known && inDev(object ? kind : 'stage', snowObjectParts(name.replace(/^@/, '').split('/')[0])) ? null : 'approve';
+    }
+    const input = sqlInputFor(cmd);
+    const unread = Boolean(input.unreadable) || input.templatedInclude !== null || unreadSqlExpansion(cmd) !== null
+        || input.texts.some(t => unfilledSnowTemplate(t, cmd) || /!(?:source|load)\s+\w+:\/\//i.test(t));
+    const all = input.texts.join(';\n');
+    // The session is in the databases USE and CREATE name, and before the first of them in the configured one.
+    const moves = [...all.matchAll(/\b(?:(?:USE|CREATE)\s+(?:TRANSIENT\s+)?(?:DATABASE\s+("[^"]+"|[\w$]+)|SCHEMA\s+("[^"]+"|[\w$]+)\s*\.)|USE\s+(?!(?:DATABASE|SCHEMA|ROLE|WAREHOUSE|SECONDARY)\b)("[^"]+"|[\w$]+))/gi)];
+    const databases = moves.map(m => snowObjectParts(m[1] ?? m[2] ?? m[3])?.[0] ?? '');
+    if (!moves.length || /\b(?:DROP|DELETE|TRUNCATE|UPDATE|MERGE|REPLACE|OVERWRITE|PURGE|REMOVE|RM|ALTER|GRANT)\b/i.test(stripSqlLiteralsAndComments(all.slice(0, moves[0].index)))) databases.push(session);
+    const onDev = (st: FoundStatement): boolean => {
+        const verb = bareLabel(st.pattern);
+        if (/^(?:COPY|REMOVE|RM)\b/.test(verb)) {
+            const stage = /@((?:"[^"]+"|[\w$]+)(?:\.(?:"[^"]+"|[\w$]+))*)/.exec(verb.startsWith('COPY') ? st.text.replace(/^[\s\S]*?\bFROM\b/i, '') : st.text);
+            return !!stage && inDev('stage', snowObjectParts(stage[1]), databases);
+        }
+        if (/^GRANT\b/.test(verb)) {
+            const object = /\bON\s+(?:(?:ALL|FUTURE)\s+\w+(?:\s+\w+)?\s+IN\s+)?(\w+)(?:\s+\w+)?\s+((?:"[^"]+"|[\w$]+)(?:\.(?:"[^"]+"|[\w$]+))*)(?:\s*\([^)]*\))?\s+TO\b/i.exec(st.text);
+            return !!object && inDev(object[1], snowObjectParts(object[2]), databases);
+        }
+        const target = targetOf(st);
+        return !!target && inDev(target.kind, target.parts, databases);
+    };
+    // Snowflake can split text differently from the statement reader; a loss only the wider search finds can't be placed.
+    const misread = (r: { text: string; exact: boolean }): boolean => !destructiveStatements(r.text).length
+        && (r.exact ? findDestructiveSqlStatement(r.text, 0, false, true) : destructiveKeywordAnywhere(r.text)) !== null;
+    // `;>` ends a statement that snow runs in the background.
+    const readings = sqlReadings(cmd, input.texts).map(r => ({ ...r, text: r.text.replace(/;>/g, ';') }));
+    // What a task or alert runs later acts on its own tables, wherever the task itself lives.
+    const scheduled = readings.flatMap(r => r.text.split(/(?=(?:^|;)\s*(?:CREATE|ALTER)\s+(?:OR\s+REPLACE\s+)?(?:TASK|ALERT)\b)/i))
+        .filter(s => /^[\s;]*(?:CREATE|ALTER)\s+(?:OR\s+REPLACE\s+)?(?:TASK|ALERT)\b/i.test(s))
+        .flatMap(s => /\b(?:AS|THEN|ACTION)\s+([\s\S]+)/i.exec(s)?.[1] ?? []);
+    return strictest([unread ? 'unread' : null, ...readings.map(r => sqlHold(r.text, false, onDev, all) ?? (misread(r) ? 'unread' as const : null)),
+        ...scheduled.map(body => sqlHold(body, false, onDev))]);
+}
+
+const LOCAL_SERVER = /^(?:localhost|127\.0\.0\.1|\[?::1\]?|\/.*)?$/;
+// psql, dropdb and pg_restore options whose value is not a server: SQL, a file, a variable, a user, an output setting.
+const PG_OTHER_VALUE = /^(?:-[A-Za-z0-9]*[cfvoLPFRTUpjntN]|--(?:command|file|set|variable|output|log-file|pset|username|port|jobs|schema|table))$/;
+
+/**
+ * The servers a Postgres client's own words and the PG variables on its line name; null when one of them can't be read.
+ * An empty list is libpq's default, a server on this machine.
+ */
+function pgServers(cmd: ResolvedCommand, args = cmd.args): string[] | null {
+    const servers: string[] = [];
+    let readable = true;
+    const read = (value: string, host: boolean) => {
+        const text = value.replace(/^(\w+:\/\/)[^/?#]*@/, '$1');
+        if (/[$`]/.test(text)) readable = false;
+        const url = /^\w+:\/\/([^/?#]*)/.exec(text)?.[1];
+        const named = [...text.matchAll(/(?:^|[\s?&])host(?:addr)?\s*=\s*'?([^\s'&]+)/g)].map(m => m[1]);
+        servers.push(...(url !== undefined ? [url] : named.length || !host ? [] : [text]).concat(named).flatMap(h => h.split(',')).map(h => h.replace(/:\d+$/, '')));
+    };
+    for (const m of (cmd.script?.command ?? cmd.raw).matchAll(/\bPG(HOST|HOSTADDR|SERVICE|SERVICEFILE)=(["']?)([^\s;"']+)\2/g)) {
+        if (m[1].startsWith('SERVICE')) readable = false;
+        else read(m[3], true);
+    }
+    for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (PG_OTHER_VALUE.test(a)) { i++; continue; }
+        const host = /^(?:-[A-Za-z0-9]*h|--host=?)(.*)$/.exec(a);
+        if (host) read(host[1] || (args[++i] ?? ''), true);
+        else if (!a.startsWith('-')) read(a, false);
+        else if (/^(?:-d.|--(?:dbname|maintenance-db)=)/.test(a)) read(a.replace(/^(?:-d|--[\w-]+=)/, ''), false);
+    }
+    return readable ? servers : null;
+}
+
+/** Whether everything a step names is a Render resource listed as dev, and it names one. */
+function onlyListedRender(cmd: ResolvedCommand): boolean {
+    const listed = new Set(currentDevScope()?.render?.resources ?? []);
+    const sql = cmd.name === 'psql' ? sqlInputFor(cmd).texts : renderPsqlTexts(cmd) ?? [];
+    // \connect with a connection string or a host leaves the server the step names.
+    const moves = sql.flatMap(t => t.match(/\\c(?:onnect)?\b[^\n]*(?::\/\/|\bhost(?:addr)?\s*=|\s\S+[ \t]+\S+[ \t]+[^\s-])[^\n]*/g) ?? []);
+    if (moves.some(m => !renderResourceIds([m]).length || !renderResourceIds([m]).every(id => listed.has(id)))) return false;
+    if (cmd.name === 'render') {
+        const tail = cmd.args.indexOf('--');
+        const own = tail < 0 ? cmd.args : cmd.args.slice(0, tail);
+        const shell = renderPsqlTexts(cmd) !== null;
+        const operands = shell ? own.filter((a, i) => !a.startsWith('-') && a !== 'psql' && !/^(?:-[co]|--(?:command|output))$/.test(own[i - 1] ?? '')) : renderShape(own)?.operands ?? [];
+        const beyond = tail < 0 ? [] : pgServers(cmd, cmd.args.slice(tail + 1));
+        return operands.length > 0 && operands.every(o => listed.has(o)) && beyond !== null && beyond.every(s => LOCAL_SERVER.test(s));
+    }
+    if (cmd.name === 'psql' || cmd.name === 'dropdb' || cmd.name === 'pg_restore') {
+        const servers = pgServers(cmd);
+        return !!servers?.length && servers.every(s => listed.has(s.split('.')[0]) || LOCAL_SERVER.test(s)) && servers.some(s => listed.has(s.split('.')[0]));
+    }
+    const ids = renderResourceIds(cmd.args);
+    return ids.length > 0 && ids.every(id => listed.has(id));
+}
+
+/** The hold of a step whose client reaches a database server that isn't Snowflake. */
+function serverHold(cmd: ResolvedCommand): Hold {
+    if (cmd.name === 'dropdb' || cmd.name === 'createuser' || cmd.name === 'dropuser') return 'approve';
+    if (cmd.name === 'pg_restore') return cmd.args.includes('--clean') || cmd.args.some(a => /^-[a-zA-Z]*c/.test(a)) ? 'approve' : null;
+    const input = cmd.name === 'render' ? null : sqlInputFor(cmd);
+    if (!input && cmd.args.some(a => a === '--help' || a === '-h')) return null;
+    const texts = input ? [...input.texts, ...psqlVariableValues(cmd, input.texts)].flatMap(psqlStatementTexts) : renderPsqlTexts(cmd) ?? [];
+    if (texts.some(t => /^[ \t]*\\password\b|\blo_unlink\b/m.test(t))) return 'approve';
+    const unread = texts.some(t => /\\gexec\b/.test(t)) || (input ? Boolean(input.unreadable) || unreadSqlExpansion(cmd) !== null
+        : !texts.length || cmd.args.some(a => /^(?:-f|--file)/.test(a)) || texts.some(t => /\\!/.test(t)) || (writtenArgs(cmd) ?? cmd.args).some(w => /[$`]/.test(shellExpandable(w))));
+    const hold = strictest([unread ? 'unread' : null, ...texts.map(t => sqlHold(t, cmd.name === 'psql' || cmd.name === 'render'))]);
+    // A server in this container holds only what the session put there, so only a loss the guard can name matters.
+    return hold === 'unread' && input && pgServers(cmd)?.every(s => LOCAL_SERVER.test(s)) && !process.env.PGHOST ? null : hold;
+}
+
+// A database server away from this machine, named by a known provider's domain, a connection string or a host setting.
+const REMOTE_SERVER = /(?<![\w.-])([\w.-]{1,253}\.(?:supabase\.(?:co|com)|render\.com|neon\.tech|rds\.amazonaws\.com))\b|\b(?:postgres(?:ql)?|mysql)(?:\+\w+)?:\/\/(?:[^\s'"\/@]*@)?([\w.-]+\.[a-z]\w+)|\bhost['"]?\s*[=:]\s*['"]?([\w-][\w.-]*\.[a-z]\w+)/gi;
+
+/** Whether text names a variable for a production database, such as SHOP_PROD_URL. */
+function namesProductionVariable(text: string): boolean {
+    return (text.match(/(?<!\w)[A-Z0-9_]{4,80}(?!\w)/g) ?? []).some(w => /(?:^|_)PROD(?:UCTION)?(?:_|$)/.test(w) && /URL|URI|DSN|PG|POSTGRES|DATABASE|DB|HOST|CONN/.test(w));
+}
+
+/** Interpreter code is held only when it, or the line that starts it, names a production database and spells out SQL that destroys data or gives access. */
+function codeHold(cmd: ResolvedCommand): Hold {
+    const { code, sql } = interpreterSql(cmd) ?? { code: '', sql: [] };
+    const scope = currentDevScope();
+    const line = cmd.script?.command ?? cmd.raw;
+    const named = [code, cmd.raw, ...(cmd.env ?? []), ...[...line.matchAll(/(?:^|[\s;&])(?:export\s+)?\w+=\S+/g)].map(m => m[0])].join('\n');
+    const connections = [...named.matchAll(/(?:\s-c|['"]-c|--connection|\bconnection(?:_name)?)\W{1,6}([\w.-]+)/g)].map(m => m[1])
+        .filter(c => snowConnectionSection(c) !== null && !scope?.snowflake.find(e => e.connection === c)?.login);
+    const listed = new Set(scope?.render?.resources ?? []);
+    const hosts = [...named.matchAll(REMOTE_SERVER)].map(m => m[1] ?? m[2] ?? m[3]).filter(h => !listed.has(h.split('.')[0]) && !/\.(?:local|internal|localhost|test)$/i.test(h));
+    if (!connections.length && !hosts.length && !namesProductionVariable(named)) return null;
+    const dev = new Set(scope?.snowflake.flatMap(e => e.databases.map(d => d.toUpperCase())));
+    // A statement naming no table is a word the code looks for, not SQL it runs.
+    const onDev = (st: FoundStatement) => {
+        const target = targetOf(st);
+        return destroysData(st) && (target ? dev.has(target.parts[0]) : !/^EXPLAIN\b/.test(st.pattern));
+    };
+    return sql.some(s => SQL_STATEMENT_SHAPE.test(s.body) && sqlHold(s.body, !connections.length, onDev) === 'approve') ? 'approve' : null;
+}
+
+/** A dbt step is held when its target is production and it rebuilds models there, or runs a macro found to destroy data. */
+function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null): Hold {
+    if (dbtDevLogin(cmd)) return null;
+    const target = (dirs ?? []).map(d => dbtTargetDatabase(cmd, d)).find(t => t !== null);
+    const dev = devDatabasesOn(target?.account);
+    const named = () => dbtTargetFlag(cmd.args) ?? /\bDBT_TARGET=["']?([\w-]+)/.exec([...(cmd.env ?? []), cmd.script?.command ?? ''].join('\n'))?.[1] ?? process.env.DBT_TARGET
+        ?? (dbtSubcommand(cmd.args) === 'retry' ? (dirs ?? []).map(d => dbtSavedRun(cmd, dbtProjectDir(cmd, d))?.target).find(t => typeof t === 'string') : undefined)
+        ?? (dirs ?? []).map(d => /^\s*target:\s*(\S+)/m.exec(readConfigFile(dbtProfilesFile(cmd, d)) ?? '')?.[1]).find(Boolean) ?? '';
+    const found = /runs destructive SQL: ([\s\S]*)$/.exec(reason)?.[1];
+    // On a dev target a macro is held only for a table it names in another database.
+    const staysOnDev = (st: FoundStatement) => {
+        const target = targetOf(st);
+        const parts = target && fullNameParts(target.kind);
+        return !target || (parts !== null && (target.parts.length < parts || dev.has(target.parts[0])));
+    };
+    if (target && dev.has(target.database)) return found !== undefined && sqlHold(found, false, staysOnDev) === 'approve' ? 'approve' : null;
+    if (!target && !/prod/i.test(named())) return null;
+    if (dbtSubcommand(cmd.args) !== 'run-operation') return /^(?:run|build|clone|retry)$/.test(dbtSubcommand(cmd.args) ?? '') ? 'approve' : null;
+    return (found !== undefined && sqlHold(found, false) === 'approve') || /runs SQL that writes \(GRANT\b|builds DROP statements|calls adapter\.(?:drop|truncate)/.test(reason) ? 'approve'
+        : reason.includes(DBT_MACRO_MISSING) ? 'unread' : null;
+}
+
+// What the other checks say of a step that deletes something for good, by the words their reasons use.
+const DELETES_FOR_GOOD = /Destructive (?:MongoDB|Redis|AWS|gcloud|gsutil|Azure|DigitalOcean|Heroku|Vercel|Netlify|GitHub|Cloudflare Wrangler|Firebase|railway|fly|flyctl|doctl)\b|Destructive Terraform command \(destroy\)|(?:Pulumi|CDK) destroy|cf command \([\w-]*(?:delete|destroy)|permanently deletes|--force rewrites remote history|--mirror force-updates/;
+
+/** What a step the checks above flagged is held for; null lets it run. */
+function holdOf(cmd: ResolvedCommand, reason: string, dirs: string[] | null, runtime = false): Hold {
+    if (clientProgramGate(cmd) !== null) return 'approve';
+    if (!runtime && onlyListedRender(cmd)) return null;
+    if (cmd.name === 'snow') return snowHold(cmd);
+    if (cmd.name === 'psql' || cmd.name === 'dropdb' || cmd.name === 'pg_restore' || cmd.name === 'createuser' || cmd.name === 'dropuser' || cmd.name === 'mysql'
+        || (cmd.name === 'duckdb' && cmd.args.some(a => a.startsWith('md:'))) || renderPsqlTexts(cmd)) {
+        return serverHold(cmd) ?? (runtime ? 'unread' : null);
+    }
+    const dbt = dbtCommandOf(cmd);
+    if (dbt) return dbtHold(dbt, reason, dirs);
+    if (interpreterOf(cmd)) return codeHold(cmd);
+    if (cmd.name === 'render') return cmd.args.includes('delete') || (cmd.args.includes('create') && cmd.args.some(a => /^(?:services|postgres|pg|keyvalues|kv)$/.test(a))) ? 'approve' : null;
+    // With no name or pattern trash-rm only prints its usage.
+    if (cmd.name === 'trash-rm' && !cmd.args.some(a => !a.startsWith('-'))) return null;
+    if (cmd.name === 'supabase') return cmd.args[0] === 'db' && !cmd.args.some(a => /^--(?:linked|db-url)/.test(a)) ? null : 'approve';
+    if (cmd.name === 'git' && /remote ref \(/.test(reason)) return cmd.args.some(a => /^\+./.test(a)) ? 'approve' : null;
+    return DELETES_FOR_GOOD.test(reason) && !cmd.args.some(a => /^--dry-?run$/.test(a)) ? 'approve' : null;
+}
+
+/** For a step whose own words offer a way back: the refusal that names it, so nobody is asked to approve the loss. */
+function recoverableFix(cmd: ResolvedCommand, reason: string): string | null {
+    if (/\bgit clean permanently/.test(reason)) return `${reason} List them with \`git clean -n\`, then move them to the trash with \`trash <path>\`, or set them aside with \`git stash push -u\`.`;
+    if (cmd.name === 'git' && /rewrites remote history|--mirror force-updates|remote ref \(/.test(reason)) {
+        return 'Refused: a forced push drops commits for good. If the old tip matters, push it to another branch first; then use git push --force-with-lease, which stops when the remote holds work this copy has not seen.';
+    }
+    return null;
+}
+
+const UNREAD_SQL_FIX = "The guard can't read the SQL this step runs, and it goes to a database that isn't listed as dev, so it is refused. Put the SQL in one plain file in an earlier call, with no templates, variables or statements built at run time, and pass its literal path (-f <file>). For statements built from a query, run the query first and save the statements it prints.";
+
+/** How to write a step whose SQL the guard can't read, for a client that takes it another way. */
+function unreadFix(cmd: ResolvedCommand): string {
+    if (cmd.name === 'snow' && cmd.args[0]?.startsWith('-')) return "The guard can't tell which command this runs, because snow takes an option before it. Put the options after the command: snow sql <options>.";
+    if (cmd.name === 'snow' && snowTemplating(cmd).some(t => t === 'JINJA' || t === 'ALL')) return 'Refused: with Jinja templating on, snow renders the SQL after the guard has read it. Leave out --enable-templating and write the values into the SQL.';
+    if (cmd.name === 'render') return "The guard can't read the SQL this step runs, and the database isn't listed as dev, so it is refused. Write the statements out after -c in single quotes, with no variable, substitution or backslash command that runs a program.";
+    return UNREAD_SQL_FIX;
+}
+
 /**
  * Yield each command the gate decides on, with its reason, in order: gated by
- * checkGatedCommand and not exempted as a dev-scope, local scratch Postgres or lab target. evaluateBashCommand
+ * checkGatedCommand, held by holdOf, and not exempted as a dev-scope, local scratch Postgres or lab target. evaluateBashCommand
  * gates on the first; the description describes the same ones.
  */
 function* gatedSteps(
@@ -11765,12 +12110,25 @@ function* gatedSteps(
     lab: boolean,
     log: boolean,
     localPg: LocalPgHost = LIVE_LOCAL_PG_HOST,
-): Generator<{ cmd: ResolvedCommand; reason: string; outer: ResolvedCommand; moves?: ResolvedCommand[]; fix?: string; code?: AgentFixableCode; unread?: true }> {
+): Generator<{ cmd: ResolvedCommand; reason: string; outer: ResolvedCommand; moves?: ResolvedCommand[]; fix?: string; code?: AgentFixableCode }> {
     let dirs: string[] | null = [cwd];
     for (const outer of commands) {
         if (DIRECTORY_CHANGERS.has(outer.name)) dirs = directoriesAfter(dirs, outer);
         const outerHold = gatedHold(outer);
         for (const { step: cmd, reason, code, runtime, moves } of outerHold ? [{ step: outer, ...outerHold }] as InnerGate[] : innerGatedSteps(outer)) {
+            const word = cmd.name === 'git' ? gitAlias(cmd) : null;
+            // A word only known when the line runs could be any of git's commands, so it isn't refused.
+            if (word !== null && !/[*?[{]/.test(word) && !GIT_PROGRAMS.has(word)) {
+                yield { cmd, reason, outer, moves, fix: GIT_SLIPS.get(word) ?? `git has no command \`${word}\` here. If it is an alias or a program of yours, write out the command it stands for.` };
+                continue;
+            }
+            const hold = holdOf(cmd, reason, cmd === outer ? sqlPathCandidates('.', cmd) : dirs, runtime);
+            if (hold === null) continue;
+            const recoverable = recoverableFix(cmd, reason);
+            if (recoverable !== null) {
+                yield { cmd, reason, outer, moves, fix: recoverable };
+                continue;
+            }
             // A hold the agent can clear by rewriting the step is refused with its fix before any exemption: nothing runs a
             // template the guard can't read, dev login included.
             if (code) {
@@ -11778,7 +12136,7 @@ function* gatedSteps(
                 continue;
             }
             if (runtime) {
-                yield { cmd, reason, outer, moves };
+                yield { cmd, reason, outer, moves, ...(hold === 'unread' ? { fix: unreadFix(cmd) } : {}) };
                 continue;
             }
             if (clientProgramGate(cmd) !== null) {
@@ -11871,12 +12229,6 @@ function* gatedSteps(
                 };
                 continue;
             }
-            const word = cmd.name === 'git' && reason.includes(GIT_NOT_OWN_COMMAND) ? gitAlias(cmd) : null;
-            // A word only known when the line runs could be any of git's commands, so it keeps the card.
-            if (word !== null && !/[*?[{]/.test(word) && !GIT_PROGRAMS.has(word)) {
-                yield { cmd, reason, outer, moves, fix: GIT_SLIPS.get(word) ?? `git has no command \`${word}\` here. If it is an alias or a program of yours, write out the command it stands for.` };
-                continue;
-            }
             const unknown = cmd.name === 'render' ? renderUnknownCommand(cmd.args) : null;
             if (unknown !== null) {
                 yield {
@@ -11919,7 +12271,7 @@ function* gatedSteps(
             }
             const run = cmd.name === 'psql' ? 'psql -f' : 'snow sql -f';
             if (reason.includes(SQL_PATH_UNPROVEN) && (cmd.name === 'snow' || (cmd.name === 'psql' && reason.startsWith('PostgreSQL SQL input (')))) {
-                yield { cmd, reason, outer, moves, ...(cmd.name === 'psql' ? { unread: true } : {}), fix: `${reason} Write each path out, or set it to a plain value earlier on the same line, as its own step outside any \`&&\` or \`||\` chain, loop or branch (\`cd /path; F=query.sql; ${run} "$F"\`), and the guard reads the files first.` };
+                yield { cmd, reason, outer, moves, fix: `${reason} Write each path out, or set it to a plain value earlier on the same line, as its own step outside any \`&&\` or \`||\` chain, loop or branch (\`cd /path; F=query.sql; ${run} "$F"\`), and the guard reads the files first.` };
                 continue;
             }
             if (dbtCommandOf(cmd) && reason.includes(DBT_MACRO_MISSING)) {
@@ -11928,10 +12280,10 @@ function* gatedSteps(
             }
             const unread = unreadOptionSql(cmd, reason) ? null : unreadSqlExpansion(cmd);
             if (unread !== null && reason === unreadSqlReason(cmd.name === 'psql' ? 'PostgreSQL' : 'Snowflake', unread)) {
-                yield { cmd, reason, outer, moves, unread: true, fix: `${cmd.name === 'psql' ? 'psql' : 'Snowflake'} SQL refused: the guard can't read SQL that comes from a variable, a shell substitution or another program's output. Write the SQL to a file in one call (a program can print it there), then run it in the next, with the same connection and its literal path: ${run} <file>. The guard reads the file first.${unresolved === null ? '' : " It can't name the database this connects to either, so if the SQL writes, also write the host out in that line, with no variable: -h <host>."} Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask.` };
+                yield { cmd, reason, outer, moves, fix: `${cmd.name === 'psql' ? 'psql' : 'Snowflake'} SQL refused: the guard can't read SQL that comes from a variable, a shell substitution or another program's output. Write the SQL to a file in one call (a program can print it there), then run it in the next, with the same connection and its literal path: ${run} <file>. The guard reads the file first.${unresolved === null ? '' : " It can't name the database this connects to either, so if the SQL writes, also write the host out in that line, with no variable: -h <host>."} Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask.` };
                 continue;
             }
-            const fix = !unreadOptionSql(cmd, reason) ? undefined
+            const fix = !unreadOptionSql(cmd, reason) ? hold === 'unread' ? unreadFix(cmd) : undefined
                 : cmd.name === 'psql'
                     ? "psql SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -c. Write the SQL in -c with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: psql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask."
                     : "Snowflake SQL refused: the guard can't read SQL that comes from a variable or a shell substitution in -q. Write the SQL in -q with no variable or substitution, or put it in a file first, in its own call, and pass its literal path: snow sql -f <file>. Never write a secret value into the SQL; if it needs one, or the line already does this, stop and ask.";
@@ -12524,16 +12876,10 @@ function evaluateBashLine(
         // A step the guard refuses outright (one flag short of the scratch-Postgres exemption, a database it can't
         // name) is refused wherever it sits in the line: an earlier gated step must not turn it into an approvable card.
         let first: string | undefined;
-        let unread: string | undefined;
-        let readable = false;
         for (const step of gatedSteps(commands, command, cwd, lab, true, opts.localPg)) {
-            if (step.fix && !step.unread) return step.code ? { action: 'block', reason: step.fix, code: step.code } : { action: 'block', reason: step.fix };
+            if (step.fix) return { action: 'block', reason: `${step.fix}${readLoginHint(step.cmd)}`, ...(step.code ? { code: step.code } : {}) };
             first ??= placedReason(step.cmd, step.reason);
-            if (step.unread) unread ??= step.fix;
-            else readable = true;
         }
-        // A step the guard can read as one that needs approval keeps the line's card, whatever it can't read beside it.
-        if (unread !== undefined && !readable) return { action: 'block', reason: unread };
         if (first !== undefined) return { action: 'gate', reason: first };
     }
 

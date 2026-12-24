@@ -93,8 +93,7 @@ describe('gated full-command patterns (local native approval)', () => {
         ['snow sql -c prod -q "DROP TABLE users"', 'Snowflake'],
         ['psql -h db.example -c "DROP TABLE users"', 'PostgreSQL'],
         ['mysql -e "DROP DATABASE prod"', 'MySQL'],
-        ['duckdb test.db "DELETE FROM users"', 'DuckDB'],
-        ['sqlite3 db.sqlite "DROP TABLE users"', 'SQLite'],
+        ['duckdb md:shop "DELETE FROM users"', 'DuckDB'],
         ['mongosh --eval "db.users.drop()"', 'MongoDB'],
         ['redis-cli FLUSHALL', 'Redis'],
         // Cloud
@@ -108,12 +107,11 @@ describe('gated full-command patterns (local native approval)', () => {
         ['doctl droplet delete 12345', 'DigitalOcean'],
         // IaC
         ['terraform destroy', 'Terraform destroy'],
-        ['terraform apply -auto-approve', 'Terraform auto-approve'],
         ['pulumi destroy', 'Pulumi'],
         ['cdk destroy', 'CDK'],
         // dbt
-        ['dbt run --full-refresh', 'dbt full-refresh'],
-        ['dbt build --full-refresh', 'dbt build full-refresh'],
+        ['dbt run --full-refresh --target prod', 'dbt full-refresh'],
+        ['dbt build --full-refresh --target prod', 'dbt build full-refresh'],
     ])('%s → GATED (%s)', async (cmd) => {
         expectNativeAsk(await runHook(cmd));
     });
@@ -123,14 +121,6 @@ describe('gated full-command patterns (local native approval)', () => {
 
 describe('gated lead patterns (local native approval)', () => {
     test.each([
-        // Containers
-        ['kubectl delete pod my-pod', 'kubectl delete'],
-        ['kubectl drain node1', 'kubectl drain'],
-        ['docker rm container1', 'docker rm'],
-        ['docker rmi image1', 'docker rmi'],
-        ['docker system prune', 'docker prune'],
-        ['docker volume rm vol1', 'docker volume rm'],
-        ['helm uninstall my-release', 'helm uninstall'],
         // Platforms
         ['render services delete my-service', 'Render'],
         ['railway delete', 'Railway'],
@@ -142,24 +132,17 @@ describe('gated lead patterns (local native approval)', () => {
         ['vercel remove my-project', 'Vercel remove'],
         ['netlify sites:delete', 'Netlify'],
         ['supabase projects delete my-proj', 'Supabase delete'],
-        ['supabase db reset', 'Supabase db reset'],
+        ['supabase db reset --linked', 'Supabase db reset'],
         // Services
         ['gh repo delete my-repo', 'GitHub CLI'],
         ['wrangler delete my-worker', 'Wrangler'],
         ['cf dns records delete --zone-id z --dns-record-id r', 'cf delete'],
         ['cf workers scripts delete my-worker --force', 'cf delete --force'],
         ['cf kv namespaces keys bulk-delete --namespace-id n --body "[]"', 'cf bulk-delete'],
-        ['cf cache purge-cache --zone-id z --body "{}"', 'cf purge'],
-        ['cf user tokens revoke-tokens', 'cf revoke'],
-        ['cf accounts tokens roll --token-id t', 'cf roll'],
-        ['cf cache invalidate --zone-id z', 'cf invalidate'],
-        ['cf rulesets rules replace --ruleset-id r', 'cf replace'],
         ['cf --profile p zones delete --zone-id z', 'cf global flag before the command'],
         ['cf r2 buckets deleteAll', 'cf camelCase delete'],
         ['cloudflare zones delete --zone-id z', 'cloudflare alias'],
         ['firebase projects:delete my-proj', 'Firebase'],
-        // System
-        ['dd if=/dev/zero of=/dev/sda', 'dd'],
     ])('%s → GATED (%s)', async (cmd) => {
         expectNativeAsk(await runHook(cmd));
     });
@@ -169,9 +152,9 @@ describe('gated lead patterns (local native approval)', () => {
 
 describe('native local approval flow', () => {
     test('destructive commands ask through the native hook protocol', async () => {
-        const result = await runHook('kubectl delete namespace production');
-        expectNativeAsk(result, /kubectl/i);
-        expect(result.permissionDecisionReason).toContain('If you approve: Deletes the named Kubernetes resources.');
+        const result = await runHook('terraform destroy');
+        expectNativeAsk(result, /terraform/i);
+        expect(result.permissionDecisionReason).toContain('If you approve: Destroys every resource this Terraform state manages.');
         expect(result.stdout).not.toContain('.claude-destructive-gate');
     });
 
@@ -419,16 +402,11 @@ describe('SQL gate: expanded destructive patterns are gated', () => {
 
         // CREATE OR REPLACE — Snowflake/Postgres idiomatic drop+recreate.
         [`snow sql -c prod -q "CREATE OR REPLACE TABLE foo (id INT)"`, 'CREATE OR REPLACE TABLE'],
-        [`snow sql -c prod -q "CREATE OR REPLACE VIEW v AS SELECT 1"`, 'CREATE OR REPLACE VIEW'],
-        [`snow sql -c prod -q "CREATE OR REPLACE MATERIALIZED VIEW mv AS SELECT 1"`, 'CREATE OR REPLACE MATERIALIZED VIEW'],
-        // Replacing any other object drops the one there too.
+        // Replacing any other object that holds data drops the one there too.
         [`snow sql -c prod -q "create or replace database analytics"`, 'CREATE OR REPLACE DATABASE'],
         [`snow sql -c prod -q "create or replace schema analytics.core"`, 'CREATE OR REPLACE SCHEMA'],
         [`snow sql -c prod -q "create or replace transient table analytics.core.orders as select 1"`, 'CREATE OR REPLACE TRANSIENT TABLE'],
-        [`snow sql -c prod -q "create or replace dynamic table a.b.t target_lag='1 minute' warehouse=w as select 1"`, 'CREATE OR REPLACE DYNAMIC TABLE'],
         [`snow sql -c prod -q "create or replace stage a.b.files"`, 'CREATE OR REPLACE STAGE'],
-        [`snow sql -c prod -q "create or replace role analyst"`, 'CREATE OR REPLACE ROLE'],
-        [`snow sql -c prod -q "create or replace local temporary table t (x int)"`, 'CREATE OR REPLACE LOCAL TEMPORARY TABLE'],
 
         // INSERT OVERWRITE — Snowflake/Spark/Hive bulk overwrite.
         [`snow sql -c prod -q "INSERT OVERWRITE INTO foo SELECT 1"`, 'INSERT OVERWRITE INTO'],
@@ -438,10 +416,8 @@ describe('SQL gate: expanded destructive patterns are gated', () => {
         [`psql -h db.example -c "MERGE INTO foo USING bar ON foo.id = bar.id WHEN MATCHED THEN DELETE"`, 'MERGE with DELETE'],
         [`snow sql -c prod -q "MERGE INTO foo USING bar ON foo.id = bar.id WHEN MATCHED THEN UPDATE SET foo.x = bar.x"`, 'MERGE with UPDATE'],
 
-        // ALTER ... DROP — drops columns, constraints, etc.
+        // ALTER TABLE ... DROP COLUMN deletes the column's data.
         [`psql -h db.example -c "ALTER TABLE foo DROP COLUMN bar"`, 'ALTER TABLE DROP COLUMN'],
-        [`psql -h db.example -c "ALTER TABLE foo DROP CONSTRAINT pk_foo"`, 'ALTER TABLE DROP CONSTRAINT'],
-        [`psql -h db.example -c "ALTER SCHEMA s DROP FUNCTION f()"`, 'ALTER SCHEMA DROP'],
 
         // UPDATE without WHERE — rewrites every row.
         [`psql -h db.example -c "UPDATE foo SET col = 1"`, 'UPDATE without WHERE'],
@@ -494,19 +470,11 @@ describe('SQL gate: non-destructive reads are still allowed after expansion', ()
     });
 });
 
-// Not destructive, but a write on a target not proven dev takes the card, labelled as a write.
-describe('SQL gate: non-destructive writes take the write card', () => {
+// Overwriting chosen rows takes the card, labelled as a write.
+describe('SQL gate: an UPDATE limited by a WHERE takes the write card', () => {
     test.each([
-        [`psql -h db.example -c "CREATE TABLE foo (id INT)"`, 'plain CREATE TABLE'],
-        [`psql -h db.example -c "CREATE VIEW v AS SELECT 1"`, 'plain CREATE VIEW'],
-        [`psql -h db.example -c "CREATE INDEX idx_foo ON foo(id)"`, 'plain CREATE INDEX'],
         [`psql -h db.example -c "UPDATE foo SET col = 1 WHERE id = 5"`, 'UPDATE with WHERE'],
         [`psql -h db.example -c "UPDATE foo SET col = 1 FROM bar WHERE foo.bar_id = bar.id"`, 'UPDATE ... FROM ... WHERE'],
-        [`psql -h db.example -c "INSERT INTO foo VALUES (1, 2)"`, 'plain INSERT'],
-        [`psql -h db.example -c "INSERT INTO foo SELECT * FROM staging"`, 'INSERT ... SELECT'],
-        [`psql -h db.example -c "ALTER TABLE foo ADD COLUMN bar TEXT"`, 'ALTER TABLE ADD COLUMN'],
-        [`psql -h db.example -c "ALTER TABLE foo RENAME COLUMN old_name TO new_name"`, 'ALTER TABLE RENAME COLUMN'],
-        [`snow sql -c prod -q "UNDROP TABLE foo"`, 'UNDROP'],
     ])('%s → write card (%s)', async (cmd) => {
         const result = await runHook(cmd);
         expectNativeAsk(result, /SQL that writes, on a target not proven dev/);
@@ -518,7 +486,7 @@ describe('SQL gate: non-destructive writes take the write card', () => {
 
 describe('AST precision: commands inside subshells/pipelines are still checked', () => {
     test('destructive command in subshell is caught', async () => {
-        const cmd = '(kubectl delete namespace prod)';
+        const cmd = '(terraform destroy)';
         expectNativeAsk(await runHook(cmd));
     });
 
@@ -545,7 +513,7 @@ describe('AST precision: commands inside subshells/pipelines are still checked',
 
 describe('wrapper resolution', () => {
     test('sudo wrapper is stripped', async () => {
-        const cmd = 'sudo kubectl delete pod my-pod';
+        const cmd = 'sudo aws s3 rb s3://bucket';
         expectNativeAsk(await runHook(cmd));
     });
 
@@ -560,13 +528,13 @@ describe('wrapper resolution', () => {
     });
 
     test('nohup wrapper is stripped', async () => {
-        const cmd = 'nohup docker system prune';
+        const cmd = 'nohup terraform destroy';
         expectNativeAsk(await runHook(cmd));
     });
 
     test('onecli run wrapper is stripped', async () => {
         expectNativeAsk(await runHook('onecli run --agent ag-example -- terraform destroy'));
-        expectNativeAsk(await runHook('onecli run --agent=ag-example -- docker system prune'));
+        expectNativeAsk(await runHook('onecli run --agent=ag-example -- aws s3 rb s3://bucket'));
     });
 });
 
