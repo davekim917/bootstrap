@@ -14095,7 +14095,7 @@ function gatedCommandReason(cmd) {
       return reason;
   }
   if (name === "snow" && !args.some((a) => a === "--help" || a === "-h")) {
-    if (args[0]?.startsWith("-") && !/^(?:--version|--info|--install-completion|--show-completion)$/.test(args[0]) && args.some((a) => /^(?:sql|stage|git|object)$/.test(a))) {
+    if (args[0]?.startsWith("-") && !/^(?:--version|--info|--install-completion|--show-completion)$/.test(args[0]) && args.some((a) => /^(?:sql|stage|git|object|snowpark)$/.test(a))) {
       return `snow takes an option before its command that the guard doesn't read, so what it runs can't be checked: ${SQL_WRITE}.`;
     }
     const snowStep = snowCommandReason(args);
@@ -15294,7 +15294,7 @@ var SNOW_COPY_BARE_OPTIONS = new Set([
   "--silent",
   "--enhanced-exit-codes"
 ]);
-function snowCopyOperands(args) {
+function snowOperands(args) {
   const operands = [];
   for (let i = 0;i < args.length; i++) {
     const a = args[i];
@@ -15320,7 +15320,7 @@ function snowCommandReason(args) {
   const [group, sub] = args;
   const onStage = (p) => !!p && /^(?:@|snow:\/\/)/.test(p);
   if ((group === "stage" || group === "git") && sub === "copy") {
-    const operands = snowCopyOperands(args.slice(2));
+    const operands = snowOperands(args.slice(2));
     if (!operands || operands.length !== 2)
       return `snow ${group} copy takes options the guard doesn't read, so which way it copies can't be told: ${SQL_WRITE}.`;
     const [from, to] = operands;
@@ -15335,7 +15335,7 @@ function snowCommandReason(args) {
   if (group === "stage" && ["create", "drop", "remove"].includes(sub) || group === "git" && ["setup", "drop", "fetch"].includes(sub) || group === "object" && ["create", "drop"].includes(sub)) {
     return `snow ${group} ${sub} changes a Snowflake object: ${SQL_WRITE}.`;
   }
-  if (group === "snowpark" && sub === "execute" && args.some((a) => /^procedure$/i.test(a)))
+  if (group === "snowpark" && sub === "execute" && !/^function$/i.test(snowOperands(args.slice(2))?.[0] ?? ""))
     return `snow snowpark execute calls a procedure, whose statements the guard can't see: ${SQL_WRITE}.`;
   return null;
 }
@@ -16956,15 +16956,16 @@ function snowHold(cmd) {
     const [group = "", verb, kind = ""] = cmd.args;
     if (group.startsWith("-") || /^(?:stage|git)$/.test(group) && verb === "execute")
       return "unread";
-    const calls = group === "snowpark" && verb === "execute";
-    if (!calls && !/^(?:drop|remove)$/.test(verb))
+    if (group === "snowpark" && verb === "execute") {
+      const [, call, ...more] = snowOperands(cmd.args.slice(2)) ?? [];
+      return call !== undefined && !more.length && inDev("procedure", snowObjectParts(call.split("(")[0].trim())) ? null : "approve";
+    }
+    if (!/^(?:drop|remove)$/.test(verb))
       return null;
     const object = group === "object";
     if (object && /^(?:view|function|procedure)$/.test(kind))
       return null;
     const [name, ...rest] = cmd.args.slice(object ? 3 : 2).filter((a, i, words) => !a.startsWith("-") && !words[i - 1]?.startsWith("-"));
-    if (calls)
-      return /^procedure$/i.test(name) && rest.length === 1 && inDev("procedure", snowObjectParts(rest[0].split("(")[0].trim())) ? null : "approve";
     const known = name !== undefined && (!rest.length || verb === "remove");
     return known && inDev(object ? kind : "stage", snowObjectParts(name.replace(/^@/, "").split("/")[0])) ? null : "approve";
   }
@@ -17081,22 +17082,27 @@ function serverHold(cmd, onDev) {
   const hold = strictest([unread ? "unread" : null, ...texts.map((t) => memoized(serverHolds, `${postgres} ${oneSession} ${Boolean(onDev)} ${t}`, () => sqlHold(t, postgres, onDev, oneSession ? t : null)))]);
   return hold === "unread" && input && pgServers(cmd)?.every((s) => LOCAL_SERVER.test(s)) && !process.env.PGHOST ? null : hold;
 }
-var REMOTE_SERVER = /(?<![\w.-])([\w.-]{1,253}\.(?:supabase\.(?:co|com)|render\.com|neon\.tech|rds\.amazonaws\.com))\b|\b(?:postgres(?:ql)?|mysql)(?:\+\w+)?:\/\/(?:[^\s'"\/@]*@)?([\w.-]+\.[a-z]\w+)|\bhost['"]?\s*[=:]\s*['"`]([\w-][\w.-]*\.[a-z]\w+)|\bhost=([\w-][\w.-]*\.[a-z]\w+)(?=['"`]|\s+\w+=|\s*$)/gi;
+var REMOTE_SERVER = /(?<![\w.-])([\w.-]{1,253}\.(?:supabase\.(?:co|com)|render\.com|neon\.tech|rds\.amazonaws\.com))\b|\b(?:postgres(?:ql)?|mysql)(?:\+\w+)?:\/\/(?:[^\s'"\/@]*@)?([\w.-]+\.[a-z]\w+)|\bhost['"]?\s*[=:]\s*['"`]([\w-][\w.-]*\.[a-z]\w+)|\bhost=([\w-][\w.-]*\.[a-z]\w+)(?=['"`&]|\s+\w+=|[ \t]+\w+[ \t]*=|\s*$)/gi;
 function productionVariables(text) {
   return (text.match(/(?<!\w)[A-Z0-9_]{4,80}(?!\w)/g) ?? []).filter((w) => /(?<!(?:^|_)NON)(?:^|_)PROD(?:UCTION)?(?:_|$)/.test(w) && /URL|URI|DSN|PG|POSTGRES|DATABASE|DB|HOST|CONN/.test(w));
 }
 var LOCAL_DATABASE = /^["']?postgres(?:ql)?:\/\/(?:[^\s'"/@]*@)?(?:localhost|127\.0\.0\.1|\[::1\])[:/]/;
+var SCRATCH_URL = /^["']?\$\([^)]*\surl\s/;
 function handedLocalDatabase(cmd, code, line) {
   return (cmd.env ?? []).some((assignment) => {
     const [, name, value] = /^(\w+)=([\s\S]*)$/.exec(assignment) ?? [];
-    if (name === undefined || !code.includes(name))
+    if (name === undefined || !new RegExp(String.raw`\b${name}\b`).test(code))
       return false;
+    if (LOCAL_DATABASE.test(value))
+      return true;
     const from = /^["']?\$\{?(\w+)/.exec(value)?.[1];
-    return LOCAL_DATABASE.test(value) || from !== undefined && line.includes("scratch-pg") && new RegExp(String.raw`(?:^|[\s;&])${from}=["']?\$\([^)]*\surl\s`).test(line);
+    const set = from === undefined ? [] : [...line.matchAll(new RegExp(String.raw`(?:^|[\s;&])${from}=`, "g"))];
+    const given = set.length === 1 && set[0].index < (cmd.pos ?? 0) ? line.slice(set[0].index + set[0][0].length) : value;
+    return line.includes("scratch-pg") && SCRATCH_URL.test(given);
   });
 }
 function reachesProduction(cmd, code, line) {
-  const names = productionVariables(code);
+  const names = [...new Set(productionVariables(code))];
   return names.length > 0 && !(names.every((w) => new RegExp(String.raw`\b${w}\s*=\s*["'\`]`).test(code)) && handedLocalDatabase(cmd, code, line));
 }
 function codeHold(cmd) {

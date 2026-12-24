@@ -7962,7 +7962,7 @@ function gatedCommandReason(cmd: ResolvedCommand): string | { reason: string; co
     if (name === 'snow' && !args.some(a => a === '--help' || a === '-h')) {
         // An option before the command that the CLI reference doesn't list hides which command runs.
         if (args[0]?.startsWith('-') && !/^(?:--version|--info|--install-completion|--show-completion)$/.test(args[0])
-            && args.some(a => /^(?:sql|stage|git|object)$/.test(a))) {
+            && args.some(a => /^(?:sql|stage|git|object|snowpark)$/.test(a))) {
             return `snow takes an option before its command that the guard doesn't read, so what it runs can't be checked: ${SQL_WRITE}.`;
         }
         const snowStep = snowCommandReason(args);
@@ -9124,7 +9124,7 @@ function firstSqlWrite(cmd: ResolvedCommand, texts: string[]): DestructiveMatch 
 }
 
 /** Why a snow command other than `snow sql` writes or sends data out, or null. */
-// The options snow stage copy and snow git copy take, from the Snowflake CLI reference: the ones that take a value.
+// The options snow stage copy, snow git copy and snow snowpark execute take, from the Snowflake CLI reference: the ones that take a value.
 const SNOW_COPY_VALUE_OPTIONS = new Set(['--parallel', '--connection', '-c', '--environment', '--host', '--port', '--protocol', '--account',
     '--accountname', '--user', '--username', '--password', '--authenticator', '--workload-identity-provider', '--private-key-file',
     '--private-key-path', '--token', '--token-file-path', '--database', '--dbname', '--schema', '--schemaname', '--role', '--rolename',
@@ -9136,8 +9136,8 @@ const SNOW_COPY_BARE_OPTIONS = new Set(['--overwrite', '--no-overwrite', '--recu
     '--oauth-enable-refresh-tokens', '--oauth-enable-single-use-refresh-tokens', '--client-store-temporary-credential',
     '--server-session-keep-alive', '--verbose', '-v', '--debug', '--silent', '--enhanced-exit-codes']);
 
-/** A copy's source and destination, past its options; null when an option is one the reference doesn't list. */
-function snowCopyOperands(args: string[]): string[] | null {
+/** The words of such a command past its options; null when an option is one the reference doesn't list. */
+function snowOperands(args: string[]): string[] | null {
     const operands: string[] = [];
     for (let i = 0; i < args.length; i++) {
         const a = args[i];
@@ -9156,7 +9156,7 @@ function snowCommandReason(args: string[]): string | null {
     const [group, sub] = args;
     const onStage = (p: string | undefined) => !!p && /^(?:@|snow:\/\/)/.test(p);
     if ((group === 'stage' || group === 'git') && sub === 'copy') {
-        const operands = snowCopyOperands(args.slice(2));
+        const operands = snowOperands(args.slice(2));
         if (!operands || operands.length !== 2) return `snow ${group} copy takes options the guard doesn't read, so which way it copies can't be told: ${SQL_WRITE}.`;
         const [from, to] = operands;
         if (onStage(to)) return `snow ${group} copy writes to a stage: ${SQL_WRITE}.`;
@@ -9167,7 +9167,7 @@ function snowCommandReason(args: string[]): string | null {
     if ((group === 'stage' && ['create', 'drop', 'remove'].includes(sub)) || (group === 'git' && ['setup', 'drop', 'fetch'].includes(sub)) || (group === 'object' && ['create', 'drop'].includes(sub))) {
         return `snow ${group} ${sub} changes a Snowflake object: ${SQL_WRITE}.`;
     }
-    if (group === 'snowpark' && sub === 'execute' && args.some(a => /^procedure$/i.test(a))) return `snow snowpark execute calls a procedure, whose statements the guard can't see: ${SQL_WRITE}.`;
+    if (group === 'snowpark' && sub === 'execute' && !/^function$/i.test(snowOperands(args.slice(2))?.[0] ?? '')) return `snow snowpark execute calls a procedure, whose statements the guard can't see: ${SQL_WRITE}.`;
     return null;
 }
 
@@ -10938,13 +10938,15 @@ function snowHold(cmd: ResolvedCommand): Hold {
         const [group = '', verb, kind = ''] = cmd.args;
         // An option before the command, or a script run from a stage or repository: the guard sees neither the login nor the SQL.
         if (group.startsWith('-') || (/^(?:stage|git)$/.test(group) && verb === 'execute')) return 'unread';
-        const calls = group === 'snowpark' && verb === 'execute';
-        if (!calls && !/^(?:drop|remove)$/.test(verb)) return null;
+        if (group === 'snowpark' && verb === 'execute') {
+            const [, call, ...more] = snowOperands(cmd.args.slice(2)) ?? [];
+            return call !== undefined && !more.length && inDev('procedure', snowObjectParts(call.split('(')[0].trim())) ? null : 'approve';
+        }
+        if (!/^(?:drop|remove)$/.test(verb)) return null;
         const object = group === 'object';
         if (object && /^(?:view|function|procedure)$/.test(kind)) return null;
         // A word after an option may be the option's value, so only a name that can be nothing else counts as dev.
         const [name, ...rest] = cmd.args.slice(object ? 3 : 2).filter((a, i, words) => !a.startsWith('-') && !words[i - 1]?.startsWith('-'));
-        if (calls) return /^procedure$/i.test(name) && rest.length === 1 && inDev('procedure', snowObjectParts(rest[0].split('(')[0].trim())) ? null : 'approve';
         const known = name !== undefined && (!rest.length || verb === 'remove');
         return known && inDev(object ? kind : 'stage', snowObjectParts(name.replace(/^@/, '').split('/')[0])) ? null : 'approve';
     }
@@ -11071,7 +11073,7 @@ function serverHold(cmd: ResolvedCommand, onDev?: (st: FoundStatement) => boolea
 
 // A database server away from this machine, named by a known provider's domain, a connection string or a host setting.
 // A host setting names one in quotes or as a pair of a connection string; `host: url.hostname` is an expression.
-const REMOTE_SERVER = /(?<![\w.-])([\w.-]{1,253}\.(?:supabase\.(?:co|com)|render\.com|neon\.tech|rds\.amazonaws\.com))\b|\b(?:postgres(?:ql)?|mysql)(?:\+\w+)?:\/\/(?:[^\s'"\/@]*@)?([\w.-]+\.[a-z]\w+)|\bhost['"]?\s*[=:]\s*['"`]([\w-][\w.-]*\.[a-z]\w+)|\bhost=([\w-][\w.-]*\.[a-z]\w+)(?=['"`]|\s+\w+=|\s*$)/gi;
+const REMOTE_SERVER = /(?<![\w.-])([\w.-]{1,253}\.(?:supabase\.(?:co|com)|render\.com|neon\.tech|rds\.amazonaws\.com))\b|\b(?:postgres(?:ql)?|mysql)(?:\+\w+)?:\/\/(?:[^\s'"\/@]*@)?([\w.-]+\.[a-z]\w+)|\bhost['"]?\s*[=:]\s*['"`]([\w-][\w.-]*\.[a-z]\w+)|\bhost=([\w-][\w.-]*\.[a-z]\w+)(?=['"`&]|\s+\w+=|[ \t]+\w+[ \t]*=|\s*$)/gi;
 
 /** The variables for a production database that text names, such as SHOP_PROD_URL. */
 function productionVariables(text: string): string[] {
@@ -11080,13 +11082,19 @@ function productionVariables(text: string): string[] {
 
 const LOCAL_DATABASE = /^["']?postgres(?:ql)?:\/\/(?:[^\s'"/@]*@)?(?:localhost|127\.0\.0\.1|\[::1\])[:/]/;
 
-/** Whether a step gets a Postgres on this machine in a variable its code reads: an address written out, or what scratch-pg url printed on the same line. */
+const SCRATCH_URL = /^["']?\$\([^)]*\surl\s/;
+
+/** Whether a step gets a Postgres on this machine in a variable its code reads: an address written out, or what scratch-pg url prints on the same line. */
 function handedLocalDatabase(cmd: ResolvedCommand, code: string, line: string): boolean {
     return (cmd.env ?? []).some(assignment => {
         const [, name, value] = /^(\w+)=([\s\S]*)$/.exec(assignment) ?? [];
-        if (name === undefined || !code.includes(name)) return false;
+        if (name === undefined || !new RegExp(String.raw`\b${name}\b`).test(code)) return false;
+        if (LOCAL_DATABASE.test(value)) return true;
         const from = /^["']?\$\{?(\w+)/.exec(value)?.[1];
-        return LOCAL_DATABASE.test(value) || (from !== undefined && line.includes('scratch-pg') && new RegExp(String.raw`(?:^|[\s;&])${from}=["']?\$\([^)]*\surl\s`).test(line));
+        // One assignment, before the step: a second one could point the variable anywhere.
+        const set = from === undefined ? [] : [...line.matchAll(new RegExp(String.raw`(?:^|[\s;&])${from}=`, 'g'))];
+        const given = set.length === 1 && set[0].index! < (cmd.pos ?? 0) ? line.slice(set[0].index! + set[0][0].length) : value;
+        return line.includes('scratch-pg') && SCRATCH_URL.test(given);
     });
 }
 
@@ -11095,7 +11103,7 @@ function handedLocalDatabase(cmd: ResolvedCommand, code: string, line: string): 
  * code itself gives a fixed value doesn't count: a script that refuses production has to know what production is.
  */
 function reachesProduction(cmd: ResolvedCommand, code: string, line: string): boolean {
-    const names = productionVariables(code);
+    const names = [...new Set(productionVariables(code))];
     return names.length > 0 && !(names.every(w => new RegExp(String.raw`\b${w}\s*=\s*["'\`]`).test(code)) && handedLocalDatabase(cmd, code, line));
 }
 
