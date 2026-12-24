@@ -16,7 +16,7 @@ let dir = '';
 const saved: Record<string, string | undefined> = {};
 
 beforeAll(() => {
-    for (const k of ['HOME', DEV_SCOPE_FILE_ENV]) saved[k] = process.env[k];
+    for (const k of ['HOME', DEV_SCOPE_FILE_ENV, 'SHOP_DEV_URL']) saved[k] = process.env[k];
     dir = mkdtempSync(join(tmpdir(), 'holds-test-'));
     mkdirSync(join(dir, '.snowflake'));
     writeFileSync(join(dir, '.snowflake', 'connections.toml'), [
@@ -26,6 +26,7 @@ beforeAll(() => {
     writeFileSync(join(dir, 'dev-scope.local.json'), JSON.stringify({
         snowflake: [{ connection: 'wh_dev', databases: ['dev_db'] }, { connection: 'wh_prod', databases: ['dev_db'] }],
         render: { resources: ['dpg-aaaaaaaaaaaaaaaaaaaa-a', 'srv-aaaaaaaaaaaaaaaaaaaa'] },
+        databaseUrlVariables: { SHOP_DEV_URL: { database: 'shop_dev', shown: 'docs/logins.md' } },
     }));
     mkdirSync(join(dir, '.dbt'));
     mkdirSync(join(dir, 'models'));
@@ -50,6 +51,7 @@ beforeAll(() => {
     writeFileSync(join(dir, 'role.sql'), 'use role loader;');
     writeFileSync(join(dir, 'dev-drop.sql'), 'use database dev_db;\ndrop table core.orders;');
     process.env.HOME = dir;
+    process.env.SHOP_DEV_URL = 'postgres://app@db.example/shop_dev?sslmode=require';
     process.env[DEV_SCOPE_FILE_ENV] = join(dir, 'dev-scope.local.json');
 });
 
@@ -231,12 +233,78 @@ describe('is refused with the way to write it', () => {
     });
 });
 
+describe('a variable the owner lists as dev', () => {
+    const SQL = '-c "delete from orders"';
+    const STEP = `psql -X "$SHOP_DEV_URL" ${SQL}`;
+    const REFUSED = "doesn't prove that psql connects with it";
+    test.each([
+        ['without -X', `psql "$SHOP_DEV_URL" ${SQL}`, 'Add -X'],
+        ['set on the line', `SHOP_DEV_URL=$OTHER_URL; ${STEP}`, REFUSED],
+        ['set by a command whose name is a variable', `C=read; $C SHOP_DEV_URL < url.txt; ${STEP}`, REFUSED],
+        ['set later in the body of a loop', `while true; do ${STEP}; SHOP_DEV_URL=$OTHER_URL; done`, REFUSED],
+        ['set through braces that become an option', `printf {-v,SHOP_DEV_URL} %s "$OTHER_URL"; ${STEP}`, REFUSED],
+        ['with another search path', `PATH=/srv/bin:$PATH; ${STEP}`, REFUSED],
+        ['with the real psql hidden from the search', `EXECIGNORE=/usr/bin/psql; ${STEP}`, REFUSED],
+        ['with code loaded into psql', `PERL5OPT=-Mx ${STEP}`, REFUSED],
+        ['with an address that wins over it', `PGHOSTADDR=10.0.0.1 ${STEP}`, REFUSED],
+        ['through a psql elsewhere', `/srv/bin/${STEP}`, REFUSED],
+        ['through a psql elsewhere, in quotes', `"/srv/bin/psql" -X "$SHOP_DEV_URL" ${SQL}`, REFUSED],
+        ['outside quotes', `psql -X $SHOP_DEV_URL ${SQL}`, REFUSED],
+        ['with a host beside it', `psql -X "$SHOP_DEV_URL" -h db.example ${SQL}`, REFUSED],
+        ['with a port beside it', `psql -X "$SHOP_DEV_URL" -p 6543 ${SQL}`, REFUSED],
+        ['with an operand after -d', `psql -X -d "$SHOP_DEV_URL" app ${SQL}`, REFUSED],
+        ['with a second operand', `psql -X "$SHOP_DEV_URL" app ${SQL}`, REFUSED],
+        ['with an expansion that can become -d', `psql -X "$SHOP_DEV_URL" -q"$FLAGS" ${SQL}`, REFUSED],
+        ['with an array that can add a -d', `psql -X "$SHOP_DEV_URL" -c "\${QUERIES[@]}" ${SQL}`, REFUSED],
+        ['then \\connect', "psql -X \"$SHOP_DEV_URL\" <<'SQL'\n\\c shop\ndelete from orders;\nSQL", "can't name"],
+        ['with a default beside it', `psql -X "\${SHOP_DEV_URL:-$OTHER_URL}" ${SQL}`, "can't name"],
+        ['as plain text', `psql -X '$SHOP_DEV_URL' ${SQL}`, "can't name"],
+        ['as the user, not the database', `psql -X -d "$OTHER_URL" "$SHOP_DEV_URL" ${SQL}`, "can't name"],
+        ['as an option, with its name as the database', `psql -X -v "$SHOP_DEV_URL" -d '$SHOP_DEV_URL' ${SQL}`, "can't name"],
+        ['with text joined to it', `psql -X "$SHOP_DEV_URL"x ${SQL}`, "can't name"],
+        ['with text before it', `psql -X x"$SHOP_DEV_URL" ${SQL}`, "can't name"],
+        ['a name every object has', `psql -X "$constructor" ${SQL}`, "can't name"],
+        ['with dropdb', 'dropdb "$SHOP_DEV_URL"', "can't name"],
+        ['a longer name', `psql -X "$SHOP_DEV_URL_OLD" ${SQL}`, "can't name"],
+    ])('%s is refused with its fix', (_name, command, hint) => {
+        const v = verdict(command);
+        expect(v.action).toBe('block');
+        expect(v.reason).toContain(hint);
+    });
+
+    test.each([
+        ['PGHOST', 'db.example', 'PGHOST is set in this environment'],
+        ['PGSERVICE', 'shop', 'PGSERVICE is set in this environment'],
+        ['SHOP_DEV_URL', 'postgres://app@db.example/shop', "doesn't name the database it is listed for, shop_dev"],
+        ['SHOP_DEV_URL', 'postgres://app@db.example/shop_dev?dbname=shop', "doesn't name the database it is listed for, shop_dev"],
+        ['SHOP_DEV_URL', 'postgres://app@db.example', "doesn't name the database it is listed for, shop_dev"],
+        ['SHOP_DEV_URL', 'postgres://app@db.example/shop_dev?application_name=a#b&dbname=shop', "doesn't name the database it is listed for, shop_dev"],
+        ['SHOP_DEV_URL', 'postgres://app:a?dbname=shop_dev&@db.example/shop', "doesn't name the database it is listed for, shop_dev"],
+        ['SHOP_DEV_URL', '', "isn't set in this environment"],
+        ['SHOP_DEV_URL', 'postgres://app@db.example/shop_dev', ''],
+    ])('with %s=%s in the environment', (name, value, hint) => {
+        const before = process.env[name];
+        process.env[name] = value;
+        try {
+            const v = verdict(STEP);
+            expect(v.action).toBe(hint ? 'block' : 'allow');
+            expect(v.reason ?? '').toContain(hint);
+        } finally {
+            if (before === undefined) delete process.env[name];
+            else process.env[name] = before;
+        }
+    });
+});
+
 describe('runs', () => {
     test.each([
         ['a drop in a dev database', 'snow sql -c wh_prod -q "drop table dev_db.core.orders"'],
         ['a drop in the database a dev connection opens', 'snow sql -c wh_dev -q "drop table orders"'],
         ['a temporary table replaced beside production reads', 'snow sql -c wh_prod -q "create or replace temporary table t as select * from shop_db.core.orders; delete from t"'],
         ['a write to a dev Postgres', 'psql -X -h dpg-aaaaaaaaaaaaaaaaaaaa-a.ohio-postgres.render.com -d shop -c "delete from orders"'],
+        ['a write through a variable the owner lists', 'psql -X "$SHOP_DEV_URL" -c "delete from orders"'],
+        ['the same, checked for being set, among settings that choose no server', 'set -euo pipefail; run=2; PGCONNECT_TIMEOUT=20 PGOPTIONS="-c role=app" psql "${SHOP_DEV_URL:?}" -X -f delete.sql'],
+        ['the same with SQL the guard cannot read', 'timeout 20 /usr/bin/psql -XAt -d "$SHOP_DEV_URL" -v id="$ID" -c "delete from orders where shop = $SHOP and id = :id"'],
         ['any form of render psql on a dev database', "render psql dpg-aaaaaaaaaaaaaaaaaaaa-a -c '\\dt' -- -d shop"],
         ['new rows, tables and columns in production', `${PROD} -c "create table n (id int); alter table orders add column note text; insert into n values (1)"`],
         ['a column that is called type', `${PROD} -c "alter table orders alter column type set not null"`],

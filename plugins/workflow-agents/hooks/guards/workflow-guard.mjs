@@ -11624,6 +11624,12 @@ function parseDevScope(text) {
     }
     scope.ownRoles = own;
   }
+  const variables = raw.databaseUrlVariables;
+  if (variables !== undefined) {
+    if (!variables || typeof variables !== "object" || Array.isArray(variables) || !Object.entries(variables).every(([name, e]) => /^[A-Za-z_]\w{0,127}$/.test(name) && typeof e?.database === "string" && /^[A-Za-z_][\w$-]{0,62}$/.test(e.database) && typeof e.shown === "string" && e.shown.trim()))
+      return null;
+    scope.databaseUrlVariables = variables;
+  }
   const render = raw.render;
   if (render === undefined)
     return scope;
@@ -11675,11 +11681,55 @@ function renderExpansionsAreSql(cmd) {
   return !!words && cmd.args.every((a, i) => !RENDER_EXPANDS.test(a) || cmd.args[0] === "psql" && /^(?:-c|--command)$/.test(cmd.args[i - 1] ?? "") && !a.startsWith("$") && !a.includes("@") && !!words[i].parts?.length && words[i].parts.every(quoted));
 }
 var isListedPgHost = (host, ids) => ids.some((id) => !!host?.startsWith(`${id}.`) && /^[a-z0-9-]+-postgres\.render\.com$/.test(host.slice(id.length + 1)));
-function renderDevPsqlFix(cmd) {
-  if (cmd.name !== "psql" || !onlyListedRender(cmd) || cmd.args.some((a) => a === "--no-psqlrc" || /^-[A-Za-z]*X/.test(a)))
+function devPsqlFix(cmd) {
+  const variable = namedDevVariable(cmd);
+  if (variable !== null && !connectsWithDevVariable(cmd)) {
+    const { name } = variable;
+    const elsewhere = environmentLeadsElsewhere(variable);
+    if (elsewhere !== undefined)
+      return `$${name} is on the dev list, but ${elsewhere}. No rewrite of this line helps: that has to change in the environment, so say so and stop here.`;
+    return `$${name} is on the dev list, but this line doesn't prove that psql connects with it. Write the step as psql -X "$${name}" -c '<sql>' (or -f <file>), the variable in double quotes. Before it may stand cd, echo, set -e, assignments to other names, timeout, and as prefixes PGPASSWORD, PGOPTIONS, PGCONNECT_TIMEOUT, PGAPPNAME or PGSSLMODE: no loop, source, export or function. Put every other variable in quotes and in a word of its own (-v id="$ID"), and give no other server, port or database.`;
+  }
+  if (cmd.name !== "psql" || !onlyListedDev(cmd) || cmd.args.some((a) => a === "--no-psqlrc" || /^-[A-Za-z]*X/.test(a)))
     return null;
-  const ids = [...new Set(renderResourceIds(cmd.args))];
-  return `Add -X: psql on dev database ${ids.join(", ")} is read as dev only with -X (--no-psqlrc), since a psqlrc file can connect somewhere other than the -h shown. Run the same command again with -X added.`;
+  const ids = variable !== null ? `${variable.database} ($${variable.name})` : [...new Set(renderResourceIds(cmd.args))].join(", ");
+  return `Add -X: psql on dev database ${ids} is read as dev only with -X (--no-psqlrc), since a psqlrc file can connect somewhere other than the server shown. Run the same command again with -X added.`;
+}
+function namedDevVariable(cmd) {
+  const listed = cmd.name === "psql" ? currentDevScope()?.databaseUrlVariables : undefined;
+  const written = listed && writtenArgs(cmd);
+  if (!written)
+    return null;
+  const { last, operands } = psqlOptions(cmd.args);
+  const at = cmd.args.flatMap((a, i) => a === (last.dbname ?? operands[0]) ? [i] : []);
+  const m = at.length === 1 ? /^("?)\$(?:(\w+)|\{(\w+)(?::\?)?\})\1$/.exec(written[at[0]]) : null;
+  const name = m?.[2] ?? m?.[3];
+  return name !== undefined && Object.hasOwn(listed, name) ? { name, database: listed[name].database } : null;
+}
+var PG_SETTINGS_ONLY = /^PG(?:PASSWORD|OPTIONS|CONNECT_TIMEOUT|APPNAME|TZ|CLIENTENCODING|SSLMODE)=/;
+function environmentLeadsElsewhere({ name: variable, database }) {
+  const redirect = LIBPQ_REDIRECT_ENV.find((k) => LIVE_LOCAL_PG_HOST.env[k] !== undefined) ?? (process.env.PGHOST === undefined ? undefined : "PGHOST");
+  if (redirect !== undefined)
+    return `${redirect} is set in this environment and can send psql to another server`;
+  const url = process.env[variable];
+  if (!url)
+    return `it isn't set in this environment, so its database can't be compared with ${database}`;
+  const named = /#|\?[^]*@/.test(url) ? undefined : connectionParams(url)?.filter((p) => p.key === "dbname").at(-1)?.value;
+  return named === database ? undefined : `in this environment it doesn't name the database it is listed for, ${database}`;
+}
+function connectsWithDevVariable(cmd) {
+  const variable = namedDevVariable(cmd);
+  if (variable === null || !SYSTEM_PSQL_UNDER_SAFE_WRAPPERS_RE.test(cmd.raw))
+    return false;
+  if (!(cmd.env ?? []).every((a) => PG_SETTINGS_ONLY.test(a)) || environmentLeadsElsewhere(variable) !== undefined)
+    return false;
+  if (!stepEnvironmentProven(cmd.script.command, cmd, new RegExp(`^(?:${variable.name}|EXECIGNORE)$`)))
+    return false;
+  const { written: connection, operands } = psqlOptions(cmd.args);
+  if (connection.length + operands.length !== 1)
+    return false;
+  const written = writtenArgs(cmd);
+  return !cmd.args.some((a, i) => a.startsWith("-") && !isLiteralShellWord(written[i]));
 }
 function currentDevScope() {
   const file = deploymentFilePath(DEV_SCOPE_FILE, DEV_SCOPE_FILE_ENV);
@@ -11694,6 +11744,7 @@ function currentDevScope() {
 var SNOW_SQL_VALUE_FLAGS = new Set(["-c", "--connection", "-q", "--query", "--format", "--warehouse", "--enable-templating"]);
 var SNOW_SQL_BARE_FLAGS = new Set(["--silent", "--verbose", "--debug", "--enhanced-exit-codes"]);
 var SAFE_WRAPPERS_PREFIX = String.raw`^(?:(?:g?timeout\s+\d+(?:\.\d+)?[smhd]?|nohup|time)\s+)*`;
+var SYSTEM_PSQL_UNDER_SAFE_WRAPPERS_RE = new RegExp(`${SAFE_WRAPPERS_PREFIX}(?:/usr/(?:local/)?bin/)?psql\\s`);
 var SNOW_UNDER_SAFE_WRAPPERS_RE = new RegExp(`${SAFE_WRAPPERS_PREFIX}snow\\s`);
 var RENDER_UNDER_SAFE_WRAPPERS_RE = new RegExp(`${SAFE_WRAPPERS_PREFIX}render\\s`);
 var ENVIRONMENT_CHANGERS = new Set(["export", "set", "source", ".", "declare", "typeset", "env", "eval", "readonly", "local", "alias", "unset", "read", "mapfile", "readarray", "getopts", "let", "trap"]);
@@ -11840,7 +11891,7 @@ var BASH_BUILTINS2 = new Set([".", ":", "[", "alias", "bg", "bind", "break", "bu
 var NEUTRAL_BUILTINS = new Set(["cd", "true", ":", "exit", "pwd", "type", "umask"]);
 function assignsNothing(text) {
   const words = braceExpand(text.replace(/\\\n/g, ""));
-  return !!words && words.every((word) => !/\$\(\(|\$\[/.test(word) && ![...word.matchAll(/\$\{/g)].some((m) => !/^\$\{[A-Za-z_]\w*\}/.test(word.slice(m.index))));
+  return !!words && words.every((word) => !/\$\(\(|\$\[/.test(word) && ![...word.matchAll(/\$\{/g)].some((m) => !/^\$\{[A-Za-z_]\w*(?::\?)?\}/.test(word.slice(m.index))));
 }
 function withoutSingleQuoted(text) {
   let out = "";
@@ -11881,7 +11932,7 @@ function staysOneWord(word) {
         return false;
     } else if (c === "'" || c === '"') {
       quote = c;
-    } else if ("$`*?[".includes(c)) {
+    } else if ("$`*?[{".includes(c)) {
       return false;
     }
   }
@@ -16980,15 +17031,17 @@ function pgServers(cmd, args = cmd.args) {
   }
   return readable ? servers : null;
 }
-function onlyListedRender(cmd) {
+function onlyListedDev(cmd) {
+  const sql = cmd.name === "psql" ? sqlInputFor(cmd).texts : renderPsqlTexts(cmd) ?? [];
+  if (sql.some((t) => /\\c(?:onnect)?(?![a-z])/.test(t)))
+    return false;
+  if (connectsWithDevVariable(cmd))
+    return true;
   const client = cmd.name === "psql" || cmd.name === "dropdb" || cmd.name === "pg_restore";
   const servers = client ? pgServers(cmd) : null;
   if (client && !servers?.some((s) => !LOCAL_SERVER.test(s)))
     return false;
   const listed = new Set(currentDevScope()?.render?.resources ?? []);
-  const sql = cmd.name === "psql" ? sqlInputFor(cmd).texts : renderPsqlTexts(cmd) ?? [];
-  if (sql.some((t) => /\\c(?:onnect)?(?![a-z])/.test(t)))
-    return false;
   if (client)
     return servers.every((s) => LOCAL_SERVER.test(s) || isListedPgHost(s, [...listed])) && !LIBPQ_REDIRECT_ENV.some((k) => LIVE_LOCAL_PG_HOST.env[k] !== undefined);
   if (cmd.name === "render") {
@@ -17087,7 +17140,7 @@ function losesNothing(cmd) {
 function holdOf(cmd, reason, dirs, runtime = false) {
   if (clientProgramGate(cmd) !== null)
     return "approve";
-  if (!runtime && onlyListedRender(cmd) && renderDevPsqlFix(cmd) === null)
+  if (!runtime && onlyListedDev(cmd) && devPsqlFix(cmd) === null)
     return null;
   if (cmd.name === "snow")
     return snowHold(cmd);
@@ -17212,7 +17265,7 @@ function* gatedSteps(commands, command, cwd, lab, log, localPg = LIVE_LOCAL_PG_H
         };
         continue;
       }
-      const psqlFix = cmd === outer ? renderDevPsqlFix(cmd) : null;
+      const psqlFix = cmd === outer ? devPsqlFix(cmd) : null;
       if (psqlFix !== null) {
         yield { cmd, reason, outer, moves, fix: psqlFix };
         continue;

@@ -251,6 +251,11 @@ describe('the scope file itself', () => {
         ['{"snowflake": [{"connection": "acme_dev"}]}', false],
         ['{"snowflake": [{"connection": "acme_prod", "databases": []}]}', false],
         ['{"snowflake": [{"connection": "acme_prod", "databases": ["bad name"]}]}', false],
+        ['{"snowflake": [], "databaseUrlVariables": {"SHOP_DEV_URL": {"database": "shop_dev", "shown": "docs/logins.md"}}}', true],
+        ['{"snowflake": [], "databaseUrlVariables": {"SHOP_DEV_URL": {"database": "shop_dev", "shown": " "}}}', false],
+        ['{"snowflake": [], "databaseUrlVariables": {"SHOP_DEV_URL": {"shown": "docs/logins.md"}}}', false],
+        ['{"snowflake": [], "databaseUrlVariables": {"$SHOP_DEV_URL": {"database": "shop_dev", "shown": "docs/logins.md"}}}', false],
+        ['{"snowflake": [], "databaseUrlVariables": ["SHOP_DEV_URL"]}', false],
         ['{"other": []}', false],
         ['not json', false],
     ])('%s parses: %p', (text, ok) => {
