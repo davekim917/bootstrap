@@ -11705,7 +11705,7 @@ function namedDevVariable(cmd) {
 }
 var PG_SETTINGS_ONLY = /^PG(?:PASSWORD|OPTIONS|CONNECT_TIMEOUT|APPNAME|TZ|CLIENTENCODING|SSLMODE)=/;
 function environmentLeadsElsewhere({ name: variable, database }) {
-  const redirect = LIBPQ_REDIRECT_ENV.find((k) => LIVE_LOCAL_PG_HOST.env[k] !== undefined) ?? (process.env.PGHOST === undefined ? undefined : "PGHOST");
+  const redirect = LIBPQ_REDIRECT_ENV.find((k) => LIVE_LOCAL_PG_HOST.env[k] !== undefined) ?? (process.env.PGHOST !== undefined ? "PGHOST" : process.env.PGPORT !== undefined ? "PGPORT" : undefined);
   if (redirect !== undefined)
     return `${redirect} is set in this environment and can send psql to another server`;
   const url = process.env[variable];
@@ -17055,7 +17055,8 @@ function onlyListedDev(cmd) {
 }
 var LEAVES_SESSION = /\\(?!(?:set|unset|timing|echo|qecho|warn|pset|copy|conninfo|d[a-zA-Z]*|[atxlzq])(?![\w])|\\)/;
 var serverHolds = new Map;
-function serverHold(cmd) {
+var actsOnServer = ({ pattern, skeleton }) => PG_CLUSTER_ROLE_LABELS.has(bareLabel(pattern)) || /\b(?:CREATE|ALTER|DROP)\s+(?:DATABASE|TABLESPACE)\b/i.test(skeleton);
+function serverHold(cmd, onDev) {
   if (cmd.name === "dropdb" || cmd.name === "createuser" || cmd.name === "dropuser")
     return "approve";
   if (cmd.name === "pg_restore")
@@ -17064,12 +17065,12 @@ function serverHold(cmd) {
   if (!input && cmd.args.some((a) => a === "--help" || a === "-h"))
     return null;
   const texts = input ? [...input.texts, ...psqlVariableValues(cmd, input.texts)].flatMap(psqlStatementTexts) : renderPsqlTexts(cmd) ?? [];
-  if (texts.some((t) => /^[ \t]*\\password\b|\blo_unlink\b/m.test(t)))
+  if (texts.some((t) => /^[ \t]*\\password\b/m.test(t) || !onDev && /\blo_unlink\b/.test(t)))
     return "approve";
   const unread = texts.some((t) => /\\gexec\b/.test(t)) || (input ? Boolean(input.unreadable) || unreadSqlExpansion(cmd) !== null : !texts.length || cmd.args.some((a) => /^(?:-f|--file)/.test(a)) || texts.some((t) => /\\!/.test(t)) || (writtenArgs(cmd) ?? cmd.args).some((w) => /[$`]/.test(shellExpandable(w))));
   const oneSession = !(input?.texts ?? texts).some((t) => t.includes("\\") && LEAVES_SESSION.test(stripSqlLiteralsAndComments(t)));
   const postgres = cmd.name === "psql" || cmd.name === "render";
-  const hold = strictest([unread ? "unread" : null, ...texts.map((t) => memoized(serverHolds, `${postgres} ${oneSession} ${t}`, () => sqlHold(t, postgres, undefined, oneSession ? t : null)))]);
+  const hold = strictest([unread ? "unread" : null, ...texts.map((t) => memoized(serverHolds, `${postgres} ${oneSession} ${Boolean(onDev)} ${t}`, () => sqlHold(t, postgres, onDev, oneSession ? t : null)))]);
   return hold === "unread" && input && pgServers(cmd)?.every((s) => LOCAL_SERVER.test(s)) && !process.env.PGHOST ? null : hold;
 }
 var REMOTE_SERVER = /(?<![\w.-])([\w.-]{1,253}\.(?:supabase\.(?:co|com)|render\.com|neon\.tech|rds\.amazonaws\.com))\b|\b(?:postgres(?:ql)?|mysql)(?:\+\w+)?:\/\/(?:[^\s'"\/@]*@)?([\w.-]+\.[a-z]\w+)|\bhost['"]?\s*[=:]\s*['"]?([\w-][\w.-]*\.[a-z]\w+)/gi;
@@ -17137,8 +17138,9 @@ function losesNothing(cmd) {
 function holdOf(cmd, reason, dirs, runtime = false) {
   if (clientProgramGate(cmd) !== null)
     return "approve";
-  if (!runtime && onlyListedDev(cmd) && devPsqlFix(cmd) === null)
-    return null;
+  if (!runtime && onlyListedDev(cmd) && devPsqlFix(cmd) === null) {
+    return namedDevVariable(cmd) !== null && serverHold(cmd, (st) => !actsOnServer(st)) === "approve" ? "approve" : null;
+  }
   if (cmd.name === "snow")
     return snowHold(cmd);
   if (cmd.name === "psql" || cmd.name === "dropdb" || cmd.name === "pg_restore" || cmd.name === "createuser" || cmd.name === "dropuser" || cmd.name === "mysql" || cmd.name === "duckdb" && cmd.args.some((a) => a.startsWith("md:")) || renderPsqlTexts(cmd)) {
@@ -17286,7 +17288,7 @@ ${rewrite.line}${password}`
         continue;
       }
       const unreadOnly = cmd.name === "psql" && ((u) => u !== null && reason === unreadSqlReason("PostgreSQL", u))(unreadSqlExpansion(cmd));
-      const unresolved = cmd === outer ? unresolvedPgTargetFix(cmd) : null;
+      const unresolved = cmd === outer && !onlyListedDev(cmd) ? unresolvedPgTargetFix(cmd) : null;
       if (unresolved !== null && !unreadOnly) {
         yield { cmd, reason, outer, moves, fix: `${reason}: ${unresolved}` };
         continue;
