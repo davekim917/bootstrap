@@ -16,7 +16,7 @@ let dir = '';
 const saved: Record<string, string | undefined> = {};
 
 beforeAll(() => {
-    for (const k of ['HOME', DEV_SCOPE_FILE_ENV]) saved[k] = process.env[k];
+    for (const k of ['HOME', DEV_SCOPE_FILE_ENV, 'SHOP_DEV_URL']) saved[k] = process.env[k];
     dir = mkdtempSync(join(tmpdir(), 'holds-test-'));
     mkdirSync(join(dir, '.snowflake'));
     writeFileSync(join(dir, '.snowflake', 'connections.toml'), [
@@ -51,6 +51,7 @@ beforeAll(() => {
     writeFileSync(join(dir, 'role.sql'), 'use role loader;');
     writeFileSync(join(dir, 'dev-drop.sql'), 'use database dev_db;\ndrop table core.orders;');
     process.env.HOME = dir;
+    process.env.SHOP_DEV_URL = 'postgres://app@db.example/shop_dev?sslmode=require';
     process.env[DEV_SCOPE_FILE_ENV] = join(dir, 'dev-scope.local.json');
 });
 
@@ -277,6 +278,9 @@ describe('a variable the owner lists as dev', () => {
         ['SHOP_DEV_URL', 'postgres://app@db.example/shop', "doesn't name the database it is listed for, shop_dev"],
         ['SHOP_DEV_URL', 'postgres://app@db.example/shop_dev?dbname=shop', "doesn't name the database it is listed for, shop_dev"],
         ['SHOP_DEV_URL', 'postgres://app@db.example', "doesn't name the database it is listed for, shop_dev"],
+        ['SHOP_DEV_URL', 'postgres://app@db.example/shop_dev?application_name=a#b&dbname=shop', "doesn't name the database it is listed for, shop_dev"],
+        ['SHOP_DEV_URL', 'postgres://app:a?dbname=shop_dev&@db.example/shop', "doesn't name the database it is listed for, shop_dev"],
+        ['SHOP_DEV_URL', '', "isn't set in this environment"],
         ['SHOP_DEV_URL', 'postgres://app@db.example/shop_dev', ''],
     ])('with %s=%s in the environment', (name, value, hint) => {
         const before = process.env[name];

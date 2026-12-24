@@ -11709,7 +11709,9 @@ function environmentLeadsElsewhere({ name: variable, database }) {
   if (redirect !== undefined)
     return `${redirect} is set in this environment and can send psql to another server`;
   const url = process.env[variable];
-  const named = url === undefined ? database : connectionParams(url)?.filter((p) => p.key === "dbname").at(-1)?.value;
+  if (!url)
+    return `it isn't set in this environment, so its database can't be compared with ${database}`;
+  const named = /#|\?[^]*@/.test(url) ? undefined : connectionParams(url)?.filter((p) => p.key === "dbname").at(-1)?.value;
   return named === database ? undefined : `in this environment it doesn't name the database it is listed for, ${database}`;
 }
 function connectsWithDevVariable(cmd) {
