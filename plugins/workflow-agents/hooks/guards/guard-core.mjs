@@ -14697,10 +14697,12 @@ function psqlStatementTexts(input) {
 }
 var CF_DESTRUCTIVE_VERB = /^(?:[a-z]+-)*(?:delete|purge|destroy|remove|reset|revoke|roll|rollback|terminate|clear|rotate|invalidate|replace)(?:[-A-Z][-A-Za-z]*)?$/;
 var DISK_DEVICE = /\/dev\/(?:sd|hd|vd|xvd|nvme|mmcblk|md\d|dm-|loop|nbd|rbd|zd|disk\/|mapper\/|(?:mem|kmem|port|root)\b)/;
+var deviceLines = new Map;
 var DEVICE_READERS = new Set(["lsblk", "blkid", "df", "ls", "stat", "findmnt", "file", "smartctl", "udevadm", "readlink", "realpath"]);
 function diskDeviceWrite(cmd) {
-  const line = (cmd.script?.command ?? "").replace(/["'\\]/g, "");
-  if (!DISK_DEVICE.test(line))
+  const command = cmd.script?.command ?? "";
+  const line = memoized(deviceLines, command, () => ((l) => DISK_DEVICE.test(l) ? l : null)(command.replace(/["'\\]/g, "")));
+  if (line === null)
     return null;
   const quiet = line.replace(/[ \t][12]?>[ \t]*\/dev\/null\b/g, " ").trim();
   const reader = quiet.split(/[ \t]+/)[0];
@@ -14838,7 +14840,7 @@ function gatedCommandReason(cmd) {
     return "Pulumi destroy detected.";
   if (name === "cdk" && args[0] === "destroy")
     return "CDK destroy detected.";
-  if (name === "kubectl" && kubectlDeletes(args) !== null) {
+  if (name === "kubectl" && args.includes("delete") && !/^(?:get|describe|logs|explain|auth can-i)(?: |$)/.test(args.join(" "))) {
     return "Destructive kubectl command.";
   }
   if (name === "docker") {
@@ -16543,28 +16545,6 @@ function snowConnectionAccount(name) {
   return typeof account === "string" ? account : null;
 }
 var accountKey = (a) => a.trim().toUpperCase().replace(/\.SNOWFLAKECOMPUTING\.COM$/, "");
-function dbtDevTarget(cmd, dirs, steps = []) {
-  const scope = currentDevScope();
-  if (!scope || !dirs?.length)
-    return null;
-  const dev = new Set(scope.snowflake.flatMap((e) => e.databases.map((d) => d.toUpperCase())));
-  const projectFile = /(?:^|\/)(?:dbt_project|profiles)\.yml$/;
-  const mayPlaceProject = steps.some((s) => /^(?:mv|ln|rsync|tar|bsdtar|unzip|7z)$/.test(s.name) || /^(?:cp|install)$/.test(s.name) && s.args.some((a) => /^-[A-Za-z]*[rRa]|^--(?:recursive|archive)$/.test(a)) || s.name === "git" && s.args.some((a) => /^(?:clone|worktree|checkout|switch|restore|reset|pull|merge|stash|rebase|cherry-pick|am|apply)$/.test(a)) || s.name === "dbt" && s.args[0] === "init" || s.args.some((a) => projectFile.test(a))) || (cmd.script?.writes ?? []).some((w) => projectFile.test(w.target));
-  const projectFlag = lastFlag(cmd.args, ["--project-dir"]) ?? process.env.DBT_PROJECT_DIR;
-  const live = projectFlag || mayPlaceProject ? dirs : dirs.filter((d) => dbtProjectRoot(d) !== null);
-  if (!live.length)
-    return null;
-  const devIn = (t) => t.account !== undefined && scope.snowflake.some((e) => e.databases.some((d) => d.toUpperCase() === t.database) && [snowConnectionAccount(e.connection), ...e.dbtAccounts ?? []].some((a) => a !== null && accountKey(a) === accountKey(t.account)));
-  let found = null;
-  for (const dir of live) {
-    const t = dbtTargetDatabase(cmd, dir);
-    const here = t && `dbt target ${t.target}, database ${t.database}`;
-    if (!t || !dev.has(t.database) || !devIn(t) || found !== null && found !== here)
-      return null;
-    found = here;
-  }
-  return found;
-}
 var PG_RESTORE_VALUE_LETTERS = "dfFjLnNPStTIhpU";
 var PG_RESTORE_FLAG_LETTERS = "lsvVxacCeOwW1?";
 var PG_RESTORE_LONG_VALUES = new Set([
@@ -17769,6 +17749,7 @@ function directoriesAfter(dirs, change) {
     return null;
   return [...new Set([...dirs, ...dirs.map((d) => pathResolve2(d, target))])];
 }
+var PLAIN_WORD = /^[\w./~-]+$/;
 var bareLabel = (pattern) => pattern.replace(/^.*(?:\u2192|\bCTE-wrapped|\bEXPLAIN ANALYZE)\s+/, "");
 var DROPS_A_RULE = String.raw`(?:CONSTRAINT|NOT\s+NULL|DEFAULT|UNIQUE|(?:PRIMARY|FOREIGN|CLUSTERING)\s+KEY|SEARCH\s+OPTIMIZATION|(?:ALL\s+)?ROW\s+ACCESS|(?:MASKING|AGGREGATION|PROJECTION|JOIN)\s+POLICY)\b`;
 var ALTER_LOSES = new RegExp(String.raw`\bDROP\s+(?!${DROPS_A_RULE})|\bALTER\s+(?:COLUMN\s+)?(?:"[^"]*"|(?!(?:TABLE|COLUMN)\b)\S+)\s+(?:SET\s+DATA\s+)?TYPE\b|\b(?:UN)?SET\b[^;]*\b(?:MIN_)?DATA_RETENTION_TIME_IN_DAYS\b|\bDROP\b[^;,]*\bCASCADE\b`, "i");
@@ -17872,7 +17853,7 @@ function temporaryTables(sql, postgres) {
   return new Set([...created].filter((name) => !elsewhere.has(name)));
 }
 function sqlHold(sql, postgres, onDev = () => false, session = sql) {
-  if (/^[\w./~-]+$/.test(sql))
+  if (PLAIN_WORD.test(sql))
     return null;
   const parts = sqlStatements(sql, true, sqlSkeleton(sql, false, postgres));
   const definition = /^\s*(?:CREATE|DROP|ALTER|COMMENT|GRANT|REVOKE)\b/i;
@@ -17914,15 +17895,13 @@ function readLoginHint(cmd) {
 var SNOW_LOGIN_VARIABLE = /^(?:HOME|XDG_CONFIG_HOME|SNOWFLAKE_\w*)$/;
 var MOVES_SESSION = String.raw`\b(?:(?:USE|CREATE)\s+(?:TRANSIENT\s+)?(?:DATABASE\s+("[^"]+"|[\w$]+)|SCHEMA\s+("[^"]+"|[\w$]+)\s*\.)|USE\s+(?!(?:DATABASE|SCHEMA|ROLE|WAREHOUSE|SECONDARY)\b)("[^"]+"|[\w$]+))`;
 function sessionDatabases(sql, configured) {
-  const moves = [...sqlSkeleton(sql, false, false, true).skeleton.matchAll(new RegExp(MOVES_SESSION, "gi"))];
-  const segments = stripSqlLiteralsAndComments(sql).split(";");
-  const moved = segments.findIndex((s) => new RegExp(String.raw`^\s*(?:BEGIN\s+)?${MOVES_SESSION}`, "i").test(s));
-  const left = moved >= 0 && !segments.slice(0, moved).some((s) => /\b(?:DROP|DELETE|TRUNCATE|UPDATE|MERGE|REPLACE|OVERWRITE|PURGE|REMOVE|RM|ALTER|GRANT)\b/i.test(s));
-  return [...moves.map((m) => snowObjectParts(m[1] ?? m[2] ?? m[3])?.[0] ?? ""), ...left ? [] : [configured]];
+  const text = sqlSkeleton(sql, false, false, true).skeleton;
+  const moves = [...text.matchAll(new RegExp(MOVES_SESSION, "gi"))].map((m) => snowObjectParts(m[1] ?? m[2] ?? m[3])?.[0] ?? "");
+  return new RegExp(String.raw`^\s*(?=USE\b)${MOVES_SESSION}`, "i").test(text) ? moves : [configured, ...moves];
 }
 function snowHold(cmd) {
   const connection = snowConnectionOf(cmd);
-  const itself = !/\s--config-file\b/.test(cmd.raw) && !cmd.args.some((a) => /^(?:-x$|--(?:temporary-connection|account|user|username|host|config-file|private-key|token|password|authenticator))/.test(a)) && !(cmd.env ?? []).some((e) => SNOW_LOGIN_VARIABLE.test(e.split("=")[0])) && !/(?:^|[;&\n])\s*HOME=/.test(cmd.script?.command ?? "") && !exportsOnLine(cmd, SNOW_LOGIN_VARIABLE) && !Object.keys(process.env).some((k) => k.toUpperCase().startsWith("SNOWFLAKE_"));
+  const itself = !/\s--config-file\b/.test(cmd.raw) && !cmd.args.some((a) => /^(?:-x$|--(?:temporary-connection|account|user|username|host|config-file|private-key|token|password|authenticator))/.test(a)) && !(cmd.env ?? []).some((e) => SNOW_LOGIN_VARIABLE.test(e.split("=")[0])) && !/(?:^|[;&\n])\s*HOME=/.test((cmd.script?.command ?? "").slice(0, cmd.pos)) && !exportsOnLine(cmd, SNOW_LOGIN_VARIABLE) && !Object.keys(process.env).some((k) => k.toUpperCase().startsWith("SNOWFLAKE_"));
   const entry = itself ? currentDevScope()?.snowflake.find((e) => e.connection === connection) : undefined;
   if (entry?.login && trustedDevLogin(snowConnectionSection(entry.connection), snowConnectionsFile(), entry.login))
     return null;
@@ -17948,9 +17927,9 @@ function snowHold(cmd) {
   }
   const input = sqlInputFor(cmd);
   const unread = Boolean(input.unreadable) || input.templatedInclude !== null || unreadSqlExpansion(cmd) !== null || input.texts.some((t) => unfilledSnowTemplate(t, cmd) || /!(?:source|load)\s+\w+:\/\//i.test(t));
-  const all = input.texts.join(`;
+  const all = input.texts.filter((t) => !PLAIN_WORD.test(t)).join(`;
 `);
-  const databases = /\b(?:USE|CREATE)\b/i.test(all) ? sessionDatabases(all, session) : [session];
+  const databases = sessionDatabases(all, session);
   const onDev = (st) => {
     const verb = bareLabel(st.pattern);
     const text = sqlSkeleton(st.text, false, false, true).skeleton;
@@ -18015,11 +17994,16 @@ function pgServers(cmd, args = cmd.args) {
   return readable ? servers : null;
 }
 function onlyListedRender(cmd) {
+  const client = cmd.name === "psql" || cmd.name === "dropdb" || cmd.name === "pg_restore";
+  const servers = client ? pgServers(cmd) : null;
+  if (client && !servers?.some((s) => !LOCAL_SERVER.test(s)))
+    return false;
   const listed = new Set(currentDevScope()?.render?.resources ?? []);
   const sql = cmd.name === "psql" ? sqlInputFor(cmd).texts : renderPsqlTexts(cmd) ?? [];
-  const onListed = (servers) => !!servers && servers.every((s) => LOCAL_SERVER.test(s) || isListedPgHost(s, [...listed]));
   if (sql.some((t) => /\\c(?:onnect)?(?![a-z])/.test(t)))
     return false;
+  if (client)
+    return servers.every((s) => LOCAL_SERVER.test(s) || isListedPgHost(s, [...listed])) && !LIBPQ_REDIRECT_ENV.some((k) => LIVE_LOCAL_PG_HOST.env[k] !== undefined);
   if (cmd.name === "render") {
     const tail = cmd.args.indexOf("--");
     const own = tail < 0 ? cmd.args : cmd.args.slice(0, tail);
@@ -18028,14 +18012,11 @@ function onlyListedRender(cmd) {
     const beyond = tail < 0 ? [] : pgServers(cmd, cmd.args.slice(tail + 1));
     return operands.length > 0 && operands.every((o) => listed.has(o)) && !!beyond?.every((s) => LOCAL_SERVER.test(s));
   }
-  if (cmd.name === "psql" || cmd.name === "dropdb" || cmd.name === "pg_restore") {
-    const servers = pgServers(cmd);
-    return onListed(servers) && servers.some((s) => !LOCAL_SERVER.test(s)) && !LIBPQ_REDIRECT_ENV.some((k) => LIVE_LOCAL_PG_HOST.env[k] !== undefined);
-  }
   const ids = renderResourceIds(cmd.args);
   return ids.length > 0 && ids.every((id) => listed.has(id));
 }
 var LEAVES_SESSION = /\\(?!(?:set|unset|timing|echo|qecho|warn|pset|copy|conninfo|d[a-zA-Z]*|[atxlzq])(?![\w])|\\)/;
+var serverHolds = new Map;
 function serverHold(cmd) {
   if (cmd.name === "dropdb" || cmd.name === "createuser" || cmd.name === "dropuser")
     return "approve";
@@ -18048,8 +18029,9 @@ function serverHold(cmd) {
   if (texts.some((t) => /^[ \t]*\\password\b|\blo_unlink\b/m.test(t)))
     return "approve";
   const unread = texts.some((t) => /\\gexec\b/.test(t)) || (input ? Boolean(input.unreadable) || unreadSqlExpansion(cmd) !== null : !texts.length || cmd.args.some((a) => /^(?:-f|--file)/.test(a)) || texts.some((t) => /\\!/.test(t)) || (writtenArgs(cmd) ?? cmd.args).some((w) => /[$`]/.test(shellExpandable(w))));
-  const oneSession = !(input?.texts ?? texts).some((t) => LEAVES_SESSION.test(stripSqlLiteralsAndComments(t)));
-  const hold = strictest([unread ? "unread" : null, ...texts.map((t) => sqlHold(t, cmd.name === "psql" || cmd.name === "render", undefined, oneSession ? t : null))]);
+  const oneSession = !(input?.texts ?? texts).some((t) => t.includes("\\") && LEAVES_SESSION.test(stripSqlLiteralsAndComments(t)));
+  const postgres = cmd.name === "psql" || cmd.name === "render";
+  const hold = strictest([unread ? "unread" : null, ...texts.map((t) => memoized(serverHolds, `${postgres} ${oneSession} ${t}`, () => sqlHold(t, postgres, undefined, oneSession ? t : null)))]);
   return hold === "unread" && input && pgServers(cmd)?.every((s) => LOCAL_SERVER.test(s)) && !process.env.PGHOST ? null : hold;
 }
 var REMOTE_SERVER = /(?<![\w.-])([\w.-]{1,253}\.(?:supabase\.(?:co|com)|render\.com|neon\.tech|rds\.amazonaws\.com))\b|\b(?:postgres(?:ql)?|mysql)(?:\+\w+)?:\/\/(?:[^\s'"\/@]*@)?([\w.-]+\.[a-z]\w+)|\bhost['"]?\s*[=:]\s*['"]?([\w-][\w.-]*\.[a-z]\w+)/gi;
@@ -18078,11 +18060,11 @@ function dbtHold(cmd, reason, dirs) {
   const command = dbtSubcommand(cmd.args) ?? "";
   const login = dbtDevLogin(cmd);
   const placed = lastFlag(cmd.args, ["--project-dir"]) ?? process.env.DBT_PROJECT_DIR;
-  const targets = (dirs ?? []).filter((d) => placed ? existsSync2(join4(dbtProjectDir(cmd, d), "dbt_project.yml")) : dbtProjectRoot(d) !== null).map((d) => dbtTargetDatabase(cmd, d));
+  const targets = (dirs ?? []).filter((d) => placed || dbtProjectRoot(d) !== null).map((d) => dbtTargetDatabase(cmd, d));
   const onDev = (t) => t !== null && devDatabasesOn(t.account).has(t.database);
   const allDev = targets.length > 0 && targets.every(onDev);
   if (command === "retry" || /^(?:run|build|seed|snapshot|clone)$/.test(command) && (cmd.args.some((a) => a === "--full-refresh" || a === "-f") || (cmd.env ?? []).some((v) => /^DBT_(?:ENGINE_)?FULL_REFRESH=/.test(v)))) {
-    return login?.pinned || login?.meant || allDev ? null : "approve";
+    return login?.pinned || dirs?.length === 1 && (login?.meant || allDev) ? null : "approve";
   }
   if (login)
     return null;
@@ -18104,22 +18086,11 @@ function dbtHold(cmd, reason, dirs) {
   return found !== undefined && sqlHold(found, false) === "approve" || /runs SQL that writes \((?:GRANT|CALL|EXECUTE)\b|builds DROP statements|calls adapter\.(?:drop|truncate)/.test(reason) ? "approve" : reason.includes(DBT_MACRO_MISSING) ? "unread" : null;
 }
 var DESTROYS = /\bDestructive (?!(?:DuckDB|SQLite) SQL)|(?:Pulumi|CDK) destroy|permanently deletes|names a disk device|--force rewrites remote history|--mirror force-updates/;
-var KUBECTL_VERB = /^(?:annotate|api-resources|api-versions|apply|attach|auth|autoscale|certificate|cluster-info|completion|config|cordon|cp|create|debug|delete|describe|diff|drain|edit|events|exec|explain|expose|get|kustomize|label|logs|options|patch|plugin|port-forward|proxy|replace|rollout|run|scale|set|taint|top|uncordon|version|wait)$/;
-function kubectlDeletes(args) {
-  const own = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
-  const verbs = own.flatMap((a, i) => KUBECTL_VERB.test(a) ? [i] : []);
-  const at = [verbs[0], verbs.find((i) => !own[i - 1]?.startsWith("-"))].find((i) => i !== undefined && own[i] === "delete");
-  return at === undefined ? null : own.slice(at + 1);
-}
 function losesNothing(cmd) {
+  if (cmd.name === "kubectl")
+    return false;
   if (cmd.args.some((a) => /^--dry-?run(?:=(?:client|server|true))?$/.test(a)))
     return true;
-  if (cmd.name === "kubectl") {
-    const rest = kubectlDeletes(cmd.args) ?? [];
-    const [first = "", ...others] = rest.join(" ").replace(/^(?:(?:-n|--namespace|-l|--selector) \S+ |--[\w-]+=\S+ |--(?:force|now) )+/, "").split(" ");
-    const kinds = [...first.split("/")[0].split(","), ...others.filter((o) => o.includes("/") && !o.startsWith("-")).map((o) => o.split("/")[0])];
-    return kinds.every((k) => /^(?:deployments?(?:\.apps)?|deploy|(?:replica|daemon)sets?(?:\.apps)?|rs|ds|pods?|po)$/.test(k)) && !rest.some((a) => /^--all(?:=true)?$/.test(a) || a.split(/[,/]/).some((w) => /^(?:pvc|pv|persistentvolume(?:claim)?s?|ns|namespaces?)$/.test(w)));
-  }
   if (cmd.name === "docker")
     return cmd.args[0] !== "volume" && !cmd.args.some((a) => /^(?:--volumes|-[a-z]*v[a-z]*)$/.test(a));
   if (cmd.name === "cf" || cmd.name === "cloudflare")
@@ -18217,20 +18188,8 @@ function* gatedSteps(commands, command, cwd, lab, log, localPg = LIVE_LOCAL_PG_H
         yield fix ? { cmd, reason: egress.reason, outer, moves, fix } : { cmd, reason: egress.reason, outer, moves };
         continue;
       }
-      let stepDirs = dirs && cmd.chdir ? dirs.map((d) => pathResolve2(d, cmd.chdir)) : dirs;
-      for (const move of moves ?? [])
-        stepDirs = directoriesAfter(stepDirs, move);
-      const listedDb = !egress && cmd === outer && reason.includes(SQL_WRITE) && !changesClusterRoles(cmd, false) ? renderDevHeld(cmd) : null;
-      const listed = devScopeTargetOf(cmd, commands, command, cmd === outer);
-      const scoped = listed !== null && cmd.name === "snow" && !listed.includes(DEV_ONLY_LOGIN) && !snowSqlReason(reason) ? null : listed;
-      const dbtStepOf = dbtCommandOf(cmd);
-      const dbtLogin = dbtStepOf && /^dbt (?!macro )/.test(reason) ? dbtDevLogin(dbtStepOf) : null;
-      const dev = egress ? scoped?.includes(DEV_ONLY_LOGIN) ? scoped : null : scoped ?? (listedDb ? `dev database ${listedDb.join(", ")}` : null) ?? (dbtLogin?.pinned ? `dbt target, ${DEV_ONLY_LOGIN} ${dbtLogin.user}` : null) ?? (dbtStepOf?.bare && reason === `dbt ${dbtSubcommand(dbtStepOf.args)} ${DBT_WRITE}.` ? dbtDevTarget(dbtStepOf, cmd === outer ? sqlPathCandidates(".", cmd) : stepDirs, commands) : null);
-      if (dev !== null) {
-        if (log)
-          console.error(`dev-scope: allowed ${cmd.name} against ${dev}`);
-        continue;
-      }
+      const dbtStep = dbtCommandOf(cmd);
+      const dbtLogin = dbtStep && /^dbt (?!macro )/.test(reason) ? dbtDevLogin(dbtStep) : null;
       if (dbtLogin?.meant) {
         yield { cmd, reason, outer, moves, fix: `${reason} It runs without approval as the dev-only login when its dbt part starts with \`dbt ${dbtLogin.words.join(" ")}\`, with no second --target and no other --profiles-dir on the line.` };
         continue;

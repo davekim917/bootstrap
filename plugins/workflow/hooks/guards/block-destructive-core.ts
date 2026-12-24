@@ -8471,6 +8471,8 @@ const CF_DESTRUCTIVE_VERB = /^(?:[a-z]+-)*(?:delete|purge|destroy|remove|reset|r
 
 // Disk and memory devices: a write to one overwrites it. The standard streams and /dev/null are not among them.
 const DISK_DEVICE = /\/dev\/(?:sd|hd|vd|xvd|nvme|mmcblk|md\d|dm-|loop|nbd|rbd|zd|disk\/|mapper\/|(?:mem|kmem|port|root)\b)/;
+// Each command line that names a disk device, without its quotes; null for one that doesn't.
+const deviceLines = new Map<string, string | null>();
 // Commands that only read a device's metadata.
 const DEVICE_READERS = new Set(['lsblk', 'blkid', 'df', 'ls', 'stat', 'findmnt', 'file', 'smartctl', 'udevadm', 'readlink', 'realpath']);
 
@@ -8481,8 +8483,9 @@ const DEVICE_READERS = new Set(['lsblk', 'blkid', 'df', 'ls', 'stat', 'findmnt',
  * quotes and backslashes taken out.
  */
 function diskDeviceWrite(cmd: ResolvedCommand): string | null {
-    const line = (cmd.script?.command ?? '').replace(/["'\\]/g, '');
-    if (!DISK_DEVICE.test(line)) return null;
+    const command = cmd.script?.command ?? '';
+    const line = memoized(deviceLines, command, () => (l => DISK_DEVICE.test(l) ? l : null)(command.replace(/["'\\]/g, '')));
+    if (line === null) return null;
     const quiet = line.replace(/[ \t][12]?>[ \t]*\/dev\/null\b/g, ' ').trim();
     const reader = quiet.split(/[ \t]+/)[0];
     if (!/[;&|<>`$(){}\n\r]/.test(quiet) && DEVICE_READERS.has(reader) && cmd.name === reader) return null;
@@ -8637,7 +8640,8 @@ function gatedCommandReason(cmd: ResolvedCommand): string | { reason: string; co
 
     // ── Containers / orchestration ───────────────────────────────────────
 
-    if (name === 'kubectl' && kubectlDeletes(args) !== null) {
+    // Which word is the verb depends on flags the guard doesn't know, so only a command that starts with a reading one is let through.
+    if (name === 'kubectl' && args.includes('delete') && !/^(?:get|describe|logs|explain|auth can-i)(?: |$)/.test(args.join(' '))) {
         return 'Destructive kubectl command.';
     }
     if (name === 'docker') {
@@ -10380,40 +10384,6 @@ function snowConnectionAccount(name: string): string | null {
 
 const accountKey = (a: string) => a.trim().toUpperCase().replace(/\.SNOWFLAKECOMPUTING\.COM$/, '');
 
-/**
- * The listed dev database a dbt step builds in, when every directory it may run from resolves its target to one.
- * dbt writes each model into the target's database unless the project sends it elsewhere, which this doesn't read.
- */
-function dbtDevTarget(cmd: ResolvedCommand, dirs: string[] | null, steps: ResolvedCommand[] = []): string | null {
-    const scope = currentDevScope();
-    if (!scope || !dirs?.length) return null;
-    const dev = new Set(scope.snowflake.flatMap(e => e.databases.map(d => d.toUpperCase())));
-    // dbt refuses to run outside a project, so a directory the step may run in that holds none writes nothing, unless
-    // the line could put a project there first.
-    const projectFile = /(?:^|\/)(?:dbt_project|profiles)\.yml$/;
-    const mayPlaceProject = steps.some(s => (/^(?:mv|ln|rsync|tar|bsdtar|unzip|7z)$/.test(s.name))
-        || (/^(?:cp|install)$/.test(s.name) && s.args.some(a => /^-[A-Za-z]*[rRa]|^--(?:recursive|archive)$/.test(a)))
-        || (s.name === 'git' && s.args.some(a => /^(?:clone|worktree|checkout|switch|restore|reset|pull|merge|stash|rebase|cherry-pick|am|apply)$/.test(a)))
-        || (s.name === 'dbt' && s.args[0] === 'init')
-        || s.args.some(a => projectFile.test(a)))
-        || (cmd.script?.writes ?? []).some(w => projectFile.test(w.target));
-    const projectFlag = lastFlag(cmd.args, ['--project-dir']) ?? process.env.DBT_PROJECT_DIR;
-    const live = projectFlag || mayPlaceProject ? dirs : dirs.filter(d => dbtProjectRoot(d) !== null);
-    if (!live.length) return null;
-    // A database name is dev only in the account a listed entry is on: its connection's account, or one the entry names.
-    const devIn = (t: { database: string; account?: string }) => t.account !== undefined && scope.snowflake.some(e =>
-        e.databases.some(d => d.toUpperCase() === t.database)
-        && [snowConnectionAccount(e.connection), ...(e.dbtAccounts ?? [])].some(a => a !== null && accountKey(a) === accountKey(t.account!)));
-    let found: string | null = null;
-    for (const dir of live) {
-        const t = dbtTargetDatabase(cmd, dir);
-        const here = t && `dbt target ${t.target}, database ${t.database}`;
-        if (!t || !dev.has(t.database) || !devIn(t) || (found !== null && found !== here)) return null;
-        found = here;
-    }
-    return found;
-}
-
 const PG_RESTORE_VALUE_LETTERS = 'dfFjLnNPStTIhpU';
 const PG_RESTORE_FLAG_LETTERS = 'lsvVxacCeOwW1?';
 const PG_RESTORE_LONG_VALUES = new Set(['--dbname', '--host', '--port', '--username', '--file', '--format', '--jobs', '--use-list', '--schema',
@@ -11751,6 +11721,9 @@ function directoriesAfter(dirs: string[] | null, change: ResolvedCommand): strin
 // dev, a temporary table or a transaction it rolls back. SQL the guard can't read is refused with the way to write it
 // when it goes to a database not listed as dev.
 
+// A file name or an option's value among a client's words, not a statement.
+const PLAIN_WORD = /^[\w./~-]+$/;
+
 /** Why a flagged step stays held: for an approver, or because its SQL can't be read. Null when it runs. */
 type Hold = 'approve' | 'unread' | null;
 
@@ -11866,8 +11839,7 @@ function temporaryTables(sql: string, postgres: boolean): Set<string> {
  * before any rewriting, that runs with it on one connection, or null when the connection may change under it.
  */
 function sqlHold(sql: string, postgres: boolean, onDev: (st: FoundStatement) => boolean = () => false, session: string | null = sql): Hold {
-    // One plain word is a file name or an option's value, not a statement.
-    if (/^[\w./~-]+$/.test(sql)) return null;
+    if (PLAIN_WORD.test(sql)) return null;
     // Creating a routine runs nothing in its body, unless the same text goes on to call it.
     const parts = sqlStatements(sql, true, sqlSkeleton(sql, false, postgres));
     const definition = /^\s*(?:CREATE|DROP|ALTER|COMMENT|GRANT|REVOKE)\b/i;
@@ -11916,20 +11888,18 @@ const SNOW_LOGIN_VARIABLE = /^(?:HOME|XDG_CONFIG_HOME|SNOWFLAKE_\w*)$/;
 // A statement that moves a Snowflake session to another database, with the name it moves to.
 const MOVES_SESSION = String.raw`\b(?:(?:USE|CREATE)\s+(?:TRANSIENT\s+)?(?:DATABASE\s+("[^"]+"|[\w$]+)|SCHEMA\s+("[^"]+"|[\w$]+)\s*\.)|USE\s+(?!(?:DATABASE|SCHEMA|ROLE|WAREHOUSE|SECONDARY)\b)("[^"]+"|[\w$]+))`;
 
-/** The databases a Snowflake session may be in: each one USE and CREATE name, and the configured one unless a statement of its own leaves it before anything that matters. */
+/** The databases a Snowflake session may be in: the configured one, unless a USE is the first statement, and each one USE and CREATE name. */
 function sessionDatabases(sql: string, configured: string): string[] {
-    const moves = [...sqlSkeleton(sql, false, false, true).skeleton.matchAll(new RegExp(MOVES_SESSION, 'gi'))];
-    const segments = stripSqlLiteralsAndComments(sql).split(';');
-    const moved = segments.findIndex(s => new RegExp(String.raw`^\s*(?:BEGIN\s+)?${MOVES_SESSION}`, 'i').test(s));
-    const left = moved >= 0 && !segments.slice(0, moved).some(s => /\b(?:DROP|DELETE|TRUNCATE|UPDATE|MERGE|REPLACE|OVERWRITE|PURGE|REMOVE|RM|ALTER|GRANT)\b/i.test(s));
-    return [...moves.map(m => snowObjectParts(m[1] ?? m[2] ?? m[3])?.[0] ?? ''), ...(left ? [] : [configured])];
+    const text = sqlSkeleton(sql, false, false, true).skeleton;
+    const moves = [...text.matchAll(new RegExp(MOVES_SESSION, 'gi'))].map(m => snowObjectParts(m[1] ?? m[2] ?? m[3])?.[0] ?? '');
+    return new RegExp(String.raw`^\s*(?=USE\b)${MOVES_SESSION}`, 'i').test(text) ? moves : [configured, ...moves];
 }
 
 function snowHold(cmd: ResolvedCommand): Hold {
     const connection = snowConnectionOf(cmd);
     // An option that names another login, account or config makes the connection's name say nothing.
     const itself = !/\s--config-file\b/.test(cmd.raw) && !cmd.args.some(a => /^(?:-x$|--(?:temporary-connection|account|user|username|host|config-file|private-key|token|password|authenticator))/.test(a))
-        && !(cmd.env ?? []).some(e => SNOW_LOGIN_VARIABLE.test(e.split('=')[0])) && !/(?:^|[;&\n])\s*HOME=/.test(cmd.script?.command ?? '') && !exportsOnLine(cmd, SNOW_LOGIN_VARIABLE)
+        && !(cmd.env ?? []).some(e => SNOW_LOGIN_VARIABLE.test(e.split('=')[0])) && !/(?:^|[;&\n])\s*HOME=/.test((cmd.script?.command ?? '').slice(0, cmd.pos)) && !exportsOnLine(cmd, SNOW_LOGIN_VARIABLE)
         && !Object.keys(process.env).some(k => k.toUpperCase().startsWith('SNOWFLAKE_'));
     const entry = itself ? currentDevScope()?.snowflake.find(e => e.connection === connection) : undefined;
     if (entry?.login && trustedDevLogin(snowConnectionSection(entry.connection), snowConnectionsFile(), entry.login)) return null;
@@ -11956,8 +11926,8 @@ function snowHold(cmd: ResolvedCommand): Hold {
     const input = sqlInputFor(cmd);
     const unread = Boolean(input.unreadable) || input.templatedInclude !== null || unreadSqlExpansion(cmd) !== null
         || input.texts.some(t => unfilledSnowTemplate(t, cmd) || /!(?:source|load)\s+\w+:\/\//i.test(t));
-    const all = input.texts.join(';\n');
-    const databases = /\b(?:USE|CREATE)\b/i.test(all) ? sessionDatabases(all, session) : [session];
+    const all = input.texts.filter(t => !PLAIN_WORD.test(t)).join(';\n');
+    const databases = sessionDatabases(all, session);
     const onDev = (st: FoundStatement): boolean => {
         const verb = bareLabel(st.pattern);
         const text = sqlSkeleton(st.text, false, false, true).skeleton;
@@ -12027,11 +11997,14 @@ function pgServers(cmd: ResolvedCommand, args = cmd.args): string[] | null {
 
 /** Whether everything a step names is a Render resource listed as dev, and it names one. A database counts by its whole host name. */
 function onlyListedRender(cmd: ResolvedCommand): boolean {
+    const client = cmd.name === 'psql' || cmd.name === 'dropdb' || cmd.name === 'pg_restore';
+    const servers = client ? pgServers(cmd) : null;
+    if (client && !servers?.some(s => !LOCAL_SERVER.test(s))) return false;
     const listed = new Set(currentDevScope()?.render?.resources ?? []);
     const sql = cmd.name === 'psql' ? sqlInputFor(cmd).texts : renderPsqlTexts(cmd) ?? [];
-    const onListed = (servers: string[] | null): boolean => !!servers && servers.every(s => LOCAL_SERVER.test(s) || isListedPgHost(s, [...listed]));
     // \connect can leave the server the step names.
     if (sql.some(t => /\\c(?:onnect)?(?![a-z])/.test(t))) return false;
+    if (client) return servers!.every(s => LOCAL_SERVER.test(s) || isListedPgHost(s, [...listed])) && !LIBPQ_REDIRECT_ENV.some(k => LIVE_LOCAL_PG_HOST.env[k] !== undefined);
     if (cmd.name === 'render') {
         const tail = cmd.args.indexOf('--');
         const own = tail < 0 ? cmd.args : cmd.args.slice(0, tail);
@@ -12040,16 +12013,14 @@ function onlyListedRender(cmd: ResolvedCommand): boolean {
         const beyond = tail < 0 ? [] : pgServers(cmd, cmd.args.slice(tail + 1));
         return operands.length > 0 && operands.every(o => listed.has(o)) && !!beyond?.every(s => LOCAL_SERVER.test(s));
     }
-    if (cmd.name === 'psql' || cmd.name === 'dropdb' || cmd.name === 'pg_restore') {
-        const servers = pgServers(cmd);
-        return onListed(servers) && servers!.some(s => !LOCAL_SERVER.test(s)) && !LIBPQ_REDIRECT_ENV.some(k => LIVE_LOCAL_PG_HOST.env[k] !== undefined);
-    }
     const ids = renderResourceIds(cmd.args);
     return ids.length > 0 && ids.every(id => listed.has(id));
 }
 
 // A psql backslash command that may reconnect, run a file the guard doesn't follow, or skip lines: any but those that only set, print or copy.
 const LEAVES_SESSION = /\\(?!(?:set|unset|timing|echo|qecho|warn|pset|copy|conninfo|d[a-zA-Z]*|[atxlzq])(?![\w])|\\)/;
+
+const serverHolds = new Map<string, Hold>();
 
 /** The hold of a step whose client reaches a database server that isn't Snowflake. */
 function serverHold(cmd: ResolvedCommand): Hold {
@@ -12061,8 +12032,9 @@ function serverHold(cmd: ResolvedCommand): Hold {
     if (texts.some(t => /^[ \t]*\\password\b|\blo_unlink\b/m.test(t))) return 'approve';
     const unread = texts.some(t => /\\gexec\b/.test(t)) || (input ? Boolean(input.unreadable) || unreadSqlExpansion(cmd) !== null
         : !texts.length || cmd.args.some(a => /^(?:-f|--file)/.test(a)) || texts.some(t => /\\!/.test(t)) || (writtenArgs(cmd) ?? cmd.args).some(w => /[$`]/.test(shellExpandable(w))));
-    const oneSession = !(input?.texts ?? texts).some(t => LEAVES_SESSION.test(stripSqlLiteralsAndComments(t)));
-    const hold = strictest([unread ? 'unread' : null, ...texts.map(t => sqlHold(t, cmd.name === 'psql' || cmd.name === 'render', undefined, oneSession ? t : null))]);
+    const oneSession = !(input?.texts ?? texts).some(t => t.includes('\\') && LEAVES_SESSION.test(stripSqlLiteralsAndComments(t)));
+    const postgres = cmd.name === 'psql' || cmd.name === 'render';
+    const hold = strictest([unread ? 'unread' : null, ...texts.map(t => memoized(serverHolds, `${postgres} ${oneSession} ${t}`, () => sqlHold(t, postgres, undefined, oneSession ? t : null)))]);
     // A server in this container holds only what the session put there, so only a loss the guard can name matters.
     return hold === 'unread' && input && pgServers(cmd)?.every(s => LOCAL_SERVER.test(s)) && !process.env.PGHOST ? null : hold;
 }
@@ -12101,12 +12073,12 @@ function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null): H
     const login = dbtDevLogin(cmd);
     // Every project the step may run in has to build in a listed dev database; a folder without a project builds nothing.
     const placed = lastFlag(cmd.args, ['--project-dir']) ?? process.env.DBT_PROJECT_DIR;
-    const targets = (dirs ?? []).filter(d => placed ? existsSync(join(dbtProjectDir(cmd, d), 'dbt_project.yml')) : dbtProjectRoot(d) !== null).map(d => dbtTargetDatabase(cmd, d));
+    const targets = (dirs ?? []).filter(d => placed || dbtProjectRoot(d) !== null).map(d => dbtTargetDatabase(cmd, d));
     const onDev = (t: { database: string; account?: string } | null) => t !== null && devDatabasesOn(t.account).has(t.database);
     const allDev = targets.length > 0 && targets.every(onDev);
-    // A full refresh drops what it rebuilds, seeds included, and a retry may be one, so either runs only on a target certain to be dev.
+    // A full refresh drops what it rebuilds, seeds included, and a retry may be one, so either runs only from one known directory, or as a login the line pins.
     if (command === 'retry' || (/^(?:run|build|seed|snapshot|clone)$/.test(command) && (cmd.args.some(a => a === '--full-refresh' || a === '-f') || (cmd.env ?? []).some(v => /^DBT_(?:ENGINE_)?FULL_REFRESH=/.test(v))))) {
-        return login?.pinned || login?.meant || allDev ? null : 'approve';
+        return login?.pinned || (dirs?.length === 1 && (login?.meant || allDev)) ? null : 'approve';
     }
     if (login) return null;
     const dev = new Set(targets.flatMap(t => [...devDatabasesOn(t?.account)]));
@@ -12130,26 +12102,10 @@ function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null): H
 // How the other checks say a step deletes or overwrites something. A DuckDB or SQLite file is the session's own.
 const DESTROYS = /\bDestructive (?!(?:DuckDB|SQLite) SQL)|(?:Pulumi|CDK) destroy|permanently deletes|names a disk device|--force rewrites remote history|--mirror force-updates/;
 
-const KUBECTL_VERB = /^(?:annotate|api-resources|api-versions|apply|attach|auth|autoscale|certificate|cluster-info|completion|config|cordon|cp|create|debug|delete|describe|diff|drain|edit|events|exec|explain|expose|get|kustomize|label|logs|options|patch|plugin|port-forward|proxy|replace|rollout|run|scale|set|taint|top|uncordon|version|wait)$/;
-
-/** What follows the verb of a kubectl delete; null for any other command. A word after a flag may be the flag's value, so the first verb counts with such words and without them. */
-function kubectlDeletes(args: string[]): string[] | null {
-    const own = args.includes('--') ? args.slice(0, args.indexOf('--')) : args;
-    const verbs = own.flatMap((a, i) => KUBECTL_VERB.test(a) ? [i] : []);
-    const at = [verbs[0], verbs.find(i => !own[i - 1]?.startsWith('-'))].find(i => i !== undefined && own[i] === 'delete');
-    return at === undefined ? null : own.slice(at + 1);
-}
-/** Of the steps the checks call destructive, those that lose nothing: a workload its definition brings back, a cache or token withdrawn, a dry run. */
+/** Of the steps the checks call destructive, those that lose nothing: a container, a cache or token withdrawn, a dry run. */
 function losesNothing(cmd: ResolvedCommand): boolean {
+    if (cmd.name === 'kubectl') return false;
     if (cmd.args.some(a => /^--dry-?run(?:=(?:client|server|true))?$/.test(a))) return true;
-    if (cmd.name === 'kubectl') {
-        const rest = kubectlDeletes(cmd.args) ?? [];
-        // A word before the kind could be a flag's value, so only these flags may stand there.
-        const [first = '', ...others] = rest.join(' ').replace(/^(?:(?:-n|--namespace|-l|--selector) \S+ |--[\w-]+=\S+ |--(?:force|now) )+/, '').split(' ');
-        const kinds = [...first.split('/')[0].split(','), ...others.filter(o => o.includes('/') && !o.startsWith('-')).map(o => o.split('/')[0])];
-        return kinds.every(k => /^(?:deployments?(?:\.apps)?|deploy|(?:replica|daemon)sets?(?:\.apps)?|rs|ds|pods?|po)$/.test(k))
-            && !rest.some(a => /^--all(?:=true)?$/.test(a) || a.split(/[,/]/).some(w => /^(?:pvc|pv|persistentvolume(?:claim)?s?|ns|namespaces?)$/.test(w)));
-    }
     if (cmd.name === 'docker') return cmd.args[0] !== 'volume' && !cmd.args.some(a => /^(?:--volumes|-[a-z]*v[a-z]*)$/.test(a));
     if (cmd.name === 'cf' || cmd.name === 'cloudflare') return /^(?:purge-cache|invalidate|revoke[\w-]*)$/.test(cmd.args.find(a => CF_DESTRUCTIVE_VERB.test(a)) ?? '');
     const push = cmd.name === 'git' && cmd.args[gitSubcommandIndex(cmd.args)] === 'push' ? pushArgsWithoutValues(cmd.args.slice(gitSubcommandIndex(cmd.args) + 1)) : [];
@@ -12255,28 +12211,9 @@ function* gatedSteps(
                 yield fix ? { cmd, reason: egress.reason, outer, moves, fix } : { cmd, reason: egress.reason, outer, moves };
                 continue;
             }
-            let stepDirs: string[] | null = dirs && cmd.chdir ? dirs.map(d => pathResolve(d, cmd.chdir!)) : dirs;
-            for (const move of moves ?? []) stepDirs = directoriesAfter(stepDirs, move);
-            // SQL the guard can't read could send data out, so only a verified dev login, which runs any SQL, still covers it.
-            // A role, which the whole cluster holds, is never the dev database's own, so a change to one keeps its card there;
-            // renderDevHeld already admits only the meta-commands it reads.
-            const listedDb = !egress && cmd === outer && reason.includes(SQL_WRITE) && !changesClusterRoles(cmd, false) ? renderDevHeld(cmd) : null;
-            const listed = devScopeTargetOf(cmd, commands, command, cmd === outer);
-            // A database-listed snow step is exempt only when its SQL is all that holds it; a disk device or anything else
-            // checkGatedCommand found first stands.
-            const scoped = listed !== null && cmd.name === 'snow' && !listed.includes(DEV_ONLY_LOGIN) && !snowSqlReason(reason) ? null : listed;
-            const dbtStepOf = dbtCommandOf(cmd);
+            const dbtStep = dbtCommandOf(cmd);
             // A dbt macro is held for what the guard read in it, which can be more than a write, so that card stands.
-            const dbtLogin = dbtStepOf && /^dbt (?!macro )/.test(reason) ? dbtDevLogin(dbtStepOf) : null;
-            const dev = egress ? (scoped?.includes(DEV_ONLY_LOGIN) ? scoped : null)
-                : scoped
-                ?? (listedDb ? `dev database ${listedDb.join(', ')}` : null)
-                ?? (dbtLogin?.pinned ? `dbt target, ${DEV_ONLY_LOGIN} ${dbtLogin.user}` : null)
-                ?? (dbtStepOf?.bare && reason === `dbt ${dbtSubcommand(dbtStepOf.args)} ${DBT_WRITE}.` ? dbtDevTarget(dbtStepOf, cmd === outer ? sqlPathCandidates('.', cmd) : stepDirs, commands) : null);
-            if (dev !== null) {
-                if (log) console.error(`dev-scope: allowed ${cmd.name} against ${dev}`);
-                continue;
-            }
+            const dbtLogin = dbtStep && /^dbt (?!macro )/.test(reason) ? dbtDevLogin(dbtStep) : null;
             if (dbtLogin?.meant) {
                 yield { cmd, reason, outer, moves, fix: `${reason} It runs without approval as the dev-only login when its dbt part starts with \`dbt ${dbtLogin.words.join(' ')}\`, with no second --target and no other --profiles-dir on the line.` };
                 continue;
