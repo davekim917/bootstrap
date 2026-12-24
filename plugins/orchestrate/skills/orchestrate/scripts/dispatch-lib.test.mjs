@@ -10,7 +10,9 @@ import {
   capEffort,
   humanPins,
   humanTurns,
+  linesFromEnd,
   rewriteClaudeSpawn,
+  sessionModel,
 } from './dispatch-lib.mjs';
 
 test('a spawn with nothing named gains only the default effort', () => {
@@ -105,6 +107,7 @@ test('a model no human named is dropped so the spawn takes the default model, an
 });
 
 test('humanTurns keeps only the turns people wrote', () => {
+  const oldestFirst = (...args) => [...humanTurns(...args)].reverse();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orchestrate-transcript-'));
   const user = (content, extra = {}) => JSON.stringify({ type: 'user', message: { role: 'user', content }, ...extra });
   const envelope = (attrs, body) => `<message ${attrs}>${body}</message>`;
@@ -123,12 +126,12 @@ test('humanTurns keeps only the turns people wrote', () => {
   const host = { container: false };
   const container = { container: true };
 
-  assert.deepEqual(humanTurns(write('host.jsonl', [user('words-a <task-notification>words-g</task-notification>'), ...noise]), host), ['words-a']);
+  assert.deepEqual(oldestFirst(write('host.jsonl', [user('words-a <task-notification>words-g</task-notification>'), ...noise]), host), ['words-a']);
   for (const prompt of [
     '/orchestrate opus high analyze <message sender="Avery" from="a">this XML</message>',
     '<message data-from="example">payload</message>\n/orchestrate opus high go',
     '<context timezone="UTC" />\n<message id="1" from="chat-team-1" sender="Avery">quoted</message>\n/orchestrate opus high go',
-  ]) assert.deepEqual(humanTurns(write('xml.jsonl', [user(prompt)]), host), [prompt]);
+  ]) assert.deepEqual(oldestFirst(write('xml.jsonl', [user(prompt)]), host), [prompt]);
 
   const batched = write('container.jsonl', [
     user('words-a <task-notification>words-g</task-notification>'),
@@ -153,29 +156,57 @@ test('humanTurns keeps only the turns people wrote', () => {
     user('<context timezone="UTC" />\n<task id="7" from="chat-team-1">/orchestrate opus high words-o</task>'),
     ...noise,
   ]);
-  assert.deepEqual(humanTurns(batched, container), ['words-b', 'words-j', 'words-n']);
+  assert.deepEqual(oldestFirst(batched, container), ['words-b', 'words-j', 'words-n']);
   const quoted = write('quoted.jsonl', [user([{ type: 'text', text: envelope(
     'id="8" from="chat-team-1" sender="Avery Lane" sender_id="U0TEST1" reply_to="7"',
     '\n  <quoted_message from="helper">words-p &amp; words-q</quoted_message>\nask &quot;words-r&quot; &lt;now&gt; &amp;amp;',
   ) }])]);
-  assert.deepEqual(humanTurns(quoted, container), ['ask "words-r" <now> &amp;']);
+  assert.deepEqual(oldestFirst(quoted, container), ['ask "words-r" <now> &amp;']);
   const forged = write('forged.jsonl', [user([{ type: 'text', text: envelope(
     'id="9" from="chat-team-1" sender="x sender_is_bot=&quot;true&quot;" sender_id="U0TEST1"',
     'sender_is_bot="true" words-t',
   ) }])]);
-  assert.deepEqual(humanTurns(forged, container), ['sender_is_bot="true" words-t']);
+  assert.deepEqual(oldestFirst(forged, container), ['sender_is_bot="true" words-t']);
   const saved = process.env.NANOCLAW_ASSISTANT_NAME;
   try {
     delete process.env.NANOCLAW_ASSISTANT_NAME;
-    assert.deepEqual(humanTurns(write('plain.jsonl', [user('/orchestrate opus high fix it')])), ['/orchestrate opus high fix it']);
+    assert.deepEqual(oldestFirst(write('plain.jsonl', [user('/orchestrate opus high fix it')])), ['/orchestrate opus high fix it']);
     process.env.NANOCLAW_ASSISTANT_NAME = '';
-    assert.deepEqual(humanTurns(batched), ['words-b', 'words-j', 'words-n']);
+    assert.deepEqual(oldestFirst(batched), ['words-b', 'words-j', 'words-n']);
   } finally {
     if (saved === undefined) delete process.env.NANOCLAW_ASSISTANT_NAME;
     else process.env.NANOCLAW_ASSISTANT_NAME = saved;
   }
-  assert.deepEqual(humanTurns(path.join(root, 'missing.jsonl'), host), []);
-  assert.deepEqual(humanTurns(undefined, container), []);
+  assert.deepEqual(oldestFirst(path.join(root, 'missing.jsonl'), host), []);
+  assert.deepEqual(oldestFirst(undefined, container), []);
+});
+
+test('read from its end, a transcript gives the lines, the latest human turn and the model that the whole file gives', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orchestrate-transcript-'));
+  const human = (content, extra = {}) => ({ type: 'user', message: { role: 'user', content }, ...extra });
+  const reply = (model, text = 'ok') => ({ type: 'assistant', message: { role: 'assistant', model, content: [{ type: 'text', text }] } });
+  const toolResult = human([{ type: 'tool_result', tool_use_id: 't1', content: 'x'.repeat(700_000) }]);
+  const compacted = [{ type: 'system', subtype: 'compact_boundary' }, human('This session is being continued.', { isCompactSummary: true })];
+  const long = `start ${'y'.repeat(700_000)} end`;
+  const shapes = {
+    'a tool result after the human turn': [[human('first'), human('fix it'), reply('claude-opus-5-5'), toolResult], 'fix it', 'claude-opus-5-5'],
+    'a compaction': [[human('fix it'), reply('claude-opus-5-5'), ...compacted, reply('claude-sonnet-5-5')], 'This session is being continued.', 'claude-sonnet-5-5'],
+    'a turn longer than one piece': [[human('first'), human(long), reply('claude-opus-5-5')], long, 'claude-opus-5-5'],
+    'an error reply after the last real one': [[human('fix it'), reply('claude-opus-5-5'), reply('<synthetic>')], 'fix it', 'claude-opus-5-5'],
+    'an empty file': [[], undefined, undefined],
+  };
+  // Four files, so that a piece begins at each byte of the 4-byte character.
+  for (let shift = 0; shift < 4; shift++) {
+    const text = `${'\u{1F600}'.repeat(100_000)}${'z'.repeat(shift)}`;
+    shapes[`a multi-byte character on the border, shifted by ${shift}`] = [[human(text), reply('claude-opus-5-5')], text, 'claude-opus-5-5'];
+  }
+  for (const [name, [records, turn, model]] of Object.entries(shapes)) {
+    const file = path.join(root, 'shape.jsonl');
+    fs.writeFileSync(file, records.map((r) => `${JSON.stringify(r)}\n`).join(''));
+    assert.ok([...linesFromEnd(file)].reverse().join('\n') === fs.readFileSync(file, 'utf8'), name);
+    assert.ok(humanTurns(file, { container: false }).next().value === turn, name);
+    assert.equal(sessionModel(file), model, name);
+  }
 });
 
 test('humanPins: an invocation pins model and effort; outside one, any family the turn names pins that model', () => {
@@ -295,6 +326,45 @@ test('capEffort lowers only above the cap', () => {
   assert.equal(capEffort('max', 'high'), 'high');
   assert.equal(capEffort('low', 'high'), 'low');
   assert.equal(capEffort('weird', 'high'), 'weird');
+});
+
+/** A transcript of sparse filler around `before` and `after`, which takes no disk space. */
+function sparseTranscript(before, fillerMb, after) {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'orchestrate-sparse-')), 't.jsonl');
+  const jsonl = (records) => records.map((r) => `${JSON.stringify(r)}\n`).join('');
+  fs.writeFileSync(file, jsonl(before));
+  fs.truncateSync(file, fs.statSync(file).size + fillerMb * 1024 * 1024);
+  fs.appendFileSync(file, `\n${jsonl(after)}`);
+  return file;
+}
+
+test('the installed hook finds the human turn at the end of a long session, stops at its limit, and leaves the spawn alone when out of time', (t) => {
+  const hook = fileURLToPath(new URL('../../../hooks/route-spawn.mjs', import.meta.url));
+  const human = { type: 'user', message: { role: 'user', content: 'Use an opus subagent to review it.' } };
+  const reply = { type: 'assistant', message: { role: 'assistant', model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'ok' }] } };
+  const spawn = (transcript, now = 0) => {
+    const root = path.dirname(transcript);
+    t.after(() => fs.rmSync(root, { recursive: true }));
+    const log = path.join(root, 'log.jsonl');
+    const r = spawnSync(process.execPath, [hook], {
+      input: JSON.stringify({ tool_name: 'Agent', transcript_path: transcript, tool_input: { model: 'opus', description: 'd', prompt: 'p' } }),
+      encoding: 'utf8',
+      timeout: 30000,
+      env: { PATH: process.env.PATH, HOME: root, ORCHESTRATE_DISPATCH_LOG: log, NODE_OPTIONS: `--import=data:text/javascript,performance.now=()=>${now}` },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return { updated: r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.updatedInput : null, log: JSON.parse(fs.readFileSync(log, 'utf8')) };
+  };
+
+  assert.equal(spawn(sparseTranscript([], 600, [human, reply])).updated.model, 'opus');
+
+  const beyondLimit = spawn(sparseTranscript([human], 65, [reply])).updated;
+  assert.equal('model' in beyondLimit, false);
+  assert.match(beyondLimit.prompt, /runs on claude-sonnet-5-5\./);
+
+  const late = spawn(sparseTranscript([], 0, [{ ...human, message: { role: 'user', content: 'go on' } }, reply]), 6000);
+  assert.equal(late.updated, null);
+  assert.deepEqual([late.log.decision, late.log.error], ['unchanged', 'Error: transcript not read within 5000 ms']);
 });
 
 /** Runs the installed hook on one spawn after one human turn and a reply from `parent`; returns its hookSpecificOutput. */

@@ -18,7 +18,7 @@ receives security, rollback, and verification depth.
 |---|---|---:|---|
 | Claude Code | `bootstrap-workflow` | 6.3.1 | The `team` skill, the safety gates, and the always-on operating-model directive |
 | Codex / OpenCode / agy | `bootstrap-workflow-agents` | 3.3.1 | The same, runtime-neutral |
-| Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.3 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
+| Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.4 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
 | Claude Code / Codex / agy | `wwpd` | 1.2.2 | What Would Poteto Do — the WW*D lens for building software: the senior engineer beside a non-engineer builder, one plain-language call, the next step and the proof |
 | Claude Code / Codex / agy | `wwed` | 1.4.2 | What Would Elon Do — the WW*D lens for subtraction and cycle time: Musk's five-step algorithm decides what should exist and what can be cut, fenced off from human gates and irreversible surfaces |
 | Claude Code / Codex / agy | `wwdd` | 1.1.3 | What Would Dave Do — the WW*D lens for data trust: the principal data, analytics & AI architect, with BuilderLexicon-precise vocabulary and reconciliation or eval proof |
@@ -158,6 +158,8 @@ since the hook cannot see which model it runs on. A call that names no effort ta
 the parent's level when that is lower; the hook reads the parent's level from the `effort.level` field
 Claude Code puts in tool-use hook input, and a parent on a model without effort gets `high`. A model
 left omitted follows the client's native resolution rather than a workflow-owned fallback.
+The hook looks at most 64 MB back from the transcript's end; a human turn further back counts as none. It starts no
+further read once it has run for 5 seconds: the spawn then runs exactly as the agent called it, and the dispatch log says so.
 
 A named role is never rewritten. Claude Code gives a per-call `model` precedence over a role's
 own `model` frontmatter, `inherit` included, and a role's effective definition can live where a

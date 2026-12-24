@@ -103,18 +103,57 @@ export function rewriteClaudeSpawn(input, pins = {}, { parentEffort, invokedEffo
   return changed ? out : null;
 }
 
-/** The model of the session's latest reply in its transcript; undefined when none is known. */
-export function sessionModel(transcriptPath) {
-  let lines;
+const TAIL_PIECE_BYTES = 256 * 1024;
+const TAIL_MAX_BYTES = 64 * 1024 * 1024;
+
+/** When a hook stops reading, in ms since its process started: half the 10 seconds after which Claude Code refuses the call. */
+export const HOOK_DEADLINE_MS = 5000;
+
+/**
+ * The lines of a file, last first, read back piece by piece so that a long session costs no more than a short one.
+ * Ends at TAIL_MAX_BYTES, leaving out the line cut there; an unreadable file has no lines. Throws once the process
+ * has run for `deadline` ms, so that running out of time is never taken for having found nothing.
+ */
+export function* linesFromEnd(file, deadline = Infinity) {
+  let fd;
   try {
-    lines = fs.readFileSync(transcriptPath, 'utf8').split('\n');
+    fd = fs.openSync(file, 'r');
   } catch {
-    return undefined;
+    return;
   }
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (!lines[i].includes('"type":"assistant"')) continue;
+  try {
+    const size = fs.fstatSync(fd).size;
+    const floor = Math.max(0, size - TAIL_MAX_BYTES);
+    let rest = [];
+    for (let end = size; end > floor; ) {
+      if (performance.now() > deadline) throw new Error(`transcript not read within ${deadline} ms`);
+      const start = Math.max(floor, end - TAIL_PIECE_BYTES);
+      const piece = Buffer.alloc(end - start);
+      fs.readSync(fd, piece, 0, piece.length, start);
+      // Cut at newline bytes before decoding: a piece may begin inside a multi-byte character.
+      let stop = piece.length;
+      while (stop > 0) {
+        const newline = piece.lastIndexOf(10, stop - 1);
+        if (newline < 0) break;
+        yield Buffer.concat([piece.subarray(newline + 1, stop), ...rest]).toString('utf8');
+        rest = [];
+        stop = newline;
+      }
+      rest.unshift(piece.subarray(0, stop));
+      end = start;
+    }
+    if (floor === 0) yield Buffer.concat(rest).toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** The model of the session's latest reply in its transcript; undefined when none is known. */
+export function sessionModel(transcriptPath, { deadline } = {}) {
+  for (const line of linesFromEnd(transcriptPath, deadline)) {
+    if (!line.includes('"type":"assistant"')) continue;
     try {
-      const model = JSON.parse(lines[i])?.message?.model;
+      const model = JSON.parse(line)?.message?.model;
       if (typeof model === 'string' && model && !model.startsWith('<')) return model;
     } catch {
       // A torn line is skipped.
@@ -166,7 +205,7 @@ function addressedEnvelopes(text) {
 }
 
 /**
- * The human-written user turns of a Claude Code transcript, oldest first.
+ * The human-written user turns of a Claude Code transcript, latest first, read only as far back as the caller asks.
  * Skips tool results, skill loads (isMeta), sidechains, harness notices, and
  * turns left empty by that. On the host every remaining record is one turn.
  * In a NanoClaw session people only ever reach the agent as `<message>`
@@ -175,15 +214,8 @@ function addressedEnvelopes(text) {
  * agent and bot senders, tasks and runner notices yield none. An unreadable transcript
  * has no turns.
  */
-export function humanTurns(transcriptPath, { container = 'NANOCLAW_ASSISTANT_NAME' in process.env } = {}) {
-  let raw;
-  try {
-    raw = fs.readFileSync(transcriptPath, 'utf8');
-  } catch {
-    return [];
-  }
-  const out = [];
-  for (const line of raw.split('\n')) {
+export function* humanTurns(transcriptPath, { container = 'NANOCLAW_ASSISTANT_NAME' in process.env, deadline } = {}) {
+  for (const line of linesFromEnd(transcriptPath, deadline)) {
     if (!line.includes('"type":"user"')) continue;
     let rec;
     try {
@@ -201,9 +233,8 @@ export function humanTurns(transcriptPath, { container = 'NANOCLAW_ASSISTANT_NAM
       .join('\n')
       .replace(HARNESS_BLOCK, '');
     const human = container ? addressedEnvelopes(text) : [text];
-    for (const turn of human) if (turn.trim()) out.push(turn.trim());
+    for (const turn of human.reverse()) if (turn.trim()) yield turn.trim();
   }
-  return out;
 }
 
 const FAMILY = MODEL_FAMILIES.join('|');
