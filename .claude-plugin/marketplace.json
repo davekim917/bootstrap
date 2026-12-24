@@ -49,7 +49,7 @@
       "name": "analytics-verify",
       "source": "./plugins/analytics-verify",
       "description": "Claim ledger, check script and independent verifier for analytics and research deliverables, with an always-on nudge to run it before numbers leave.",
-      "version": "2.1.0"
+      "version": "2.1.1"
     },
     {
       "name": "test-audit",
