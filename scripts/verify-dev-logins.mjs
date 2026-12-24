@@ -392,10 +392,12 @@ export function renderResources(environments, get) {
   const ids = environments.flatMap(environment => {
     const found = get(`/v1/environments/${environment}`);
     if (found?.id !== environment) throw new Error(`Render gave no environment ${environment}`);
-    return [found.serviceIds, found.databasesIds, found.redisIds].flat();
+    return [found.serviceIds, found.databasesIds, found.redisIds].flatMap(members => {
+      if (Array.isArray(members) && members.every(id => typeof id === 'string' && RENDER_ID.test(id))) return members;
+      throw new Error(`Render gave no list of ids for a part of ${environment}`);
+    });
   });
   if (!ids.length) throw new Error('nothing is in the named environments');
-  if (!ids.every(id => RENDER_ID.test(id))) throw new Error('Render gave an id of an unknown shape');
   return [...new Set(ids)].sort();
 }
 
@@ -404,24 +406,31 @@ function renderGet(agent) {
     const out = execFileSync('onecli', ['run', '--agent', agent, '--', 'curl', '-sS', '--max-time', '60', `https://api.render.com${url}`], {
       encoding: 'utf-8', timeout: 90_000, stdio: ['ignore', 'pipe', 'pipe'],
     });
-    return JSON.parse(out.replace(/^onecli: .*\n/gm, ''));
+    try {
+      return JSON.parse(out.replace(/^onecli: .*\n/gm, ''));
+    } catch {
+      // The parser's own message quotes the answer.
+      throw new Error(`Render gave no JSON for ${url}`);
+    }
   };
 }
 
 const SELF = fileURLToPath(import.meta.url);
+const SKIPPED = 'skipped';
 
 /**
  * Write one entry's login, or the Render part, into the file as it is now, leaving the rest as the file holds it. The re-read,
  * compare and rename run in a child process under flock(1) on a sibling lock file: the kernel releases the lock when
  * the last process holding it exits, killed or not, so there is no stale lock to break. A result is not written back
  * for an entry no longer in the file, when it is older than the one the file holds, or while the file lists a
- * connection twice. `holdMs` keeps the lock between the read and the rename, for tests of two writers.
+ * connection twice. Returns whether it was written. `holdMs` keeps the lock between the read and the rename, for tests of
+ * two writers.
  */
 export function publishEntry(file, entry, { holdMs = 0 } = {}) {
   try {
-    execFileSync('flock', ['-w', '10', '-E', '75', `${file}.lock`, process.execPath, SELF, '--publish-entry', file, '--hold-ms', String(holdMs)], {
-      input: JSON.stringify(entry), stdio: ['pipe', 'inherit', 'pipe'], encoding: 'utf-8',
-    });
+    return execFileSync('flock', ['-w', '10', '-E', '75', `${file}.lock`, process.execPath, SELF, '--publish-entry', file, '--hold-ms', String(holdMs)], {
+      input: JSON.stringify(entry), stdio: ['pipe', 'pipe', 'pipe'], encoding: 'utf-8',
+    }) !== SKIPPED;
   } catch (err) {
     if (err?.status === 75) throw new Error(`${file}.lock stayed held for 10 s; this result was not published`);
     const reason = String(err?.stderr ?? '').split('\n').find(l => /^Error: /.test(l));
@@ -430,21 +439,28 @@ export function publishEntry(file, entry, { holdMs = 0 } = {}) {
 }
 
 function publishLocked(file, entry, holdMs) {
-  const current = JSON.parse(fs.readFileSync(file, 'utf-8'));
+  const text = fs.readFileSync(file, 'utf-8');
+  const current = JSON.parse(text);
   if (duplicateConnections(current).length) throw new Error(`${file} lists a connection twice; not publishing`);
-  if (entry.environments) {
+  // Every login's entry names its connection; the Render part has none.
+  if (entry.connection === undefined) {
     const { environments, onecliAgent, refreshedAt } = current.render ?? {};
     if (!isDeepStrictEqual([environments, onecliAgent], [entry.environments, entry.onecliAgent])) throw new Error(`${file} names other Render environments now; not publishing`);
-    if (refreshedAt > entry.refreshedAt) return;
+    if (refreshedAt > entry.refreshedAt) return process.stdout.write(SKIPPED);
     Object.assign(current.render, { resources: entry.resources, refreshedAt: entry.refreshedAt });
   } else {
     const target = (current.snowflake ?? []).find(e => e.connection === entry.connection && e.login);
-    if (!target || Date.parse(target.login.lastCheckedAt ?? '') > Date.parse(entry.login.lastCheckedAt ?? '')) return;
+    if (!target || Date.parse(target.login.lastCheckedAt ?? '') > Date.parse(entry.login.lastCheckedAt ?? '')) return process.stdout.write(SKIPPED);
     target.login = structuredClone(entry.login);
   }
   if (holdMs > 0) sleepSync(holdMs);
   const tmp = `${file}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, `${JSON.stringify(current, null, 2)}\n`);
+  // An editor doesn't take the lock: when the file has changed since it was read, start over on what it holds now.
+  if (fs.readFileSync(file, 'utf-8') !== text) {
+    fs.rmSync(tmp);
+    return publishLocked(file, entry, 0);
+  }
   fs.renameSync(tmp, file);
 }
 
@@ -487,8 +503,9 @@ function main() {
     const startedAt = new Date().toISOString();
     try {
       const resources = renderResources(environments, renderGet(onecliAgent));
-      publishEntry(file, { environments, onecliAgent, resources, refreshedAt: startedAt });
-      console.log(`render: ${resources.length} dev resources in ${environments.length} environments`);
+      const written = publishEntry(file, { environments, onecliAgent, resources, refreshedAt: startedAt });
+      console.log(written ? `render: ${resources.length} dev resources in ${environments.length} environments`
+        : 'render: skipped, a run that started later has published its list already');
     } catch (err) {
       renderFailed = true;
       console.error(`render: NOT refreshed — ${String(err?.message ?? err).split('\n')[0]}; the list of ${refreshedAt ?? 'an unknown date'} stands`);

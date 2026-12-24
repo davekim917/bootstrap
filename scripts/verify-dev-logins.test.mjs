@@ -419,8 +419,10 @@ test('no Render list comes from an answer that is missing, partial, empty or hol
   const known = { serviceIds: [renderId('srv', 'a')] };
   for (const [name, second, why] of [
     ['not found', { id: undefined }, /no environment evm-bbbb/],
-    ['partial', { redisIds: undefined }, /unknown shape/],
-    ['odd id', { serviceIds: ['srv-short'] }, /unknown shape/],
+    ['partial', { redisIds: undefined }, /no list of ids/],
+    ['one id in place of a list', { serviceIds: renderId('srv', 'b') }, /no list of ids/],
+    ['a list in a list', { serviceIds: [[renderId('srv', 'b')]] }, /no list of ids/],
+    ['odd id', { serviceIds: ['srv-short'] }, /no list of ids/],
   ]) assert.throws(() => renderResources(ENVIRONMENTS, url => renderAnswers(known, second)[url]), why, name);
   assert.throws(() => renderResources(ENVIRONMENTS, url => renderAnswers()[url]), /nothing is in the named environments/);
 });
@@ -456,6 +458,11 @@ console.log(JSON.stringify(argv[4] === 'ag-reader' && JSON.parse(require('fs').r
     assert.match(bad.stderr, new RegExp(`render: NOT refreshed — .*no environment ${ENVIRONMENTS[1]}; the list of ${refreshedAt} stands`));
     assert.deepEqual(scope().render, { ...rest, refreshedAt });
     assert.match(scope().snowflake[0].login.lastProblem, /check failed/);
+
+    fs.writeFileSync(path.join(dir, 'onecli'), `#!/bin/sh\necho '<html>private answer</html>'\n`, { mode: 0o755 });
+    const garbled = run();
+    assert.match(garbled.stderr, /render: NOT refreshed — Render gave no JSON/);
+    assert.doesNotMatch(garbled.stdout + garbled.stderr, /private/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -470,10 +477,67 @@ test('a Render list is published only for the settings it was read with, and nev
     const read = { ...render, resources: [renderId('srv', 'b')], refreshedAt: '2027-03-01T00:06:00.000Z' };
     assert.throws(() => publishEntry(file, { ...read, environments: ENVIRONMENTS.slice(1) }), /other Render environments now/);
     assert.throws(() => publishEntry(file, { ...read, onecliAgent: 'ag-old' }), /other Render environments now/);
-    publishEntry(file, { ...read, refreshedAt: '2027-03-01T00:04:00.000Z' });
+    assert.equal(publishEntry(file, { ...read, refreshedAt: '2027-03-01T00:04:00.000Z' }), false);
     assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf-8')).render, render);
-    publishEntry(file, read);
+    assert.equal(publishEntry(file, read), true);
     assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf-8')).render, read);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an owner who saves the file without the lock while a result is being written keeps the edit', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'render-edit-'));
+  try {
+    const file = path.join(dir, 'dev-scope.local.json');
+    const render = { environments: ENVIRONMENTS, onecliAgent: 'ag-reader', resources: [renderId('srv', 'a')] };
+    const read = { ...render, resources: [renderId('srv', 'b')], refreshedAt: '2027-03-01T00:06:00.000Z' };
+    for (const [edited, status, resources] of [
+      [{ environments: ENVIRONMENTS.slice(1) }, 1, render.resources],
+      [{ note: 'mine' }, 0, read.resources],
+    ]) {
+      fs.writeFileSync(file, JSON.stringify({ snowflake: [], render }));
+      const writer = spawn(process.execPath, [MODULE, '--publish-entry', file, '--hold-ms', '800'], { stdio: ['pipe', 'ignore', 'ignore'] });
+      writer.stdin.end(JSON.stringify(read));
+      await pause(400);
+      fs.writeFileSync(file, JSON.stringify({ snowflake: [], render: { ...render, ...edited } }));
+      assert.equal(await new Promise(resolve => writer.on('exit', resolve)), status);
+      const after = JSON.parse(fs.readFileSync(file, 'utf-8')).render;
+      assert.deepEqual({ ...after, ...edited }, after);
+      assert.deepEqual(after.resources, resources);
+      assert.deepEqual(fs.readdirSync(dir), ['dev-scope.local.json']);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a login entry is published as a login whatever other fields it holds', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-fields-'));
+  try {
+    const file = path.join(dir, 'dev-scope.local.json');
+    const entry = { ...entryFor('a'), environments: ['kept'] };
+    fs.writeFileSync(file, JSON.stringify({ snowflake: [entry] }));
+    publishEntry(file, { ...entry, login: { ...entry.login, lastCheckedAt: '2027-03-01T00:06:00.000Z', verifiedUntil: undefined, lastProblem: 'can write outside DEV_DB' } });
+    const [after] = JSON.parse(fs.readFileSync(file, 'utf-8')).snowflake;
+    assert.equal(after.login.verifiedUntil, undefined);
+    assert.deepEqual(after.environments, ['kept']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a run overtaken by a later one says that it skipped', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'render-late-'));
+  try {
+    const file = path.join(dir, 'dev-scope.local.json');
+    fs.writeFileSync(path.join(dir, 'onecli'), `#!/bin/sh\necho '${JSON.stringify({ id: ENVIRONMENTS[0], serviceIds: [renderId('srv', 'b')], databasesIds: [], redisIds: [] })}'\n`, { mode: 0o755 });
+    const text = JSON.stringify({ snowflake: [], render: { environments: [ENVIRONMENTS[0]], onecliAgent: 'ag-reader', resources: [renderId('srv', 'a')], refreshedAt: '2999-01-01T00:00:00.000Z' } });
+    fs.writeFileSync(file, text);
+    const run = spawnSync(process.execPath, [MODULE, '--file', file], { encoding: 'utf-8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /^render: skipped/);
+    assert.equal(fs.readFileSync(file, 'utf-8'), text);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
