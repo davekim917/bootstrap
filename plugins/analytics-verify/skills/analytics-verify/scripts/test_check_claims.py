@@ -3191,10 +3191,20 @@ class Verify(ReceiptCase):
         self.assertIn('verify-r2.md came from a resumed verifier session', out)
         self.assertIn('RESULT: NOT_SENT', out)
 
-    def test_a_report_claiming_more_effort_than_its_run_is_refused(self):
-        code, out, _ = self.verify('done-then-linger', FAKE_REPORT=self.write('xhigh.md', self.report(effort='xhigh')))
-        self.assertEqual(code, 1, out)
-        self.assertIn('the verdict says effort xhigh, but the run header says high', out)
+    def test_a_report_naming_another_effort_than_its_run_is_refused(self):
+        for effort in ('xhigh', 'low'):
+            with self.subTest(effort):
+                code, out, _ = self.verify('done-then-linger', '--fresh',
+                                           FAKE_REPORT=self.write(f'{effort}.md', self.report(effort=effort)))
+                self.assertEqual(code, 1, out)
+                self.assertIn(f'the verdict says effort {effort}, but the run header says high', out)
+
+    def test_a_report_with_an_unknown_effort_is_stamped_with_the_effort_of_its_run(self):
+        code, out, _ = self.verify('done-then-linger',
+                                   FAKE_REPORT=self.write('unknown.md', self.report(effort='unknown')))
+        self.assertEqual(code, 0, out)
+        self.assertIn('STAMP: verifier gpt-fake-sol (openai) at high effort via codex', out)
+        self.assertNotIn('LOW-EFFORT CHECK', out)
 
     def test_a_draft_that_cannot_be_published_atomically_stays_a_draft(self):
         with mock.patch.object(cc.os, 'link', side_effect=PermissionError('no hard links here')):
