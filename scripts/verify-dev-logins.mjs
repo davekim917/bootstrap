@@ -357,7 +357,7 @@ function checkOnce(entry, rows) {
 /**
  * Check every entry with a login once, publishing each outcome as it lands so a withdrawal takes effect at once; then
  * check again in full, after each wait in `waitsMs`, the entries whose check timed out. Only a retry that finishes
- * clean restores trust. Returns how many entries end the run untrusted or with an outcome that could not be published.
+ * clean restores trust. Returns how many entries end the run untrusted or with a last outcome that could not be published.
  */
 export function verifyAll(scope, { rowsFor, hours, publish, log = () => {}, now = () => new Date(), waitsMs = RETRY_WAITS_MS, sleep = sleepSync }) {
   const outcomes = new Map();
