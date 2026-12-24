@@ -136,6 +136,9 @@ describe('a verified dev login runs any SQL without a card', () => {
             '    dbt build --project-dir /tmp/w --select t "${extra[@]}" > "$a/dbt-$pass.log" 2>&1',
             'done',
         ].join('\n')],
+        ['an output option, which chooses nothing about the login', 'snow sql -c acme_dev --enable-templating NONE -f /tmp/w/rates.sql -o output_format=csv > /tmp/w/rates.out'],
+        ['short options with their values attached', 'snow sql -c acme_dev -ooutput_format=csv -Dday=1 -f/tmp/w/rates.sql'],
+        ['a write with an output option', 'snow sql -c acme_dev --option output_file=/tmp/w/drop.log -q "drop table t"'],
         ['set -euo pipefail before the step', 'set -euo pipefail; snow sql -c acme_dev -q "drop table t"'],
         ['set +e and set -o errexit before the step', 'set +e; set -o errexit; snow sql -c acme_dev -q "drop table t"'],
         ['a file read through a filter pipeline', 'snow sql -c acme_dev -f /tmp/gen/rowcheck.sql 2>&1 | grep -E "^\\| " | grep -v "successfully created\\|^| status " | tail -8'],
@@ -168,6 +171,8 @@ describe('anything that could point the command at another login keeps the card'
     test.each([
         ['an account override', 'snow sql -c acme_dev -a OTHER-ACCT -q "drop table t"'],
         ['a long account override', 'snow sql -c acme_dev --account=OTHER-ACCT -q "drop table t"'],
+        ['an account override beside attached options', 'snow sql -c acme_dev -ooutput_format=csv --account=OTHER-ACCT -q "drop table t"'],
+        ['the admin connection attached to its option', 'snow sql -c acme_dev -cacme_admin -q "drop table t"'],
         ['a user override', 'snow sql -c acme_dev --user ADMIN_USER -q "drop table t"'],
         ['a key override', 'snow sql -c acme_dev --private-key-file /tmp/k.p8 -q "drop table t"'],
         ['an authenticator override', 'snow sql -c acme_dev --authenticator externalbrowser -q "drop table t"'],

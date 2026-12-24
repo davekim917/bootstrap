@@ -5084,7 +5084,10 @@ const GIT_PAGER_RUNS_NOTHING = /^core\.pager=(?:cat)?$/i;
 const GIT_RISKY_CONFIG_SECTION_RE = /^(?:alias|remote(?:\..+)?|core)$/i;
 const GIT_EXEC_PATH_MOVED = 'git with its exec path moved runs whatever that directory holds in place of its own commands, or an alias where one is missing. Run git with its installed exec path.';
 const GIT_NOT_OWN_COMMAND = "is not one of git's own commands, so git runs it as an alias";
-// Words written after git by mistake. Refusing them runs nothing, so no alias or program of that name has to be looked for.
+// Programs often installed as `git <name>`, and git's transport helpers. Their work can't be written out as another command.
+const GIT_PROGRAMS = new Set(['lfs', 'filter-repo', 'remote-http', 'remote-https', 'remote-ftp', 'remote-ftps']);
+// Words written after git by mistake that deserve a better hint. Refusing a word runs nothing, so no alias or program of
+// that name has to be looked for.
 const GIT_SLIPS = new Map([
     ['git', '`git git` repeats the word git, so git looks for an alias or git-git program named git; with none, it errors. Drop the extra `git` and run the command you meant.'],
     ['rg', '`git rg` is not a git command. Search with `git grep`, or run `rg` on its own.'],
@@ -6136,7 +6139,7 @@ function statementTarget(pattern: string, statement: string): { kind: string; pa
 
 // Options a trusted dev login may carry: they choose the SQL, its defaults and output, never the account, user,
 // credentials or config.
-const TRUSTED_LOGIN_VALUE_FLAGS = new Set(['-c', '--connection', '-q', '--query', '-f', '--filename', '-D', '--variable', '--env', '--enable-templating', '--database', '--dbname', '--schema', '--schemaname', '--role', '--rolename', '--warehouse', '--format']);
+const TRUSTED_LOGIN_VALUE_FLAGS = new Set(['-c', '--connection', '-q', '--query', '-f', '--filename', '-D', '--variable', '--env', '--enable-templating', '-o', '--option', '--database', '--dbname', '--schema', '--schemaname', '--role', '--rolename', '--warehouse', '--format']);
 const TRUSTED_LOGIN_BARE_FLAGS = new Set(['-i', '--stdin', '--silent', '-v', '--verbose', '--debug', '--enhanced-exit-codes', '--retain-comments', '--single-transaction']);
 // A verification older than this is not trusted, whatever date it names.
 const DEV_LOGIN_MAX_HORIZON_MS = 3 * 24 * 60 * 60 * 1000;
@@ -6441,7 +6444,8 @@ function trustedLoginConnection(cmd: ResolvedCommand): string | null {
     let connection: string | null = null;
     for (let i = 1; i < cmd.args.length; i++) {
         const a = cmd.args[i];
-        const [flag, inline] = a.startsWith('--') && a.includes('=') ? [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)] : [a, undefined];
+        const [flag, inline] = a.startsWith('--') && a.includes('=') ? [a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]
+            : /^-[fDo]./.test(a) ? [a.slice(0, 2), a.slice(2)] : [a, undefined];
         if (TRUSTED_LOGIN_BARE_FLAGS.has(flag) && inline === undefined) continue;
         if (!TRUSTED_LOGIN_VALUE_FLAGS.has(flag)) return null;
         const value = inline ?? cmd.args[++i];
@@ -11863,9 +11867,10 @@ function* gatedSteps(
                 };
                 continue;
             }
-            const slip = cmd.name === 'git' && reason.includes(GIT_NOT_OWN_COMMAND) ? GIT_SLIPS.get(gitAlias(cmd) ?? '') : undefined;
-            if (slip) {
-                yield { cmd, reason, outer, moves, fix: slip };
+            const word = cmd.name === 'git' && reason.includes(GIT_NOT_OWN_COMMAND) ? gitAlias(cmd) : null;
+            // A word only known when the line runs could be any of git's commands, so it keeps the card.
+            if (word !== null && !/[*?[{]/.test(word) && !GIT_PROGRAMS.has(word)) {
+                yield { cmd, reason, outer, moves, fix: GIT_SLIPS.get(word) ?? `git has no command \`${word}\` here. If it is an alias or a program of yours, write out the command it stands for.` };
                 continue;
             }
             const unknown = cmd.name === 'render' ? renderUnknownCommand(cmd.args) : null;
