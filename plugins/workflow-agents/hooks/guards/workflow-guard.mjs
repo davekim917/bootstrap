@@ -12734,7 +12734,7 @@ function trustedLoginConnection(cmd) {
   let connection = null;
   for (let i = 1;i < cmd.args.length; i++) {
     const a = cmd.args[i];
-    const [flag, inline] = a.startsWith("--") && a.includes("=") ? [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] : [a, undefined];
+    const [flag, inline] = a.startsWith("--") && a.includes("=") ? [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] : /^-[fDo]./.test(a) ? [a.slice(0, 2), a.slice(2)] : [a, undefined];
     if (TRUSTED_LOGIN_BARE_FLAGS.has(flag) && inline === undefined)
       continue;
     if (!TRUSTED_LOGIN_VALUE_FLAGS.has(flag))
