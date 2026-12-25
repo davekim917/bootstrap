@@ -256,6 +256,7 @@ describe('asks a person', () => {
         ['such SQL as block text over several lines', `dbt run-operation run_query --project-dir shop --args 'sql: |\n  select 1;\n  truncate table core.orders;\n'`],
         ['such SQL in a list below other values', `dbt run-operation run_query --project-dir shop --args "{name: nightly, steps: [{sql: select 1}, {sql: 'drop schema core'}]}"`],
         ['such SQL in --vars', `dbt run-operation run_query --project-dir shop --vars '{sql: "drop table core.orders"}'`],
+        ['such SQL in --vars that names a database', `dbt run-operation run_query --project-dir shop --vars '{sql: "drop database shop_db"}'`],
         ['such SQL from a variable the line sets', `Q='drop table core.orders'; dbt run-operation run_query --target prod --args "{sql: '$Q'}"`],
         ['such SQL from a variable, in a substitution', `Q='drop table core.orders'; OUT=$(dbt run-operation run_query --target prod --args "{sql: '$Q'}" 2>&1)`],
         ['such SQL that names its table by a variable', `dbt run-operation run_query --project-dir shop --args "{sql: 'drop table core.$T'}"`],
@@ -294,6 +295,8 @@ describe('is refused with the way to write it', () => {
         ['SQL from a file, handed to a dbt macro on production', `dbt run-operation run_query --project-dir shop --args "{sql: '$(cat fix.sql)'}"`, 'Write the value out in --args'],
         ['all of a dbt macro\'s arguments in an unset variable, on production', `dbt run-operation run_query --project-dir shop --args "$ARGS"`, 'Write the value out in --args'],
         ['an unset variable among a dbt macro\'s arguments, on production', `dbt run-operation run_query --project-dir shop --args "{schema: core, $MORE}"`, 'Write the value out in --args'],
+        ['a dbt macro\'s SQL that xargs fills in whole, on production', `cat statements.txt | xargs -I{} dbt run-operation run_query --project-dir shop --args '{sql: "{}"}'`, 'Write the value out in --args'],
+        ['all of a dbt macro\'s arguments from xargs, on production', 'cat args.txt | xargs -d "\\n" -n1 dbt run-operation run_query --project-dir shop --args', 'Write the value out in --args'],
         ['git clean', 'git -C /srv/app clean -fd', 'trash <path>'],
         ['a force push', 'git push --force origin feature', '--force-with-lease'],
         ['a forced refspec', 'git push origin +feature', '--force-with-lease'],
@@ -460,6 +463,9 @@ describe('runs', () => {
         ['a remote branch deleted', 'git push origin --delete feature'],
         ['SQL handed to a dbt macro on a dev target', `dbt run-operation run_query --project-dir models --args '{sql: "drop table core.orders"}'`],
         ['such SQL the guard cannot read, on a dev target', `dbt run-operation run_query --project-dir models --args "{sql: '$(cat fix.sql)'}"`],
+        ['such SQL in --vars that names a database, on a dev target', `dbt run-operation run_query --project-dir models --vars '{sql: "use database dev_db; drop table core.orders"}'`],
+        ['such SQL that xargs fills in whole, on a dev target', `cat statements.txt | xargs -I{} dbt run-operation run_query --project-dir models --args '{sql: "{}"}'`],
+        ['a word xargs fills in partly, on production', `cat names.txt | xargs -I{} dbt run-operation run_query --project-dir shop --args '{schema: "dev_{}", note: "for {} only"}'`],
         ['such SQL on a target the guard cannot tell', `dbt run-operation run_query --target staging --args '{sql: "drop table core.orders"}'`],
         ['a dev table dropped by a dbt macro on production', `dbt run-operation run_query --project-dir shop --args '{sql: "drop table dev_db.core.orders"}'`],
         ['production rows read by a dbt macro, for a day in a variable', `dbt run-operation run_query --project-dir shop --args "{sql: \\"select * from core.orders where day = '$DAY'\\"}"`],
@@ -472,5 +478,18 @@ describe('runs', () => {
         ['words only known when the line runs', "printf '%s\\n' main | xargs git push origin"],
     ])('%s', (_name, command) => {
         expect(verdict(command).action).toBe('allow');
+    });
+});
+
+describe('SQL after many comments is read quickly', () => {
+    const SQL = `${'/**/ '.repeat(5_000)}show tables`;
+    test.each([
+        ['handed to a dbt macro', `dbt run-operation run_query --project-dir models --args '{sql: "${SQL}"}'`],
+        ['in a script', `python3 -c "import psycopg2; psycopg2.connect('host=db.prod.example dbname=shop').cursor().execute('${SQL}')"`],
+        ['in two COPY statements', `${PROD} -c "${`copy orders to ${'/**/ '.repeat(5_000)}stdout;`.repeat(2)}"`],
+    ])('%s', (_name, command) => {
+        const started = performance.now();
+        expect(verdict(command).action).toBe('allow');
+        expect(performance.now() - started).toBeLessThan(1000);
     });
 });

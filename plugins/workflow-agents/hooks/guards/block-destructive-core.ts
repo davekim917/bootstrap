@@ -90,7 +90,7 @@ export interface ResolvedCommand {
     expandAs?: ResolvedCommand[] | null; // inside `$(…)`: the views its words expand in; null past the cap, so they're unknown
     snowConfigFile?: string;    // a snow step's --config-file, taken off its args: connections then come from that file
     script?: ScriptContext;     // what the whole command line shows, shared by its commands
-    dbtValue?: { step: ResolvedCommand; unread: boolean }; // the dbt step that hands this SQL to a macro, and whether the shell fills in what it runs
+    dbtValue?: { step: ResolvedCommand; unread: boolean; target?: string }; // the dbt step that hands this SQL to a macro, whether the shell fills in what it runs, and the target it is held on
     scratchWords?: string;      // the words of a command `scratch-pg run` starts, when nothing on the line can hand it another login
 }
 
@@ -1728,7 +1728,9 @@ const MYSQL_PROGRAM_COMMAND = /\\[Pe](?=\s|$)|(?:^|;)[ \t]*(?:pager|edit)\b/im;
 // `.output`/`.once` strip quotes and skip options before a `|` (shell.c.in, dotCmdOutput), so any `|` is a pipe.
 const SQLITE_DOT_COMMAND = /^[ \t]*\.([A-Za-z_]+)([^\n]*)$/gm;
 const SQLITE_EDIT_FUNCTION = /\bedit\s*\(/i;
-const SQL_GAP = String.raw`(?:\s|/\*[\s\S]*?\*/|--[^\n]*\n)+`;
+// Comments before a word, read once: a block's end can be any later one, so one block stands for a run of them.
+const SQL_COMMENTS = String.raw`(?:--[^\n]*\n\s*)*(?:/\*[\s\S]*?\*/\s*(?:--[^\n]*\n\s*)*)?`;
+const SQL_GAP = String.raw`(?=\s|/\*|--)\s*${SQL_COMMENTS}`;
 // COPY … PROGRAM followed by the program as a plain single-quoted literal; group 1 absent for any other spelling
 // (an E'…' or dollar-quoted string, a concatenation, a bare word), which the guard then can't read.
 const COPY_PROGRAM = new RegExp(String.raw`\b(?:TO|FROM)${SQL_GAP}PROGRAM\b(${SQL_GAP}'((?:[^']|'')*)')?`, 'gi');
@@ -8277,7 +8279,7 @@ const JS_DRIVERS = /^(?:pg|postgres|snowflake-sdk|knex|kysely|@neondatabase\/ser
 const DB_CLIENT_LAUNCH = /\b(?:subprocess\.\w+|os\.(?:system|popen)|check_output|check_call|Popen|exec(?:Sync|File(?:Sync)?)?|spawn(?:Sync)?|Bun\.spawn|Deno\.Command|system)\s*\(\s*(?:\[\s*)?[fr]?['"`](?:psql|snow|pg_restore|dropdb)\b|Bun\.\$`\s*(?:psql|snow)\b|\[\s*['"](?:psql|snow|pg_restore|dropdb)['"]\s*,(?!(?:\s*['"][\w.]+['"]\s*,)+\s*['"][\w.]+['"]\s*,?\s*\])/;
 const CODE_LITERAL = /[rRbBfFuU]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\[\s\S])*`)/g;
 // A literal that reads as a SQL statement, not prose: its verb is followed by what the statement needs.
-const SQL_STATEMENT_SHAPE = /^\s*(?:(?:--[^\n]*\n|\/\*[\s\S]*?\*\/)\s*)*(?:INSERT\s+(?:INTO|OVERWRITE|ALL|FIRST)\b|EXPLAIN\b|REFRESH\s+MATERIALIZED\b|COMMIT\s+PREPARED\b|UPDATE\s+(?:ONLY\s+)?(?:"[^"\n]+"|[^\s"]+)(?:\.(?:"[^"\n]+"|[^\s".]+))*\s+(?:AS\s+\w+\s+|\w+\s+)?SET\b|DELETE\s+FROM\b|MERGE\s+INTO\b|COMMENT\s+(?:IF\s+EXISTS\s+)?ON\b|(?:CREATE|ALTER|DROP|UNDROP)\s+(?:OR\s+REPLACE\s+)?[A-Z]+\b\s+\S|TRUNCATE\s+\S|(?:GRANT|REVOKE)\s+[\s\S]*\b(?:ON|TO|FROM)\b|COPY\s+(?:INTO\s+)?\S+[\s\S]*\b(?:FROM|TO)\b|CALL\s+\S+\s*\(|PUT\s+'?file:|GET\s+@|REMOVE\s+@|EXECUTE\s+IMMEDIATE\b|DO\s+\$|SELECT\b|WITH\b|BEGIN\b)/i;
+const SQL_STATEMENT_SHAPE = new RegExp(String.raw`^\s*${SQL_COMMENTS}(?:INSERT\s+(?:INTO|OVERWRITE|ALL|FIRST)\b|EXPLAIN\b|REFRESH\s+MATERIALIZED\b|COMMIT\s+PREPARED\b|UPDATE\s+(?:ONLY\s+)?(?:"[^"\n]+"|[^\s"]+)(?:\.(?:"[^"\n]+"|[^\s".]+))*\s+(?:AS\s+\w+\s+|\w+\s+)?SET\b|DELETE\s+FROM\b|MERGE\s+INTO\b|COMMENT\s+(?:IF\s+EXISTS\s+)?ON\b|(?:CREATE|ALTER|DROP|UNDROP)\s+(?:OR\s+REPLACE\s+)?[A-Z]+\b\s+\S|TRUNCATE\s+\S|(?:GRANT|REVOKE)\s+[\s\S]*\b(?:ON|TO|FROM)\b|COPY\s+(?:INTO\s+)?\S+[\s\S]*\b(?:FROM|TO)\b|CALL\s+\S+\s*\(|PUT\s+'?file:|GET\s+@|REMOVE\s+@|EXECUTE\s+IMMEDIATE\b|DO\s+\$|SELECT\b|WITH\b|BEGIN\b)`, 'i');
 
 /** codeLiterals, each with the offset its literal starts at. */
 function codeLiteralsAt(code: string): Array<{ body: string; index: number }> {
@@ -9359,16 +9361,16 @@ function lastFlag(args: string[], names: string[]): string | undefined {
 /**
  * The dbt target a step writes to and that output's database, read from the default profiles file; null when any part
  * can't be read, or when the line can move the database: another profiles file, a dbt variable or environment setting
- * that names a database.
+ * that names a database. `vars` false: --vars holds SQL, whose words say nothing about the target.
  */
-function dbtTargetDatabase(cmd: ResolvedCommand, dir: string): { target: string; database: string; account?: string } | null {
+function dbtTargetDatabase(cmd: ResolvedCommand, dir: string, vars = true): { target: string; database: string; account?: string } | null {
     const yaml = (globalThis as { Bun?: { YAML?: { parse(text: string): unknown } } }).Bun?.YAML;
     if (!yaml) return null;
     // HOME moves where dbt finds ~/.dbt/profiles.yml, so it is read like a DBT_ setting.
     if ((cmd.env ?? []).some(e => /^(?:DBT_|HOME=)|DATABASE/i.test(e))) return null;
     // An export earlier on the line (or set -a) hands dbt a setting the step's own words don't show.
     if (exportsOnLine(cmd, /^(?:DBT_\w*|HOME)$/)) return null;
-    if (flagValues(cmd.args, ['--vars']).some(v => /database|\bdb\b/i.test(v))) return null;
+    if (vars && flagValues(cmd.args, ['--vars']).some(v => /database|\bdb\b/i.test(v))) return null;
     const literal = (v: string | undefined) => v === undefined || !/[$`{}*?]/.test(v);
     const projectFlag = lastFlag(cmd.args, ['--project-dir']) ?? process.env.DBT_PROJECT_DIR;
     let targetFlag = dbtTargetFlag(cmd.args) ?? process.env.DBT_TARGET;
@@ -9812,8 +9814,7 @@ function flagList(args: string[], names: string[]): string[] {
 function databaseParts(cmd: ResolvedCommand): Array<[string, string]> {
     const parts: Array<[string, string]> = [];
     if (cmd.dbtValue) {
-        const target = dbtTargetFlag(dbtCommandOf(cmd.dbtValue.step)?.args ?? []);
-        if (target) parts.push(['dbt target', target]);
+        if (cmd.dbtValue.target) parts.push(['dbt target', cmd.dbtValue.target]);
     } else if (cmd.name === 'snow') {
         // -cprod carries its connection attached.
         const conn = flagValue(cmd.args, ['-c', '--connection']) ?? cmd.args.map(a => /^-c([^-][\s\S]*)$/.exec(a)?.[1]).find(v => v !== undefined);
@@ -10401,7 +10402,9 @@ function dbtValueSteps(cmd: ResolvedCommand): InnerGate[] {
             // As for snow sql, an expansion inside `$(…)` that can't be read stays as written.
             const read = words[at] ? evalWord(words[at].word, view.script!.view ??= viewShell(view.script!.command), view.pos!, false, true, cmd.expandAs ? undefined : UNREAD_EXPANSION)
                 : { value: cmd.args[at], unresolved: [] };
-            const text = read.value.slice(skip);
+            // What xargs or find fills in is as unread as a variable.
+            const fills = cmd.pos === undefined && read.value.includes(FILLED);
+            const text = (fills ? read.value.replaceAll(FILLED, UNREAD_EXPANSION) : read.value).slice(skip);
             const variable = read.unresolved.length === 1 ? /^\$\{?(\w+)\}?$/.exec(read.unresolved[0])?.[1] : undefined;
             let strings: string[];
             try {
@@ -10409,7 +10412,7 @@ function dbtValueSteps(cmd: ResolvedCommand): InnerGate[] {
             } catch {
                 strings = text.includes(UNREAD_EXPANSION) ? [UNREAD_EXPANSION] : [];
             }
-            for (const s of strings) values.set(s, `$${variable ?? 'VALUE'}`);
+            for (const s of strings) values.set(s, fills ? FILLED : `$${variable ?? 'VALUE'}`);
         }
     }
     return [...values].flatMap(([value, variable]) => {
@@ -11226,7 +11229,7 @@ function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null, va
     const login = dbtDevLogin(cmd);
     // Every project the step may run in has to build in a listed dev database; a folder without a project builds nothing.
     const placed = lastFlag(cmd.args, ['--project-dir']) ?? process.env.DBT_PROJECT_DIR;
-    const targets = (dirs ?? []).filter(d => placed ? existsSync(join(dbtProjectDir(cmd, d), 'dbt_project.yml')) : dbtProjectRoot(d) !== null).map(d => dbtTargetDatabase(cmd, d));
+    const targets = (dirs ?? []).filter(d => placed ? existsSync(join(dbtProjectDir(cmd, d), 'dbt_project.yml')) : dbtProjectRoot(d) !== null).map(d => dbtTargetDatabase(cmd, d, !value));
     const onDev = (t: { database: string; account?: string } | null) => t !== null && devDatabasesOn(t.account).has(t.database);
     const allDev = targets.length > 0 && targets.every(onDev);
     // A full refresh drops what it rebuilds, seeds included, and a retry may be one, so either runs only from one known directory, or as a login the line pins.
@@ -11235,8 +11238,8 @@ function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null, va
     }
     if (login) return null;
     const dev = new Set(targets.flatMap(t => [...devDatabasesOn(t?.account)]));
-    const named = () => dbtTargetFlag(cmd.args) ?? /\bDBT_TARGET=["']?([\w-]+)/.exec([...(cmd.env ?? []), cmd.script?.command ?? ''].join('\n'))?.[1] ?? process.env.DBT_TARGET
-        ?? (dirs ?? []).map(d => /^\s*target:\s*(\S+)/m.exec(readConfigFile(dbtProfilesFile(cmd, d)) ?? '')?.[1]).find(Boolean) ?? '';
+    const given = () => dbtTargetFlag(cmd.args) ?? /\bDBT_TARGET=["']?([\w-]+)/.exec([...(cmd.env ?? []), cmd.script?.command ?? ''].join('\n'))?.[1] ?? process.env.DBT_TARGET;
+    const named = () => given() ?? (dirs ?? []).map(d => /^\s*target:\s*(\S+)/m.exec(readConfigFile(dbtProfilesFile(cmd, d)) ?? '')?.[1]).find(Boolean) ?? '';
     const found = /runs destructive SQL: ([\s\S]*)$/.exec(reason)?.[1];
     // On a dev target a macro is held only for a table it names in another database.
     const staysOnDev = (st: FoundStatement) => {
@@ -11244,7 +11247,9 @@ function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null, va
         const parts = target && fullNameParts(target.kind);
         return !target || (parts !== null && (target.parts.length < parts || dev.has(target.parts[0])));
     };
-    const valueHold = value && strictest((targets.length ? targets : [null]).map(t => snowHold(value, { dev, session: t?.database ?? '' })));
+    const valueHolds = value && (targets.length ? targets : [null]).map(t => ({ target: t?.target, hold: snowHold(value, { dev, session: t?.database ?? '' }) }));
+    const valueHold = valueHolds && strictest(valueHolds.map(v => v.hold));
+    if (value) value.dbtValue!.target = valueHolds!.find(v => v.target && v.hold === valueHold)?.target ?? (targets.length < 2 ? named() : given());
     if (allDev && value) return valueHold === 'approve' ? 'approve' : null;
     if (allDev) return found !== undefined && sqlHold(found, false, staysOnDev) === 'approve' ? 'approve' : null;
     // One target that can't be worked out is judged by its name; among several it is not dev.

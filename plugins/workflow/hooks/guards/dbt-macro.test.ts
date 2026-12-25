@@ -134,6 +134,15 @@ test('the card for SQL handed to a macro names the statement and the dbt target'
     expect(card.summary).toContain('Database: dbt target `prod`');
 });
 
+test.each([
+    ['set on the line', `DBT_TARGET=prod dbt run-operation run_query --args '{sql: "drop table core.orders"}'`, 'prod'],
+    ['the profile starts with', `dbt run-operation run_query --args '{sql: "drop table prod_db.core.orders"}'`, 'dev'],
+])('the card for such SQL names the dbt target %s', (_name, command, target) => {
+    const card = describeGate(command, inProject(command).reason ?? '', project);
+    expect(card.summary).toContain(`in the dbt target \`${target}\``);
+    expect(card.summary).toContain(`Database: dbt target \`${target}\``);
+});
+
 describe('a macro written on the line', () => {
     const written = (body: string) => `cat > macros/zz_tmp.sql <<'EOF'\n${macro('zz_tmp', body)}EOF\ndbt run-operation zz_tmp 2>&1 | tail -3; git clean -n macros/zz_tmp.sql`;
 
