@@ -10374,12 +10374,26 @@ function dbtMacrosRead(cmd: ResolvedCommand): boolean {
 // Statements SQL_STATEMENT_SHAPE leaves out, which a macro would run as written.
 const MACRO_STATEMENT = /^\s*(?:EXECUTE\s+TASK\s+\S|RM\s+@)/i;
 
-/** The strings a parsed YAML document holds, a key only where the shell fills it in. */
-function yamlStrings(doc: unknown, seen = new Set<unknown>()): string[] {
-    if (typeof doc === 'string') return [doc];
-    if (!doc || typeof doc !== 'object' || seen.has(doc)) return [];
-    seen.add(doc);
-    return Object.entries(doc).flatMap(([key, value]) => [...(key.includes(UNREAD_EXPANSION) ? [key] : []), ...yamlStrings(value, seen)]);
+// The name of a macro's argument that holds SQL: one of these words, alone or in a compound (pre_sql, queryText).
+const SQL_KEY = /sql|quer(?:y|ies)|statement|stmt|command|(?<![a-z])d[dm]l/i;
+
+/**
+ * The strings a parsed YAML document holds, a key only where the shell fills it in. `maySql` gathers those the keys above
+ * don't rule out as SQL: one names it, one is filled in, or there is none. `sql`: what the keys so far say.
+ */
+function yamlStrings(doc: unknown, maySql: Set<string>, sql?: boolean, seen = new Map<unknown, boolean>()): string[] {
+    if (typeof doc === 'string') {
+        if (sql !== false) maySql.add(doc);
+        return [doc];
+    }
+    // A list or map an alias repeats is read again only where it now stands below a key for SQL.
+    if (!doc || typeof doc !== 'object' || seen.get(doc) || (seen.has(doc) && !sql)) return [];
+    seen.set(doc, sql === true);
+    return Object.entries(doc).flatMap(([key, value]) => {
+        const filled = key.includes(UNREAD_EXPANSION);
+        const below = Array.isArray(doc) ? sql : sql || filled || SQL_KEY.test(key.replace(/(?<=[a-z])(?=[A-Z])/g, '_'));
+        return [...(filled ? yamlStrings(key, maySql) : []), ...yamlStrings(value, maySql, below, seen)];
+    });
 }
 
 /**
@@ -10393,6 +10407,7 @@ function dbtValueSteps(cmd: ResolvedCommand, fed = false): InnerGate[] {
     if (!yaml || !dbt || dbtSubcommand(dbt.args) !== 'run-operation') return [];
     // Each value, with the variable a card shows where the shell fills it in.
     const values = new Map<string, string>();
+    const maySql = new Set<string>();
     for (const view of cmd.expandAs ?? [cmd]) {
         const words = argumentWords(view);
         for (const { at, skip } of optionValuesAt('dbt', cmd.args, ['--args', '--vars'])) {
@@ -10405,16 +10420,16 @@ function dbtValueSteps(cmd: ResolvedCommand, fed = false): InnerGate[] {
             const variable = read.unresolved.length === 1 ? /^\$\{?(\w+)\}?$/.exec(read.unresolved[0])?.[1] : undefined;
             let strings: string[];
             try {
-                strings = yamlStrings(yaml.parse(text));
+                strings = yamlStrings(yaml.parse(text), maySql);
             } catch {
-                strings = text.includes(UNREAD_EXPANSION) ? [UNREAD_EXPANSION] : [];
+                strings = text.includes(UNREAD_EXPANSION) ? yamlStrings(UNREAD_EXPANSION, maySql) : [];
             }
             for (const s of strings) values.set(s, fills ? FILLED : `$${variable ?? 'VALUE'}`);
         }
     }
     return [...values].flatMap(([value, variable]) => {
         // One word partly written out, such as a schema's name or a time, is no statement whatever the shell fills in.
-        const filled = new RegExp(String.raw`(?:^|;)\s*${UNREAD_EXPANSION}`).test(value) && !/^[^\s;]+$/.test(value.replaceAll(UNREAD_EXPANSION, ''));
+        const filled = maySql.has(value) && new RegExp(String.raw`(?:^|;)\s*${UNREAD_EXPANSION}`).test(value) && !/^[^\s;]+$/.test(value.replaceAll(UNREAD_EXPANSION, ''));
         if (!filled && !value.split(';').some(part => SQL_STATEMENT_SHAPE.test(part) || MACRO_STATEMENT.test(part))) return [];
         const step: ResolvedCommand = {
             name: 'snow', args: ['sql', '-q', value.replaceAll(UNREAD_EXPANSION, () => variable), '--enable-templating', 'NONE'],
@@ -11245,8 +11260,10 @@ function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null, va
         const parts = target && fullNameParts(target.kind);
         return !target || (parts !== null && (target.parts.length < parts || dev.has(target.parts[0])));
     };
+    // A profile or target the step takes from its environment, where it can't be told.
+    const unnamed = /\bDBT_(?:PROFILE=|TARGET=["']?[\w-]*[$`])/.test([...(cmd.env ?? []), cmd.script?.command ?? ''].join('\n'));
     const valueHolds = value && (targets.length ? targets : [null]).map((t, i) => ({
-        target: t?.target ?? given() ?? defaultDbtTarget(projects[i], cmd) ?? undefined, hold: snowHold(value, { dev, session: t?.database ?? '' }),
+        target: t?.target ?? dbtTargetFlag(cmd.args) ?? (unnamed ? undefined : given() ?? defaultDbtTarget(projects[i], cmd) ?? undefined), hold: snowHold(value, { dev, session: t?.database ?? '' }),
     }));
     const valueHold = valueHolds && strictest(valueHolds.map(v => v.hold));
     const heldOn = new Set(valueHolds?.filter(v => v.hold === valueHold).map(v => v.target));

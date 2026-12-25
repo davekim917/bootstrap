@@ -150,8 +150,13 @@ test.each([
     expect(card.summary).toContain(`Database: dbt target \`${target}\``);
 });
 
-test('the card for such SQL names no dbt target when the projects it may run in differ', () => {
-    const command = `cd live\ndbt run-operation run_query --args '{sql: "drop table prod_db.core.orders"}'`;
+test.each([
+    ['the projects it may run in differ', 'cd live\ndbt run-operation run_query'],
+    ['the step sets the target from a variable', 'DBT_TARGET=prod_$T dbt run-operation reads --profiles-dir templated'],
+    ['the line exports the target from a variable', 'export DBT_TARGET="$T"; dbt run-operation reads --profiles-dir templated'],
+    ['the step sets the profile', 'DBT_PROFILE=live dbt run-operation reads --profiles-dir templated'],
+])('the card for such SQL names no dbt target when %s', (_name, step) => {
+    const command = `${step} --args '{sql: "drop table prod_db.core.orders"}'`;
     const card = describeGate(command, inProject(command).reason ?? '', project);
     expect(card.summary).toContain("in the profile's default dbt target");
     expect(card.summary).not.toContain('dbt target `');

@@ -16461,13 +16461,21 @@ function dbtMacrosRead(cmd) {
   return names.every((n) => defined.has(n));
 }
 var MACRO_STATEMENT = /^\s*(?:EXECUTE\s+TASK\s+\S|RM\s+@)/i;
-function yamlStrings(doc, seen = new Set) {
-  if (typeof doc === "string")
+var SQL_KEY = /sql|quer(?:y|ies)|statement|stmt|command|(?<![a-z])d[dm]l/i;
+function yamlStrings(doc, maySql, sql, seen = new Map) {
+  if (typeof doc === "string") {
+    if (sql !== false)
+      maySql.add(doc);
     return [doc];
-  if (!doc || typeof doc !== "object" || seen.has(doc))
+  }
+  if (!doc || typeof doc !== "object" || seen.get(doc) || seen.has(doc) && !sql)
     return [];
-  seen.add(doc);
-  return Object.entries(doc).flatMap(([key, value]) => [...key.includes(UNREAD_EXPANSION) ? [key] : [], ...yamlStrings(value, seen)]);
+  seen.set(doc, sql === true);
+  return Object.entries(doc).flatMap(([key, value]) => {
+    const filled = key.includes(UNREAD_EXPANSION);
+    const below = Array.isArray(doc) ? sql : sql || filled || SQL_KEY.test(key.replace(/(?<=[a-z])(?=[A-Z])/g, "_"));
+    return [...filled ? yamlStrings(key, maySql) : [], ...yamlStrings(value, maySql, below, seen)];
+  });
 }
 function dbtValueSteps(cmd, fed = false) {
   const yaml = globalThis.Bun?.YAML;
@@ -16475,6 +16483,7 @@ function dbtValueSteps(cmd, fed = false) {
   if (!yaml || !dbt || dbtSubcommand(dbt.args) !== "run-operation")
     return [];
   const values = new Map;
+  const maySql = new Set;
   for (const view of cmd.expandAs ?? [cmd]) {
     const words = argumentWords(view);
     for (const { at, skip } of optionValuesAt("dbt", cmd.args, ["--args", "--vars"])) {
@@ -16484,16 +16493,16 @@ function dbtValueSteps(cmd, fed = false) {
       const variable = read.unresolved.length === 1 ? /^\$\{?(\w+)\}?$/.exec(read.unresolved[0])?.[1] : undefined;
       let strings;
       try {
-        strings = yamlStrings(yaml.parse(text));
+        strings = yamlStrings(yaml.parse(text), maySql);
       } catch {
-        strings = text.includes(UNREAD_EXPANSION) ? [UNREAD_EXPANSION] : [];
+        strings = text.includes(UNREAD_EXPANSION) ? yamlStrings(UNREAD_EXPANSION, maySql) : [];
       }
       for (const s of strings)
         values.set(s, fills ? FILLED : `$${variable ?? "VALUE"}`);
     }
   }
   return [...values].flatMap(([value, variable]) => {
-    const filled = new RegExp(String.raw`(?:^|;)\s*${UNREAD_EXPANSION}`).test(value) && !/^[^\s;]+$/.test(value.replaceAll(UNREAD_EXPANSION, ""));
+    const filled = maySql.has(value) && new RegExp(String.raw`(?:^|;)\s*${UNREAD_EXPANSION}`).test(value) && !/^[^\s;]+$/.test(value.replaceAll(UNREAD_EXPANSION, ""));
     if (!filled && !value.split(";").some((part) => SQL_STATEMENT_SHAPE.test(part) || MACRO_STATEMENT.test(part)))
       return [];
     const step = {
@@ -17233,8 +17242,10 @@ function dbtHold(cmd, reason, dirs, value) {
     const parts = target && fullNameParts(target.kind);
     return !target || parts !== null && (target.parts.length < parts || dev.has(target.parts[0]));
   };
+  const unnamed = /\bDBT_(?:PROFILE=|TARGET=["']?[\w-]*[$`])/.test([...cmd.env ?? [], cmd.script?.command ?? ""].join(`
+`));
   const valueHolds = value && (targets.length ? targets : [null]).map((t, i) => ({
-    target: t?.target ?? given() ?? defaultDbtTarget(projects[i], cmd) ?? undefined,
+    target: t?.target ?? dbtTargetFlag(cmd.args) ?? (unnamed ? undefined : given() ?? defaultDbtTarget(projects[i], cmd) ?? undefined),
     hold: snowHold(value, { dev, session: t?.database ?? "" })
   }));
   const valueHold = valueHolds && strictest(valueHolds.map((v) => v.hold));

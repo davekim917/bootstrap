@@ -295,6 +295,10 @@ describe('is refused with the way to write it', () => {
         ['SQL from a file, handed to a dbt macro on production', `dbt run-operation run_query --project-dir shop --args "{sql: '$(cat fix.sql)'}"`, 'Write the value out in --args'],
         ['all of a dbt macro\'s arguments in an unset variable, on production', `dbt run-operation run_query --project-dir shop --args "$ARGS"`, 'Write the value out in --args'],
         ['an unset variable among a dbt macro\'s arguments, on production', `dbt run-operation run_query --project-dir shop --args "{schema: core, $MORE}"`, 'Write the value out in --args'],
+        ['a dbt macro\'s argument whose name is in a variable, on production', `dbt run-operation run_query --project-dir shop --args "{$KEY: core}"`, 'Write the value out in --args'],
+        ['a variable below a dbt macro\'s SQL argument, on production', `dbt run-operation run_query --project-dir shop --args "{sql: {before: ['$Q']}}"`, 'Write the value out in --args'],
+        ['a variable in a plain argument of a dbt macro and in its SQL, on production', `dbt run-operation run_query --project-dir shop --args "{sql: '$Q', table: '$Q'}"`, 'Write the value out in --args'],
+        ['such a list that the SQL argument refers to, on production', `dbt run-operation run_query --project-dir shop --args "{names: &names ['$Q'], sql: *names}"`, 'Write the value out in --args'],
         ['a dbt macro\'s SQL that xargs fills in whole, on production', `cat statements.txt | xargs -I{} dbt run-operation run_query --project-dir shop --args '{sql: "{}"}'`, 'Write the value out in --args'],
         ['all of a dbt macro\'s arguments from xargs, on production', 'cat args.txt | xargs -d "\\n" -n1 dbt run-operation run_query --project-dir shop --args', 'Write the value out in --args'],
         ['git clean', 'git -C /srv/app clean -fd', 'trash <path>'],
@@ -475,10 +479,23 @@ describe('runs', () => {
         ['words partly in a variable', `dbt run-operation run_query --project-dir shop --args "{schema: dev_$USER, stage: \${ENV}_in, from: '\${DAY}T00:00:00', columns: '$A,$B'}"`],
         ['text with the marks of snow templates', `dbt run-operation run_query --project-dir shop --args '{pattern: "&{ x } <% y %>"}'`],
         ['trash help', 'trash-rm --help'],
+        ['names in a loop, handed to a dbt macro on production', `for t in orders users; do dbt run-operation run_query --project-dir shop --args "{table: $t, options: {}}"; done`],
+        ['a date and a list from the shell, handed to a dbt macro on production', `dbt run-operation run_query --project-dir shop --args "{run_date: '$(date +%F)', filters: {ids: [$ID]}}" --vars "{owner: $USER}"`],
+        ['a name xargs fills in whole for a dbt macro, on production', `cat names.txt | xargs -I{} dbt run-operation run_query --project-dir shop --args '{table: {}}'`],
+        ['a file find hands to a dbt macro, on production', `find seeds -name '*.csv' -exec dbt run-operation run_query --project-dir shop --args '{file: {}}' \\;`],
         ['an empty map handed to a dbt macro in each submodule, on production', `git submodule foreach 'dbt run-operation run_query --target prod --args "{}"'`],
         ['words only known when the line runs', "printf '%s\\n' main | xargs git push origin"],
     ])('%s', (_name, command) => {
         expect(verdict(command).action).toBe('allow');
+    });
+});
+
+describe('a variable handed to a dbt macro on production, by the name of its argument', () => {
+    test.each([
+        ...['sql', 'SQL', 'query', 'queries', 'statement', 'statements', 'stmt', 'ddl', 'dml', 'command', 'pre_sql', 'sql_text', 'queryText', 'preDDL'].map(key => [key, 'block'] as const),
+        ...['table', 'where', 'middle_name', 'addLabel'].map(key => [key, 'allow'] as const),
+    ])('%s: %s', (key, action) => {
+        expect(verdict(`dbt run-operation run_query --project-dir shop --args "{${key}: '$VALUE'}"`).action).toBe(action);
     });
 });
 
