@@ -5437,6 +5437,7 @@ function sendsNothing(fullCommand) {
   }
   return null;
 }
+var EMAIL_NO_ANSWER = "No answer came in time, so this email has not been sent. Don't retry, don't send it another way, and don't ask the person again. " + "If its card is still open, a message here will say so, and another will bring the answer. " + "If no message comes, the card has closed: say in your reply that the email was not sent.";
 function emailGateFields(verdict) {
   const label = verdict.label ?? verdict.reason ?? "Outbound email send requires approval.";
   return {
@@ -20638,8 +20639,8 @@ var ALLOW = { action: "allow" };
 function deny(reason, fallback) {
   return { action: "deny", reason: prefixed(reason, fallback) };
 }
-function deniedDetail(decision) {
-  return decision === "denied" ? "Cancelled by user. Do not retry; acknowledge the cancellation briefly." : "Timed out waiting for user approval. Do not retry.";
+function deniedDetail(decision, noAnswer = "Timed out waiting for user approval. Do not retry.") {
+  return decision === "denied" ? "Cancelled by user. Do not retry; acknowledge the cancellation briefly." : noAnswer;
 }
 function emailReason(command, cwd) {
   const verdict = evaluateEmailSend(command, {
@@ -20684,7 +20685,7 @@ ${nativeEmail.summary}` : ""}`);
         return deny(`${reason} \u2014 could not stage the NanoClaw approval request.`, reason);
       }
       if (decision !== "approved") {
-        return deny(`${reason} \u2014 ${deniedDetail(decision)}`, reason);
+        return deny(`${reason} \u2014 ${deniedDetail(decision, EMAIL_NO_ANSWER)}`, reason);
       }
       return ALLOW;
     }
@@ -20784,7 +20785,7 @@ ${email.summary}` : ""}${alsoSlack}`);
         return deny(`${email.reason} \u2014 could not stage the NanoClaw approval request.`, email.reason);
       }
       if (decision !== "approved") {
-        return deny(`${email.reason} \u2014 ${deniedDetail(decision)}`, email.reason);
+        return deny(`${email.reason} \u2014 ${deniedDetail(decision, EMAIL_NO_ANSWER)}`, email.reason);
       }
     }
     if (slack.action === "gate") {

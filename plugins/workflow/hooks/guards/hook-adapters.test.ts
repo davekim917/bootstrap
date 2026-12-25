@@ -36,6 +36,51 @@ describe('enforcement adapters fail closed', () => {
     });
 });
 
+describe('what a Claude agent reads when its card got no answer in time', () => {
+    const NO_ANSWER = "No answer came in time, so this email has not been sent. Don't retry, don't send it another way, and don't ask the person again. If its card is still open, a message here will say so, and another will bring the answer. If no message comes, the card has closed: say in your reply that the email was not sent.";
+
+    /** Runs the hook as inside a container, with a wait too short to post a card, which the gate answers as a timeout. */
+    async function unanswered(input: Record<string, unknown>): Promise<string> {
+        const dir = mkdtempSync(join(tmpdir(), 'no-answer-'));
+        temporaryRoots.push(dir);
+        const preload = join(dir, 'preload.ts');
+        writeFileSync(preload, `
+            const swap = (file, from, to) => ({ name: file, setup(build) {
+                build.onLoad({ filter: new RegExp(\`/\${file}$\`) }, async ({ path }) => {
+                    const source = await Bun.file(path).text();
+                    if (!source.includes(from)) throw new Error(\`nothing to replace in \${file}\`);
+                    return { loader: 'ts', contents: source.replace(from, to) };
+                });
+            } });
+            Bun.plugin(swap('block-destructive-core.ts', 'export const IS_NANOCLAW =', 'export const IS_NANOCLAW = true ||'));
+            Bun.plugin(swap('email-gate-core.ts', 'export function evaluateEmailSend(',
+                "export function evaluateEmailSend(command: string): EmailGateVerdict { return command.startsWith('gws') ? { action: 'gate', label: 'Email send', pureSend: true } : { action: 'allow' }; }\\nfunction readEmailSend("));
+        `);
+        const proc = Bun.spawn(['bun', '--preload', preload, join(import.meta.dir, 'block-destructive.ts')], {
+            stdin: new Blob([JSON.stringify({ hook_event_name: 'PreToolUse', cwd: dir, ...input })]),
+            stdout: 'pipe',
+            stderr: 'pipe',
+            env: { PATH: process.env.PATH, HOME: dir, NANOCLAW_GATE_WAIT_SECONDS: '1' },
+        });
+        const stderr = await new Response(proc.stderr).text();
+        expect(await proc.exited).toBe(2);
+        return stderr.trimEnd();
+    }
+
+    test.each([
+        ['a gws send', { tool_name: 'Bash', tool_input: { command: 'gws gmail +send --to pat@example.com' } }],
+        ['a native email tool', { tool_name: 'mcp__gmail__send_email', tool_input: { to: 'pat@example.com', body: 'Hi' } }],
+    ])('%s: the email text', async (_what, input) => {
+        expect(await unanswered(input)).toEndWith(` — ${NO_ANSWER}`);
+    });
+
+    test('a destructive command: the text it had', async () => {
+        expect(await unanswered({ tool_name: 'Bash', tool_input: { command: 'terraform destroy' } })).toEndWith(
+            ' — Timed out waiting for user approval. Do not retry.',
+        );
+    });
+});
+
 describe('the Claude launcher', () => {
     test.each([
         ['guards/block-destructive.ts', { tool_name: 'Bash', tool_input: { command: 'echo EXAMPLE=1 > .env' } }],
