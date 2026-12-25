@@ -9688,7 +9688,7 @@ function stripWrappers(word, rest) {
   while ((WRAPPERS.has(name) || scratchRunWords(name, args) > 0) && args.length > 0) {
     let skip = scratchRunWords(name, args);
     if (skip > 0) {
-      scratch = scratchRunSettings(args.slice(args.indexOf("run") + 1, skip - 1));
+      scratch = scratchRunOptions(args.slice(args.indexOf("run") + 1, skip - 1));
     } else if (name === "sudo") {
       while (skip < args.length && args[skip].startsWith("-") && args[skip] !== "--") {
         const dir = sudoChdir(args[skip], args[skip + 1]);
@@ -9794,22 +9794,28 @@ function stripWrappers(word, rest) {
   return { name, args, env, ...chdir !== undefined ? { chdir } : {}, ...scratch ? { scratch } : {} };
 }
 function scratchRunWords(name, args) {
-  const [tool, at] = SHELLS.has(name) ? [commandName(args[0] ?? ""), 1] : [name, 0];
-  const split = args.indexOf("--");
-  return /^(?:scratch-pg|\$\{?\w+\}?)$/.test(tool) && args[at] === "run" && split > at + 1 ? split + 1 : 0;
+  const isTool = (word) => /^(?:scratch-pg|\$\{?\w+\}?)$/.test(commandName(word));
+  const run = SHELLS.has(name) ? args.findIndex((a, i) => i > 0 && a === "run" && isTool(args[i - 1])) : isTool(name) && args[0] === "run" ? 0 : -1;
+  if (run < 0 || SHELLS.has(name) && args.slice(0, run).some((a) => /^-\w*c/.test(a)))
+    return 0;
+  const split = args.indexOf("--", run);
+  return split > run + 1 ? split + 1 : 0;
 }
-function scratchRunSettings(words) {
+function scratchRunOptions(words) {
   const [db, ...options] = words;
   if (!/^[A-Za-z_]\w*$/.test(db))
     return;
-  const settings = [];
+  const run = { settings: [], names: [] };
   for (let i = 0;i < options.length; i += 2) {
-    if (options[i] === "--set" && options[i + 1] !== undefined)
-      settings.push(options[i + 1]);
-    else if (options[i] !== "--as" || !/^\w+$/.test(options[i + 1] ?? ""))
+    const value = options[i + 1] ?? "";
+    if (options[i] === "--set" && /^\w+=/.test(value))
+      run.settings.push(value);
+    else if (options[i] === "--as" && /^\w+$/.test(value))
+      run.names.push(value);
+    else
       return;
   }
-  return settings;
+  return run;
 }
 var BRACE_EXPANSION_MAX = 1024;
 function braceExpand(text) {
@@ -9979,8 +9985,8 @@ function resolveCommand(node) {
     ...stdoutLast !== undefined ? { stdoutLast } : {},
     ...outputs.length === 1 && (outputs[0].operator === ">" || outputs[0].operator === ">|") ? { stdoutReplaced: wordValue(outputs[0].target) } : {},
     ...inputs.length === 1 && inputs[0].operator === "<<" && inputs[0].heredocQuoted && (inputs[0].fileDescriptor === undefined || inputs[0].fileDescriptor === 0) ? { quotedHeredoc: String(inputs[0].content ?? "") } : {},
-    ...scratchOnly ? { scratchWords: [...stripped.scratch, name, ...args, ...stdinTexts].join(`
-`) } : {}
+    ...scratchOnly ? { scratchWords: [...stripped.scratch.settings, name, ...args, ...stdinTexts].join(`
+`).replace(/\w+/g, (w) => stripped.scratch.names.includes(w) ? "DATABASE_URL" : w) } : {}
   };
 }
 function wordValue(word) {
@@ -10495,7 +10501,7 @@ function commandsOf(ast, command) {
     if (node.__resolved)
       return node.__resolved;
     const resolved = resolveCommand(node);
-    const cmd = resolved && withSnowCommandFirst(resolved);
+    const cmd = resolved && snowparkAsSql(withSnowCommandFirst(resolved));
     if (cmd && NESTED_COMMAND_NODES.has(node))
       nested.push([node, cmd]);
     return cmd;
@@ -15318,8 +15324,9 @@ var SNOW_COPY_BARE_OPTIONS = new Set([
   "--silent",
   "--enhanced-exit-codes"
 ]);
-function snowOperands(args) {
+function snowWords(args) {
   const operands = [];
+  const options = [];
   for (let i = 0;i < args.length; i++) {
     const a = args[i];
     if (a === "--") {
@@ -15331,20 +15338,31 @@ function snowOperands(args) {
       continue;
     }
     const name = a.startsWith("--") ? a.split("=")[0] : a.slice(0, 2);
+    options.push(a);
     if (SNOW_COPY_BARE_OPTIONS.has(name) && name === a)
       continue;
     if (!SNOW_COPY_VALUE_OPTIONS.has(name))
       return null;
     if (name === a)
-      i++;
+      options.push(...args.slice(++i, i + 1));
   }
-  return operands;
+  return { operands, options };
+}
+function snowparkAsSql(cmd) {
+  if (cmd.name !== "snow" || cmd.args[0] !== "snowpark" || cmd.args[1] !== "execute")
+    return cmd;
+  const words = snowWords(cmd.args.slice(2));
+  const [kind = "", text] = words?.operands ?? [];
+  if (!words || words.operands.length !== 2 || !/^(?:procedure|function)$/i.test(kind))
+    return cmd;
+  const statement = `${kind.toLowerCase() === "procedure" ? "call" : "select"} ${text}`;
+  return { ...cmd, args: ["sql", "-q", statement, ...words.options], argsAreValues: true };
 }
 function snowCommandReason(args) {
   const [group, sub] = args;
   const onStage = (p) => !!p && /^(?:@|snow:\/\/)/.test(p);
   if ((group === "stage" || group === "git") && sub === "copy") {
-    const operands = snowOperands(args.slice(2));
+    const operands = snowWords(args.slice(2))?.operands;
     if (!operands || operands.length !== 2)
       return `snow ${group} copy takes options the guard doesn't read, so which way it copies can't be told: ${SQL_WRITE}.`;
     const [from, to] = operands;
@@ -15359,8 +15377,8 @@ function snowCommandReason(args) {
   if (group === "stage" && ["create", "drop", "remove"].includes(sub) || group === "git" && ["setup", "drop", "fetch"].includes(sub) || group === "object" && ["create", "drop"].includes(sub)) {
     return `snow ${group} ${sub} changes a Snowflake object: ${SQL_WRITE}.`;
   }
-  if (group === "snowpark" && sub === "execute" && !/^function$/i.test(snowOperands(args.slice(2))?.[0] ?? ""))
-    return `snow snowpark execute calls a procedure, whose statements the guard can't see: ${SQL_WRITE}.`;
+  if (group === "snowpark" && sub === "execute")
+    return `snow snowpark execute has words the guard doesn't read, so what it calls can't be told: ${SQL_WRITE}.`;
   return null;
 }
 function writeTarget(statement) {
@@ -16980,10 +16998,8 @@ function snowHold(cmd) {
     const [group = "", verb, kind = ""] = cmd.args;
     if (group.startsWith("-") || /^(?:stage|git)$/.test(group) && verb === "execute")
       return "unread";
-    if (group === "snowpark" && verb === "execute") {
-      const [, call, ...more] = snowOperands(cmd.args.slice(2)) ?? [];
-      return call !== undefined && !more.length && inDev("procedure", snowObjectParts(call.split("(")[0].trim())) ? null : "approve";
-    }
+    if (group === "snowpark" && verb === "execute")
+      return "approve";
     if (!/^(?:drop|remove)$/.test(verb))
       return null;
     const object = group === "object";
