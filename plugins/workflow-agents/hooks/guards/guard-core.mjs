@@ -8253,7 +8253,8 @@ var MYSQL_SYSTEM = /(?:^|;)[ \t]*system\b[ \t]*([^\n]*)/gim;
 var MYSQL_PROGRAM_COMMAND = /\\[Pe](?=\s|$)|(?:^|;)[ \t]*(?:pager|edit)\b/im;
 var SQLITE_DOT_COMMAND = /^[ \t]*\.([A-Za-z_]+)([^\n]*)$/gm;
 var SQLITE_EDIT_FUNCTION = /\bedit\s*\(/i;
-var SQL_GAP = String.raw`(?:\s|/\*[\s\S]*?\*/|--[^\n]*\n)+`;
+var SQL_COMMENTS = String.raw`(?:--[^\n]*\n\s*)*(?:/\*[\s\S]*?\*/\s*(?:--[^\n]*\n\s*)*)?`;
+var SQL_GAP = String.raw`(?=\s|/\*|--)\s*${SQL_COMMENTS}`;
 var COPY_PROGRAM = new RegExp(String.raw`\b(?:TO|FROM)${SQL_GAP}PROGRAM\b(${SQL_GAP}'((?:[^']|'')*)')?`, "gi");
 var isPrefixOf = (name, full) => name.length > 0 && full.startsWith(name);
 function sqliteDotPrograms(text, argument) {
@@ -9372,8 +9373,9 @@ function traceSubstitutionPipes(nested, command) {
       inSub.set(owner, [c]);
   }
   const done = new Set;
+  const takesSql = (c) => SQL_CLIS[c.name] !== undefined || c.name === "snow" || dbtCommandOf(c) !== null;
   for (const [node, cmd] of nested) {
-    if (!SQL_CLIS[cmd.name] && cmd.name !== "snow")
+    if (!takesSql(cmd))
       continue;
     const sub = SUBSTITUTION_OF.get(node);
     if (!sub || done.has(sub))
@@ -9385,7 +9387,7 @@ function traceSubstitutionPipes(nested, command) {
     const local = text && withinCap ? { writes: [], replaced: [], pipedInto: new Map, cds: [], links: new Map, command: text } : null;
     const hostView = typeof hostPos === "number" && withinCap ? { writes: [], replaced: [], pipedInto: new Map, cds: [], links: new Map, command: command.slice(0, hostPos) } : null;
     for (const c of inSub.get(sub) ?? []) {
-      if (!SQL_CLIS[c.name] && c.name !== "snow" || !holdsVariable(c))
+      if (!takesSql(c) || !holdsVariable(c))
         continue;
       if (!withinCap) {
         c.expandAs = null;
@@ -10319,7 +10321,7 @@ function runtimeReach(step, several) {
 }
 var EXEC_NESTING_MAX = 4;
 function innerGatedSteps(cmd, depth = 0) {
-  const gated = [];
+  const gated = dbtValueSteps(cmd);
   for (const { via, inner, tail } of execRuns(cmd)) {
     const steps = innerSteps(inner, tail);
     if (steps === RUNS_VARIABLE)
@@ -10346,6 +10348,7 @@ function innerGatedSteps(cmd, depth = 0) {
       const hold = gatedHold(step);
       if (hold)
         gated.push({ step: { ...step, pos: undefined }, reason: `${via} runs a command that needs approval. ${hold.reason}`, code: hold.code, moves: at, runtime: holdsFilled(step) || at?.some(holdsFilled) });
+      gated.push(...dbtValueSteps({ ...step, pos: undefined }, via !== "git submodule foreach").map((g) => ({ ...g, reason: `${via} runs a command that needs approval. ${g.reason}`, moves: at })));
     }
   }
   return gated;
@@ -14314,7 +14317,7 @@ var PY_DRIVER_MODULE = /^(?:snowflake(?:\.connector|\.snowpark)?|psycopg2?|async
 var JS_DRIVERS = /^(?:pg|postgres|snowflake-sdk|knex|kysely|@neondatabase\/serverless|@vercel\/postgres|slonik|pg-promise|duckdb)$/;
 var DB_CLIENT_LAUNCH = /\b(?:subprocess\.\w+|os\.(?:system|popen)|check_output|check_call|Popen|exec(?:Sync|File(?:Sync)?)?|spawn(?:Sync)?|Bun\.spawn|Deno\.Command|system)\s*\(\s*(?:\[\s*)?[fr]?['"`](?:psql|snow|pg_restore|dropdb)\b|Bun\.\$`\s*(?:psql|snow)\b|\[\s*['"](?:psql|snow|pg_restore|dropdb)['"]\s*,(?!(?:\s*['"][\w.]+['"]\s*,)+\s*['"][\w.]+['"]\s*,?\s*\])/;
 var CODE_LITERAL = /[rRbBfFuU]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\[\s\S])*`)/g;
-var SQL_STATEMENT_SHAPE = /^\s*(?:(?:--[^\n]*\n|\/\*[\s\S]*?\*\/)\s*)*(?:INSERT\s+(?:INTO|OVERWRITE|ALL|FIRST)\b|EXPLAIN\b|REFRESH\s+MATERIALIZED\b|COMMIT\s+PREPARED\b|UPDATE\s+(?:ONLY\s+)?(?:"[^"\n]+"|[^\s"]+)(?:\.(?:"[^"\n]+"|[^\s".]+))*\s+(?:AS\s+\w+\s+|\w+\s+)?SET\b|DELETE\s+FROM\b|MERGE\s+INTO\b|COMMENT\s+(?:IF\s+EXISTS\s+)?ON\b|(?:CREATE|ALTER|DROP|UNDROP)\s+(?:OR\s+REPLACE\s+)?[A-Z]+\b\s+\S|TRUNCATE\s+\S|(?:GRANT|REVOKE)\s+[\s\S]*\b(?:ON|TO|FROM)\b|COPY\s+(?:INTO\s+)?\S+[\s\S]*\b(?:FROM|TO)\b|CALL\s+\S+\s*\(|PUT\s+'?file:|GET\s+@|REMOVE\s+@|EXECUTE\s+IMMEDIATE\b|DO\s+\$|SELECT\b|WITH\b|BEGIN\b)/i;
+var SQL_STATEMENT_SHAPE = new RegExp(String.raw`^\s*${SQL_COMMENTS}(?:INSERT\s+(?:INTO|OVERWRITE|ALL|FIRST)\b|EXPLAIN\b|REFRESH\s+MATERIALIZED\b|COMMIT\s+PREPARED\b|UPDATE\s+(?:ONLY\s+)?(?:"[^"\n]+"|[^\s"]+)(?:\.(?:"[^"\n]+"|[^\s".]+))*\s+(?:AS\s+\w+\s+|\w+\s+)?SET\b|DELETE\s+FROM\b|MERGE\s+INTO\b|COMMENT\s+(?:IF\s+EXISTS\s+)?ON\b|(?:CREATE|ALTER|DROP|UNDROP)\s+(?:OR\s+REPLACE\s+)?[A-Z]+\b\s+\S|TRUNCATE\s+\S|(?:GRANT|REVOKE)\s+[\s\S]*\b(?:ON|TO|FROM)\b|COPY\s+(?:INTO\s+)?\S+[\s\S]*\b(?:FROM|TO)\b|CALL\s+\S+\s*\(|PUT\s+'?file:|GET\s+@|REMOVE\s+@|EXECUTE\s+IMMEDIATE\b|DO\s+\$|SELECT\b|WITH\b|BEGIN\b)`, "i");
 function codeLiteralsAt(code) {
   return [...code.matchAll(CODE_LITERAL)].map((m) => {
     const quote = /("""|'''|["'`])/.exec(m[0]);
@@ -15529,7 +15532,7 @@ function exportsOnLine(cmd, name) {
 function lastFlag(args, names) {
   return flagValues(args, names).at(-1);
 }
-function dbtTargetDatabase(cmd, dir) {
+function dbtTargetDatabase(cmd, dir, vars = true) {
   const yaml = globalThis.Bun?.YAML;
   if (!yaml)
     return null;
@@ -15537,7 +15540,7 @@ function dbtTargetDatabase(cmd, dir) {
     return null;
   if (exportsOnLine(cmd, /^(?:DBT_\w*|HOME)$/))
     return null;
-  if (flagValues(cmd.args, ["--vars"]).some((v) => /database|\bdb\b/i.test(v)))
+  if (vars && flagValues(cmd.args, ["--vars"]).some((v) => /database|\bdb\b/i.test(v)))
     return null;
   const literal = (v) => v === undefined || !/[$`{}*?]/.test(v);
   const projectFlag = lastFlag(cmd.args, ["--project-dir"]) ?? process.env.DBT_PROJECT_DIR;
@@ -15945,7 +15948,10 @@ function flagList(args, names) {
 }
 function databaseParts(cmd) {
   const parts = [];
-  if (cmd.name === "snow") {
+  if (cmd.dbtValue) {
+    if (cmd.dbtValue.target)
+      parts.push(["dbt target", cmd.dbtValue.target]);
+  } else if (cmd.name === "snow") {
     const conn = flagValue(cmd.args, ["-c", "--connection"]) ?? cmd.args.map((a) => /^-c([^-][\s\S]*)$/.exec(a)?.[1]).find((v) => v !== undefined);
     const role = flagValue(cmd.args, ["--role"]);
     const db = flagValue(cmd.args, ["--database", "--dbname"]);
@@ -16194,7 +16200,7 @@ function databaseLine(cmd) {
   const all = databaseParts(cmd);
   const using = all.filter(([k]) => k === "connects using").map(([, v]) => code(v));
   const parts = all.filter(([k]) => k !== "connects using").map(([k, v]) => `${k} ${code(v)}`);
-  if (cmd.name === "snow" && !all.some(([k]) => k === "connection"))
+  if (cmd.name === "snow" && !cmd.dbtValue && !all.some(([k]) => k === "connection"))
     parts.unshift("default connection");
   const lines = [parts.length ? `Database: ${parts.join(" \xB7 ")}` : "", using.length ? `Connects using: ${using.join(" \xB7 ")}` : ""].filter(Boolean);
   return lines.length ? lines.join(`
@@ -16203,6 +16209,8 @@ function databaseLine(cmd) {
 function databasePlace(cmd, dialect) {
   const all = databaseParts(cmd);
   const parts = new Map(all);
+  if (cmd.dbtValue)
+    return parts.has("dbt target") ? `in the dbt target ${code(parts.get("dbt target"))}` : "in the profile's default dbt target";
   if (cmd.name === "snow")
     return `in Snowflake (${parts.has("connection") ? `connection ${code(parts.get("connection"))}` : "the default connection"})`;
   const db = parts.get("database");
@@ -16451,6 +16459,64 @@ function dbtMacrosRead(cmd) {
   const line = cmd.script?.command ?? cmd.raw;
   const defined = new Set([...line.match(JINJA_MACRO) ?? [], ...dbtProjectMacros(cmd) ?? []].map((macro) => /^\{%-?\s*macro\s+(\w+)/.exec(macro)?.[1]).filter((n) => !!n));
   return names.every((n) => defined.has(n));
+}
+var MACRO_STATEMENT = /^\s*(?:EXECUTE\s+TASK\s+\S|RM\s+@)/i;
+var SQL_KEY = /sql|quer(?:y|ies)|statement|stmt|command|(?<![a-z])d[dm]l/i;
+function yamlStrings(doc, maySql, sql, seen = new Map) {
+  if (typeof doc === "string") {
+    if (sql !== false)
+      maySql.add(doc);
+    return [doc];
+  }
+  if (!doc || typeof doc !== "object" || seen.get(doc) || seen.has(doc) && !sql)
+    return [];
+  seen.set(doc, sql === true);
+  return Object.entries(doc).flatMap(([key, value]) => {
+    const filled = key.includes(UNREAD_EXPANSION);
+    const below = Array.isArray(doc) ? sql : sql || filled || SQL_KEY.test(key.replace(/(?<=[a-z])(?=[A-Z])/g, "_"));
+    return [...filled ? yamlStrings(key, maySql) : [], ...yamlStrings(value, maySql, below, seen)];
+  });
+}
+function dbtValueSteps(cmd, fed = false) {
+  const yaml = globalThis.Bun?.YAML;
+  const dbt = dbtCommandOf(cmd);
+  if (!yaml || !dbt || dbtSubcommand(dbt.args) !== "run-operation")
+    return [];
+  const values = new Map;
+  const maySql = new Set;
+  for (const view of cmd.expandAs ?? [cmd]) {
+    const words = argumentWords(view);
+    for (const { at, skip } of optionValuesAt("dbt", cmd.args, ["--args", "--vars"])) {
+      const read = words[at] ? evalWord(words[at].word, view.script.view ??= viewShell(view.script.command), view.pos, false, true, cmd.expandAs ? undefined : UNREAD_EXPANSION) : { value: cmd.args[at], unresolved: [] };
+      const fills = fed && read.value.includes(FILLED);
+      const text = (fills ? read.value.replaceAll(FILLED, UNREAD_EXPANSION) : read.value).slice(skip);
+      const variable = read.unresolved.length === 1 ? /^\$\{?(\w+)\}?$/.exec(read.unresolved[0])?.[1] : undefined;
+      let strings;
+      try {
+        strings = yamlStrings(yaml.parse(text), maySql);
+      } catch {
+        strings = text.includes(UNREAD_EXPANSION) ? yamlStrings(UNREAD_EXPANSION, maySql) : [];
+      }
+      for (const s of strings)
+        values.set(s, fills ? FILLED : `$${variable ?? "VALUE"}`);
+    }
+  }
+  return [...values].flatMap(([value, variable]) => {
+    const filled = maySql.has(value) && new RegExp(String.raw`(?:^|;)\s*${UNREAD_EXPANSION}`).test(value) && !/^[^\s;]+$/.test(value.replaceAll(UNREAD_EXPANSION, ""));
+    if (!filled && !value.split(";").some((part) => SQL_STATEMENT_SHAPE.test(part) || MACRO_STATEMENT.test(part)))
+      return [];
+    const step = {
+      name: "snow",
+      args: ["sql", "-q", value.replaceAll(UNREAD_EXPANSION, () => variable), "--enable-templating", "NONE"],
+      raw: cmd.raw,
+      hasInputRedirect: false,
+      script: cmd.script,
+      dbtValue: { step: cmd, unread: false }
+    };
+    step.dbtValue.unread = filled || startsUnread(step, value);
+    const reason = gatedHold(step)?.reason ?? (step.dbtValue.unread ? unreadSqlReason("Snowflake", "a value the shell fills in") : null);
+    return reason === null ? [] : [{ step, reason: `dbt run-operation is handed SQL: ${reason}` }];
+  });
 }
 function dbtMacroReason(cmd) {
   const names = dbtMacroNames(cmd.args);
@@ -16986,15 +17052,15 @@ function sessionDatabases(sql, configured) {
   const moves = [...text.matchAll(new RegExp(MOVES_SESSION, "gi"))].map((m) => snowObjectParts(m[1] ?? m[2] ?? m[3])?.[0] ?? "");
   return new RegExp(String.raw`^\s*(?:${USES_ROLE})*(?=USE\b)${MOVES_SESSION}`, "i").test(text) ? moves : [configured, ...moves];
 }
-function snowHold(cmd) {
+function snowHold(cmd, at) {
   const connection = snowConnectionOf(cmd);
   const itself = !/\s--config-file\b/.test(cmd.raw) && !cmd.args.some((a) => /^(?:-x$|--(?:temporary-connection|account|user|username|host|config-file|private-key|token|password|authenticator))/.test(a)) && !(cmd.env ?? []).some((e) => SNOW_LOGIN_VARIABLE.test(e.split("=")[0])) && !/(?:^|[;&\n])\s*HOME=/.test((cmd.script?.command ?? "").slice(0, cmd.pos)) && !exportsOnLine(cmd, SNOW_LOGIN_VARIABLE) && !Object.keys(process.env).some((k) => k.toUpperCase().startsWith("SNOWFLAKE_"));
-  const entry = itself ? currentDevScope()?.snowflake.find((e) => e.connection === connection) : undefined;
+  const entry = itself && !at ? currentDevScope()?.snowflake.find((e) => e.connection === connection) : undefined;
   if (entry?.login && trustedDevLogin(snowConnectionSection(entry.connection), snowConnectionsFile(), entry.login))
     return null;
-  const allowed = new Set(entry?.databases.map((d) => d.toUpperCase()));
+  const allowed = at?.dev ?? new Set(entry?.databases.map((d) => d.toUpperCase()));
   const configured = lastFlag(cmd.args, ["--database", "--dbname"]) ?? (connection === null ? undefined : snowConnectionSection(connection)?.database);
-  const session = typeof configured === "string" ? configured.toUpperCase() : "";
+  const session = at?.session ?? (typeof configured === "string" ? configured.toUpperCase() : "");
   const inDev = (kind, name, databases = [session]) => {
     const parts = fullNameParts(kind);
     return parts !== null && !!name?.length && (name.length >= parts ? allowed.has(name[0]) : databases.every((d) => allowed.has(d)));
@@ -17015,7 +17081,7 @@ function snowHold(cmd) {
     return known && inDev(object ? kind : "stage", snowObjectParts(name.replace(/^@/, "").split("/")[0])) ? null : "approve";
   }
   const input = sqlInputFor(cmd);
-  const unread = Boolean(input.unreadable) || input.templatedInclude !== null || unreadSqlExpansion(cmd) !== null || input.texts.some((t) => unfilledSnowTemplate(t, cmd) || /!(?:source|load)\s+\w+:\/\//i.test(t));
+  const unread = Boolean(cmd.dbtValue?.unread) || Boolean(input.unreadable) || input.templatedInclude !== null || unreadSqlExpansion(cmd) !== null || input.texts.some((t) => unfilledSnowTemplate(t, cmd) || /!(?:source|load)\s+\w+:\/\//i.test(t));
   const all = input.texts.filter((t) => !PLAIN_WORD.test(t)).join(`;
 `);
   const databases = sessionDatabases(all, session);
@@ -17153,11 +17219,12 @@ ${code}` : named).matchAll(REMOTE_SERVER)].map((m) => m[1] ?? m[2] ?? m[3]).filt
   };
   return sql.some((s) => SQL_STATEMENT_SHAPE.test(s.body) && sqlHold(s.body, !connections.length, onDev) === "approve") ? "approve" : null;
 }
-function dbtHold(cmd, reason, dirs) {
+function dbtHold(cmd, reason, dirs, value) {
   const command = dbtSubcommand(cmd.args) ?? "";
   const login = dbtDevLogin(cmd);
   const placed = lastFlag(cmd.args, ["--project-dir"]) ?? process.env.DBT_PROJECT_DIR;
-  const targets = (dirs ?? []).filter((d) => placed ? existsSync2(join4(dbtProjectDir(cmd, d), "dbt_project.yml")) : dbtProjectRoot(d) !== null).map((d) => dbtTargetDatabase(cmd, d));
+  const projects = (dirs ?? []).filter((d) => placed ? existsSync2(join4(dbtProjectDir(cmd, d), "dbt_project.yml")) : dbtProjectRoot(d) !== null);
+  const targets = projects.map((d) => dbtTargetDatabase(cmd, d, !value));
   const onDev = (t) => t !== null && devDatabasesOn(t.account).has(t.database);
   const allDev = targets.length > 0 && targets.every(onDev);
   if (command === "retry" || /^(?:run|build|seed|snapshot|clone)$/.test(command) && (cmd.args.some((a) => a === "--full-refresh" || a === "-f") || (cmd.env ?? []).some((v) => /^DBT_(?:ENGINE_)?FULL_REFRESH=/.test(v)))) {
@@ -17166,18 +17233,33 @@ function dbtHold(cmd, reason, dirs) {
   if (login)
     return null;
   const dev = new Set(targets.flatMap((t) => [...devDatabasesOn(t?.account)]));
-  const named = () => dbtTargetFlag(cmd.args) ?? /\bDBT_TARGET=["']?([\w-]+)/.exec([...cmd.env ?? [], cmd.script?.command ?? ""].join(`
-`))?.[1] ?? process.env.DBT_TARGET ?? (dirs ?? []).map((d) => /^\s*target:\s*(\S+)/m.exec(readConfigFile(dbtProfilesFile(cmd, d)) ?? "")?.[1]).find(Boolean) ?? "";
+  const given = () => dbtTargetFlag(cmd.args) ?? /\bDBT_TARGET=["']?([\w-]+)/.exec([...cmd.env ?? [], cmd.script?.command ?? ""].join(`
+`))?.[1] ?? process.env.DBT_TARGET;
+  const named = () => given() ?? (dirs ?? []).map((d) => /^\s*target:\s*(\S+)/m.exec(readConfigFile(dbtProfilesFile(cmd, d)) ?? "")?.[1]).find(Boolean) ?? "";
   const found = /runs destructive SQL: ([\s\S]*)$/.exec(reason)?.[1];
   const staysOnDev = (st) => {
     const target = targetOf(st);
     const parts = target && fullNameParts(target.kind);
     return !target || parts !== null && (target.parts.length < parts || dev.has(target.parts[0]));
   };
+  const unnamed = /\bDBT_(?:PROFILE=|TARGET=["']?[\w-]*[$`])/.test([...cmd.env ?? [], cmd.script?.command ?? ""].join(`
+`));
+  const valueHolds = value && (targets.length ? targets : [null]).map((t, i) => ({
+    target: t?.target ?? dbtTargetFlag(cmd.args) ?? (unnamed ? undefined : given() ?? defaultDbtTarget(projects[i], cmd) ?? undefined),
+    hold: snowHold(value, { dev, session: t?.database ?? "" })
+  }));
+  const valueHold = valueHolds && strictest(valueHolds.map((v) => v.hold));
+  const heldOn = new Set(valueHolds?.filter((v) => v.hold === valueHold).map((v) => v.target));
+  if (value)
+    value.dbtValue.target = heldOn.size === 1 ? [...heldOn][0] : undefined;
+  if (allDev && value)
+    return valueHold === "approve" ? "approve" : null;
   if (allDev)
     return found !== undefined && sqlHold(found, false, staysOnDev) === "approve" ? "approve" : null;
   if (targets.length < 2 && !targets.some((t) => t !== null) && !/prod/i.test(named()))
     return null;
+  if (valueHold !== undefined)
+    return valueHold;
   if (command !== "run-operation")
     return /^(?:run|build|clone)$/.test(command) ? "approve" : null;
   return found !== undefined && sqlHold(found, false) === "approve" || /runs SQL that writes \((?:GRANT|CALL|EXECUTE)\b|builds DROP statements|calls adapter\.(?:drop|truncate)/.test(reason) ? "approve" : reason.includes(DBT_MACRO_MISSING) ? "unread" : null;
@@ -17194,6 +17276,12 @@ function losesNothing(cmd) {
   return hasShortFlag(push, "n", GIT_PUSH_SHORT_VALUE_FLAGS);
 }
 function holdOf(cmd, reason, dirs, runtime = false) {
+  if (cmd.dbtValue) {
+    const dbt = dbtCommandOf(cmd.dbtValue.step);
+    const hold = dbtHold(dbt, reason, dirs, cmd);
+    const macro = hold === "unread" ? gatedHold(cmd.dbtValue.step) : null;
+    return macro !== null && dbtHold(dbt, macro.reason, dirs) === "approve" ? null : hold;
+  }
   if (clientProgramGate(cmd) !== null)
     return "approve";
   if (!runtime && onlyListedDev(cmd) && devPsqlFix(cmd) === null) {
@@ -17229,6 +17317,8 @@ function recoverableFix(cmd, reason) {
 }
 var UNREAD_SQL_FIX = "The guard can't read the SQL this step runs, and it goes to a database that isn't listed as dev, so it is refused. Put the SQL in one plain file in an earlier call, with no templates, variables or statements built at run time, and pass its literal path (-f <file>). For statements built from a query, run the query first and save the statements it prints.";
 function unreadFix(cmd) {
+  if (cmd.dbtValue)
+    return "The guard can't read a value this step hands its macro, which may run it as SQL on a database that isn't listed as dev, so it is refused. Write the value out in --args or --vars, with no variable or substitution.";
   if (cmd.name === "snow" && cmd.args[0]?.startsWith("-"))
     return "The guard can't tell which command this runs, because an option stands before it. Of snow's options only --config-file goes there; put every other one after the command: snow sql <options>.";
   if (cmd.name === "snow" && snowTemplating(cmd).some((t) => t === "JINJA" || t === "ALL"))
@@ -17243,13 +17333,14 @@ function* gatedSteps(commands, command, cwd, lab, log, localPg = LIVE_LOCAL_PG_H
     if (DIRECTORY_CHANGERS.has(outer.name))
       dirs = directoriesAfter(dirs, outer);
     const outerHold = gatedHold(outer);
-    for (const { step: cmd, reason, code, runtime, moves } of outerHold ? [{ step: outer, ...outerHold }] : innerGatedSteps(outer)) {
+    for (const { step: cmd, reason, code, runtime, moves } of outerHold ? [{ step: outer, ...outerHold }, ...dbtValueSteps(outer)] : innerGatedSteps(outer)) {
       const word = cmd.name === "git" ? gitAlias(cmd) : null;
       if (word !== null && !/[*?[{]/.test(word) && !GIT_PROGRAMS.has(word)) {
         yield { cmd, reason, outer, moves, fix: GIT_SLIPS.get(word) ?? `git has no command \`${word}\` here. If it is an alias or a program of yours, write out the command it stands for.` };
         continue;
       }
-      const hold = holdOf(cmd, reason, cmd === outer ? sqlPathCandidates(".", cmd) : dirs, runtime);
+      const own = cmd.dbtValue?.step ?? cmd;
+      const hold = holdOf(cmd, reason, own === outer ? sqlPathCandidates(".", own) : dirs, runtime);
       if (hold === null)
         continue;
       const recoverable = recoverableFix(cmd, reason);

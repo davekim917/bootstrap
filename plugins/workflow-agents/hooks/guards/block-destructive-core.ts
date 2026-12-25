@@ -90,6 +90,7 @@ export interface ResolvedCommand {
     expandAs?: ResolvedCommand[] | null; // inside `$(…)`: the views its words expand in; null past the cap, so they're unknown
     snowConfigFile?: string;    // a snow step's --config-file, taken off its args: connections then come from that file
     script?: ScriptContext;     // what the whole command line shows, shared by its commands
+    dbtValue?: { step: ResolvedCommand; unread: boolean; target?: string }; // the dbt step that hands this SQL to a macro, whether the shell fills in what it runs, and the target it is held on
     scratchWords?: string;      // the words of a command `scratch-pg run` starts, when nothing on the line can hand it another login
 }
 
@@ -1727,7 +1728,9 @@ const MYSQL_PROGRAM_COMMAND = /\\[Pe](?=\s|$)|(?:^|;)[ \t]*(?:pager|edit)\b/im;
 // `.output`/`.once` strip quotes and skip options before a `|` (shell.c.in, dotCmdOutput), so any `|` is a pipe.
 const SQLITE_DOT_COMMAND = /^[ \t]*\.([A-Za-z_]+)([^\n]*)$/gm;
 const SQLITE_EDIT_FUNCTION = /\bedit\s*\(/i;
-const SQL_GAP = String.raw`(?:\s|/\*[\s\S]*?\*/|--[^\n]*\n)+`;
+// Comments before a word, read once: a block's end can be any later one, so one block stands for a run of them.
+const SQL_COMMENTS = String.raw`(?:--[^\n]*\n\s*)*(?:/\*[\s\S]*?\*/\s*(?:--[^\n]*\n\s*)*)?`;
+const SQL_GAP = String.raw`(?=\s|/\*|--)\s*${SQL_COMMENTS}`;
 // COPY … PROGRAM followed by the program as a plain single-quoted literal; group 1 absent for any other spelling
 // (an E'…' or dollar-quoted string, a concatenation, a bare word), which the guard then can't read.
 const COPY_PROGRAM = new RegExp(String.raw`\b(?:TO|FROM)${SQL_GAP}PROGRAM\b(${SQL_GAP}'((?:[^']|'')*)')?`, 'gi');
@@ -2916,8 +2919,9 @@ function traceSubstitutionPipes(nested: Array<[any, ResolvedCommand]>, command: 
         else inSub.set(owner, [c]);
     }
     const done = new Set<object>();
+    const takesSql = (c: ResolvedCommand) => SQL_CLIS[c.name] !== undefined || c.name === 'snow' || dbtCommandOf(c) !== null;
     for (const [node, cmd] of nested) {
-        if (!SQL_CLIS[cmd.name] && cmd.name !== 'snow') continue;
+        if (!takesSql(cmd)) continue;
         const sub: any = SUBSTITUTION_OF.get(node);
         if (!sub || done.has(sub)) continue;
         done.add(sub);
@@ -2934,7 +2938,7 @@ function traceSubstitutionPipes(nested: Array<[any, ResolvedCommand]>, command: 
         // A client's own words expand like an emitter's: against the substitution's text, and against the line before it
         // unless the substitution assigns the variable first.
         for (const c of inSub.get(sub) ?? []) {
-            if ((!SQL_CLIS[c.name] && c.name !== 'snow') || !holdsVariable(c)) continue;
+            if (!takesSql(c) || !holdsVariable(c)) continue;
             if (!withinCap) {
                 c.expandAs = null;
                 continue;
@@ -3791,7 +3795,7 @@ const EXEC_NESTING_MAX = 4;
 type InnerGate = { step: ResolvedCommand; reason: string; code?: AgentFixableCode; runtime?: boolean; moves?: ResolvedCommand[] };
 
 function innerGatedSteps(cmd: ResolvedCommand, depth = 0): InnerGate[] {
-    const gated: InnerGate[] = [];
+    const gated: InnerGate[] = dbtValueSteps(cmd);
     for (const { via, inner, tail } of execRuns(cmd)) {
         const steps = innerSteps(inner, tail);
         if (steps === RUNS_VARIABLE) continue;
@@ -3817,6 +3821,7 @@ function innerGatedSteps(cmd: ResolvedCommand, depth = 0): InnerGate[] {
             const hold = gatedHold(step);
             // The step's offset, if any, is into the inner script, not the command line the card reads from.
             if (hold) gated.push({ step: { ...step, pos: undefined }, reason: `${via} runs a command that needs approval. ${hold.reason}`, code: hold.code, moves: at, runtime: holdsFilled(step) || at?.some(holdsFilled) });
+            gated.push(...dbtValueSteps({ ...step, pos: undefined }, via !== 'git submodule foreach').map(g => ({ ...g, reason: `${via} runs a command that needs approval. ${g.reason}`, moves: at })));
         }
     }
     return gated;
@@ -8274,7 +8279,7 @@ const JS_DRIVERS = /^(?:pg|postgres|snowflake-sdk|knex|kysely|@neondatabase\/ser
 const DB_CLIENT_LAUNCH = /\b(?:subprocess\.\w+|os\.(?:system|popen)|check_output|check_call|Popen|exec(?:Sync|File(?:Sync)?)?|spawn(?:Sync)?|Bun\.spawn|Deno\.Command|system)\s*\(\s*(?:\[\s*)?[fr]?['"`](?:psql|snow|pg_restore|dropdb)\b|Bun\.\$`\s*(?:psql|snow)\b|\[\s*['"](?:psql|snow|pg_restore|dropdb)['"]\s*,(?!(?:\s*['"][\w.]+['"]\s*,)+\s*['"][\w.]+['"]\s*,?\s*\])/;
 const CODE_LITERAL = /[rRbBfFuU]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\[\s\S])*`)/g;
 // A literal that reads as a SQL statement, not prose: its verb is followed by what the statement needs.
-const SQL_STATEMENT_SHAPE = /^\s*(?:(?:--[^\n]*\n|\/\*[\s\S]*?\*\/)\s*)*(?:INSERT\s+(?:INTO|OVERWRITE|ALL|FIRST)\b|EXPLAIN\b|REFRESH\s+MATERIALIZED\b|COMMIT\s+PREPARED\b|UPDATE\s+(?:ONLY\s+)?(?:"[^"\n]+"|[^\s"]+)(?:\.(?:"[^"\n]+"|[^\s".]+))*\s+(?:AS\s+\w+\s+|\w+\s+)?SET\b|DELETE\s+FROM\b|MERGE\s+INTO\b|COMMENT\s+(?:IF\s+EXISTS\s+)?ON\b|(?:CREATE|ALTER|DROP|UNDROP)\s+(?:OR\s+REPLACE\s+)?[A-Z]+\b\s+\S|TRUNCATE\s+\S|(?:GRANT|REVOKE)\s+[\s\S]*\b(?:ON|TO|FROM)\b|COPY\s+(?:INTO\s+)?\S+[\s\S]*\b(?:FROM|TO)\b|CALL\s+\S+\s*\(|PUT\s+'?file:|GET\s+@|REMOVE\s+@|EXECUTE\s+IMMEDIATE\b|DO\s+\$|SELECT\b|WITH\b|BEGIN\b)/i;
+const SQL_STATEMENT_SHAPE = new RegExp(String.raw`^\s*${SQL_COMMENTS}(?:INSERT\s+(?:INTO|OVERWRITE|ALL|FIRST)\b|EXPLAIN\b|REFRESH\s+MATERIALIZED\b|COMMIT\s+PREPARED\b|UPDATE\s+(?:ONLY\s+)?(?:"[^"\n]+"|[^\s"]+)(?:\.(?:"[^"\n]+"|[^\s".]+))*\s+(?:AS\s+\w+\s+|\w+\s+)?SET\b|DELETE\s+FROM\b|MERGE\s+INTO\b|COMMENT\s+(?:IF\s+EXISTS\s+)?ON\b|(?:CREATE|ALTER|DROP|UNDROP)\s+(?:OR\s+REPLACE\s+)?[A-Z]+\b\s+\S|TRUNCATE\s+\S|(?:GRANT|REVOKE)\s+[\s\S]*\b(?:ON|TO|FROM)\b|COPY\s+(?:INTO\s+)?\S+[\s\S]*\b(?:FROM|TO)\b|CALL\s+\S+\s*\(|PUT\s+'?file:|GET\s+@|REMOVE\s+@|EXECUTE\s+IMMEDIATE\b|DO\s+\$|SELECT\b|WITH\b|BEGIN\b)`, 'i');
 
 /** codeLiterals, each with the offset its literal starts at. */
 function codeLiteralsAt(code: string): Array<{ body: string; index: number }> {
@@ -9356,16 +9361,16 @@ function lastFlag(args: string[], names: string[]): string | undefined {
 /**
  * The dbt target a step writes to and that output's database, read from the default profiles file; null when any part
  * can't be read, or when the line can move the database: another profiles file, a dbt variable or environment setting
- * that names a database.
+ * that names a database. `vars` false: --vars holds SQL, whose words say nothing about the target.
  */
-function dbtTargetDatabase(cmd: ResolvedCommand, dir: string): { target: string; database: string; account?: string } | null {
+function dbtTargetDatabase(cmd: ResolvedCommand, dir: string, vars = true): { target: string; database: string; account?: string } | null {
     const yaml = (globalThis as { Bun?: { YAML?: { parse(text: string): unknown } } }).Bun?.YAML;
     if (!yaml) return null;
     // HOME moves where dbt finds ~/.dbt/profiles.yml, so it is read like a DBT_ setting.
     if ((cmd.env ?? []).some(e => /^(?:DBT_|HOME=)|DATABASE/i.test(e))) return null;
     // An export earlier on the line (or set -a) hands dbt a setting the step's own words don't show.
     if (exportsOnLine(cmd, /^(?:DBT_\w*|HOME)$/)) return null;
-    if (flagValues(cmd.args, ['--vars']).some(v => /database|\bdb\b/i.test(v))) return null;
+    if (vars && flagValues(cmd.args, ['--vars']).some(v => /database|\bdb\b/i.test(v))) return null;
     const literal = (v: string | undefined) => v === undefined || !/[$`{}*?]/.test(v);
     const projectFlag = lastFlag(cmd.args, ['--project-dir']) ?? process.env.DBT_PROJECT_DIR;
     let targetFlag = dbtTargetFlag(cmd.args) ?? process.env.DBT_TARGET;
@@ -9808,7 +9813,9 @@ function flagList(args: string[], names: string[]): string[] {
 
 function databaseParts(cmd: ResolvedCommand): Array<[string, string]> {
     const parts: Array<[string, string]> = [];
-    if (cmd.name === 'snow') {
+    if (cmd.dbtValue) {
+        if (cmd.dbtValue.target) parts.push(['dbt target', cmd.dbtValue.target]);
+    } else if (cmd.name === 'snow') {
         // -cprod carries its connection attached.
         const conn = flagValue(cmd.args, ['-c', '--connection']) ?? cmd.args.map(a => /^-c([^-][\s\S]*)$/.exec(a)?.[1]).find(v => v !== undefined);
         const role = flagValue(cmd.args, ['--role']);
@@ -10080,7 +10087,7 @@ function databaseLine(cmd: ResolvedCommand): string | null {
     const all = databaseParts(cmd);
     const using = all.filter(([k]) => k === 'connects using').map(([, v]) => code(v));
     const parts = all.filter(([k]) => k !== 'connects using').map(([k, v]) => `${k} ${code(v)}`);
-    if (cmd.name === 'snow' && !all.some(([k]) => k === 'connection')) parts.unshift('default connection');
+    if (cmd.name === 'snow' && !cmd.dbtValue && !all.some(([k]) => k === 'connection')) parts.unshift('default connection');
     const lines = [parts.length ? `Database: ${parts.join(' · ')}` : '', using.length ? `Connects using: ${using.join(' · ')}` : ''].filter(Boolean);
     return lines.length ? lines.join('\n') : null;
 }
@@ -10089,6 +10096,7 @@ function databaseLine(cmd: ResolvedCommand): string | null {
 function databasePlace(cmd: ResolvedCommand, dialect: string): string {
     const all = databaseParts(cmd);
     const parts = new Map(all);
+    if (cmd.dbtValue) return parts.has('dbt target') ? `in the dbt target ${code(parts.get('dbt target')!)}` : "in the profile's default dbt target";
     if (cmd.name === 'snow') return `in Snowflake (${parts.has('connection') ? `connection ${code(parts.get('connection')!)}` : 'the default connection'})`;
     const db = parts.get('database');
     if (parts.has('connects using')) return `in a ${dialect} database on the server its connection parameters choose (Connects using, below)`;
@@ -10365,6 +10373,76 @@ function dbtMacrosRead(cmd: ResolvedCommand): boolean {
     const defined = new Set([...line.match(JINJA_MACRO) ?? [], ...dbtProjectMacros(cmd) ?? []]
         .map(macro => /^\{%-?\s*macro\s+(\w+)/.exec(macro)?.[1]).filter((n): n is string => !!n));
     return names.every(n => defined.has(n));
+}
+
+// Statements SQL_STATEMENT_SHAPE leaves out, which a macro would run as written.
+const MACRO_STATEMENT = /^\s*(?:EXECUTE\s+TASK\s+\S|RM\s+@)/i;
+
+// The name of a macro's argument that holds SQL: one of these words, alone or in a compound (pre_sql, queryText).
+const SQL_KEY = /sql|quer(?:y|ies)|statement|stmt|command|(?<![a-z])d[dm]l/i;
+
+/**
+ * The strings a parsed YAML document holds, a key only where the shell fills it in. `maySql` gathers those the keys above
+ * don't rule out as SQL: one names it, one is filled in, or there is none. `sql`: what the keys so far say.
+ */
+function yamlStrings(doc: unknown, maySql: Set<string>, sql?: boolean, seen = new Map<unknown, boolean>()): string[] {
+    if (typeof doc === 'string') {
+        if (sql !== false) maySql.add(doc);
+        return [doc];
+    }
+    // A list or map an alias repeats is read again only where it now stands below a key for SQL.
+    if (!doc || typeof doc !== 'object' || seen.get(doc) || (seen.has(doc) && !sql)) return [];
+    seen.set(doc, sql === true);
+    return Object.entries(doc).flatMap(([key, value]) => {
+        const filled = key.includes(UNREAD_EXPANSION);
+        const below = Array.isArray(doc) ? sql : sql || filled || SQL_KEY.test(key.replace(/(?<=[a-z])(?=[A-Z])/g, '_'));
+        return [...(filled ? yamlStrings(key, maySql) : []), ...yamlStrings(value, maySql, below, seen)];
+    });
+}
+
+/**
+ * The values a run-operation hands its macro in --args and --vars that need a check, each as the `snow sql` step that runs
+ * it: a macro may send one to the database as SQL. Text dbt can't parse as YAML stops it before anything runs.
+ * `fed`: xargs or find runs the step, so FILLED in it is what they fill in.
+ */
+function dbtValueSteps(cmd: ResolvedCommand, fed = false): InnerGate[] {
+    const yaml = (globalThis as { Bun?: { YAML?: { parse(text: string): unknown } } }).Bun?.YAML;
+    const dbt = dbtCommandOf(cmd);
+    if (!yaml || !dbt || dbtSubcommand(dbt.args) !== 'run-operation') return [];
+    // Each value, with the variable a card shows where the shell fills it in.
+    const values = new Map<string, string>();
+    const maySql = new Set<string>();
+    for (const view of cmd.expandAs ?? [cmd]) {
+        const words = argumentWords(view);
+        for (const { at, skip } of optionValuesAt('dbt', cmd.args, ['--args', '--vars'])) {
+            // As for snow sql, an expansion inside `$(…)` that can't be read stays as written.
+            const read = words[at] ? evalWord(words[at].word, view.script!.view ??= viewShell(view.script!.command), view.pos!, false, true, cmd.expandAs ? undefined : UNREAD_EXPANSION)
+                : { value: cmd.args[at], unresolved: [] };
+            // What xargs or find fills in is as unread as a variable.
+            const fills = fed && read.value.includes(FILLED);
+            const text = (fills ? read.value.replaceAll(FILLED, UNREAD_EXPANSION) : read.value).slice(skip);
+            const variable = read.unresolved.length === 1 ? /^\$\{?(\w+)\}?$/.exec(read.unresolved[0])?.[1] : undefined;
+            let strings: string[];
+            try {
+                strings = yamlStrings(yaml.parse(text), maySql);
+            } catch {
+                strings = text.includes(UNREAD_EXPANSION) ? yamlStrings(UNREAD_EXPANSION, maySql) : [];
+            }
+            for (const s of strings) values.set(s, fills ? FILLED : `$${variable ?? 'VALUE'}`);
+        }
+    }
+    return [...values].flatMap(([value, variable]) => {
+        // One word partly written out, such as a schema's name or a time, is no statement whatever the shell fills in.
+        const filled = maySql.has(value) && new RegExp(String.raw`(?:^|;)\s*${UNREAD_EXPANSION}`).test(value) && !/^[^\s;]+$/.test(value.replaceAll(UNREAD_EXPANSION, ''));
+        if (!filled && !value.split(';').some(part => SQL_STATEMENT_SHAPE.test(part) || MACRO_STATEMENT.test(part))) return [];
+        const step: ResolvedCommand = {
+            name: 'snow', args: ['sql', '-q', value.replaceAll(UNREAD_EXPANSION, () => variable), '--enable-templating', 'NONE'],
+            raw: cmd.raw, hasInputRedirect: false, script: cmd.script, dbtValue: { step: cmd, unread: false },
+        };
+        step.dbtValue!.unread = filled || startsUnread(step, value);
+        const reason = gatedHold(step)?.reason ?? (step.dbtValue!.unread ? unreadSqlReason('Snowflake', 'a value the shell fills in') : null);
+        return reason === null ? [] : [{ step, reason: `dbt run-operation is handed SQL: ${reason}` }];
+    });
 }
 
 function dbtMacroReason(cmd: ResolvedCommand): string | null {
@@ -10975,17 +11053,18 @@ function sessionDatabases(sql: string, configured: string): string[] {
     return new RegExp(String.raw`^\s*(?:${USES_ROLE})*(?=USE\b)${MOVES_SESSION}`, 'i').test(text) ? moves : [configured, ...moves];
 }
 
-function snowHold(cmd: ResolvedCommand): Hold {
+/** `at` places SQL that reaches Snowflake without a connection of snow's: the listed dev databases there, and the one it starts in. */
+function snowHold(cmd: ResolvedCommand, at?: { dev: Set<string>; session: string }): Hold {
     const connection = snowConnectionOf(cmd);
     // An option that names another login, account or config makes the connection's name say nothing.
     const itself = !/\s--config-file\b/.test(cmd.raw) && !cmd.args.some(a => /^(?:-x$|--(?:temporary-connection|account|user|username|host|config-file|private-key|token|password|authenticator))/.test(a))
         && !(cmd.env ?? []).some(e => SNOW_LOGIN_VARIABLE.test(e.split('=')[0])) && !/(?:^|[;&\n])\s*HOME=/.test((cmd.script?.command ?? '').slice(0, cmd.pos)) && !exportsOnLine(cmd, SNOW_LOGIN_VARIABLE)
         && !Object.keys(process.env).some(k => k.toUpperCase().startsWith('SNOWFLAKE_'));
-    const entry = itself ? currentDevScope()?.snowflake.find(e => e.connection === connection) : undefined;
+    const entry = itself && !at ? currentDevScope()?.snowflake.find(e => e.connection === connection) : undefined;
     if (entry?.login && trustedDevLogin(snowConnectionSection(entry.connection), snowConnectionsFile(), entry.login)) return null;
-    const allowed = new Set(entry?.databases.map(d => d.toUpperCase()));
+    const allowed = at?.dev ?? new Set(entry?.databases.map(d => d.toUpperCase()));
     const configured = lastFlag(cmd.args, ['--database', '--dbname']) ?? (connection === null ? undefined : snowConnectionSection(connection)?.database);
-    const session = typeof configured === 'string' ? configured.toUpperCase() : '';
+    const session = at?.session ?? (typeof configured === 'string' ? configured.toUpperCase() : '');
     /** Whether an object sits in a listed dev database: the one its full name writes out, else each the session may be in. */
     const inDev = (kind: string, name: string[] | null, databases = [session]): boolean => {
         const parts = fullNameParts(kind);
@@ -11005,7 +11084,7 @@ function snowHold(cmd: ResolvedCommand): Hold {
         return known && inDev(object ? kind : 'stage', snowObjectParts(name.replace(/^@/, '').split('/')[0])) ? null : 'approve';
     }
     const input = sqlInputFor(cmd);
-    const unread = Boolean(input.unreadable) || input.templatedInclude !== null || unreadSqlExpansion(cmd) !== null
+    const unread = Boolean(cmd.dbtValue?.unread) || Boolean(input.unreadable) || input.templatedInclude !== null || unreadSqlExpansion(cmd) !== null
         || input.texts.some(t => unfilledSnowTemplate(t, cmd) || /!(?:source|load)\s+\w+:\/\//i.test(t));
     const all = input.texts.filter(t => !PLAIN_WORD.test(t)).join(';\n');
     const databases = sessionDatabases(all, session);
@@ -11160,13 +11239,14 @@ function codeHold(cmd: ResolvedCommand): Hold {
     return sql.some(s => SQL_STATEMENT_SHAPE.test(s.body) && sqlHold(s.body, !connections.length, onDev) === 'approve') ? 'approve' : null;
 }
 
-/** A dbt step is held when its target is production and it rebuilds models there, when a full refresh may be on production, or when it runs a macro found to destroy data. */
-function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null): Hold {
+/** A dbt step is held when its target is production and it rebuilds models there, when a full refresh may be on production, or when it runs a macro found to destroy data. `value` is SQL it hands a macro, judged as snow sql on its target. */
+function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null, value?: ResolvedCommand): Hold {
     const command = dbtSubcommand(cmd.args) ?? '';
     const login = dbtDevLogin(cmd);
     // Every project the step may run in has to build in a listed dev database; a folder without a project builds nothing.
     const placed = lastFlag(cmd.args, ['--project-dir']) ?? process.env.DBT_PROJECT_DIR;
-    const targets = (dirs ?? []).filter(d => placed ? existsSync(join(dbtProjectDir(cmd, d), 'dbt_project.yml')) : dbtProjectRoot(d) !== null).map(d => dbtTargetDatabase(cmd, d));
+    const projects = (dirs ?? []).filter(d => placed ? existsSync(join(dbtProjectDir(cmd, d), 'dbt_project.yml')) : dbtProjectRoot(d) !== null);
+    const targets = projects.map(d => dbtTargetDatabase(cmd, d, !value));
     const onDev = (t: { database: string; account?: string } | null) => t !== null && devDatabasesOn(t.account).has(t.database);
     const allDev = targets.length > 0 && targets.every(onDev);
     // A full refresh drops what it rebuilds, seeds included, and a retry may be one, so either runs only from one known directory, or as a login the line pins.
@@ -11175,8 +11255,8 @@ function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null): H
     }
     if (login) return null;
     const dev = new Set(targets.flatMap(t => [...devDatabasesOn(t?.account)]));
-    const named = () => dbtTargetFlag(cmd.args) ?? /\bDBT_TARGET=["']?([\w-]+)/.exec([...(cmd.env ?? []), cmd.script?.command ?? ''].join('\n'))?.[1] ?? process.env.DBT_TARGET
-        ?? (dirs ?? []).map(d => /^\s*target:\s*(\S+)/m.exec(readConfigFile(dbtProfilesFile(cmd, d)) ?? '')?.[1]).find(Boolean) ?? '';
+    const given = () => dbtTargetFlag(cmd.args) ?? /\bDBT_TARGET=["']?([\w-]+)/.exec([...(cmd.env ?? []), cmd.script?.command ?? ''].join('\n'))?.[1] ?? process.env.DBT_TARGET;
+    const named = () => given() ?? (dirs ?? []).map(d => /^\s*target:\s*(\S+)/m.exec(readConfigFile(dbtProfilesFile(cmd, d)) ?? '')?.[1]).find(Boolean) ?? '';
     const found = /runs destructive SQL: ([\s\S]*)$/.exec(reason)?.[1];
     // On a dev target a macro is held only for a table it names in another database.
     const staysOnDev = (st: FoundStatement) => {
@@ -11184,9 +11264,19 @@ function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null): H
         const parts = target && fullNameParts(target.kind);
         return !target || (parts !== null && (target.parts.length < parts || dev.has(target.parts[0])));
     };
+    // A profile or target the step takes from its environment, where it can't be told.
+    const unnamed = /\bDBT_(?:PROFILE=|TARGET=["']?[\w-]*[$`])/.test([...(cmd.env ?? []), cmd.script?.command ?? ''].join('\n'));
+    const valueHolds = value && (targets.length ? targets : [null]).map((t, i) => ({
+        target: t?.target ?? dbtTargetFlag(cmd.args) ?? (unnamed ? undefined : given() ?? defaultDbtTarget(projects[i], cmd) ?? undefined), hold: snowHold(value, { dev, session: t?.database ?? '' }),
+    }));
+    const valueHold = valueHolds && strictest(valueHolds.map(v => v.hold));
+    const heldOn = new Set(valueHolds?.filter(v => v.hold === valueHold).map(v => v.target));
+    if (value) value.dbtValue!.target = heldOn.size === 1 ? [...heldOn][0] : undefined;
+    if (allDev && value) return valueHold === 'approve' ? 'approve' : null;
     if (allDev) return found !== undefined && sqlHold(found, false, staysOnDev) === 'approve' ? 'approve' : null;
     // One target that can't be worked out is judged by its name; among several it is not dev.
     if (targets.length < 2 && !targets.some(t => t !== null) && !/prod/i.test(named())) return null;
+    if (valueHold !== undefined) return valueHold;
     if (command !== 'run-operation') return /^(?:run|build|clone)$/.test(command) ? 'approve' : null;
     return (found !== undefined && sqlHold(found, false) === 'approve') || /runs SQL that writes \((?:GRANT|CALL|EXECUTE)\b|builds DROP statements|calls adapter\.(?:drop|truncate)/.test(reason) ? 'approve'
         : reason.includes(DBT_MACRO_MISSING) ? 'unread' : null;
@@ -11206,6 +11296,13 @@ function losesNothing(cmd: ResolvedCommand): boolean {
 
 /** What a step the checks above flagged is held for; null lets it run. */
 function holdOf(cmd: ResolvedCommand, reason: string, dirs: string[] | null, runtime = false): Hold {
+    if (cmd.dbtValue) {
+        const dbt = dbtCommandOf(cmd.dbtValue.step)!;
+        const hold = dbtHold(dbt, reason, dirs, cmd);
+        // A loss the macro itself is held for goes to an approver, whatever value stands unread beside it.
+        const macro = hold === 'unread' ? gatedHold(cmd.dbtValue.step) : null;
+        return macro !== null && dbtHold(dbt, macro.reason, dirs) === 'approve' ? null : hold;
+    }
     if (clientProgramGate(cmd) !== null) return 'approve';
     if (!runtime && onlyListedDev(cmd) && devPsqlFix(cmd) === null) {
         // A role or another database belongs to the server, which production can share with the one listed database.
@@ -11240,6 +11337,7 @@ const UNREAD_SQL_FIX = "The guard can't read the SQL this step runs, and it goes
 
 /** How to write a step whose SQL the guard can't read, for a client that takes it another way. */
 function unreadFix(cmd: ResolvedCommand): string {
+    if (cmd.dbtValue) return "The guard can't read a value this step hands its macro, which may run it as SQL on a database that isn't listed as dev, so it is refused. Write the value out in --args or --vars, with no variable or substitution.";
     if (cmd.name === 'snow' && cmd.args[0]?.startsWith('-')) return "The guard can't tell which command this runs, because an option stands before it. Of snow's options only --config-file goes there; put every other one after the command: snow sql <options>.";
     if (cmd.name === 'snow' && snowTemplating(cmd).some(t => t === 'JINJA' || t === 'ALL')) return 'Refused: with Jinja templating on, snow renders the SQL after the guard has read it. Leave out --enable-templating and write the values into the SQL.';
     if (cmd.name === 'render') return "The guard can't read the SQL this step runs, and the database isn't listed as dev, so it is refused. Write the statements out after -c in single quotes, with no variable, substitution or backslash command that runs a program.";
@@ -11263,14 +11361,15 @@ function* gatedSteps(
     for (const outer of commands) {
         if (DIRECTORY_CHANGERS.has(outer.name)) dirs = directoriesAfter(dirs, outer);
         const outerHold = gatedHold(outer);
-        for (const { step: cmd, reason, code, runtime, moves } of outerHold ? [{ step: outer, ...outerHold }] as InnerGate[] : innerGatedSteps(outer)) {
+        for (const { step: cmd, reason, code, runtime, moves } of outerHold ? [{ step: outer, ...outerHold } as InnerGate, ...dbtValueSteps(outer)] : innerGatedSteps(outer)) {
             const word = cmd.name === 'git' ? gitAlias(cmd) : null;
             // A word only known when the line runs could be any of git's commands, so it isn't refused.
             if (word !== null && !/[*?[{]/.test(word) && !GIT_PROGRAMS.has(word)) {
                 yield { cmd, reason, outer, moves, fix: GIT_SLIPS.get(word) ?? `git has no command \`${word}\` here. If it is an alias or a program of yours, write out the command it stands for.` };
                 continue;
             }
-            const hold = holdOf(cmd, reason, cmd === outer ? sqlPathCandidates('.', cmd) : dirs, runtime);
+            const own = cmd.dbtValue?.step ?? cmd;
+            const hold = holdOf(cmd, reason, own === outer ? sqlPathCandidates('.', own) : dirs, runtime);
             if (hold === null) continue;
             const recoverable = recoverableFix(cmd, reason);
             if (recoverable !== null) {

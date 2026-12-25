@@ -251,6 +251,23 @@ describe('asks a person', () => {
         ['a materialized view replaced', 'snow sql -c wh_prod -q "create or replace materialized view shop_db.core.v as select 1"'],
         ['files overwritten on a production stage from a dev one', 'snow sql -c wh_prod -q "copy into @shop_db.core.exports from (select * from @dev_db.core.stage) overwrite = true"'],
         ['a disk overwritten', 'dd if=/dev/zero of=/dev/sda'],
+        ['SQL handed to a dbt macro on production', `dbt run-operation run_query --project-dir shop --args '{sql: "drop table core.orders"}'`],
+        ['such SQL as JSON, joined to its option', `dbt run-operation run_query --project-dir shop --args='{"sql": "delete from core.orders"}'`],
+        ['such SQL as block text over several lines', `dbt run-operation run_query --project-dir shop --args 'sql: |\n  select 1;\n  truncate table core.orders;\n'`],
+        ['such SQL in a list below other values', `dbt run-operation run_query --project-dir shop --args "{name: nightly, steps: [{sql: select 1}, {sql: 'drop schema core'}]}"`],
+        ['such SQL in --vars', `dbt run-operation run_query --project-dir shop --vars '{sql: "drop table core.orders"}'`],
+        ['such SQL in --vars that names a database', `dbt run-operation run_query --project-dir shop --vars '{sql: "drop database shop_db"}'`],
+        ['such SQL from a variable the line sets', `Q='drop table core.orders'; dbt run-operation run_query --target prod --args "{sql: '$Q'}"`],
+        ['such SQL from a variable, in a substitution', `Q='drop table core.orders'; OUT=$(dbt run-operation run_query --target prod --args "{sql: '$Q'}" 2>&1)`],
+        ['such SQL that names its table by a variable', `dbt run-operation run_query --project-dir shop --args "{sql: 'drop table core.$T'}"`],
+        ['such SQL started by a Python runner', `uv run dbt run-operation run_query --project-dir shop --args '{sql: "drop table core.orders"}'`],
+        ['such SQL started by xargs', `echo orders | xargs -I{} dbt run-operation run_query --project-dir shop --args '{sql: "drop table core.{}"}'`],
+        ['such SQL on a target that only its name shows to be production', `dbt run-operation run_query --target prod --args '{sql: "drop table core.orders"}'`],
+        ['such SQL on a dev target that names a production table', `dbt run-operation run_query --project-dir models --args '{sql: "drop table shop_db.core.orders"}'`],
+        ['a production procedure called by a dbt macro', `dbt run-operation run_query --project-dir shop --args '{sql: "call core.refresh_orders()"}'`],
+        ['a production task run by a dbt macro', `dbt run-operation run_query --project-dir shop --args '{sql: "execute task core.nightly"}'`],
+        ['files removed from a production stage by a dbt macro', `dbt run-operation run_query --project-dir shop --args '{sql: "rm @core.incoming"}'`],
+        ['a drop behind a condition handed to a dbt macro', `dbt run-operation run_query --project-dir shop --args '{where: "id = 1; drop table core.orders"}'`],
     ])('%s', (_name, command) => {
         expect(verdict(command).action).toBe('gate');
     });
@@ -275,6 +292,15 @@ describe('is refused with the way to write it', () => {
         ['a dev Postgres write that a startup file could move', "psql -h dpg-aaaaaaaaaaaaaaaaaaaa-a.ohio-postgres.render.com -d shop -c 'delete from orders'", 'Add -X'],
         ['production SQL from a variable through render psql', 'render psql dpg-bbbbbbbbbbbbbbbbbbbb-a -c "$SQL"', 'after -c in single quotes'],
         ['a production file that is not there yet', `${PROD} -f later.sql`, 'Write the file in one call'],
+        ['SQL from a file, handed to a dbt macro on production', `dbt run-operation run_query --project-dir shop --args "{sql: '$(cat fix.sql)'}"`, 'Write the value out in --args'],
+        ['all of a dbt macro\'s arguments in an unset variable, on production', `dbt run-operation run_query --project-dir shop --args "$ARGS"`, 'Write the value out in --args'],
+        ['an unset variable among a dbt macro\'s arguments, on production', `dbt run-operation run_query --project-dir shop --args "{schema: core, $MORE}"`, 'Write the value out in --args'],
+        ['a dbt macro\'s argument whose name is in a variable, on production', `dbt run-operation run_query --project-dir shop --args "{$KEY: core}"`, 'Write the value out in --args'],
+        ['a variable below a dbt macro\'s SQL argument, on production', `dbt run-operation run_query --project-dir shop --args "{sql: {before: ['$Q']}}"`, 'Write the value out in --args'],
+        ['a variable in a plain argument of a dbt macro and in its SQL, on production', `dbt run-operation run_query --project-dir shop --args "{sql: '$Q', table: '$Q'}"`, 'Write the value out in --args'],
+        ['such a list that the SQL argument refers to, on production', `dbt run-operation run_query --project-dir shop --args "{names: &names ['$Q'], sql: *names}"`, 'Write the value out in --args'],
+        ['a dbt macro\'s SQL that xargs fills in whole, on production', `cat statements.txt | xargs -I{} dbt run-operation run_query --project-dir shop --args '{sql: "{}"}'`, 'Write the value out in --args'],
+        ['all of a dbt macro\'s arguments from xargs, on production', 'cat args.txt | xargs -d "\\n" -n1 dbt run-operation run_query --project-dir shop --args', 'Write the value out in --args'],
         ['git clean', 'git -C /srv/app clean -fd', 'trash <path>'],
         ['a force push', 'git push --force origin feature', '--force-with-lease'],
         ['a forced refspec', 'git push origin +feature', '--force-with-lease'],
@@ -439,9 +465,63 @@ describe('runs', () => {
         ['a script that watches production for destructive statements', `python3 -c "import subprocess; rows = subprocess.run(['snow', 'sql', '-c', 'wh_prod', '-q', 'select query_text from shop_db.core.log']); hits = [r for r in rows if r.startswith('INSERT OVERWRITE')]"`],
         ['a Render deploy and a restart', 'render deploys create srv-bbbbbbbbbbbbbbbbbbbb --confirm; render restart srv-bbbbbbbbbbbbbbbbbbbb'],
         ['a remote branch deleted', 'git push origin --delete feature'],
+        ['SQL handed to a dbt macro on a dev target', `dbt run-operation run_query --project-dir models --args '{sql: "drop table core.orders"}'`],
+        ['such SQL the guard cannot read, on a dev target', `dbt run-operation run_query --project-dir models --args "{sql: '$(cat fix.sql)'}"`],
+        ['such SQL in --vars that names a database, on a dev target', `dbt run-operation run_query --project-dir models --vars '{sql: "use database dev_db; drop table core.orders"}'`],
+        ['such SQL that xargs fills in whole, on a dev target', `cat statements.txt | xargs -I{} dbt run-operation run_query --project-dir models --args '{sql: "{}"}'`],
+        ['a word xargs fills in partly, on production', `cat names.txt | xargs -I{} dbt run-operation run_query --project-dir shop --args '{schema: "dev_{}", note: "for {} only"}'`],
+        ['such SQL on a target the guard cannot tell', `dbt run-operation run_query --target staging --args '{sql: "drop table core.orders"}'`],
+        ['a dev table dropped by a dbt macro on production', `dbt run-operation run_query --project-dir shop --args '{sql: "drop table dev_db.core.orders"}'`],
+        ['production rows read by a dbt macro, for a day in a variable', `dbt run-operation run_query --project-dir shop --args "{sql: \\"select * from core.orders where day = '$DAY'\\"}"`],
+        ['plain values handed to a dbt macro on production', `dbt run-operation run_query --project-dir shop --args '{role: analyst, mode: update, table: drop_log, days: 3, dry_run: false}'`],
+        ['a value that quotes a statement', `dbt run-operation run_query --project-dir shop --args "{sql: \\"select * from core.log where query = 'drop table orders'\\"}"`],
+        ['a note that begins like a statement', `dbt run-operation run_query --project-dir shop --args '{note: "delete what is stale", reason: "update of orders"}'`],
+        ['words partly in a variable', `dbt run-operation run_query --project-dir shop --args "{schema: dev_$USER, stage: \${ENV}_in, from: '\${DAY}T00:00:00', columns: '$A,$B'}"`],
+        ['text with the marks of snow templates', `dbt run-operation run_query --project-dir shop --args '{pattern: "&{ x } <% y %>"}'`],
         ['trash help', 'trash-rm --help'],
+        ['names in a loop, handed to a dbt macro on production', `for t in orders users; do dbt run-operation run_query --project-dir shop --args "{table: $t, options: {}}"; done`],
+        ['a date and a list from the shell, handed to a dbt macro on production', `dbt run-operation run_query --project-dir shop --args "{run_date: '$(date +%F)', filters: {ids: [$ID]}}" --vars "{owner: $USER}"`],
+        ['a name xargs fills in whole for a dbt macro, on production', `cat names.txt | xargs -I{} dbt run-operation run_query --project-dir shop --args '{table: {}}'`],
+        ['a file find hands to a dbt macro, on production', `find seeds -name '*.csv' -exec dbt run-operation run_query --project-dir shop --args '{file: {}}' \\;`],
+        ['an empty map handed to a dbt macro in each submodule, on production', `git submodule foreach 'dbt run-operation run_query --target prod --args "{}"'`],
         ['words only known when the line runs', "printf '%s\\n' main | xargs git push origin"],
     ])('%s', (_name, command) => {
         expect(verdict(command).action).toBe('allow');
+    });
+});
+
+describe('a variable handed to a dbt macro on production, by the name of its argument', () => {
+    test.each([
+        ...['sql', 'SQL', 'query', 'queries', 'statement', 'statements', 'stmt', 'ddl', 'dml', 'command', 'pre_sql', 'sql_text', 'queryText', 'preDDL'].map(key => [key, 'block'] as const),
+        ...['table', 'where', 'middle_name', 'addLabel'].map(key => [key, 'allow'] as const),
+    ])('%s: %s', (key, action) => {
+        expect(verdict(`dbt run-operation run_query --project-dir shop --args "{${key}: '$VALUE'}"`).action).toBe(action);
+    });
+});
+
+describe.each([
+    ['$(…)', (step: string) => `OUT=$(${step})`],
+    ['backticks', (step: string) => `OUT=\`${step}\``],
+    ['<(…)', (step: string) => `cat <(${step})`],
+])('an empty map handed to a dbt macro on production, its output captured by %s', (_form, captured) => {
+    test.each([
+        ['alone, runs', '{}', 'allow'],
+        ['beside plain values, runs', '{"schema": "core", "options": {}}', 'allow'],
+        ['beside a drop, asks', '{"sql": "drop table core.orders", "options": {}}', 'gate'],
+    ])('%s', (_name, args, action) => {
+        expect(verdict(captured(`dbt run-operation run_query --project-dir shop --args '${args}'`)).action).toBe(action as 'allow' | 'gate');
+    });
+});
+
+describe('SQL after many comments is read quickly', () => {
+    const SQL = `${'/**/ '.repeat(5_000)}show tables`;
+    test.each([
+        ['handed to a dbt macro', `dbt run-operation run_query --project-dir models --args '{sql: "${SQL}"}'`],
+        ['in a script', `python3 -c "import psycopg2; psycopg2.connect('host=db.prod.example dbname=shop').cursor().execute('${SQL}')"`],
+        ['in two COPY statements', `${PROD} -c "${`copy orders to ${'/**/ '.repeat(5_000)}stdout;`.repeat(2)}"`],
+    ])('%s', (_name, command) => {
+        const started = performance.now();
+        expect(verdict(command).action).toBe('allow');
+        expect(performance.now() - started).toBeLessThan(1000);
     });
 });
