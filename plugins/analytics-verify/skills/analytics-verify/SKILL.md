@@ -86,7 +86,7 @@ included.
       agent that is `codex exec -m sol`, which `verify` runs by default with the model, effort,
       family, sandbox and deadline in `<skill-dir>/verifier.json`. `sol` is for NanoClaw's `codex` shim; with any other
       `codex`, put the lowest-`priority` `-sol` slug from `codex debug models --bundled` in its
-      `model` first, never a bare `sol`. Don't use `claude -p` (it fails in agent containers).
+      `model` first, never a bare `sol`.
    2. **A fresh-context subagent:** `verify ... --runner subagent --verifier-family F --verifier-model M
       --verifier-effort E` writes the prompt and exits 5; start the subagent with exactly that text, at
       that effort set explicitly, then `verify --collect` (same ledger and deliverables) publishes its
