@@ -11,6 +11,7 @@ import { DEV_SCOPE_FILE_ENV, evaluateBashCommand } from './block-destructive-cor
  * for approval. Everything else runs.
  */
 
+const SERVER = 'db.prod.example';
 const PROD = 'psql -h db.prod.example -U app -d shop';
 let dir = '';
 const saved: Record<string, string | undefined> = {};
@@ -50,6 +51,17 @@ beforeAll(() => {
     writeFileSync(join(dir, 'delete-check.sql'), 'select count(*) from orders;');
     writeFileSync(join(dir, 'role.sql'), 'use role loader;');
     writeFileSync(join(dir, 'dev-drop.sql'), 'use database dev_db;\ndrop table core.orders;');
+    writeFileSync(join(dir, 'seed.mjs'), [
+        "import pg from 'pg';", "const PROD_DB_NAME = 'shop';", 'const db = new pg.Client(process.env.DATABASE_URL);',
+        "if (db.database === PROD_DB_NAME) throw new Error('refused');", "await db.query('delete from users');", '',
+    ].join('\n'));
+    const fallback = (value: string) => `import pg from 'pg';\nconst db = new pg.Client(process.env.SHOP_DB_URL || ${value});\nawait db.query('delete from users');\n`;
+    writeFileSync(join(dir, 'fallback.mjs'), fallback(`'postgres://app:made-up@${SERVER}/shop'`));
+    writeFileSync(join(dir, 'local.mjs'), fallback("'postgres://app:made-up@localhost:5432/shop'"));
+    writeFileSync(join(dir, 'login.py'), "import os, psycopg2\nc = psycopg2.connect(host='db.prod.example', password=os.getenv('PW', 'made-up'))\nc.cursor().execute('delete from users')\n");
+    writeFileSync(join(dir, 'either.mjs'), "import pg from 'pg';\nconst db = new pg.Client({ host: 'db.prod.example', password: process.env.PW ?? 'made-up' });\nawait db.query('delete from users');\n");
+    writeFileSync(join(dir, 'conninfo.py'), "import psycopg2\npsycopg2.connect('host=db.prod.example password=made-up dbname=shop').cursor().execute('delete from users')\n");
+    writeFileSync(join(dir, 'server.py'), "import os, psycopg2\nc = psycopg2.connect(host='db.prod.example', password=os.environ['PGPASSWORD'], dbname='shop')\nc.cursor().execute('delete from users')\n");
     process.env.HOME = dir;
     process.env.SHOP_DEV_URL = 'postgres://app@db.example/shop_dev?sslmode=require';
     process.env[DEV_SCOPE_FILE_ENV] = join(dir, 'dev-scope.local.json');
@@ -115,8 +127,39 @@ describe('asks a person', () => {
         ['a script pointed at production by a variable', `DATABASE_URL="$SHOP_PROD_URL" node -e "import pg from 'pg'; await db.query('delete from orders where id = 1')"`],
         ['a production procedure the snow CLI runs', 'snow snowpark execute procedure "core.refresh_orders()" -c wh_prod'],
         ['a production procedure after an option', 'snow snowpark execute -c wh_dev procedure "shop_db.core.refresh_orders(1)"'],
+        ['a production procedure named through identifier()', `snow snowpark execute procedure "identifier('shop_db.core.refresh_orders')()" -c wh_dev`],
+        ['a drop written after a dev procedure', 'snow snowpark execute procedure "dev_db.core.refresh_orders(); drop table shop_db.core.orders" -c wh_prod'],
+        ['a drop written after a function', 'snow snowpark execute function "core.total(1); drop table shop_db.core.orders" -c wh_prod'],
         ['a procedure with a word more than its call', 'snow snowpark execute procedure "dev_db.core.refresh_orders()" now -c wh_dev'],
+        ['another kind of object the snow CLI would run', 'snow snowpark execute view "dev_db.core.v" -c wh_dev'],
         ['a procedure behind an option the guard does not know', 'snow snowpark execute --later procedure "dev_db.core.refresh_orders()" -c wh_dev'],
+        ['a script that names production, outside scratch-pg run', 'node seed.mjs'],
+        ['such a script after one that scratch-pg run started', 'scratch-pg run shop -- node seed.mjs; node seed.mjs'],
+        ['such a script handed an expanded word by scratch-pg run', 'scratch-pg run shop -- node seed.mjs "$TARGET"'],
+        ['such a script handed an expanded setting', 'scratch-pg run shop --set TARGET="$TARGET" -- node seed.mjs'],
+        ['such a script on a database in a variable', 'scratch-pg run "$DB" -- node seed.mjs'],
+        ['such a script with something piped in', 'echo "$TARGET" | scratch-pg run shop -- node seed.mjs'],
+        ['such a script with a file as its input', 'scratch-pg run shop -- node seed.mjs < target.txt'],
+        ['such a script with an expanded here-string', 'scratch-pg run shop -- node seed.mjs <<< "$TARGET"'],
+        ['such a script with a file of settings', 'scratch-pg run shop -- node --env-file=.env seed.mjs'],
+        ['such a script with a file of settings in quotes', 'scratch-pg run shop -- node "--env-file=.env" seed.mjs'],
+        ['such a script with a setting that leads to a home folder', 'scratch-pg run shop --set SNOWFLAKE_HOME=/home/node/.snowflake -- node seed.mjs'],
+        ['such a script with a setting that leads to a file of settings', 'scratch-pg run shop --set DOTENV_CONFIG_PATH=./.env.production -- node seed.mjs'],
+        ['such a script with a setting that loads a file', 'scratch-pg run shop --set NODE_OPTIONS=--require=/work/login.js -- node seed.mjs'],
+        ['such a script with a setting that leaves /tmp', 'scratch-pg run shop --set XDG_CONFIG_HOME=/tmp/../home/node/.config -- node seed.mjs'],
+        ['a script with a login of its own in an address', 'scratch-pg run shop -- node fallback.mjs'],
+        ['a script with a login of its own in settings', 'scratch-pg run shop -- python3 login.py'],
+        ['a script with a login of its own for when the variable is not set', 'scratch-pg run shop -- node either.mjs'],
+        ['a script with a login of its own in a connection string', 'scratch-pg run shop -- python3 conninfo.py'],
+        ['such a script on a database whose name the tool refuses', 'scratch-pg run 1shop -- node seed.mjs'],
+        ['such a script with its environment changed', 'scratch-pg run shop -- env TARGET=x node seed.mjs'],
+        ['such a script with credentials put back', 'scratch-pg run shop -- onecli run -- node seed.mjs'],
+        ['such a script as another user', 'scratch-pg run shop -- sudo node seed.mjs'],
+        ['such a script behind an option scratch-pg run does not have', 'scratch-pg run shop --keep-env x -- node seed.mjs'],
+        ['such a script with a production server on the line', 'scratch-pg run shop -- node seed.mjs --host=db.prod.example'],
+        ['such a script with a production setting on the line', 'scratch-pg run shop --set SHOP_PROD_URL=x -- node seed.mjs'],
+        ['code on the line that names a production connection', `scratch-pg run shop -- python3 - <<'PY'\nimport subprocess\nsubprocess.run(['snow', 'sql', '-c', 'wh_prod', '-q', 'delete from shop_db.core.orders'])\nPY`],
+        ['a production psql behind scratch-pg run', `scratch-pg run shop -- ${PROD} -c 'drop table orders'`],
         ['a table dropped in a production MySQL', 'mysql -h db.prod.example -e "drop table orders"'],
         ['a login created', `createuser -h db.prod.example app_reader`],
         ['default access changed for new tables', `${PROD} -c "alter default privileges in schema public grant select on tables to app_reader"`],
@@ -223,6 +266,11 @@ describe('is refused with the way to write it', () => {
         ['a file passed through render psql', "render psql dpg-bbbbbbbbbbbbbbbbbbbb-a -c 'select 1' -- -f later.sql", 'after -c in single quotes'],
         ['Jinja on production', 'snow sql -c wh_prod --enable-templating JINJA -q "select 1"', 'Leave out --enable-templating'],
         ['snow with an option before its command', 'snow --debug sql -c wh_prod -q "drop table orders"', 'only --config-file goes there'],
+        ['files removed behind scratch-pg run', 'scratch-pg run shop -- rm -rf /home/node/work', 'trash'],
+        ['files removed behind the tool, run by a shell with an option', 'bash -e "$SPG" run shop -- rm -rf /home/node/work', 'trash'],
+        ['files removed behind the tool, run by a shell whose options end', 'bash -- /app/skills/scratch-postgres/scratch-pg run shop -- rm -rf /home/node/work', 'trash'],
+        ['files removed behind the tool in a variable', '$SPG run shop -- rm -rf /home/node/work', 'trash'],
+        ['a psql that scratch-pg run starts', `scratch-pg run shop -- psql -c 'drop table orders'`, 'scratch-pg psql'],
         ['a procedure with an option before snowpark', 'snow --no-auto-upgrade snowpark execute procedure "shop_db.core.refresh_orders()" -c wh_prod', 'only --config-file goes there'],
         ['a dev Postgres write that a startup file could move', "psql -h dpg-aaaaaaaaaaaaaaaaaaaa-a.ohio-postgres.render.com -d shop -c 'delete from orders'", 'Add -X'],
         ['production SQL from a variable through render psql', 'render psql dpg-bbbbbbbbbbbbbbbbbbbb-a -c "$SQL"', 'after -c in single quotes'],
@@ -373,7 +421,19 @@ describe('runs', () => {
         ['such a procedure with the connection between the words', 'snow snowpark execute procedure -c wh_dev "dev_db.core.refresh_orders()"'],
         ['such a procedure with the connection first', 'snow snowpark execute -c wh_dev procedure "dev_db.core.refresh_orders()"'],
         ['a function that the snow CLI runs on production', 'snow snowpark execute function "core.total(1)" -c wh_prod'],
+        ['a function whose kind is in capitals', 'snow snowpark execute FUNCTION "core.total(1)" -c wh_prod'],
         ['a function on a connection named like a procedure', 'snow snowpark execute function "core.total(1)" -c procedure'],
+        ['a script that names production, started by scratch-pg run', '/app/skills/scratch-postgres/scratch-pg run shop -- node seed.mjs'],
+        ['such a script with the tool in a variable', 'SPG=/app/skills/scratch-postgres/scratch-pg; $SPG run shop -- node seed.mjs'],
+        ['such a script with the tool started by a shell', 'bash "$SPG" run shop -- node seed.mjs'],
+        ['such a script that reads the address under a production name', 'scratch-pg run shop --as SHOP_PROD_URL --as TEST_DATABASE_URL -- node seed.mjs'],
+        ['such a script with a plain setting and an argument', 'scratch-pg run shop --set NODE_ENV=test -- node seed.mjs --confirm'],
+        ['such a script with a file under /tmp and a page on this machine', 'scratch-pg run shop --set SEATS=/tmp/seats.json --set ORIGIN=http://localhost:3000/a -- node seed.mjs'],
+        ['such a script with nothing as its input', 'scratch-pg run shop -- node seed.mjs < /dev/null'],
+        ['a script with a local login of its own', 'scratch-pg run shop -- node local.mjs'],
+        ['a script that names a server and takes the password from its environment', 'scratch-pg run shop -- python3 server.py'],
+        ['such a script under a time limit and a package runner', 'timeout 60 scratch-pg run shop -- npx tsx seed.mjs 2>&1 | tail -5'],
+        ['code on the line that reads the address under a production name', `scratch-pg run shop --as SHOP_PROD_URL -- python3 - <<'PY'\nimport os, psycopg2\npsycopg2.connect(os.environ['SHOP_PROD_URL']).cursor().execute('delete from users')\nPY`],
         ['a script whose test creates and drops tables', `node -e "import pg from 'pg'; await db.query('drop table orders')"`],
         ['a script that looks for destructive words on production', `python3 -c "import subprocess; bad = ['DELETE FROM', 'DROP TABLE']; subprocess.run(['snow', 'sql', '-c', 'wh_prod', '-f', 'q.sql'])"`],
         ['a script that watches production for destructive statements', `python3 -c "import subprocess; rows = subprocess.run(['snow', 'sql', '-c', 'wh_prod', '-q', 'select query_text from shop_db.core.log']); hits = [r for r in rows if r.startswith('INSERT OVERWRITE')]"`],

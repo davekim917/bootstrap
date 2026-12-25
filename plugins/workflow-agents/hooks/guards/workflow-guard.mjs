@@ -9686,10 +9686,13 @@ function stripWrappers(word, rest) {
   let name = commandName(word);
   let args = rest;
   let chdir;
+  let scratch;
   const env = [];
-  while (WRAPPERS.has(name) && args.length > 0) {
-    let skip = 0;
-    if (name === "sudo") {
+  while ((WRAPPERS.has(name) || scratchRunWords(name, args) > 0) && args.length > 0) {
+    let skip = scratchRunWords(name, args);
+    if (skip > 0) {
+      scratch = scratchRunOptions(args.slice(args.indexOf("run") + 1, skip - 1));
+    } else if (name === "sudo") {
       while (skip < args.length && args[skip].startsWith("-") && args[skip] !== "--") {
         const dir = sudoChdir(args[skip], args[skip + 1]);
         if (dir !== undefined)
@@ -9786,10 +9789,40 @@ function stripWrappers(word, rest) {
     }
     if (skip >= args.length)
       break;
+    if (/^(?:sudo|env|onecli)$/.test(name))
+      scratch = undefined;
     name = commandName(args[skip]);
     args = args.slice(skip + 1);
   }
-  return { name, args, env, ...chdir !== undefined ? { chdir } : {} };
+  return { name, args, env, ...chdir !== undefined ? { chdir } : {}, ...scratch ? { scratch } : {} };
+}
+function scratchRunWords(name, args) {
+  const isTool = (word) => /^(?:scratch-pg|\$\{?\w+\}?)$/.test(commandName(word));
+  const run = SHELLS.has(name) ? args.findIndex((a, i) => i > 0 && a === "run" && isTool(args[i - 1])) : isTool(name) && args[0] === "run" ? 0 : -1;
+  if (run < 0 || SHELLS.has(name) && args.slice(0, run).some((a) => /^-\w*c/.test(a)))
+    return 0;
+  const split = args.indexOf("--", run);
+  return split > run + 1 ? split + 1 : 0;
+}
+function leadsToAFile(setting) {
+  const value = setting.slice(setting.indexOf("=") + 1).replace(/^[a-z][a-z0-9+.-]*:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)\S*$/, "");
+  return value.includes("/") && !/^\/tmp\/(?!.*\.\.)/.test(value);
+}
+function scratchRunOptions(words) {
+  const [db, ...options] = words;
+  if (!/^[A-Za-z_]\w*$/.test(db))
+    return;
+  const run = { settings: [], names: [] };
+  for (let i = 0;i < options.length; i += 2) {
+    const value = options[i + 1] ?? "";
+    if (options[i] === "--set" && /^\w+=/.test(value))
+      run.settings.push(value);
+    else if (options[i] === "--as" && /^\w+$/.test(value))
+      run.names.push(value);
+    else
+      return;
+  }
+  return run;
 }
 var BRACE_EXPANSION_MAX = 1024;
 function braceExpand(text) {
@@ -9942,6 +9975,8 @@ function resolveCommand(node) {
       stdinFiles.push(wordValue(r.target));
   }
   const rawParts = [node.name.text || node.name.value, ...(node.suffix || []).map((s) => s.text || s.value)];
+  const given = rawParts.slice(rawParts.indexOf("run") + 1).map(String);
+  const scratchOnly = stripped.scratch !== undefined && !stdinExpanded.length && stdinFiles.every((f) => f === "/dev/null") && given.every(isLiteralShellWord) && !args.some((a) => a.startsWith("--env-file")) && !stripped.scratch.settings.some(leadsToAFile);
   return {
     name,
     args,
@@ -9956,7 +9991,9 @@ function resolveCommand(node) {
     ...stdoutFiles.length ? { stdoutFiles } : {},
     ...stdoutLast !== undefined ? { stdoutLast } : {},
     ...outputs.length === 1 && (outputs[0].operator === ">" || outputs[0].operator === ">|") ? { stdoutReplaced: wordValue(outputs[0].target) } : {},
-    ...inputs.length === 1 && inputs[0].operator === "<<" && inputs[0].heredocQuoted && (inputs[0].fileDescriptor === undefined || inputs[0].fileDescriptor === 0) ? { quotedHeredoc: String(inputs[0].content ?? "") } : {}
+    ...inputs.length === 1 && inputs[0].operator === "<<" && inputs[0].heredocQuoted && (inputs[0].fileDescriptor === undefined || inputs[0].fileDescriptor === 0) ? { quotedHeredoc: String(inputs[0].content ?? "") } : {},
+    ...scratchOnly ? { scratchWords: [...stripped.scratch.settings, name, ...args, ...stdinTexts].join(`
+`).replace(/\w+/g, (w) => stripped.scratch.names.includes(w) ? "DATABASE_URL" : w) } : {}
   };
 }
 function wordValue(word) {
@@ -10471,7 +10508,7 @@ function commandsOf(ast, command) {
     if (node.__resolved)
       return node.__resolved;
     const resolved = resolveCommand(node);
-    const cmd = resolved && withSnowCommandFirst(resolved);
+    const cmd = resolved && snowparkAsSql(withSnowCommandFirst(resolved));
     if (cmd && NESTED_COMMAND_NODES.has(node))
       nested.push([node, cmd]);
     return cmd;
@@ -14622,10 +14659,10 @@ function placeText(place) {
   return `near line ${place.line} of ${name}`;
 }
 function interpreterDbFix(name) {
-  return `The guard reads SQL only from psql and snow sql, so ${name} code that writes to a database or sends data out of one takes a card wherever it connects, a scratch Postgres in this container included. For a scratch Postgres, run the SQL with ${SCRATCH_PG} psql <db> -c '<sql>': it runs without approval only when the helper finds its own scratch cluster running on the port it recorded (it checks before connecting, and refuses otherwise) and the SQL holds no backslash. For any other database, run it through psql or snow sql with the host or connection written out, so the guard can check where it goes.`;
+  return `The guard reads SQL only from psql and snow sql, so ${name} code that writes to a database or sends data out of one takes a card wherever it connects. For a scratch Postgres in this container, start the program with ${SCRATCH_PG} run <db> -- <command>, with every word written out and nothing piped in: it gets that database's address and no other login, so its SQL needs no approval. Single statements run with ${SCRATCH_PG} psql <db> -c '<sql>'. For any other database, run the SQL through psql or snow sql with the host or connection written out, so the guard can check where it goes.`;
 }
 function interpreterDbCardNote(name) {
-  return `${name} code that reaches a database takes a card even against a scratch Postgres. ${SCRATCH_PG} psql <db> -c '<sql>' runs without one only against the helper's own running scratch cluster, which it checks first, and only for SQL with no backslash.`;
+  return `${name} code that reaches a database takes a card even against a scratch Postgres, unless ${SCRATCH_PG} run <db> -- <command> starts it.`;
 }
 function interpreterDbReason(cmd) {
   return interpreterDbVerdict(cmd).reason;
@@ -15294,8 +15331,9 @@ var SNOW_COPY_BARE_OPTIONS = new Set([
   "--silent",
   "--enhanced-exit-codes"
 ]);
-function snowOperands(args) {
+function snowWords(args) {
   const operands = [];
+  const options = [];
   for (let i = 0;i < args.length; i++) {
     const a = args[i];
     if (a === "--") {
@@ -15307,20 +15345,31 @@ function snowOperands(args) {
       continue;
     }
     const name = a.startsWith("--") ? a.split("=")[0] : a.slice(0, 2);
+    options.push(a);
     if (SNOW_COPY_BARE_OPTIONS.has(name) && name === a)
       continue;
     if (!SNOW_COPY_VALUE_OPTIONS.has(name))
       return null;
     if (name === a)
-      i++;
+      options.push(...args.slice(++i, i + 1));
   }
-  return operands;
+  return { operands, options };
+}
+function snowparkAsSql(cmd) {
+  if (cmd.name !== "snow" || cmd.args[0] !== "snowpark" || cmd.args[1] !== "execute")
+    return cmd;
+  const words = snowWords(cmd.args.slice(2));
+  const [kind = "", text] = words?.operands ?? [];
+  if (!words || words.operands.length !== 2 || !/^(?:procedure|function)$/i.test(kind))
+    return cmd;
+  const statement = `${kind.toLowerCase() === "procedure" ? "call" : "select"} ${text}`;
+  return { ...cmd, args: ["sql", "-q", statement, ...words.options], argsAreValues: true };
 }
 function snowCommandReason(args) {
   const [group, sub] = args;
   const onStage = (p) => !!p && /^(?:@|snow:\/\/)/.test(p);
   if ((group === "stage" || group === "git") && sub === "copy") {
-    const operands = snowOperands(args.slice(2));
+    const operands = snowWords(args.slice(2))?.operands;
     if (!operands || operands.length !== 2)
       return `snow ${group} copy takes options the guard doesn't read, so which way it copies can't be told: ${SQL_WRITE}.`;
     const [from, to] = operands;
@@ -15335,8 +15384,8 @@ function snowCommandReason(args) {
   if (group === "stage" && ["create", "drop", "remove"].includes(sub) || group === "git" && ["setup", "drop", "fetch"].includes(sub) || group === "object" && ["create", "drop"].includes(sub)) {
     return `snow ${group} ${sub} changes a Snowflake object: ${SQL_WRITE}.`;
   }
-  if (group === "snowpark" && sub === "execute" && !/^function$/i.test(snowOperands(args.slice(2))?.[0] ?? ""))
-    return `snow snowpark execute calls a procedure, whose statements the guard can't see: ${SQL_WRITE}.`;
+  if (group === "snowpark" && sub === "execute")
+    return `snow snowpark execute has words the guard doesn't read, so what it calls can't be told: ${SQL_WRITE}.`;
   return null;
 }
 function writeTarget(statement) {
@@ -16956,10 +17005,8 @@ function snowHold(cmd) {
     const [group = "", verb, kind = ""] = cmd.args;
     if (group.startsWith("-") || /^(?:stage|git)$/.test(group) && verb === "execute")
       return "unread";
-    if (group === "snowpark" && verb === "execute") {
-      const [, call, ...more] = snowOperands(cmd.args.slice(2)) ?? [];
-      return call !== undefined && !more.length && inDev("procedure", snowObjectParts(call.split("(")[0].trim())) ? null : "approve";
-    }
+    if (group === "snowpark" && verb === "execute")
+      return "approve";
     if (!/^(?:drop|remove)$/.test(verb))
       return null;
     const object = group === "object";
@@ -17086,15 +17133,19 @@ var REMOTE_SERVER = /(?<![\w.-])([\w.-]{1,253}\.(?:supabase\.(?:co|com)|render\.
 function namesProductionVariable(text) {
   return (text.match(/(?<!\w)[A-Z0-9_]{4,80}(?!\w)/g) ?? []).some((w) => /(?:^|_)PROD(?:UCTION)?(?:_|$)/.test(w) && /URL|URI|DSN|PG|POSTGRES|DATABASE|DB|HOST|CONN/.test(w));
 }
+var WRITTEN_PASSWORD = /:\/\/[^\s'"`/@:]*:[^\s'"`/@${}]+@|(?:[Pp]ass(?:word|wd)?|PASS(?:WORD|WD)?|[Pp]wd|PWD)['"]?\s*[:=]\s*(?:[^\n;,]{0,120}?(?:\|\||\?\?|\bor\b)\s*|[\w.]+\(\s*['"`]\w+['"`]\s*,\s*)?['"`][^'"`$\s{]|\bpassword\s*=\s*[^\s'"`${}()[\],]+(?=['"`]|\s+\w+\s*=)/;
 function codeHold(cmd) {
   const { code, sql } = interpreterSql(cmd) ?? { code: "", sql: [] };
   const scope = currentDevScope();
   const line = cmd.script?.command ?? cmd.raw;
-  const named = [code, cmd.raw, ...cmd.env ?? [], ...[...line.matchAll(/(?:^|[\s;&])(?:export\s+)?\w+=\S+/g)].map((m) => m[0])].join(`
+  const piped = cmd.pipedInput ?? (cmd.pos === undefined ? undefined : cmd.script?.pipedInto.get(cmd.pos));
+  const onScratch = piped ? undefined : cmd.scratchWords;
+  const named = onScratch ?? [code, cmd.raw, ...cmd.env ?? [], ...[...line.matchAll(/(?:^|[\s;&])(?:export\s+)?\w+=\S+/g)].map((m) => m[0])].join(`
 `);
   const connections = [...named.matchAll(/(?:\s-c|['"]-c|--connection|\bconnection(?:_name)?)\W{1,6}([\w.-]+)/g)].map((m) => m[1]).filter((c) => snowConnectionSection(c) !== null && !scope?.snowflake.find((e) => e.connection === c)?.login);
   const listed = new Set(scope?.render?.resources ?? []);
-  const hosts = [...named.matchAll(REMOTE_SERVER)].map((m) => m[1] ?? m[2] ?? m[3]).filter((h) => !isListedPgHost(h, [...listed]) && !/\.(?:local|internal|localhost|test)$/i.test(h));
+  const hosts = [...(onScratch !== undefined && WRITTEN_PASSWORD.test(code) ? `${named}
+${code}` : named).matchAll(REMOTE_SERVER)].map((m) => m[1] ?? m[2] ?? m[3]).filter((h) => !isListedPgHost(h, [...listed]) && !/\.(?:local|internal|localhost|test)$/i.test(h));
   if (!connections.length && !hosts.length && !namesProductionVariable(named))
     return null;
   const dev = new Set(scope?.snowflake.flatMap((e) => e.databases.map((d) => d.toUpperCase())));

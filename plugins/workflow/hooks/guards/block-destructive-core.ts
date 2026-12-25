@@ -86,6 +86,7 @@ export interface ResolvedCommand {
     expandAs?: ResolvedCommand[] | null; // inside `$(…)`: the views its words expand in; null past the cap, so they're unknown
     snowConfigFile?: string;    // a snow step's --config-file, taken off its args: connections then come from that file
     script?: ScriptContext;     // what the whole command line shows, shared by its commands
+    scratchWords?: string;      // the words of a command `scratch-pg run` starts, when nothing on the line can hand it another login
 }
 
 /** Facts about the whole command line that a single step's checks need. */
@@ -3194,16 +3195,19 @@ function splitEnvString(text: string): string[] | null {
  * assignments and `env -C` directory picked up on the way. Shared by the top-level resolver and by the commands
  * xargs and find -exec run, so a wrapper is unwrapped the same way wherever it appears.
  */
-export function stripWrappers(word: string, rest: string[]): { name: string; args: string[]; env: string[]; chdir?: string } {
+export function stripWrappers(word: string, rest: string[]): { name: string; args: string[]; env: string[]; chdir?: string; scratch?: ScratchRun } {
     let name = commandName(word);
     let args = rest;
     let chdir: string | undefined;
+    let scratch: ScratchRun | undefined;
     const env: string[] = [];
     // Resolve through wrapper commands
-    while (WRAPPERS.has(name) && args.length > 0) {
-        let skip = 0;
+    while ((WRAPPERS.has(name) || scratchRunWords(name, args) > 0) && args.length > 0) {
+        let skip = scratchRunWords(name, args);
 
-        if (name === 'sudo') {
+        if (skip > 0) {
+            scratch = scratchRunOptions(args.slice(args.indexOf('run') + 1, skip - 1));
+        } else if (name === 'sudo') {
             // Skip flags. A short option (or cluster such as `-nu`) ending in a value-taking letter consumes the next
             // word; `--opt=value` forms are one word.
             while (skip < args.length && args[skip].startsWith('-') && args[skip] !== '--') {
@@ -3301,10 +3305,45 @@ export function stripWrappers(word: string, rest: string[]): { name: string; arg
 
         if (skip >= args.length) break;
 
+        // These can put a login back into the environment scratch-pg emptied.
+        if (/^(?:sudo|env|onecli)$/.test(name)) scratch = undefined;
         name = commandName(args[skip]);
         args = args.slice(skip + 1);
     }
-    return { name, args, env, ...(chdir !== undefined ? { chdir } : {}) };
+    return { name, args, env, ...(chdir !== undefined ? { chdir } : {}), ...(scratch ? { scratch } : {}) };
+}
+
+/** How many of `args` stand before the command in `scratch-pg run <db> [options] -- <command>`, 0 for any other command. The tool may be named by a variable or started by a shell. */
+function scratchRunWords(name: string, args: string[]): number {
+    const isTool = (word: string) => /^(?:scratch-pg|\$\{?\w+\}?)$/.test(commandName(word));
+    const run = SHELLS.has(name) ? args.findIndex((a, i) => i > 0 && a === 'run' && isTool(args[i - 1])) : isTool(name) && args[0] === 'run' ? 0 : -1;
+    // With -c the shell runs a text, and these words are only its arguments.
+    if (run < 0 || (SHELLS.has(name) && args.slice(0, run).some(a => /^-\w*c/.test(a)))) return 0;
+    const split = args.indexOf('--', run);
+    return split > run + 1 ? split + 1 : 0;
+}
+
+/** What `scratch-pg run` hands its program: plain settings, and names that hold the scratch database's address. */
+interface ScratchRun { settings: string[]; names: string[] }
+
+/** Whether a setting names a file or folder that can hold a login: any path but one under /tmp. A URL on this machine is none. */
+function leadsToAFile(setting: string): boolean {
+    const value = setting.slice(setting.indexOf('=') + 1).replace(/^[a-z][a-z0-9+.-]*:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)\S*$/, '');
+    return value.includes('/') && !/^\/tmp\/(?!.*\.\.)/.test(value);
+}
+
+/** Read from the words between `run` and `--`; undefined when they aren't a form the tool takes. */
+function scratchRunOptions(words: string[]): ScratchRun | undefined {
+    const [db, ...options] = words;
+    if (!/^[A-Za-z_]\w*$/.test(db)) return undefined;
+    const run: ScratchRun = { settings: [], names: [] };
+    for (let i = 0; i < options.length; i += 2) {
+        const value = options[i + 1] ?? '';
+        if (options[i] === '--set' && /^\w+=/.test(value)) run.settings.push(value);
+        else if (options[i] === '--as' && /^\w+$/.test(value)) run.names.push(value);
+        else return undefined;
+    }
+    return run;
 }
 
 const BRACE_EXPANSION_MAX = 1024;
@@ -3429,6 +3468,10 @@ export function resolveCommand(node: any): ResolvedCommand | null {
 
     // Reconstruct raw text for error messages
     const rawParts = [node.name.text || node.name.value, ...(node.suffix || []).map((s: any) => s.text || s.value)];
+    // A word the shell expands could carry a login past scratch-pg, and so could input or a file of settings.
+    const given = rawParts.slice(rawParts.indexOf('run') + 1).map(String);
+    const scratchOnly = stripped.scratch !== undefined && !stdinExpanded.length && stdinFiles.every(f => f === '/dev/null')
+        && given.every(isLiteralShellWord) && !args.some(a => a.startsWith('--env-file')) && !stripped.scratch.settings.some(leadsToAFile);
 
     return {
         name,
@@ -3446,6 +3489,8 @@ export function resolveCommand(node: any): ResolvedCommand | null {
         ...(outputs.length === 1 && (outputs[0].operator === '>' || outputs[0].operator === '>|') ? { stdoutReplaced: wordValue(outputs[0].target) } : {}),
         ...(inputs.length === 1 && inputs[0].operator === '<<' && inputs[0].heredocQuoted && (inputs[0].fileDescriptor === undefined || inputs[0].fileDescriptor === 0)
             ? { quotedHeredoc: String(inputs[0].content ?? '') } : {}),
+        // A name that --as gives holds the scratch address, whatever it is called.
+        ...(scratchOnly ? { scratchWords: [...stripped.scratch!.settings, name, ...args, ...stdinTexts].join('\n').replace(/\w+/g, w => stripped.scratch!.names.includes(w) ? 'DATABASE_URL' : w) } : {}),
     };
 }
 
@@ -3931,7 +3976,7 @@ function commandsOf(ast: any, command: string): ResolvedCommand[] {
     const commands = nodes.map(node => {
         if (node.__resolved) return node.__resolved as ResolvedCommand;
         const resolved = resolveCommand(node);
-        const cmd = resolved && withSnowCommandFirst(resolved);
+        const cmd = resolved && snowparkAsSql(withSnowCommandFirst(resolved));
         if (cmd && NESTED_COMMAND_NODES.has(node)) nested.push([node, cmd]);
         return cmd;
     }).filter((c): c is ResolvedCommand => c !== null);
@@ -8479,12 +8524,12 @@ function placeText(place: CodePlace): string {
  * takes a card whatever it connects to: its connections can't be read, and nothing here can stop it opening another.
  */
 export function interpreterDbFix(name: string): string {
-    return `The guard reads SQL only from psql and snow sql, so ${name} code that writes to a database or sends data out of one takes a card wherever it connects, a scratch Postgres in this container included. For a scratch Postgres, run the SQL with ${SCRATCH_PG} psql <db> -c '<sql>': it runs without approval only when the helper finds its own scratch cluster running on the port it recorded (it checks before connecting, and refuses otherwise) and the SQL holds no backslash. For any other database, run it through psql or snow sql with the host or connection written out, so the guard can check where it goes.`;
+    return `The guard reads SQL only from psql and snow sql, so ${name} code that writes to a database or sends data out of one takes a card wherever it connects. For a scratch Postgres in this container, start the program with ${SCRATCH_PG} run <db> -- <command>, with every word written out and nothing piped in: it gets that database's address and no other login, so its SQL needs no approval. Single statements run with ${SCRATCH_PG} psql <db> -c '<sql>'. For any other database, run the SQL through psql or snow sql with the host or connection written out, so the guard can check where it goes.`;
 }
 
 /** The card's shorter form of interpreterDbFix, added only when the rest of the card fits and it fits whole. */
 function interpreterDbCardNote(name: string): string {
-    return `${name} code that reaches a database takes a card even against a scratch Postgres. ${SCRATCH_PG} psql <db> -c '<sql>' runs without one only against the helper's own running scratch cluster, which it checks first, and only for SQL with no backslash.`;
+    return `${name} code that reaches a database takes a card even against a scratch Postgres, unless ${SCRATCH_PG} run <db> -- <command> starts it.`;
 }
 
 /** Why an interpreter step that reaches a database needs approval, or null when it reaches none or only reads. */
@@ -9132,27 +9177,39 @@ const SNOW_COPY_BARE_OPTIONS = new Set(['--overwrite', '--no-overwrite', '--recu
     '--oauth-enable-refresh-tokens', '--oauth-enable-single-use-refresh-tokens', '--client-store-temporary-credential',
     '--server-session-keep-alive', '--verbose', '-v', '--debug', '--silent', '--enhanced-exit-codes']);
 
-/** The words of such a command past its options; null when an option is one the reference doesn't list. */
-function snowOperands(args: string[]): string[] | null {
+/** The words of such a command, its options apart; null when an option is one the reference doesn't list. */
+function snowWords(args: string[]): { operands: string[]; options: string[] } | null {
     const operands: string[] = [];
+    const options: string[] = [];
     for (let i = 0; i < args.length; i++) {
         const a = args[i];
         if (a === '--') { operands.push(...args.slice(i + 1)); break; }
         if (!a.startsWith('-') || a === '-') { operands.push(a); continue; }
         const name = a.startsWith('--') ? a.split('=')[0] : a.slice(0, 2);
+        options.push(a);
         if (SNOW_COPY_BARE_OPTIONS.has(name) && name === a) continue;
         if (!SNOW_COPY_VALUE_OPTIONS.has(name)) return null;
         // -cprod and --connection=prod carry their value; otherwise it is the next word.
-        if (name === a) i++;
+        if (name === a) options.push(...args.slice(++i, i + 1));
     }
-    return operands;
+    return { operands, options };
+}
+
+/** `snow snowpark execute procedure|function <text>` as the `snow sql` step it is: the CLI runs `call <text>` or `select <text>`, every statement in it. */
+function snowparkAsSql(cmd: ResolvedCommand): ResolvedCommand {
+    if (cmd.name !== 'snow' || cmd.args[0] !== 'snowpark' || cmd.args[1] !== 'execute') return cmd;
+    const words = snowWords(cmd.args.slice(2));
+    const [kind = '', text] = words?.operands ?? [];
+    if (!words || words.operands.length !== 2 || !/^(?:procedure|function)$/i.test(kind)) return cmd;
+    const statement = `${kind.toLowerCase() === 'procedure' ? 'call' : 'select'} ${text}`;
+    return { ...cmd, args: ['sql', '-q', statement, ...words.options], argsAreValues: true };
 }
 
 function snowCommandReason(args: string[]): string | null {
     const [group, sub] = args;
     const onStage = (p: string | undefined) => !!p && /^(?:@|snow:\/\/)/.test(p);
     if ((group === 'stage' || group === 'git') && sub === 'copy') {
-        const operands = snowOperands(args.slice(2));
+        const operands = snowWords(args.slice(2))?.operands;
         if (!operands || operands.length !== 2) return `snow ${group} copy takes options the guard doesn't read, so which way it copies can't be told: ${SQL_WRITE}.`;
         const [from, to] = operands;
         if (onStage(to)) return `snow ${group} copy writes to a stage: ${SQL_WRITE}.`;
@@ -9163,7 +9220,7 @@ function snowCommandReason(args: string[]): string | null {
     if ((group === 'stage' && ['create', 'drop', 'remove'].includes(sub)) || (group === 'git' && ['setup', 'drop', 'fetch'].includes(sub)) || (group === 'object' && ['create', 'drop'].includes(sub))) {
         return `snow ${group} ${sub} changes a Snowflake object: ${SQL_WRITE}.`;
     }
-    if (group === 'snowpark' && sub === 'execute' && !/^function$/i.test(snowOperands(args.slice(2))?.[0] ?? '')) return `snow snowpark execute calls a procedure, whose statements the guard can't see: ${SQL_WRITE}.`;
+    if (group === 'snowpark' && sub === 'execute') return `snow snowpark execute has words the guard doesn't read, so what it calls can't be told: ${SQL_WRITE}.`;
     return null;
 }
 
@@ -10934,10 +10991,7 @@ function snowHold(cmd: ResolvedCommand): Hold {
         const [group = '', verb, kind = ''] = cmd.args;
         // An option before the command, or a script run from a stage or repository: the guard sees neither the login nor the SQL.
         if (group.startsWith('-') || (/^(?:stage|git)$/.test(group) && verb === 'execute')) return 'unread';
-        if (group === 'snowpark' && verb === 'execute') {
-            const [, call, ...more] = snowOperands(cmd.args.slice(2)) ?? [];
-            return call !== undefined && !more.length && inDev('procedure', snowObjectParts(call.split('(')[0].trim())) ? null : 'approve';
-        }
+        if (group === 'snowpark' && verb === 'execute') return 'approve';
         if (!/^(?:drop|remove)$/.test(verb)) return null;
         const object = group === 'object';
         if (object && /^(?:view|function|procedure)$/.test(kind)) return null;
@@ -11075,16 +11129,23 @@ function namesProductionVariable(text: string): boolean {
     return (text.match(/(?<!\w)[A-Z0-9_]{4,80}(?!\w)/g) ?? []).some(w => /(?:^|_)PROD(?:UCTION)?(?:_|$)/.test(w) && /URL|URI|DSN|PG|POSTGRES|DATABASE|DB|HOST|CONN/.test(w));
 }
 
+// A password written out: in an address, as a setting's quoted value or the fallback for one, or in a connection string.
+const WRITTEN_PASSWORD = /:\/\/[^\s'"`/@:]*:[^\s'"`/@${}]+@|(?:[Pp]ass(?:word|wd)?|PASS(?:WORD|WD)?|[Pp]wd|PWD)['"]?\s*[:=]\s*(?:[^\n;,]{0,120}?(?:\|\||\?\?|\bor\b)\s*|[\w.]+\(\s*['"`]\w+['"`]\s*,\s*)?['"`][^'"`$\s{]|\bpassword\s*=\s*[^\s'"`${}()[\],]+(?=['"`]|\s+\w+\s*=)/;
+
 /** Interpreter code is held only when it, or the line that starts it, names a production database and spells out SQL that destroys data or gives access. */
 function codeHold(cmd: ResolvedCommand): Hold {
     const { code, sql } = interpreterSql(cmd) ?? { code: '', sql: [] };
     const scope = currentDevScope();
     const line = cmd.script?.command ?? cmd.raw;
-    const named = [code, cmd.raw, ...(cmd.env ?? []), ...[...line.matchAll(/(?:^|[\s;&])(?:export\s+)?\w+=\S+/g)].map(m => m[0])].join('\n');
+    // What scratch-pg run starts has the scratch database's address and no login, so only what the line spells out can
+    // lead elsewhere, or a server the code names beside a password of its own.
+    const piped = cmd.pipedInput ?? (cmd.pos === undefined ? undefined : cmd.script?.pipedInto.get(cmd.pos));
+    const onScratch = piped ? undefined : cmd.scratchWords;
+    const named = onScratch ?? [code, cmd.raw, ...(cmd.env ?? []), ...[...line.matchAll(/(?:^|[\s;&])(?:export\s+)?\w+=\S+/g)].map(m => m[0])].join('\n');
     const connections = [...named.matchAll(/(?:\s-c|['"]-c|--connection|\bconnection(?:_name)?)\W{1,6}([\w.-]+)/g)].map(m => m[1])
         .filter(c => snowConnectionSection(c) !== null && !scope?.snowflake.find(e => e.connection === c)?.login);
     const listed = new Set(scope?.render?.resources ?? []);
-    const hosts = [...named.matchAll(REMOTE_SERVER)].map(m => m[1] ?? m[2] ?? m[3]).filter(h => !isListedPgHost(h, [...listed]) && !/\.(?:local|internal|localhost|test)$/i.test(h));
+    const hosts = [...(onScratch !== undefined && WRITTEN_PASSWORD.test(code) ? `${named}\n${code}` : named).matchAll(REMOTE_SERVER)].map(m => m[1] ?? m[2] ?? m[3]).filter(h => !isListedPgHost(h, [...listed]) && !/\.(?:local|internal|localhost|test)$/i.test(h));
     if (!connections.length && !hosts.length && !namesProductionVariable(named)) return null;
     const dev = new Set(scope?.snowflake.flatMap(e => e.databases.map(d => d.toUpperCase())));
     // A statement naming no table is a word the code looks for, not SQL it runs.
