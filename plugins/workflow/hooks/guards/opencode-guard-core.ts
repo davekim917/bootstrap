@@ -15,7 +15,7 @@ import {
   runSendGateAsync,
   IS_NANOCLAW,
 } from './block-destructive-core';
-import { evaluateEmailSend, evaluateEmailToolCall } from './email-gate-core';
+import { EMAIL_NO_ANSWER, evaluateEmailSend, evaluateEmailToolCall } from './email-gate-core';
 import * as emailCore from './email-gate-core';
 import {
   checkEditProtection,
@@ -234,7 +234,7 @@ export async function gateBashOrThrow(command: string, cwd?: string): Promise<vo
       const detail =
         decision === 'denied'
           ? 'Cancelled by user. Do not retry — acknowledge briefly.'
-          : 'Timed out waiting for admin approval. Do not retry — ask the user.';
+          : EMAIL_NO_ANSWER;
       throw new Error(`BLOCKED: ${reason} — ${detail}`);
     }
   }
@@ -267,7 +267,7 @@ export async function gateNativeEmailToolOrThrow(
   if (decision === 'approved') return true;
   const detail = decision === 'denied'
     ? 'Cancelled by user. Do not retry — acknowledge briefly.'
-    : 'Timed out waiting for admin approval. Do not retry — ask the user.';
+    : EMAIL_NO_ANSWER;
   throw new Error(`BLOCKED: ${reason} — ${detail}`);
 }
 

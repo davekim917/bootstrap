@@ -209,6 +209,15 @@ export interface DraftBinding {
 /** What the host is told about leaving the command off the card. */
 export type EmailCard = Pick<EmailGateVerdict, 'pureSend' | 'fullSummary' | 'wholeEmail'>;
 
+/**
+ * What an agent reads when its email got no answer in time. True whether the host keeps the card open after the hook
+ * stops waiting or closes it with the hook, since the hook can't tell which.
+ */
+export const EMAIL_NO_ANSWER =
+    "No answer came in time, so this email has not been sent. Don't retry, don't send it another way, and don't ask the person again. " +
+    'If its card is still open, a message here will say so, and another will bring the answer. ' +
+    'If no message comes, the card has closed: say in your reply that the email was not sent.';
+
 /** The card title, body and fields a gated send's approval request carries; the body falls back to the title. */
 export function emailGateFields(verdict: EmailGateVerdict): { label: string; summary: string; card: EmailCard } {
     const label = verdict.label ?? verdict.reason ?? 'Outbound email send requires approval.';

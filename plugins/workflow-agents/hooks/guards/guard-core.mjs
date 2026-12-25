@@ -5430,6 +5430,7 @@ function sendsNothing(fullCommand) {
   }
   return null;
 }
+var EMAIL_NO_ANSWER = "No answer came in time, so this email has not been sent. Don't retry, don't send it another way, and don't ask the person again. " + "If its card is still open, a message here will say so, and another will bring the answer. " + "If no message comes, the card has closed: say in your reply that the email was not sent.";
 function emailGateFields(verdict) {
   const label = verdict.label ?? verdict.reason ?? "Outbound email send requires approval.";
   return {
@@ -20629,6 +20630,7 @@ export {
   EDIT_TOOLS,
   EMAIL_BYPASS_FLAGS,
   EMAIL_GATE_ACTION,
+  EMAIL_NO_ANSWER,
   FORMATTED_WRAPPER,
   GATE_CLAIM_DIR,
   GATE_DIR,

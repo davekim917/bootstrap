@@ -347,6 +347,17 @@ describe('test_oc_dispatch_action_per_gate', () => {
     }
   }
 
+  test('an email with no answer in time gets its own text, and every other gate keeps the one it had', async () => {
+    const noAnswer = "No answer came in time, so this email has not been sent. Don't retry, don't send it another way, and don't ask the person again. If its card is still open, a message here will say so, and another will bring the answer. If no message comes, the card has closed: say in your reply that the email was not sent.";
+    const { runBash, runTool } = await loadEntrypoint('timeout');
+    await expect(runBash(CARDED_EMAIL_SEND)).rejects.toThrow(` — ${noAnswer}`);
+    await expect(runTool('gmail_send_email', { to: 'pat@example.com', body: 'Hi' })).rejects.toThrow(` — ${noAnswer}`);
+    await expect(runBash('terraform destroy')).rejects.toThrow(' — Timed out waiting for user approval. Do not retry.');
+    await withSendScope({ slack: { workgroups: ['acme'] } }, 'acme', async () => {
+      await expect(runBash(SLACK_POST)).rejects.toThrow(' — Timed out waiting for admin approval. Do not retry — ask the user.');
+    });
+  });
+
   test('OpenCode 2 routes a nested Slack post through the send gate', async () => {
     await withSendScope({ slack: { workgroups: ['acme'] } }, 'acme', async () => {
       const { dispatch, stagedActions, stagedSendParts } = await loadV2('denied');

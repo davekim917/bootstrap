@@ -13,7 +13,7 @@
       "name": "bootstrap-workflow",
       "source": "./plugins/workflow",
       "description": "One team delivery skill with seven steps, proportional independent review, and bounded safe publication.",
-      "version": "6.5.0"
+      "version": "6.5.1"
     },
     {
       "name": "bootstrap-orchestrate",

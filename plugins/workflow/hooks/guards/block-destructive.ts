@@ -30,7 +30,7 @@ import {
     runNanoclawGate,
     runSendGate,
 } from './block-destructive-core';
-import { evaluateEmailSend, evaluateEmailToolCall, type AccountBinding, type DraftBinding, type EmailCard } from './email-gate-core';
+import { EMAIL_NO_ANSWER, evaluateEmailSend, evaluateEmailToolCall, type AccountBinding, type DraftBinding, type EmailCard } from './email-gate-core';
 
 interface GuardToolInput extends ToolUseInput {
     tool_input: {
@@ -62,10 +62,10 @@ function ask(reason: string): never {
     process.exit(0);
 }
 
-function deniedDetail(decision: 'denied' | 'timeout'): string {
+function deniedDetail(decision: 'denied' | 'timeout', noAnswer = 'Timed out waiting for user approval. Do not retry.'): string {
     return decision === 'denied'
         ? 'Cancelled by user. Do not retry; acknowledge the cancellation briefly.'
-        : 'Timed out waiting for user approval. Do not retry.';
+        : noAnswer;
 }
 
 function emailReason(command: string, cwd?: string): { action: 'allow' } | {
@@ -120,7 +120,7 @@ function main(): void {
                 { wholeEmail: nativeEmail.wholeEmail },
             );
             if (decision !== 'approved') {
-                block(`${reason} — ${deniedDetail(decision)}`, reason);
+                block(`${reason} — ${deniedDetail(decision, EMAIL_NO_ANSWER)}`, reason);
             }
             process.exit(0);
         }
@@ -204,7 +204,7 @@ function main(): void {
             const decision = runEmailGate(command, email.reason, undefined, email.summary, undefined, email.card,
                 binding || email.account ? { binding, account: email.account, onChanged: (refusal) => block(refusal, email.reason) } : undefined);
             if (decision !== 'approved') {
-                block(`${email.reason} — ${deniedDetail(decision)}`, email.reason);
+                block(`${email.reason} — ${deniedDetail(decision, EMAIL_NO_ANSWER)}`, email.reason);
             }
         }
 

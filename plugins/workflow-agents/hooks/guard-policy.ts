@@ -22,7 +22,7 @@ import {
     runSendGate,
     shellCwdOf,
 } from './guards/block-destructive-core';
-import { emailGateFields, evaluateEmailSend, evaluateEmailToolCall, type AccountBinding, type DraftBinding, type EmailCard } from './guards/email-gate-core';
+import { EMAIL_NO_ANSWER, emailGateFields, evaluateEmailSend, evaluateEmailToolCall, type AccountBinding, type DraftBinding, type EmailCard } from './guards/email-gate-core';
 import { checkEditProtection, EDIT_TOOLS, editRefusal } from './guards/file-protection-core';
 
 export const SHELL_TOOLS = new Set(['exec_command', 'local_shell_call', 'shell', 'Bash']);
@@ -96,10 +96,10 @@ function deny(reason: string | undefined, fallback: string): Verdict {
     return { action: 'deny', reason: prefixed(reason, fallback) };
 }
 
-function deniedDetail(decision: 'denied' | 'timeout'): string {
+function deniedDetail(decision: 'denied' | 'timeout', noAnswer = 'Timed out waiting for user approval. Do not retry.'): string {
     return decision === 'denied'
         ? 'Cancelled by user. Do not retry; acknowledge the cancellation briefly.'
-        : 'Timed out waiting for user approval. Do not retry.';
+        : noAnswer;
 }
 
 export function emailReason(command: string, cwd?: string): { action: 'allow' } | {
@@ -173,7 +173,7 @@ function decide(input: ToolCall, handoff: string): Verdict {
                 return deny(`${reason} — could not stage the NanoClaw approval request.`, reason);
             }
             if (decision !== 'approved') {
-                return deny(`${reason} — ${deniedDetail(decision)}`, reason);
+                return deny(`${reason} — ${deniedDetail(decision, EMAIL_NO_ANSWER)}`, reason);
             }
             return ALLOW;
         }
@@ -280,7 +280,7 @@ function decide(input: ToolCall, handoff: string): Verdict {
                 return deny(`${email.reason} — could not stage the NanoClaw approval request.`, email.reason);
             }
             if (decision !== 'approved') {
-                return deny(`${email.reason} — ${deniedDetail(decision)}`, email.reason);
+                return deny(`${email.reason} — ${deniedDetail(decision, EMAIL_NO_ANSWER)}`, email.reason);
             }
         }
 
