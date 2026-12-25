@@ -9683,10 +9683,13 @@ function stripWrappers(word, rest) {
   let name = commandName(word);
   let args = rest;
   let chdir;
+  let scratch;
   const env = [];
-  while (WRAPPERS.has(name) && args.length > 0) {
-    let skip = 0;
-    if (name === "sudo") {
+  while ((WRAPPERS.has(name) || scratchRunWords(name, args) > 0) && args.length > 0) {
+    let skip = scratchRunWords(name, args);
+    if (skip > 0) {
+      scratch = scratchRunSettings(args.slice(args.indexOf("run") + 1, skip - 1));
+    } else if (name === "sudo") {
       while (skip < args.length && args[skip].startsWith("-") && args[skip] !== "--") {
         const dir = sudoChdir(args[skip], args[skip + 1]);
         if (dir !== undefined)
@@ -9783,10 +9786,30 @@ function stripWrappers(word, rest) {
     }
     if (skip >= args.length)
       break;
+    if (/^(?:sudo|env|onecli)$/.test(name))
+      scratch = undefined;
     name = commandName(args[skip]);
     args = args.slice(skip + 1);
   }
-  return { name, args, env, ...chdir !== undefined ? { chdir } : {} };
+  return { name, args, env, ...chdir !== undefined ? { chdir } : {}, ...scratch ? { scratch } : {} };
+}
+function scratchRunWords(name, args) {
+  const [tool, at] = SHELLS.has(name) ? [commandName(args[0] ?? ""), 1] : [name, 0];
+  const split = args.indexOf("--");
+  return /^(?:scratch-pg|\$\{?\w+\}?)$/.test(tool) && args[at] === "run" && split > at + 1 ? split + 1 : 0;
+}
+function scratchRunSettings(words) {
+  const [db, ...options] = words;
+  if (!/^[A-Za-z_]\w*$/.test(db))
+    return;
+  const settings = [];
+  for (let i = 0;i < options.length; i += 2) {
+    if (options[i] === "--set" && options[i + 1] !== undefined)
+      settings.push(options[i + 1]);
+    else if (options[i] !== "--as" || !/^\w+$/.test(options[i + 1] ?? ""))
+      return;
+  }
+  return settings;
 }
 var BRACE_EXPANSION_MAX = 1024;
 function braceExpand(text) {
@@ -9939,6 +9962,8 @@ function resolveCommand(node) {
       stdinFiles.push(wordValue(r.target));
   }
   const rawParts = [node.name.text || node.name.value, ...(node.suffix || []).map((s) => s.text || s.value)];
+  const given = rawParts.slice(rawParts.indexOf("run") + 1).map(String);
+  const scratchOnly = stripped.scratch !== undefined && !stdinExpanded.length && !stdinFiles.length && given.every(isLiteralShellWord) && !given.some((w) => w.startsWith("--env-file"));
   return {
     name,
     args,
@@ -9953,7 +9978,9 @@ function resolveCommand(node) {
     ...stdoutFiles.length ? { stdoutFiles } : {},
     ...stdoutLast !== undefined ? { stdoutLast } : {},
     ...outputs.length === 1 && (outputs[0].operator === ">" || outputs[0].operator === ">|") ? { stdoutReplaced: wordValue(outputs[0].target) } : {},
-    ...inputs.length === 1 && inputs[0].operator === "<<" && inputs[0].heredocQuoted && (inputs[0].fileDescriptor === undefined || inputs[0].fileDescriptor === 0) ? { quotedHeredoc: String(inputs[0].content ?? "") } : {}
+    ...inputs.length === 1 && inputs[0].operator === "<<" && inputs[0].heredocQuoted && (inputs[0].fileDescriptor === undefined || inputs[0].fileDescriptor === 0) ? { quotedHeredoc: String(inputs[0].content ?? "") } : {},
+    ...scratchOnly ? { scratchWords: [...stripped.scratch, name, ...args, ...stdinTexts].join(`
+`) } : {}
   };
 }
 function wordValue(word) {
@@ -14619,10 +14646,10 @@ function placeText(place) {
   return `near line ${place.line} of ${name}`;
 }
 function interpreterDbFix(name) {
-  return `The guard reads SQL only from psql and snow sql, so ${name} code that writes to a database or sends data out of one takes a card wherever it connects, a scratch Postgres in this container included. For a scratch Postgres, run the SQL with ${SCRATCH_PG} psql <db> -c '<sql>': it runs without approval only when the helper finds its own scratch cluster running on the port it recorded (it checks before connecting, and refuses otherwise) and the SQL holds no backslash. For any other database, run it through psql or snow sql with the host or connection written out, so the guard can check where it goes.`;
+  return `The guard reads SQL only from psql and snow sql, so ${name} code that writes to a database or sends data out of one takes a card wherever it connects. For a scratch Postgres in this container, start the program with ${SCRATCH_PG} run <db> -- <command>, with every word written out and nothing piped in: it gets that database's address and no other login, so its SQL needs no approval. Single statements run with ${SCRATCH_PG} psql <db> -c '<sql>'. For any other database, run the SQL through psql or snow sql with the host or connection written out, so the guard can check where it goes.`;
 }
 function interpreterDbCardNote(name) {
-  return `${name} code that reaches a database takes a card even against a scratch Postgres. ${SCRATCH_PG} psql <db> -c '<sql>' runs without one only against the helper's own running scratch cluster, which it checks first, and only for SQL with no backslash.`;
+  return `${name} code that reaches a database takes a card even against a scratch Postgres, unless ${SCRATCH_PG} run <db> -- <command> starts it.`;
 }
 function interpreterDbReason(cmd) {
   return interpreterDbVerdict(cmd).reason;
@@ -17087,7 +17114,8 @@ function codeHold(cmd) {
   const { code, sql } = interpreterSql(cmd) ?? { code: "", sql: [] };
   const scope = currentDevScope();
   const line = cmd.script?.command ?? cmd.raw;
-  const named = [code, cmd.raw, ...cmd.env ?? [], ...[...line.matchAll(/(?:^|[\s;&])(?:export\s+)?\w+=\S+/g)].map((m) => m[0])].join(`
+  const piped = cmd.pipedInput ?? (cmd.pos === undefined ? undefined : cmd.script?.pipedInto.get(cmd.pos));
+  const named = cmd.scratchWords !== undefined && !piped ? cmd.scratchWords : [code, cmd.raw, ...cmd.env ?? [], ...[...line.matchAll(/(?:^|[\s;&])(?:export\s+)?\w+=\S+/g)].map((m) => m[0])].join(`
 `);
   const connections = [...named.matchAll(/(?:\s-c|['"]-c|--connection|\bconnection(?:_name)?)\W{1,6}([\w.-]+)/g)].map((m) => m[1]).filter((c) => snowConnectionSection(c) !== null && !scope?.snowflake.find((e) => e.connection === c)?.login);
   const listed = new Set(scope?.render?.resources ?? []);
