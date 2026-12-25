@@ -126,6 +126,14 @@ describe('a macro that builds its own drop statements', () => {
     });
 });
 
+test('the card for SQL handed to a macro names the statement and the dbt target', () => {
+    const command = `dbt run-operation run_query --target prod --args "{sql: 'drop table core.$T'}"`;
+    const card = describeGate(command, inProject(command).reason ?? '', project);
+    expect(card.label).toBe('Drop Snowflake table core.$T');
+    expect(card.summary).toContain('in the dbt target `prod`');
+    expect(card.summary).toContain('Database: dbt target `prod`');
+});
+
 describe('a macro written on the line', () => {
     const written = (body: string) => `cat > macros/zz_tmp.sql <<'EOF'\n${macro('zz_tmp', body)}EOF\ndbt run-operation zz_tmp 2>&1 | tail -3; git clean -n macros/zz_tmp.sql`;
 
