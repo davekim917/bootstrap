@@ -10348,7 +10348,7 @@ function innerGatedSteps(cmd, depth = 0) {
       const hold = gatedHold(step);
       if (hold)
         gated.push({ step: { ...step, pos: undefined }, reason: `${via} runs a command that needs approval. ${hold.reason}`, code: hold.code, moves: at, runtime: holdsFilled(step) || at?.some(holdsFilled) });
-      gated.push(...dbtValueSteps({ ...step, pos: undefined }).map((g) => ({ ...g, reason: `${via} runs a command that needs approval. ${g.reason}`, moves: at })));
+      gated.push(...dbtValueSteps({ ...step, pos: undefined }, via !== "git submodule foreach").map((g) => ({ ...g, reason: `${via} runs a command that needs approval. ${g.reason}`, moves: at })));
     }
   }
   return gated;
@@ -16469,7 +16469,7 @@ function yamlStrings(doc, seen = new Set) {
   seen.add(doc);
   return Object.entries(doc).flatMap(([key, value]) => [...key.includes(UNREAD_EXPANSION) ? [key] : [], ...yamlStrings(value, seen)]);
 }
-function dbtValueSteps(cmd) {
+function dbtValueSteps(cmd, fed = false) {
   const yaml = globalThis.Bun?.YAML;
   const dbt = dbtCommandOf(cmd);
   if (!yaml || !dbt || dbtSubcommand(dbt.args) !== "run-operation")
@@ -16479,7 +16479,7 @@ function dbtValueSteps(cmd) {
     const words = argumentWords(view);
     for (const { at, skip } of optionValuesAt("dbt", cmd.args, ["--args", "--vars"])) {
       const read = words[at] ? evalWord(words[at].word, view.script.view ??= viewShell(view.script.command), view.pos, false, true, cmd.expandAs ? undefined : UNREAD_EXPANSION) : { value: cmd.args[at], unresolved: [] };
-      const fills = cmd.pos === undefined && read.value.includes(FILLED);
+      const fills = fed && read.value.includes(FILLED);
       const text = (fills ? read.value.replaceAll(FILLED, UNREAD_EXPANSION) : read.value).slice(skip);
       const variable = read.unresolved.length === 1 ? /^\$\{?(\w+)\}?$/.exec(read.unresolved[0])?.[1] : undefined;
       let strings;
@@ -17214,7 +17214,8 @@ function dbtHold(cmd, reason, dirs, value) {
   const command = dbtSubcommand(cmd.args) ?? "";
   const login = dbtDevLogin(cmd);
   const placed = lastFlag(cmd.args, ["--project-dir"]) ?? process.env.DBT_PROJECT_DIR;
-  const targets = (dirs ?? []).filter((d) => placed ? existsSync2(join4(dbtProjectDir(cmd, d), "dbt_project.yml")) : dbtProjectRoot(d) !== null).map((d) => dbtTargetDatabase(cmd, d, !value));
+  const projects = (dirs ?? []).filter((d) => placed ? existsSync2(join4(dbtProjectDir(cmd, d), "dbt_project.yml")) : dbtProjectRoot(d) !== null);
+  const targets = projects.map((d) => dbtTargetDatabase(cmd, d, !value));
   const onDev = (t) => t !== null && devDatabasesOn(t.account).has(t.database);
   const allDev = targets.length > 0 && targets.every(onDev);
   if (command === "retry" || /^(?:run|build|seed|snapshot|clone)$/.test(command) && (cmd.args.some((a) => a === "--full-refresh" || a === "-f") || (cmd.env ?? []).some((v) => /^DBT_(?:ENGINE_)?FULL_REFRESH=/.test(v)))) {
@@ -17232,10 +17233,14 @@ function dbtHold(cmd, reason, dirs, value) {
     const parts = target && fullNameParts(target.kind);
     return !target || parts !== null && (target.parts.length < parts || dev.has(target.parts[0]));
   };
-  const valueHolds = value && (targets.length ? targets : [null]).map((t) => ({ target: t?.target, hold: snowHold(value, { dev, session: t?.database ?? "" }) }));
+  const valueHolds = value && (targets.length ? targets : [null]).map((t, i) => ({
+    target: t?.target ?? given() ?? defaultDbtTarget(projects[i], cmd) ?? undefined,
+    hold: snowHold(value, { dev, session: t?.database ?? "" })
+  }));
   const valueHold = valueHolds && strictest(valueHolds.map((v) => v.hold));
+  const heldOn = new Set(valueHolds?.filter((v) => v.hold === valueHold).map((v) => v.target));
   if (value)
-    value.dbtValue.target = valueHolds.find((v) => v.target && v.hold === valueHold)?.target ?? (targets.length < 2 ? named() : given());
+    value.dbtValue.target = heldOn.size === 1 ? [...heldOn][0] : undefined;
   if (allDev && value)
     return valueHold === "approve" ? "approve" : null;
   if (allDev)

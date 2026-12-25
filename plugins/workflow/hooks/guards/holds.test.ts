@@ -475,9 +475,24 @@ describe('runs', () => {
         ['words partly in a variable', `dbt run-operation run_query --project-dir shop --args "{schema: dev_$USER, stage: \${ENV}_in, from: '\${DAY}T00:00:00', columns: '$A,$B'}"`],
         ['text with the marks of snow templates', `dbt run-operation run_query --project-dir shop --args '{pattern: "&{ x } <% y %>"}'`],
         ['trash help', 'trash-rm --help'],
+        ['an empty map handed to a dbt macro in each submodule, on production', `git submodule foreach 'dbt run-operation run_query --target prod --args "{}"'`],
         ['words only known when the line runs', "printf '%s\\n' main | xargs git push origin"],
     ])('%s', (_name, command) => {
         expect(verdict(command).action).toBe('allow');
+    });
+});
+
+describe.each([
+    ['$(…)', (step: string) => `OUT=$(${step})`],
+    ['backticks', (step: string) => `OUT=\`${step}\``],
+    ['<(…)', (step: string) => `cat <(${step})`],
+])('an empty map handed to a dbt macro on production, its output captured by %s', (_form, captured) => {
+    test.each([
+        ['alone, runs', '{}', 'allow'],
+        ['beside plain values, runs', '{"schema": "core", "options": {}}', 'allow'],
+        ['beside a drop, asks', '{"sql": "drop table core.orders", "options": {}}', 'gate'],
+    ])('%s', (_name, args, action) => {
+        expect(verdict(captured(`dbt run-operation run_query --project-dir shop --args '${args}'`)).action).toBe(action as 'allow' | 'gate');
     });
 });
 

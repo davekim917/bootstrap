@@ -26,7 +26,12 @@ beforeAll(() => {
     savedHome = process.env.HOME;
     process.env.HOME = join(project, 'home');
     mkdirSync(join(project, 'home', '.dbt'), { recursive: true });
-    writeFileSync(join(project, 'home', '.dbt', 'profiles.yml'), `example:\n  target: dev\n  outputs:\n    dev:\n${output('dev_db')}    drops:\n${output('dev_db')}    prod:\n${output('prod_db')}`);
+    writeFileSync(join(project, 'home', '.dbt', 'profiles.yml'), `example:\n  target: dev\n  outputs:\n    dev:\n${output('dev_db')}    drops:\n${output('dev_db')}    prod:\n${output('prod_db')}live:\n  target: prod\n  outputs:\n    prod:\n${output('prod_db')}`);
+    for (const [name, profile] of [['live', 'live'], ['templated', 'example']]) {
+        mkdirSync(join(project, name));
+        writeFileSync(join(project, name, 'dbt_project.yml'), `name: ${name}\nprofile: ${profile}\n`);
+    }
+    writeFileSync(join(project, 'templated', 'profiles.yml'), `live:\n  target: prod\nexample:\n  target: 'dev'\n  outputs:\n    dev:\n${output('dev_db')}      password: "{{ env_var('PW') }}"\n`);
     writeFileSync(join(project, 'dev-scope.local.json'), JSON.stringify({ snowflake: [{ connection: 'example_dev', databases: ['dev_db'], dbtAccounts: ['example-acct1'] }] }));
     savedScope = process.env[DEV_SCOPE_FILE_ENV];
     process.env[DEV_SCOPE_FILE_ENV] = join(project, 'dev-scope.local.json');
@@ -137,10 +142,19 @@ test('the card for SQL handed to a macro names the statement and the dbt target'
 test.each([
     ['set on the line', `DBT_TARGET=prod dbt run-operation run_query --args '{sql: "drop table core.orders"}'`, 'prod'],
     ['the profile starts with', `dbt run-operation run_query --args '{sql: "drop table prod_db.core.orders"}'`, 'dev'],
+    ['of the one project it is held in', `cd live\ndbt run-operation run_query --args '{sql: "drop table core.orders"}'`, 'prod'],
+    ['of its own profile in a file with templates', `cd templated && dbt run-operation run_query --args '{sql: "drop table prod_db.core.orders"}'`, 'dev'],
 ])('the card for such SQL names the dbt target %s', (_name, command, target) => {
     const card = describeGate(command, inProject(command).reason ?? '', project);
     expect(card.summary).toContain(`in the dbt target \`${target}\``);
     expect(card.summary).toContain(`Database: dbt target \`${target}\``);
+});
+
+test('the card for such SQL names no dbt target when the projects it may run in differ', () => {
+    const command = `cd live\ndbt run-operation run_query --args '{sql: "drop table prod_db.core.orders"}'`;
+    const card = describeGate(command, inProject(command).reason ?? '', project);
+    expect(card.summary).toContain("in the profile's default dbt target");
+    expect(card.summary).not.toContain('dbt target `');
 });
 
 describe('a macro written on the line', () => {

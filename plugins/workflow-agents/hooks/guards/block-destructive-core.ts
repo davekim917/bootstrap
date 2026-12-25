@@ -3821,7 +3821,7 @@ function innerGatedSteps(cmd: ResolvedCommand, depth = 0): InnerGate[] {
             const hold = gatedHold(step);
             // The step's offset, if any, is into the inner script, not the command line the card reads from.
             if (hold) gated.push({ step: { ...step, pos: undefined }, reason: `${via} runs a command that needs approval. ${hold.reason}`, code: hold.code, moves: at, runtime: holdsFilled(step) || at?.some(holdsFilled) });
-            gated.push(...dbtValueSteps({ ...step, pos: undefined }).map(g => ({ ...g, reason: `${via} runs a command that needs approval. ${g.reason}`, moves: at })));
+            gated.push(...dbtValueSteps({ ...step, pos: undefined }, via !== 'git submodule foreach').map(g => ({ ...g, reason: `${via} runs a command that needs approval. ${g.reason}`, moves: at })));
         }
     }
     return gated;
@@ -10389,8 +10389,9 @@ function yamlStrings(doc: unknown, seen = new Set<unknown>()): string[] {
 /**
  * The values a run-operation hands its macro in --args and --vars that need a check, each as the `snow sql` step that runs
  * it: a macro may send one to the database as SQL. Text dbt can't parse as YAML stops it before anything runs.
+ * `fed`: xargs or find runs the step, so FILLED in it is what they fill in.
  */
-function dbtValueSteps(cmd: ResolvedCommand): InnerGate[] {
+function dbtValueSteps(cmd: ResolvedCommand, fed = false): InnerGate[] {
     const yaml = (globalThis as { Bun?: { YAML?: { parse(text: string): unknown } } }).Bun?.YAML;
     const dbt = dbtCommandOf(cmd);
     if (!yaml || !dbt || dbtSubcommand(dbt.args) !== 'run-operation') return [];
@@ -10403,7 +10404,7 @@ function dbtValueSteps(cmd: ResolvedCommand): InnerGate[] {
             const read = words[at] ? evalWord(words[at].word, view.script!.view ??= viewShell(view.script!.command), view.pos!, false, true, cmd.expandAs ? undefined : UNREAD_EXPANSION)
                 : { value: cmd.args[at], unresolved: [] };
             // What xargs or find fills in is as unread as a variable.
-            const fills = cmd.pos === undefined && read.value.includes(FILLED);
+            const fills = fed && read.value.includes(FILLED);
             const text = (fills ? read.value.replaceAll(FILLED, UNREAD_EXPANSION) : read.value).slice(skip);
             const variable = read.unresolved.length === 1 ? /^\$\{?(\w+)\}?$/.exec(read.unresolved[0])?.[1] : undefined;
             let strings: string[];
@@ -11229,7 +11230,8 @@ function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null, va
     const login = dbtDevLogin(cmd);
     // Every project the step may run in has to build in a listed dev database; a folder without a project builds nothing.
     const placed = lastFlag(cmd.args, ['--project-dir']) ?? process.env.DBT_PROJECT_DIR;
-    const targets = (dirs ?? []).filter(d => placed ? existsSync(join(dbtProjectDir(cmd, d), 'dbt_project.yml')) : dbtProjectRoot(d) !== null).map(d => dbtTargetDatabase(cmd, d, !value));
+    const projects = (dirs ?? []).filter(d => placed ? existsSync(join(dbtProjectDir(cmd, d), 'dbt_project.yml')) : dbtProjectRoot(d) !== null);
+    const targets = projects.map(d => dbtTargetDatabase(cmd, d, !value));
     const onDev = (t: { database: string; account?: string } | null) => t !== null && devDatabasesOn(t.account).has(t.database);
     const allDev = targets.length > 0 && targets.every(onDev);
     // A full refresh drops what it rebuilds, seeds included, and a retry may be one, so either runs only from one known directory, or as a login the line pins.
@@ -11247,9 +11249,12 @@ function dbtHold(cmd: ResolvedCommand, reason: string, dirs: string[] | null, va
         const parts = target && fullNameParts(target.kind);
         return !target || (parts !== null && (target.parts.length < parts || dev.has(target.parts[0])));
     };
-    const valueHolds = value && (targets.length ? targets : [null]).map(t => ({ target: t?.target, hold: snowHold(value, { dev, session: t?.database ?? '' }) }));
+    const valueHolds = value && (targets.length ? targets : [null]).map((t, i) => ({
+        target: t?.target ?? given() ?? defaultDbtTarget(projects[i], cmd) ?? undefined, hold: snowHold(value, { dev, session: t?.database ?? '' }),
+    }));
     const valueHold = valueHolds && strictest(valueHolds.map(v => v.hold));
-    if (value) value.dbtValue!.target = valueHolds!.find(v => v.target && v.hold === valueHold)?.target ?? (targets.length < 2 ? named() : given());
+    const heldOn = new Set(valueHolds?.filter(v => v.hold === valueHold).map(v => v.target));
+    if (value) value.dbtValue!.target = heldOn.size === 1 ? [...heldOn][0] : undefined;
     if (allDev && value) return valueHold === 'approve' ? 'approve' : null;
     if (allDev) return found !== undefined && sqlHold(found, false, staysOnDev) === 'approve' ? 'approve' : null;
     // One target that can't be worked out is judged by its name; among several it is not dev.
