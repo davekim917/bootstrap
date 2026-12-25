@@ -3330,6 +3330,12 @@ function scratchRunWords(name: string, args: string[]): number {
 /** What `scratch-pg run` hands its program: plain settings, and names that hold the scratch database's address. */
 interface ScratchRun { settings: string[]; names: string[] }
 
+/** Whether a setting names a file or folder that can hold a login: any path but one under /tmp. A URL on this machine is none. */
+function leadsToAFile(setting: string): boolean {
+    const value = setting.slice(setting.indexOf('=') + 1).replace(/^[a-z][a-z0-9+.-]*:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)\S*$/, '');
+    return value.includes('/') && !/^\/tmp\/(?!.*\.\.)/.test(value);
+}
+
 /** Read from the words between `run` and `--`; undefined when they aren't a form the tool takes. */
 function scratchRunOptions(words: string[]): ScratchRun | undefined {
     const [db, ...options] = words;
@@ -3468,8 +3474,8 @@ export function resolveCommand(node: any): ResolvedCommand | null {
     const rawParts = [node.name.text || node.name.value, ...(node.suffix || []).map((s: any) => s.text || s.value)];
     // A word the shell expands could carry a login past scratch-pg, and so could input or a file of settings.
     const given = rawParts.slice(rawParts.indexOf('run') + 1).map(String);
-    const scratchOnly = stripped.scratch !== undefined && !stdinExpanded.length && !stdinFiles.length
-        && given.every(isLiteralShellWord) && !given.some(w => w.startsWith('--env-file'));
+    const scratchOnly = stripped.scratch !== undefined && !stdinExpanded.length && stdinFiles.every(f => f === '/dev/null')
+        && given.every(isLiteralShellWord) && !args.some(a => a.startsWith('--env-file')) && !stripped.scratch.settings.some(leadsToAFile);
 
     return {
         name,
@@ -11127,18 +11133,23 @@ function namesProductionVariable(text: string): boolean {
     return (text.match(/(?<!\w)[A-Z0-9_]{4,80}(?!\w)/g) ?? []).some(w => /(?:^|_)PROD(?:UCTION)?(?:_|$)/.test(w) && /URL|URI|DSN|PG|POSTGRES|DATABASE|DB|HOST|CONN/.test(w));
 }
 
+// A password written out: in an address, as a setting's quoted value or the fallback for one, or in a connection string.
+const WRITTEN_PASSWORD = /:\/\/[^\s'"`/@:]*:[^\s'"`/@${}]+@|(?:[Pp]ass(?:word|wd)?|PASS(?:WORD|WD)?|[Pp]wd|PWD)['"]?\s*[:=]\s*(?:[^\n;,]{0,120}?(?:\|\||\?\?|\bor\b)\s*|[\w.]+\(\s*['"`]\w+['"`]\s*,\s*)?['"`][^'"`$\s{]|\bpassword\s*=\s*[^\s'"`${}()[\],]+(?=['"`]|\s+\w+\s*=)/;
+
 /** Interpreter code is held only when it, or the line that starts it, names a production database and spells out SQL that destroys data or gives access. */
 function codeHold(cmd: ResolvedCommand): Hold {
     const { code, sql } = interpreterSql(cmd) ?? { code: '', sql: [] };
     const scope = currentDevScope();
     const line = cmd.script?.command ?? cmd.raw;
-    // What scratch-pg run starts has the scratch database's address and no login, so only what the line spells out can lead elsewhere.
+    // What scratch-pg run starts has the scratch database's address and no login, so only what the line spells out can
+    // lead elsewhere, or a server the code names beside a password of its own.
     const piped = cmd.pipedInput ?? (cmd.pos === undefined ? undefined : cmd.script?.pipedInto.get(cmd.pos));
-    const named = cmd.scratchWords !== undefined && !piped ? cmd.scratchWords : [code, cmd.raw, ...(cmd.env ?? []), ...[...line.matchAll(/(?:^|[\s;&])(?:export\s+)?\w+=\S+/g)].map(m => m[0])].join('\n');
+    const onScratch = piped ? undefined : cmd.scratchWords;
+    const named = onScratch ?? [code, cmd.raw, ...(cmd.env ?? []), ...[...line.matchAll(/(?:^|[\s;&])(?:export\s+)?\w+=\S+/g)].map(m => m[0])].join('\n');
     const connections = [...named.matchAll(/(?:\s-c|['"]-c|--connection|\bconnection(?:_name)?)\W{1,6}([\w.-]+)/g)].map(m => m[1])
         .filter(c => snowConnectionSection(c) !== null && !scope?.snowflake.find(e => e.connection === c)?.login);
     const listed = new Set(scope?.render?.resources ?? []);
-    const hosts = [...named.matchAll(REMOTE_SERVER)].map(m => m[1] ?? m[2] ?? m[3]).filter(h => !isListedPgHost(h, [...listed]) && !/\.(?:local|internal|localhost|test)$/i.test(h));
+    const hosts = [...(onScratch !== undefined && WRITTEN_PASSWORD.test(code) ? `${named}\n${code}` : named).matchAll(REMOTE_SERVER)].map(m => m[1] ?? m[2] ?? m[3]).filter(h => !isListedPgHost(h, [...listed]) && !/\.(?:local|internal|localhost|test)$/i.test(h));
     if (!connections.length && !hosts.length && !namesProductionVariable(named)) return null;
     const dev = new Set(scope?.snowflake.flatMap(e => e.databases.map(d => d.toUpperCase())));
     // A statement naming no table is a word the code looks for, not SQL it runs.

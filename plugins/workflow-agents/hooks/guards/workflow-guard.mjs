@@ -9804,6 +9804,10 @@ function scratchRunWords(name, args) {
   const split = args.indexOf("--", run);
   return split > run + 1 ? split + 1 : 0;
 }
+function leadsToAFile(setting) {
+  const value = setting.slice(setting.indexOf("=") + 1).replace(/^[a-z][a-z0-9+.-]*:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)\S*$/, "");
+  return value.includes("/") && !/^\/tmp\/(?!.*\.\.)/.test(value);
+}
 function scratchRunOptions(words) {
   const [db, ...options] = words;
   if (!/^[A-Za-z_]\w*$/.test(db))
@@ -9972,7 +9976,7 @@ function resolveCommand(node) {
   }
   const rawParts = [node.name.text || node.name.value, ...(node.suffix || []).map((s) => s.text || s.value)];
   const given = rawParts.slice(rawParts.indexOf("run") + 1).map(String);
-  const scratchOnly = stripped.scratch !== undefined && !stdinExpanded.length && !stdinFiles.length && given.every(isLiteralShellWord) && !given.some((w) => w.startsWith("--env-file"));
+  const scratchOnly = stripped.scratch !== undefined && !stdinExpanded.length && stdinFiles.every((f) => f === "/dev/null") && given.every(isLiteralShellWord) && !args.some((a) => a.startsWith("--env-file")) && !stripped.scratch.settings.some(leadsToAFile);
   return {
     name,
     args,
@@ -17129,16 +17133,19 @@ var REMOTE_SERVER = /(?<![\w.-])([\w.-]{1,253}\.(?:supabase\.(?:co|com)|render\.
 function namesProductionVariable(text) {
   return (text.match(/(?<!\w)[A-Z0-9_]{4,80}(?!\w)/g) ?? []).some((w) => /(?:^|_)PROD(?:UCTION)?(?:_|$)/.test(w) && /URL|URI|DSN|PG|POSTGRES|DATABASE|DB|HOST|CONN/.test(w));
 }
+var WRITTEN_PASSWORD = /:\/\/[^\s'"`/@:]*:[^\s'"`/@${}]+@|(?:[Pp]ass(?:word|wd)?|PASS(?:WORD|WD)?|[Pp]wd|PWD)['"]?\s*[:=]\s*(?:[^\n;,]{0,120}?(?:\|\||\?\?|\bor\b)\s*|[\w.]+\(\s*['"`]\w+['"`]\s*,\s*)?['"`][^'"`$\s{]|\bpassword\s*=\s*[^\s'"`${}()[\],]+(?=['"`]|\s+\w+\s*=)/;
 function codeHold(cmd) {
   const { code, sql } = interpreterSql(cmd) ?? { code: "", sql: [] };
   const scope = currentDevScope();
   const line = cmd.script?.command ?? cmd.raw;
   const piped = cmd.pipedInput ?? (cmd.pos === undefined ? undefined : cmd.script?.pipedInto.get(cmd.pos));
-  const named = cmd.scratchWords !== undefined && !piped ? cmd.scratchWords : [code, cmd.raw, ...cmd.env ?? [], ...[...line.matchAll(/(?:^|[\s;&])(?:export\s+)?\w+=\S+/g)].map((m) => m[0])].join(`
+  const onScratch = piped ? undefined : cmd.scratchWords;
+  const named = onScratch ?? [code, cmd.raw, ...cmd.env ?? [], ...[...line.matchAll(/(?:^|[\s;&])(?:export\s+)?\w+=\S+/g)].map((m) => m[0])].join(`
 `);
   const connections = [...named.matchAll(/(?:\s-c|['"]-c|--connection|\bconnection(?:_name)?)\W{1,6}([\w.-]+)/g)].map((m) => m[1]).filter((c) => snowConnectionSection(c) !== null && !scope?.snowflake.find((e) => e.connection === c)?.login);
   const listed = new Set(scope?.render?.resources ?? []);
-  const hosts = [...named.matchAll(REMOTE_SERVER)].map((m) => m[1] ?? m[2] ?? m[3]).filter((h) => !isListedPgHost(h, [...listed]) && !/\.(?:local|internal|localhost|test)$/i.test(h));
+  const hosts = [...(onScratch !== undefined && WRITTEN_PASSWORD.test(code) ? `${named}
+${code}` : named).matchAll(REMOTE_SERVER)].map((m) => m[1] ?? m[2] ?? m[3]).filter((h) => !isListedPgHost(h, [...listed]) && !/\.(?:local|internal|localhost|test)$/i.test(h));
   if (!connections.length && !hosts.length && !namesProductionVariable(named))
     return null;
   const dev = new Set(scope?.snowflake.flatMap((e) => e.databases.map((d) => d.toUpperCase())));
