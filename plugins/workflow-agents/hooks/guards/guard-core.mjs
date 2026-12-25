@@ -14092,7 +14092,7 @@ function gatedCommandReason(cmd) {
       return reason;
   }
   if (name === "snow" && !args.some((a) => a === "--help" || a === "-h")) {
-    if (args[0]?.startsWith("-") && !/^(?:--version|--info|--install-completion|--show-completion)$/.test(args[0]) && args.some((a) => /^(?:sql|stage|git|object)$/.test(a))) {
+    if (args[0]?.startsWith("-") && !/^(?:--version|--info|--install-completion|--show-completion)$/.test(args[0]) && args.some((a) => /^(?:sql|stage|git|object|snowpark)$/.test(a))) {
       return `snow takes an option before its command that the guard doesn't read, so what it runs can't be checked: ${SQL_WRITE}.`;
     }
     const snowStep = snowCommandReason(args);
@@ -15291,7 +15291,7 @@ var SNOW_COPY_BARE_OPTIONS = new Set([
   "--silent",
   "--enhanced-exit-codes"
 ]);
-function snowCopyOperands(args) {
+function snowOperands(args) {
   const operands = [];
   for (let i = 0;i < args.length; i++) {
     const a = args[i];
@@ -15317,7 +15317,7 @@ function snowCommandReason(args) {
   const [group, sub] = args;
   const onStage = (p) => !!p && /^(?:@|snow:\/\/)/.test(p);
   if ((group === "stage" || group === "git") && sub === "copy") {
-    const operands = snowCopyOperands(args.slice(2));
+    const operands = snowOperands(args.slice(2));
     if (!operands || operands.length !== 2)
       return `snow ${group} copy takes options the guard doesn't read, so which way it copies can't be told: ${SQL_WRITE}.`;
     const [from, to] = operands;
@@ -15332,6 +15332,8 @@ function snowCommandReason(args) {
   if (group === "stage" && ["create", "drop", "remove"].includes(sub) || group === "git" && ["setup", "drop", "fetch"].includes(sub) || group === "object" && ["create", "drop"].includes(sub)) {
     return `snow ${group} ${sub} changes a Snowflake object: ${SQL_WRITE}.`;
   }
+  if (group === "snowpark" && sub === "execute" && !/^function$/i.test(snowOperands(args.slice(2))?.[0] ?? ""))
+    return `snow snowpark execute calls a procedure, whose statements the guard can't see: ${SQL_WRITE}.`;
   return null;
 }
 function writeTarget(statement) {
@@ -16951,6 +16953,10 @@ function snowHold(cmd) {
     const [group = "", verb, kind = ""] = cmd.args;
     if (group.startsWith("-") || /^(?:stage|git)$/.test(group) && verb === "execute")
       return "unread";
+    if (group === "snowpark" && verb === "execute") {
+      const [, call, ...more] = snowOperands(cmd.args.slice(2)) ?? [];
+      return call !== undefined && !more.length && inDev("procedure", snowObjectParts(call.split("(")[0].trim())) ? null : "approve";
+    }
     if (!/^(?:drop|remove)$/.test(verb))
       return null;
     const object = group === "object";

@@ -7962,7 +7962,7 @@ function gatedCommandReason(cmd: ResolvedCommand): string | { reason: string; co
     if (name === 'snow' && !args.some(a => a === '--help' || a === '-h')) {
         // An option before the command that the CLI reference doesn't list hides which command runs.
         if (args[0]?.startsWith('-') && !/^(?:--version|--info|--install-completion|--show-completion)$/.test(args[0])
-            && args.some(a => /^(?:sql|stage|git|object)$/.test(a))) {
+            && args.some(a => /^(?:sql|stage|git|object|snowpark)$/.test(a))) {
             return `snow takes an option before its command that the guard doesn't read, so what it runs can't be checked: ${SQL_WRITE}.`;
         }
         const snowStep = snowCommandReason(args);
@@ -9124,7 +9124,7 @@ function firstSqlWrite(cmd: ResolvedCommand, texts: string[]): DestructiveMatch 
 }
 
 /** Why a snow command other than `snow sql` writes or sends data out, or null. */
-// The options snow stage copy and snow git copy take, from the Snowflake CLI reference: the ones that take a value.
+// The options snow stage copy, snow git copy and snow snowpark execute take, from the Snowflake CLI reference: the ones that take a value.
 const SNOW_COPY_VALUE_OPTIONS = new Set(['--parallel', '--connection', '-c', '--environment', '--host', '--port', '--protocol', '--account',
     '--accountname', '--user', '--username', '--password', '--authenticator', '--workload-identity-provider', '--private-key-file',
     '--private-key-path', '--token', '--token-file-path', '--database', '--dbname', '--schema', '--schemaname', '--role', '--rolename',
@@ -9136,8 +9136,8 @@ const SNOW_COPY_BARE_OPTIONS = new Set(['--overwrite', '--no-overwrite', '--recu
     '--oauth-enable-refresh-tokens', '--oauth-enable-single-use-refresh-tokens', '--client-store-temporary-credential',
     '--server-session-keep-alive', '--verbose', '-v', '--debug', '--silent', '--enhanced-exit-codes']);
 
-/** A copy's source and destination, past its options; null when an option is one the reference doesn't list. */
-function snowCopyOperands(args: string[]): string[] | null {
+/** The words of such a command past its options; null when an option is one the reference doesn't list. */
+function snowOperands(args: string[]): string[] | null {
     const operands: string[] = [];
     for (let i = 0; i < args.length; i++) {
         const a = args[i];
@@ -9156,7 +9156,7 @@ function snowCommandReason(args: string[]): string | null {
     const [group, sub] = args;
     const onStage = (p: string | undefined) => !!p && /^(?:@|snow:\/\/)/.test(p);
     if ((group === 'stage' || group === 'git') && sub === 'copy') {
-        const operands = snowCopyOperands(args.slice(2));
+        const operands = snowOperands(args.slice(2));
         if (!operands || operands.length !== 2) return `snow ${group} copy takes options the guard doesn't read, so which way it copies can't be told: ${SQL_WRITE}.`;
         const [from, to] = operands;
         if (onStage(to)) return `snow ${group} copy writes to a stage: ${SQL_WRITE}.`;
@@ -9167,6 +9167,7 @@ function snowCommandReason(args: string[]): string | null {
     if ((group === 'stage' && ['create', 'drop', 'remove'].includes(sub)) || (group === 'git' && ['setup', 'drop', 'fetch'].includes(sub)) || (group === 'object' && ['create', 'drop'].includes(sub))) {
         return `snow ${group} ${sub} changes a Snowflake object: ${SQL_WRITE}.`;
     }
+    if (group === 'snowpark' && sub === 'execute' && !/^function$/i.test(snowOperands(args.slice(2))?.[0] ?? '')) return `snow snowpark execute calls a procedure, whose statements the guard can't see: ${SQL_WRITE}.`;
     return null;
 }
 
@@ -10937,6 +10938,10 @@ function snowHold(cmd: ResolvedCommand): Hold {
         const [group = '', verb, kind = ''] = cmd.args;
         // An option before the command, or a script run from a stage or repository: the guard sees neither the login nor the SQL.
         if (group.startsWith('-') || (/^(?:stage|git)$/.test(group) && verb === 'execute')) return 'unread';
+        if (group === 'snowpark' && verb === 'execute') {
+            const [, call, ...more] = snowOperands(cmd.args.slice(2)) ?? [];
+            return call !== undefined && !more.length && inDev('procedure', snowObjectParts(call.split('(')[0].trim())) ? null : 'approve';
+        }
         if (!/^(?:drop|remove)$/.test(verb)) return null;
         const object = group === 'object';
         if (object && /^(?:view|function|procedure)$/.test(kind)) return null;
