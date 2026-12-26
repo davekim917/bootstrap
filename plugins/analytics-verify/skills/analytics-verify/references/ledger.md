@@ -148,6 +148,10 @@ What needs a claim: [What needs a ledger entry](verifier-brief.md#what-needs-a-l
 - **`bound`**: `>=`, `>`, `<=` or `<`, for a source that states only a bound in wording
   the check won't read. The quote must still show the number, and `bound` can't be set
   when the quote's own wording already reads (exactly, or as a different bound).
+- **`live`**: `true` on a claim that something is happening now, to people or in a running system (a bug that
+  hits customers, a test that counts wrongly). Its source, or every source it derives from, must be an
+  observation: a `query`, a `web` page, or a `file` with its `as_of`. A `doc` source fails, and code is
+  cited as one: code shows what can happen.
 - **`magnitude`**: `true` lets an unsigned display show a negative value ("fell 6.6%" for
   -6.6). Without it, signs must match, and "+7" never shows -7.
 - **`labels`**: numbers that name something in the anchor rather than state a value
@@ -243,6 +247,8 @@ What needs a claim: [What needs a ledger entry](verifier-brief.md#what-needs-a-l
   strength`. It judges nothing: bind it to a claim, rewrite it to what the evidence
   shows, or leave it only when it states no fact (an instruction, a recommendation, a
   name).
+- Every sentence worded as happening now ("is live", "currently", "right now", "in production") that no
+  `live` claim's anchor covers is listed as `WARN live`. It judges nothing either.
 - Every relation holds (`==`, `<=`, `>=`, `<`, `>`, with an optional `"tolerance"`).
 - Every `expr` claim derives from other claims, with no circles, down to sourced claims.
 - Arithmetic is exact decimal: 1,000,000,001 is not 1,000,000,000.

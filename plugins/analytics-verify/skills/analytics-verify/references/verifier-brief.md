@@ -136,7 +136,9 @@ Work in this order. A number can only be right for a question you've pinned down
    yourself, whatever the author says of it: one that states a fact (an absence, a
    universal or a cause) with no claim is Blocking if it is false or you can't establish it,
    otherwise a Note; one that states no fact (an
-   instruction, a recommendation, a name, a question) is not a finding.
+   instruction, a recommendation, a name, a question) is not a finding. Read each `WARN live` line too: a
+   sentence that says a problem is happening now is Blocking unless someone observed it, in data or on the
+   running product. Reading the code isn't that.
 8. **Re-derive the headline numbers yourself.** Write your own query from the question
    you pinned down and the table documentation, not from the author's SQL. Match the
    population, grain and cutoff, then compare. Read the author's SQL only to explain a

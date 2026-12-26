@@ -75,7 +75,9 @@ included.
    lists. Fix every `labels` mismatch. Prove each `WARN truncation` CSV wasn't silently capped
    (pagination metadata or an independent count). Bind each `WARN strength` sentence to a claim whose
    source shows that strength, or rewrite it to what the evidence shows ("none found in <source>
-   between <dates>", "coincides with"); treat "only" and "the main driver" the same way.
+   between <dates>", "coincides with"); treat "only" and "the main driver" the same way. Bind each
+   `WARN live` sentence that says something is happening now to a claim with `"live": true`, which needs
+   an observation (a query, the live page), or say what the code would do.
 5. **Get an independent verifier, only through `verify`.** It starts the round in the deliverable's
    log, names the report, hands the verifier the brief and your notes, and stamps who checked:
    ```

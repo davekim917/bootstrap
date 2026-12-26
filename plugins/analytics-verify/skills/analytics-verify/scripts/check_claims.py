@@ -901,6 +901,7 @@ class Claim:
         self.when = parse_when(raw.get('value')) if self.value is None else None
         self.unit = raw.get('unit')
         self.magnitude = raw.get('magnitude') is True
+        self.live = raw.get('live') is True
         self.bound = None
         self.labels: set[Decimal] = set()
 
@@ -1213,6 +1214,7 @@ def check_ledger(ledger, base, today, stale_days, f: Findings):
         if claim.value is None or got != claim.value:
             f.fail('derived', f'{cid}: {expr} = {got}, ledger says {claim.raw.get("value")}')
     _check_derivation_roots(by_id, f)
+    _check_live(by_id, sources, f)
     _check_cutoffs(loose_cutoffs, by_id, f)
 
     for i, rel in enumerate(ledger.get('relations') or []):
@@ -1231,6 +1233,25 @@ def check_ledger(ledger, base, today, stale_days, f: Findings):
     if ask is not None:
         _check_ask_claims(ask, reruns, by_id, sources, f)
     return by_id
+
+
+def _check_live(by_id, sources, f: Findings):
+    """A claim that something is happening now rests on an observation of it. Code, a config or a
+    document shows only what can happen."""
+    for cid, claim in by_id.items():
+        if not isinstance(claim.raw.get('live', False), bool):
+            f.fail('live', f'{cid}: "live" must be true or false')
+        for root in sorted(_roots(cid, by_id)) if claim.live else []:
+            sid = by_id[root].raw.get('source')
+            src = sources.get(sid)
+            if not isinstance(src, dict) or src.get('type') in ('query', 'web'):
+                continue
+            if src.get('type') != 'file':
+                f.fail('live', f'{cid}: says something is happening now, but {sid} is a {src.get("type")}: code or a document '
+                               'shows what can happen, not that it does. Bind it to data or the live page (a query, web '
+                               'or dated file source), or say what the code would do')
+            elif _parse_date(src.get('as_of')) is None:
+                f.fail('live', f'{cid}: says something is happening now, but {sid} has no readable "as_of": give the time it was observed')
 
 
 def _check_cutoffs(loose_cutoffs, by_id, f: Findings):
@@ -1571,27 +1592,43 @@ _ABSENCE = {'no', 'none', 'never', 'nothing', 'nobody', 'no one', 'not any'}
 _UNIVERSAL = {'all', 'always', 'every', 'everyone', 'everything'}
 
 
+def _worded(text, covered, wording, least=0):
+    """Each sentence of `least` words or more that uses `wording` outside the covered spans, shortened to show,
+    with the words."""
+    cuts = [0] + [m.end() for m in _SENTENCE_END.finditer(text)] + [len(text)]
+    for a, b in zip(cuts, cuts[1:]):
+        words = [m.group(0).lower() for m in wording.finditer(text, a, b)
+                 if not any(x <= m.start() and m.end() <= y for x, y in covered)]
+        if not words or len(re.findall(r'[A-Za-z]+', text[a:b])) < least:
+            continue
+        sentence = text[a:b].strip(f' {BOUNDARY}')
+        yield f'{sentence[:200]}{"..." if len(sentence) > 200 else ""}', words
+
+
 def _strength(text, covered, f: Findings, path):
     """Absence, universal and causal wording that no claim's anchor covers, one line per
     sentence. It judges nothing: the author binds each to a claim whose source shows that
     strength, or rewrites it to what the evidence shows."""
-    cuts = [0] + [m.end() for m in _SENTENCE_END.finditer(text)] + [len(text)]
     flagged = 0
-    for a, b in zip(cuts, cuts[1:]):
-        words = [m.group(0) for m in _STRENGTH.finditer(text, a, b)
-                 if not any(x <= m.start() and m.end() <= y for x, y in covered)]
-        if not words or len(re.findall(r'[A-Za-z]+', text[a:b])) < 3:
-            continue  # a cell or answer that is only "no" or "none" states nothing on its own
+    # A cell or answer that is only "no" or "none" states nothing on its own.
+    for sentence, words in _worded(text, covered, _STRENGTH, least=3):
         flagged += 1
-        kinds = sorted({'absence' if w.lower() in _ABSENCE else 'universal' if w.lower() in _UNIVERSAL else 'causal'
-                        for w in words})
-        sentence = text[a:b].strip(f' {BOUNDARY}')
-        f.warn('strength', f'{"/".join(kinds)} ({", ".join(dict.fromkeys(w.lower() for w in words))}) with no claim: '
-                           f'"{sentence[:200]}{"..." if len(sentence) > 200 else ""}"')
+        kinds = sorted({'absence' if w in _ABSENCE else 'universal' if w in _UNIVERSAL else 'causal' for w in words})
+        f.warn('strength', f'{"/".join(kinds)} ({", ".join(dict.fromkeys(words))}) with no claim: "{sentence}"')
     if flagged:
         f.note('strength', f'{path}: {flagged} sentence(s) above: bind each to a claim whose source shows that '
                            'strength, or rewrite it to what the evidence shows (the scope searched and the period; '
                            '"coincides with" for timing)')
+
+
+_LIVE = re.compile(r"(?<![\w'-])((?:is|are|isn't|aren't|not|now|still|already) live|currently|right now|at the moment|"
+                   r"happening now|in production)(?![\w'-])", re.I)
+
+
+def _live_wording(text, covered, f: Findings):
+    """Sentences worded as happening now that no "live" claim's anchor covers. It judges nothing."""
+    for sentence, words in _worded(text, covered, _LIVE):
+        f.warn('live', f'({", ".join(dict.fromkeys(words))}) with no "live" claim: "{sentence}"')
 
 
 _IDENT = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9_.:-]*[A-Za-z0-9])?', re.ASCII)
@@ -1662,6 +1699,7 @@ def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None):
                              'one number is one fact, so give each claim its own occurrence')
     exempt_spans = {p: [] for p in paths}
     anchor_spans = {p: [] for p in paths}
+    live_spans = {p: [] for p in paths}
     labels_used = 0
 
     for claim in claims.values():
@@ -1680,6 +1718,8 @@ def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None):
                 for (s, e) in _occurrences(texts[p], na):
                     found = True
                     anchor_spans[p].append((s, e))
+                    if claim.live:
+                        live_spans[p].append((s, e))
                     inside = [(i, t) for i, t in enumerate(tokens[p]) if t.start >= s and t.end <= e]
                     for i, _ in inside:
                         in_anchor[p].setdefault(i, []).append(claim.id)
@@ -1777,6 +1817,7 @@ def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None):
             hint = f' (value matches {", ".join(cands)}: anchor it)' if cands else ''
             f.fail('unbound', f'"{t.text}" is not bound to any claim{hint}{identifier_hint(texts[p], t)}: ...{around}...')
         _strength(texts[p], anchor_spans[p] + exempt_spans[p], f, p)
+        _live_wording(texts[p], live_spans[p], f)
         skipped = tokenized[p][1]
         if skipped:
             uniq = sorted(set(skipped))
