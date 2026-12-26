@@ -5,7 +5,7 @@ that gives the wrong answer three times in a row, with 30 seconds between tries,
 signs in nowhere and changes nothing.
 
 It needs a clock outside the agents' host that runs it every few minutes and posts a failed run to the room
-where the product's alerts land. Needs Node 22 or newer.
+where the product's alerts land. Needs Node 22.1 or newer.
 
 ## Settings
 
