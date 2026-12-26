@@ -1,12 +1,13 @@
-import { afterAll } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { afterAll, beforeAll } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 // One temporary folder for the whole run, so nothing a test leaves behind stays in /tmp. `bun test` never fires the
-// process's exit event, so the folder is removed after the last test.
+// process's exit event, so the folder is removed after the last test, or after each file where a worker runs several.
 const root = mkdtempSync(join(tmpdir(), 'bst-'));
 process.env.TMPDIR = root;
+beforeAll(() => void mkdirSync(root, { recursive: true }));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 // A gws login in the machine's own config directory, or an access token in the environment, makes the email gate refuse

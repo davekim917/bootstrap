@@ -8,8 +8,9 @@ import { fileURLToPath } from 'node:url';
 
 import { helperTranscript, staleHelper } from './revive-lib.mjs';
 
-process.env.TMPDIR = fs.mkdtempSync(path.join(os.tmpdir(), 'bst-'));
-after(() => fs.rmSync(process.env.TMPDIR, { recursive: true, force: true }));
+const runFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'bst-'));
+process.env.TMPDIR = runFolder;
+after(() => fs.rmSync(runFolder, { recursive: true, force: true }));
 
 const MINUTE = 60_000;
 const at = (minutesAgo) => new Date(Date.now() - minutesAgo * MINUTE).toISOString();

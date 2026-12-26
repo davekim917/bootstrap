@@ -15,8 +15,9 @@ import {
   sessionModel,
 } from './dispatch-lib.mjs';
 
-process.env.TMPDIR = fs.mkdtempSync(path.join(os.tmpdir(), 'bst-'));
-after(() => fs.rmSync(process.env.TMPDIR, { recursive: true, force: true }));
+const runFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'bst-'));
+process.env.TMPDIR = runFolder;
+after(() => fs.rmSync(runFolder, { recursive: true, force: true }));
 
 test('a spawn with nothing named gains only the default effort', () => {
   assert.deepEqual(rewriteClaudeSpawn({ description: 'd', prompt: 'p' }), { description: 'd', prompt: 'p', effort: 'high' });
