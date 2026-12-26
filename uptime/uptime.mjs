@@ -62,7 +62,7 @@ async function main(args) {
   const file = args.find((arg) => arg !== '--drill');
   if (!file) throw new Error('usage: node uptime.mjs <settings.json> [--drill]');
   const checks = parseSettings(await readFile(file, 'utf8'));
-  const down = await failing(drill ? DRILL : checks);
+  const down = drill ? await failing(DRILL, 0) : await failing(checks);
   if (!down.length) {
     console.log(`UP: ${checks.map(({ name }) => name).join(', ')}`);
     return;

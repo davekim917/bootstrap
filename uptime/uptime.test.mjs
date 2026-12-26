@@ -70,15 +70,21 @@ test('settings that would check nothing, or something else than written, are ref
   ]);
 });
 
-test('a run that cannot read its settings ends as a failed run', () => {
+test('an outage, and settings it cannot read, both end as a failed run', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'uptime-'));
-  try {
+  const script = fileURLToPath(new URL('./uptime.mjs', import.meta.url));
+  const run = (settings, ...args) => {
     const file = path.join(dir, 'settings.json');
-    writeFileSync(file, '{"checks":[]}');
-    const script = fileURLToPath(new URL('./uptime.mjs', import.meta.url));
-    const run = spawnSync(process.execPath, [script, file], { env: {}, encoding: 'utf8' });
-    assert.equal(run.status, 1);
-    assert.match(run.stderr, /non-empty/);
+    writeFileSync(file, settings);
+    return spawnSync(process.execPath, [script, file, ...args], { env: {}, encoding: 'utf8' });
+  };
+  try {
+    const outage = run('{"checks":[{"name":"site","url":"https://example.invalid/"}]}', '--drill');
+    assert.equal(outage.status, 1);
+    assert.match(outage.stderr, /^DOWN: drill \(not a real outage\): https:\/\/uptime-drill\.invalid\/ no answer/m);
+    const unreadable = run('{"checks":[]}');
+    assert.equal(unreadable.status, 1);
+    assert.match(unreadable.stderr, /non-empty/);
   } finally {
     rmSync(dir, { recursive: true });
   }
