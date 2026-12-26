@@ -5,7 +5,7 @@ that gives the wrong answer three times in a row, with 30 seconds between tries,
 signs in nowhere and changes nothing.
 
 It needs a clock outside the agents' host that runs it every few minutes and posts a failed run to the room
-where the product's alerts land.
+where the product's alerts land. Needs Node 22 or newer.
 
 ## Settings
 
@@ -26,7 +26,8 @@ where the product's alerts land.
 ```
 
 `status` is the expected answer, 200 unless set. Redirects are not followed. Use `contains` where an address
-answers 200 even when something behind it is broken.
+answers 200 even when something behind it is broken. Addresses are printed in the run's log, so one with a login in
+it is refused, and a key in the query string doesn't belong there either.
 
 ## Set up for a product
 
@@ -41,10 +42,13 @@ answers 200 even when something behind it is broken.
    ```
 
 2. Add the clock. On Render: a cron job on that repository, root directory `ops/uptime`, build command
-   `sh build.sh`, command `node uptime.mjs settings.json`, schedule `*/10 * * * *`, failure notifications on.
-   Render charges at least $1 a month for a cron job.
-3. Run the drill, and check that the post reaches the room and wakes the right agent:
-   `node uptime.mjs settings.json --drill`. On Render, start it as a one-off job of the cron job.
+   `sh build.sh`, command `node uptime.mjs settings.json`, schedule `*/10 * * * *`. Render charges at least $1 a
+   month for a cron job. Its failure notifications can go to email alone: the workspace's Slack connection must
+   be a notification destination, and post in the room.
+3. Prove it with a run of the clock itself: set the command to `node uptime.mjs settings.json --drill` for one
+   scheduled run, which then fails on purpose without opening an address. See the post in the room and the right
+   agent wake, then set the command back and see the next run pass. A one-off job proves nothing here: it is a
+   different kind of run, and its failure may not be posted.
 
 A GitHub Actions schedule is not enough by itself: GitHub can delay or drop scheduled runs.
 

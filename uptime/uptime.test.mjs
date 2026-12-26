@@ -22,13 +22,17 @@ before(async () => {
       '/moved': [302, ''],
       '/blip': hits['/blip'] < 3 ? [502, ''] : [200, '{"ok":true}'],
     };
+    if (request.url === '/endless') return void response.writeHead(200).write('still sending');
     const [status, body] = answers[request.url];
     response.writeHead(status, { location: '/up' }).end(body);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
-after(() => server.close());
+after(() => {
+  server.closeAllConnections();
+  server.close();
+});
 
 const check = (route, extra = {}) => ({ name: route, url: base + route, status: 200, contains: '"ok":true', ...extra });
 const reasons = async (...checks) =>
@@ -48,6 +52,10 @@ test('a short blip that is over by the last try is not an outage', async () => {
   assert.deepEqual(await reasons(check('/blip')), []);
 });
 
+test('without "contains" the page is not read, so one that never ends is still up', async () => {
+  assert.deepEqual(await reasons(check('/endless', { contains: undefined })), []);
+});
+
 test('an address nothing listens on is down', async () => {
   const closed = createServer();
   await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve));
@@ -62,6 +70,8 @@ test('settings that would check nothing, or something else than written, are ref
   const one = (settings) => () => parseSettings(JSON.stringify({ checks: [settings] }));
   assert.throws(() => parseSettings('{"checks":[]}'), /non-empty/);
   assert.throws(one({ name: 'site', url: 'http://example.com/' }), /https/);
+  assert.throws(one({ name: 'site', url: ['https://example.com/'] }), /https/);
+  assert.throws(one({ name: 'site', url: 'https://example.com/', status: null }), /"status" must be a whole number/);
   assert.throws(one({ url: 'https://example.com/' }), /"name" is missing/);
   assert.throws(one({ name: 'site', url: 'https://example.com/', contain: 'x' }), /unknown setting contain/);
   assert.throws(one({ name: 'site', url: 'https://example.com/', contains: '' }), /"contains" must be text/);
@@ -70,7 +80,7 @@ test('settings that would check nothing, or something else than written, are ref
   ]);
 });
 
-test('an outage, and settings it cannot read, both end as a failed run', () => {
+test('a drill, and settings it cannot use, end as a failed run that prints no login', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'uptime-'));
   const script = fileURLToPath(new URL('./uptime.mjs', import.meta.url));
   const run = (settings, ...args) => {
@@ -79,12 +89,20 @@ test('an outage, and settings it cannot read, both end as a failed run', () => {
     return spawnSync(process.execPath, [script, file, ...args], { env: {}, encoding: 'utf8' });
   };
   try {
-    const outage = run('{"checks":[{"name":"site","url":"https://example.invalid/"}]}', '--drill');
-    assert.equal(outage.status, 1);
-    assert.match(outage.stderr, /^DOWN: drill \(not a real outage\): https:\/\/uptime-drill\.invalid\/ no answer/m);
+    const drill = run('{"checks":[{"name":"site","url":"https://example.invalid/"}]}', '--drill');
+    assert.equal(drill.status, 1);
+    assert.equal(drill.stderr, 'DOWN: drill (not a real outage): (no address opened) failed on purpose\n');
+    assert.equal(drill.stdout, '');
     const unreadable = run('{"checks":[]}');
     assert.equal(unreadable.status, 1);
     assert.match(unreadable.stderr, /non-empty/);
+    const login = '{"checks":[{"name":"site","url":"https://someone:dummy-secret@example.invalid/"}]}';
+    for (const [settings, message] of [[login, /must not hold a login/], [login.slice(0, -1), /not valid JSON/]]) {
+      const refused = run(settings);
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, message);
+      assert.doesNotMatch(refused.stdout + refused.stderr, /dummy-secret/);
+    }
   } finally {
     rmSync(dir, { recursive: true });
   }

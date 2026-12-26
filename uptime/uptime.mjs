@@ -9,21 +9,29 @@ const TRIES = 3;
 const PAUSE_MS = 30_000;
 const TIMEOUT_MS = 20_000;
 const KEYS = new Set(['name', 'url', 'status', 'contains']);
-// RFC 2606 reserves .invalid, so this address can never answer.
-const DRILL = [{ name: 'drill (not a real outage)', url: 'https://uptime-drill.invalid/', status: 200 }];
+const DRILL = { check: { name: 'drill (not a real outage)', url: '(no address opened)' }, reason: 'failed on purpose' };
+
+function parseJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    // The parser's own message quotes the text, and a quoted address could hold a login.
+    throw new Error('settings are not valid JSON');
+  }
+}
 
 export function parseSettings(text) {
-  const checks = JSON.parse(text)?.checks;
+  const checks = parseJson(text)?.checks;
   if (!Array.isArray(checks) || checks.length === 0) throw new Error('settings need a non-empty "checks" list');
   return checks.map((check, index) => {
     const where = `checks[${index}]`;
     const unknown = Object.keys(check).filter((key) => !KEYS.has(key));
     if (unknown.length) throw new Error(`${where}: unknown setting ${unknown.join(', ')}`);
     if (typeof check.name !== 'string' || !check.name) throw new Error(`${where}: "name" is missing`);
-    if (!URL.canParse(check.url) || new URL(check.url).protocol !== 'https:') {
-      throw new Error(`${where}: "url" must be an https address`);
-    }
-    const status = check.status ?? 200;
+    const url = typeof check.url === 'string' ? URL.parse(check.url) : null;
+    if (url?.protocol !== 'https:') throw new Error(`${where}: "url" must be an https address`);
+    if (url.username || url.password) throw new Error(`${where}: "url" must not hold a login`);
+    const status = check.status === undefined ? 200 : check.status;
     if (!Number.isInteger(status)) throw new Error(`${where}: "status" must be a whole number`);
     if (check.contains !== undefined && (typeof check.contains !== 'string' || !check.contains)) {
       throw new Error(`${where}: "contains" must be text`);
@@ -36,10 +44,12 @@ export function parseSettings(text) {
 async function problem({ url, status, contains }) {
   try {
     const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
-    const body = await response.text();
-    if (response.status !== status) return `answered ${response.status}, expected ${status}`;
-    if (contains && !body.includes(contains)) return `answered ${status} without ${JSON.stringify(contains)}`;
-    return null;
+    if (response.status === status && contains) {
+      const found = (await response.text()).includes(contains);
+      return found ? null : `answered ${status} without ${JSON.stringify(contains)}`;
+    }
+    await response.body?.cancel();
+    return response.status === status ? null : `answered ${response.status}, expected ${status}`;
   } catch (error) {
     return `no answer (${error.cause?.code ?? error.name})`;
   }
@@ -62,7 +72,7 @@ async function main(args) {
   const file = args.find((arg) => arg !== '--drill');
   if (!file) throw new Error('usage: node uptime.mjs <settings.json> [--drill]');
   const checks = parseSettings(await readFile(file, 'utf8'));
-  const down = drill ? await failing(DRILL, 0) : await failing(checks);
+  const down = drill ? [DRILL] : await failing(checks);
   if (!down.length) {
     console.log(`UP: ${checks.map(({ name }) => name).join(', ')}`);
     return;
