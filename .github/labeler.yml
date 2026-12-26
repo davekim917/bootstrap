@@ -12,6 +12,7 @@ risk:high:
   - any-glob-to-any-file:
     - 'plugins/**'
     - 'scripts/**'
+    - 'uptime/**'
     - '.github/**'
     # Every dotfile and dot-directory: the marketplace manifests, the comment checker's config,
     # the public-boundary scan's exemptions, .gitignore, and agent config (.claude, .mcp.json)

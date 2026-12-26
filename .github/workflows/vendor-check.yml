@@ -40,6 +40,9 @@ jobs:
         if: github.event_name == 'pull_request'
         run: node scripts/check-version-bump.mjs --base origin/${{ github.base_ref }}
 
+      - name: Run the uptime check tests
+        run: node --test uptime/uptime.test.mjs
+
       - name: Run the version-bump gate tests
         run: node --test scripts/check-version-bump.test.mjs
 
