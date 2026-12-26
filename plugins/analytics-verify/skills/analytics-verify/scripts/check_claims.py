@@ -1239,7 +1239,7 @@ def _check_live(by_id, sources, f: Findings):
     """A claim that something is happening now rests on an observation of it. Code, a config or a
     document shows only what can happen."""
     for cid, claim in by_id.items():
-        if claim.raw.get('live') not in (None, True, False):
+        if not isinstance(claim.raw.get('live', False), bool):
             f.fail('live', f'{cid}: "live" must be true or false')
         for root in sorted(_roots(cid, by_id)) if claim.live else []:
             sid = by_id[root].raw.get('source')
@@ -1250,8 +1250,8 @@ def _check_live(by_id, sources, f: Findings):
                 f.fail('live', f'{cid}: says something is happening now, but {sid} is a {src.get("type")}: code or a document '
                                'shows what can happen, not that it does. Bind it to data or the live page (a query, web '
                                'or dated file source), or say what the code would do')
-            elif not src.get('as_of'):
-                f.fail('live', f'{cid}: says something is happening now, but {sid} has no "as_of": give the time it was observed')
+            elif _parse_date(src.get('as_of')) is None:
+                f.fail('live', f'{cid}: says something is happening now, but {sid} has no readable "as_of": give the time it was observed')
 
 
 def _check_cutoffs(loose_cutoffs, by_id, f: Findings):
@@ -1592,14 +1592,15 @@ _ABSENCE = {'no', 'none', 'never', 'nothing', 'nobody', 'no one', 'not any'}
 _UNIVERSAL = {'all', 'always', 'every', 'everyone', 'everything'}
 
 
-def _worded(text, covered, wording):
-    """Each sentence that uses `wording` outside the covered spans, shortened to show, with the words."""
+def _worded(text, covered, wording, least=0):
+    """Each sentence of `least` words or more that uses `wording` outside the covered spans, shortened to show,
+    with the words."""
     cuts = [0] + [m.end() for m in _SENTENCE_END.finditer(text)] + [len(text)]
     for a, b in zip(cuts, cuts[1:]):
         words = [m.group(0).lower() for m in wording.finditer(text, a, b)
                  if not any(x <= m.start() and m.end() <= y for x, y in covered)]
-        if not words or len(re.findall(r'[A-Za-z]+', text[a:b])) < 3:
-            continue  # a cell or answer that is only "no" or "none" states nothing on its own
+        if not words or len(re.findall(r'[A-Za-z]+', text[a:b])) < least:
+            continue
         sentence = text[a:b].strip(f' {BOUNDARY}')
         yield f'{sentence[:200]}{"..." if len(sentence) > 200 else ""}', words
 
@@ -1609,7 +1610,8 @@ def _strength(text, covered, f: Findings, path):
     sentence. It judges nothing: the author binds each to a claim whose source shows that
     strength, or rewrites it to what the evidence shows."""
     flagged = 0
-    for sentence, words in _worded(text, covered, _STRENGTH):
+    # A cell or answer that is only "no" or "none" states nothing on its own.
+    for sentence, words in _worded(text, covered, _STRENGTH, least=3):
         flagged += 1
         kinds = sorted({'absence' if w in _ABSENCE else 'universal' if w in _UNIVERSAL else 'causal' for w in words})
         f.warn('strength', f'{"/".join(kinds)} ({", ".join(dict.fromkeys(words))}) with no claim: "{sentence}"')

@@ -2122,7 +2122,9 @@ class AuthorCatchesFirst(LedgerCase):
         code, out = self.check(self.led([live('w', quote='Version B skips the menu click')]), text)
         self.assertEqual(code, 0, out)
         self.assertNotIn('WARN live', out)
-        for as_of, want in (('2026-09-23T17:00:00-07:00', 0), (None, 1)):
+        code, out = self.check(self.led([live('d', live=1)]), text)
+        self.assertIn('FAIL live      unfair: "live" must be true or false', out)
+        for as_of, want in (('2026-09-23T17:00:00-07:00', 0), (None, 1), ('last week', 1)):
             files = {'log.csv': 'k,v\nb,12\n'}
             sources = {'log': {'type': 'file', 'path': 'log.csv', **({'as_of': as_of} if as_of else {})}}
             base = {'id': 'b_now', 'value': 12, 'source': 'log', 'locate': {'where': {'k': 'b'}, 'column': 'v'},
@@ -2130,7 +2132,7 @@ class AuthorCatchesFirst(LedgerCase):
             twice = {'id': 'twice', 'value': 24, 'expr': 'b_now * 2', 'live': True, 'anchors': ['24 orders are stuck right now']}
             code, out = self.check(self.led([base, twice], sources=sources, files=files), '24 orders are stuck right now.')
             self.assertEqual(code, want, out)
-            self.assertEqual('twice: says something is happening now, but log has no "as_of"' in out, bool(want), out)
+            self.assertEqual('twice: says something is happening now, but log has no readable "as_of"' in out, bool(want), out)
 
     def test_wording_as_happening_now_without_a_live_claim_is_listed(self):
         text = 'The counting error is live in both versions.'
@@ -2139,6 +2141,8 @@ class AuthorCatchesFirst(LedgerCase):
             code, out = self.check(self.led(claims), text)
             self.assertEqual(code, 0, out)
             self.assertIn(f'WARN live      (is live) with no "live" claim: "{text}"', out)
+        self.assertIn('WARN live      (currently) with no "live" claim: "Currently failing."',
+                      self.check(self.led([]), 'Checkout\n\nCurrently failing.')[1])
         self.assertNotIn('WARN live', self.check(self.led([]), 'People who live in Riverton would see the error.')[1])
 
 
