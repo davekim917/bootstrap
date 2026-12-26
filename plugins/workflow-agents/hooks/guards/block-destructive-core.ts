@@ -15404,7 +15404,8 @@ const ONECLI_FREE_ALONE = new Set(['help', 'version', 'migrate']);
 const ONECLI_FILTERED = new Set(['list', 'get-default']);
 const ONECLI_SAFE_FIELDS = new Set(['id', 'identifier', 'name', 'isDefault', 'createdAt', 'secretMode']);
 const ONECLI_FIELD_OPTIONS = ['--fields', '--quiet'];
-const ONECLI_SAFE_LISTING = 'onecli agents list --fields id,identifier,name';
+// onecli prints 20 rows unless told otherwise, and doesn't say that there are more.
+const ONECLI_SAFE_LISTING = 'onecli agents list --fields id,identifier,name --max 500';
 const ONECLI_RUN_RE = /(?:^|[\s/])onecli\s+run\s/;
 const ONECLI_DRY_RUNS = new Set(['create', 'regenerate-token', 'regenerate-api-key']);
 const PROC_PATH_RE = /^\/proc(?:\/|$)/;

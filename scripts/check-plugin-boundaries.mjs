@@ -781,18 +781,18 @@ for (const retiredScript of [
 if (claudeManifest?.name !== 'bootstrap-workflow') {
   fail('plugins/workflow/.claude-plugin/plugin.json name must be bootstrap-workflow');
 }
-if (claudeManifest?.version !== '6.5.2') {
-  fail(`bootstrap-workflow release must be version 6.5.2 (found ${claudeManifest?.version})`);
+if (claudeManifest?.version !== '6.5.3') {
+  fail(`bootstrap-workflow release must be version 6.5.3 (found ${claudeManifest?.version})`);
 }
-if (codexManifest?.version !== '3.5.2') {
-  fail(`bootstrap-workflow-agents release must be version 3.5.2 (found ${codexManifest?.version})`);
+if (codexManifest?.version !== '3.5.3') {
+  fail(`bootstrap-workflow-agents release must be version 3.5.3 (found ${codexManifest?.version})`);
 }
 // One directory, two manifests: the version is pinned on both and they must agree.
-if (orchestrateClaudeManifest?.version !== '3.8.4') {
-  fail(`bootstrap-orchestrate release must be version 3.8.4 (found ${orchestrateClaudeManifest?.version})`);
+if (orchestrateClaudeManifest?.version !== '3.8.5') {
+  fail(`bootstrap-orchestrate release must be version 3.8.5 (found ${orchestrateClaudeManifest?.version})`);
 }
-if (orchestrateCodexManifest?.version !== '3.8.4') {
-  fail(`bootstrap-orchestrate .codex-plugin release must be version 3.8.4 (found ${orchestrateCodexManifest?.version})`);
+if (orchestrateCodexManifest?.version !== '3.8.5') {
+  fail(`bootstrap-orchestrate .codex-plugin release must be version 3.8.5 (found ${orchestrateCodexManifest?.version})`);
 }
 
 if (exists('plugins/workflow-agents/.claude-plugin')) {

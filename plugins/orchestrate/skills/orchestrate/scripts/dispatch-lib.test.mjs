@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -14,6 +14,9 @@ import {
   rewriteClaudeSpawn,
   sessionModel,
 } from './dispatch-lib.mjs';
+
+process.env.TMPDIR = fs.mkdtempSync(path.join(os.tmpdir(), 'bst-'));
+after(() => fs.rmSync(process.env.TMPDIR, { recursive: true, force: true }));
 
 test('a spawn with nothing named gains only the default effort', () => {
   assert.deepEqual(rewriteClaudeSpawn({ description: 'd', prompt: 'p' }), { description: 'd', prompt: 'p', effort: 'high' });
