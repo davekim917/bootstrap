@@ -2,9 +2,9 @@ import { describe, expect, test } from 'bun:test';
 
 import { evaluateBashCommand } from './block-destructive-core';
 
-const SAFE = 'onecli agents list --fields id,identifier,name';
+const SAFE = 'onecli agents list --fields id,identifier,name --max 500';
 const DEFAULT_SAFE = 'onecli agents get-default --fields id,identifier,name';
-const CREATE_SAFE = 'onecli agents create --name <name> --identifier <id> > /dev/null && onecli agents list --fields id,identifier,name';
+const CREATE_SAFE = 'onecli agents create --name <name> --identifier <id> > /dev/null && onecli agents list --fields id,identifier,name --max 500';
 const REGENERATE_SAFE = 'onecli agents regenerate-token --id <id> > /dev/null';
 const AUTH_SAFE = 'onecli auth status';
 const RUN_SAFE = 'onecli run --agent <id> --dry-run -- true';
