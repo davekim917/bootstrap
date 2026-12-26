@@ -1817,7 +1817,7 @@ def check_deliverables(paths, claims, exempt, f: Findings, identifiers=None):
             hint = f' (value matches {", ".join(cands)}: anchor it)' if cands else ''
             f.fail('unbound', f'"{t.text}" is not bound to any claim{hint}{identifier_hint(texts[p], t)}: ...{around}...')
         _strength(texts[p], anchor_spans[p] + exempt_spans[p], f, p)
-        _live_wording(texts[p], live_spans[p] + exempt_spans[p], f)
+        _live_wording(texts[p], live_spans[p], f)
         skipped = tokenized[p][1]
         if skipped:
             uniq = sorted(set(skipped))

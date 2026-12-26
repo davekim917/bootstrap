@@ -2143,6 +2143,8 @@ class AuthorCatchesFirst(LedgerCase):
             self.assertIn(f'WARN live      (is live) with no "live" claim: "{text}"', out)
         self.assertIn('WARN live      (currently) with no "live" claim: "Currently failing."',
                       self.check(self.led([]), 'Checkout\n\nCurrently failing.')[1])
+        code, out = self.check(self.led([], exempt=['Currently']), 'Currently sells rum.\n\nCurrently failing: checkout.')
+        self.assertIn('WARN live      (currently) with no "live" claim: "Currently failing: checkout."', out)
         self.assertNotIn('WARN live', self.check(self.led([]), 'People who live in Riverton would see the error.')[1])
 
 
