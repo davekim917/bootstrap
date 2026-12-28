@@ -9,7 +9,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PLUGINS } from './lib.mjs';
-import { readCodexReviewDefaults } from '../../plugins/workflow-agents/scripts/sync-agent-skills.mjs';
+import {
+  codexExecInvocationProblems,
+  readCodexReviewDefaults,
+} from '../../plugins/workflow-agents/scripts/sync-agent-skills.mjs';
 
 /**
  * The workflow pair's public surface. `orchestrate` is NOT here: it ships in its
@@ -238,6 +241,7 @@ export function evaluateContracts({
       'Routine changes do not automatically require both gates',
       'explicit reviewer effort override',
     ]);
+    failures.push(...codexExecInvocationProblems(review, codexReviewDefaults, `${label}/cross-model-review`));
 
     const workflowPath = path.join(root, 'shared', 'workflow-contract.md');
     if (!fs.existsSync(workflowPath)) {

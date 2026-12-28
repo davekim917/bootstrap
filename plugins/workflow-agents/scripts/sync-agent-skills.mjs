@@ -37,6 +37,9 @@ function titleCase(word) {
   return word[0].toUpperCase() + word.slice(1);
 }
 
+const EFFORT_WORD_SOURCE = CODEX_REVIEW_EFFORT_LEVELS.join('|');
+const EFFORT_TITLE_SOURCE = CODEX_REVIEW_EFFORT_LEVELS.map(titleCase).join('|');
+
 export function readCodexReviewDefaults(repoRoot = REPO) {
   const filePath = path.join(repoRoot, CODEX_REVIEW_DEFAULTS_FILE);
   let raw;
@@ -78,6 +81,119 @@ export function readCodexReviewDefaults(repoRoot = REPO) {
   });
 }
 
+function stripOuterQuotes(value) {
+  if (value.length >= 2 && ((value.startsWith("'") && value.endsWith("'")) || (value.startsWith('"') && value.endsWith('"')))) {
+    return value.slice(1, -1);
+  }
+  return value;
+}
+
+function tokenizeCommand(line) {
+  const tokens = [];
+  let current = '';
+  let quote = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote === null && ch === '#' && current === '') break;
+    if (quote === null && /\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    if (quote === null && (ch === "'" || ch === '"')) {
+      quote = ch;
+      continue;
+    }
+    if (quote !== null && ch === quote) {
+      quote = null;
+      continue;
+    }
+    if (quote === '"' && ch === '\\' && i + 1 < line.length) {
+      i += 1;
+      current += line[i];
+      continue;
+    }
+    current += ch;
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+function codexExecInvocations(markdown) {
+  const lines = markdown.split(/\r?\n/);
+  const invocations = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!/^codex exec\b/.test(trimmed)) continue;
+    let combined = trimmed;
+    while (/(?:^|[^\\])(?:\\\\)*\\$/.test(combined) && i + 1 < lines.length) {
+      i += 1;
+      combined = `${combined.slice(0, -1).trimEnd()} ${lines[i].trim()}`;
+    }
+    invocations.push(combined);
+  }
+  return invocations;
+}
+
+function recordConfigSetting(raw, models, efforts) {
+  const setting = stripOuterQuotes(raw.trim());
+  const modelMatch = /^model\s*=\s*(.+)$/.exec(setting);
+  if (modelMatch) models.push(stripOuterQuotes(modelMatch[1].trim()));
+  const effortMatch = /^model_reasoning_effort\s*=\s*(.+)$/.exec(setting);
+  if (effortMatch) efforts.push(stripOuterQuotes(effortMatch[1].trim()));
+}
+
+export function codexExecInvocationProblems(markdown, defaults, label) {
+  const invocations = codexExecInvocations(markdown);
+  if (invocations.length === 0) {
+    return [`${label}: expected at least one codex exec invocation naming -m ${defaults.model} and model_reasoning_effort="${defaults.effort}"`];
+  }
+  const invalid = [];
+  for (const invocation of invocations) {
+    const tokens = tokenizeCommand(invocation);
+    const models = [];
+    const efforts = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i];
+      if (token === '--') break;
+      if (token === '-m' || token === '--model') {
+        models.push(stripOuterQuotes(tokens[i + 1] ?? ''));
+        i += 1;
+      } else if (token.startsWith('--model=')) {
+        models.push(stripOuterQuotes(token.slice(8)));
+      } else if (token.startsWith('-m') && token.length > 2) {
+        models.push(stripOuterQuotes(token.slice(2).replace(/^=/, '')));
+      } else if (token === '-c' || token === '--config') {
+        recordConfigSetting(tokens[i + 1] ?? '', models, efforts);
+        i += 1;
+      } else if (token.startsWith('--config=')) {
+        recordConfigSetting(token.slice(9), models, efforts);
+      } else if (token.startsWith('-c') && token.length > 2) {
+        recordConfigSetting(token.slice(2).replace(/^=/, ''), models, efforts);
+      } else if (token === '--effort') {
+        efforts.push(stripOuterQuotes(tokens[i + 1] ?? ''));
+        i += 1;
+      } else if (token.startsWith('--effort=')) {
+        efforts.push(stripOuterQuotes(token.slice(9)));
+      }
+    }
+    if (
+      models.length !== 1
+      || models[0] !== defaults.model
+      || efforts.length !== 1
+      || efforts[0] !== defaults.effort
+    ) {
+      invalid.push(invocation);
+    }
+  }
+  if (invalid.length === 0) return [];
+  return [
+    `${label}: every Codex review command must name exactly one ${defaults.familyLabel} model (-m ${defaults.model}) and exactly one effort (model_reasoning_effort="${defaults.effort}"), with no conflicting continuation flags (found ${invalid.join(' | ')})`,
+  ];
+}
+
 function replaceExactCount(text, regex, replacement, expectedCount, label) {
   let count = 0;
   const updated = text.replace(regex, (...args) => {
@@ -98,7 +214,7 @@ function renderCrossModelReview(text, defaults) {
   const modelWord = MODEL_WORD_SOURCE;
   let next = replaceExactCount(
     text,
-    new RegExp(`codex exec --ignore-user-config -m ${modelWord} -c 'model_reasoning_effort="(?:low|medium|high|xhigh|max)"' -s read-only`, 'g'),
+    new RegExp(`codex exec --ignore-user-config -m ${modelWord} -c 'model_reasoning_effort="(?:${EFFORT_WORD_SOURCE})"' -s read-only`, 'g'),
     codexExecCommand,
     2,
     'plugins/workflow/skills/shared/cross-model-review.md (codex exec command)',
@@ -150,7 +266,7 @@ function renderCrossModelReview(text, defaults) {
       'agy fallback model resolution',
     ],
     [
-      /(?:Low|Medium|High|Xhigh|Max) effort is the (?:default|Codex default \(high for Claude\))\./g,
+      new RegExp(`(?:${EFFORT_TITLE_SOURCE}) effort is the (?:default|Codex default \\(high for Claude\\))\\.`, 'g'),
       `${effortLabel} effort is the Codex default (high for Claude).`,
       'default effort prose',
     ],
@@ -162,6 +278,9 @@ function renderCrossModelReview(text, defaults) {
 
 function renderVerifierJson(text, defaults) {
   const parsed = JSON.parse(text);
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('plugins/analytics-verify/skills/analytics-verify/verifier.json: must be a JSON object');
+  }
   const updated = {
     ...parsed,
     effort: defaults.effort,
@@ -192,7 +311,7 @@ function renderAnalyticsVerifySkill(text, defaults) {
       'bundled slug fallback',
     ],
     [
-      /> model> at (?:low|medium|high|xhigh|max) effort in a Codex session/g,
+      new RegExp(`> model> at (?:${EFFORT_WORD_SOURCE}) effort in a Codex session`, 'g'),
       `> model> at ${effort} effort in a Codex session`,
       'stamp example',
     ],
@@ -205,7 +324,7 @@ function renderAnalyticsVerifySkill(text, defaults) {
 function renderAnalyticsVerifyLedger(text, defaults) {
   return replaceExactCount(
     text,
-    /and `min_effort` \(default\n(?:low|medium|high|xhigh|max)\)\./g,
+    new RegExp(`and \`min_effort\` \\(default\\n(?:${EFFORT_WORD_SOURCE})\\)\\.`, 'g'),
     `and \`min_effort\` (default\n${defaults.effort}).`,
     1,
     'plugins/analytics-verify/skills/analytics-verify/references/ledger.md (min_effort default)',
@@ -234,12 +353,12 @@ function renderReadme(text, defaults) {
       'bundled priority substitution',
     ],
     [
-      /Claude-authored artifact reviews use \((?:low|medium|high|xhigh|max) default, explicit validated overrides allowed\):/g,
+      new RegExp(`Claude-authored artifact reviews use \\((?:${EFFORT_WORD_SOURCE}) default, explicit validated overrides allowed\\):`, 'g'),
       `Claude-authored artifact reviews use (${effort} default, explicit validated overrides allowed):`,
       'default effort label',
     ],
     [
-      new RegExp(`codex exec \\\\\\n  --ignore-user-config \\\\\\n  -m ${modelWord} \\\\\\n  -c 'model_reasoning_effort="(?:low|medium|high|xhigh|max)"' \\\\\\n  -s read-only`, 'g'),
+      new RegExp(`codex exec \\\\\\n  --ignore-user-config \\\\\\n  -m ${modelWord} \\\\\\n  -c 'model_reasoning_effort="(?:${EFFORT_WORD_SOURCE})"' \\\\\\n  -s read-only`, 'g'),
       `codex exec \\\n  --ignore-user-config \\\n  -m ${model} \\\n  -c 'model_reasoning_effort="${effort}"' \\\n  -s read-only`,
       'codex exec block',
     ],
@@ -252,29 +371,41 @@ function renderReadme(text, defaults) {
 export function syncCodexReviewDefaults({ repoRoot = REPO, check = false } = {}) {
   const defaults = readCodexReviewDefaults(repoRoot);
   const targets = [
-    ['plugins/workflow/skills/shared/cross-model-review.md', renderCrossModelReview],
-    ['plugins/analytics-verify/skills/analytics-verify/verifier.json', renderVerifierJson],
-    ['plugins/analytics-verify/skills/analytics-verify/SKILL.md', renderAnalyticsVerifySkill],
-    ['plugins/analytics-verify/skills/analytics-verify/references/ledger.md', renderAnalyticsVerifyLedger],
-    ['README.md', renderReadme],
+    ['plugins/workflow/skills/shared/cross-model-review.md', renderCrossModelReview, true],
+    ['plugins/analytics-verify/skills/analytics-verify/verifier.json', renderVerifierJson, false],
+    ['plugins/analytics-verify/skills/analytics-verify/SKILL.md', renderAnalyticsVerifySkill, false],
+    ['plugins/analytics-verify/skills/analytics-verify/references/ledger.md', renderAnalyticsVerifyLedger, false],
+    ['README.md', renderReadme, true],
   ];
-  const stale = [];
-  for (const [relative, render] of targets) {
+  const planned = [];
+  const invocationProblems = [];
+  for (const [relative, render, checkInvocations] of targets) {
     const filePath = path.join(repoRoot, relative);
     if (!fs.existsSync(filePath)) {
       throw new Error(`missing Codex review defaults target: ${relative}`);
     }
     const current = fs.readFileSync(filePath, 'utf8');
     const expected = render(current, defaults);
-    if (current !== expected) {
-      stale.push(relative);
-      if (!check) fs.writeFileSync(filePath, expected);
+    if (checkInvocations) {
+      invocationProblems.push(...codexExecInvocationProblems(expected, defaults, relative));
     }
+    planned.push({ relative, filePath, expected, changed: current !== expected });
   }
-  if (check && stale.length > 0) {
-    return [
-      `sync-agent-skills[codex-review-defaults]: stale relative to ${CODEX_REVIEW_DEFAULTS_FILE}:\n  ${stale.join('\n  ')}`,
-    ];
+  const stale = planned.filter((entry) => entry.changed).map((entry) => entry.relative);
+  if (check) {
+    const problems = [...invocationProblems];
+    if (stale.length > 0) {
+      problems.push(
+        `sync-agent-skills[codex-review-defaults]: stale relative to ${CODEX_REVIEW_DEFAULTS_FILE}:\n  ${stale.join('\n  ')}`,
+      );
+    }
+    return problems;
+  }
+  if (invocationProblems.length > 0) {
+    throw new Error(invocationProblems.join('\n'));
+  }
+  for (const entry of planned) {
+    if (entry.changed) fs.writeFileSync(entry.filePath, entry.expected);
   }
   return [];
 }

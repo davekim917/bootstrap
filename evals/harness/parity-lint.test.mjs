@@ -15,6 +15,7 @@ import { readCodexReviewDefaults } from '../../plugins/workflow-agents/scripts/s
 
 const ACTIVE_CODEX_DEFAULTS = readCodexReviewDefaults();
 const ALT_CODEX_MODEL = ACTIVE_CODEX_DEFAULTS.model === 'sol' ? 'astra' : 'sol';
+const ALT_CODEX_EFFORT = ACTIVE_CODEX_DEFAULTS.effort === 'high' ? 'medium' : 'high';
 
 test('normalizeWhitespace makes multiline command contracts comparable', () => {
   assert.equal(normalizeWhitespace('codex exec \\\n  --ephemeral\n --yolo'), 'codex exec --ephemeral --yolo');
@@ -114,6 +115,7 @@ const sharedRootsOf = (roots) => [roots.claudeRoot, roots.agentRoot];
 for (const [name, file, from, to, expected] of [
   ['author-based diversity', 'shared/cross-model-review.md', 'artifact author, not the coordinator', 'coordinator only', 'artifact author'],
   ['Codex reviewer default command', 'shared/cross-model-review.md', `-m ${ACTIVE_CODEX_DEFAULTS.model}`, `-m ${ALT_CODEX_MODEL}`, `-m ${ACTIVE_CODEX_DEFAULTS.model}`],
+  ['conflicting continuation reviewer effort', 'shared/cross-model-review.md', '  --output-schema "$SCHEMA" \\', `  -c 'model_reasoning_effort="${ALT_CODEX_EFFORT}"' \\\n  --output-schema "$SCHEMA" \\`, 'with no conflicting continuation flags'],
   ['runtime reviewer effort', 'shared/cross-model-review.md', '--effort high', '--effort medium', '--effort high'],
   ['evidence invalidation', 'shared/workflow-contract.md', 'Invalidate affected evidence', 'Retain every result', 'Invalidate affected evidence'],
   ['productive repair budget', 'shared/workflow-contract.md', 'maximum of 3 corrective rounds', 'maximum of 1 corrective round', '3 corrective rounds'],

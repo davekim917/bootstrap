@@ -6,8 +6,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RETIRED_AGENT_NAMES, discoverRetiredAgents } from './retire-bootstrap-agents.mjs';
 import {
-  CODEX_REVIEW_DEFAULTS_FILE,
+  codexExecInvocationProblems,
   readCodexReviewDefaults,
+  syncCodexReviewDefaults,
 } from '../plugins/workflow-agents/scripts/sync-agent-skills.mjs';
 
 /** The five effort shims the orchestrate plugin dispatches to, one per level. */
@@ -1047,47 +1048,24 @@ for (const contractPath of [
     fail(`${contractPath}: cross-model review must keep the read-only Codex sandbox and 60-minute ceiling (found ${forbidden.join(', ')})`);
   }
   if (codexReviewDefaults) {
-    const unpinned = (content ?? '').split('\n').filter((line) => {
-      if (!/^codex exec\b/.test(line.trim())) return false;
-      const tokens = line.replace(/\s#.*$/, '').replace(/\s--(\s.*)?$/, '').trim().split(/\s+/);
-      const models = tokens.flatMap((token, i) => {
-        if (token === '-m' || token === '--model') return [tokens[i + 1] ?? ''];
-        if (token.startsWith('--model')) return [token.startsWith('--model=') ? token.slice(8) : ''];
-        if (token.startsWith('-m')) return [token.slice(2).replace(/^=/, '')];
-        return [];
-      });
-      return models.length !== 1 || models[0] !== codexReviewDefaults.model;
-    });
-    if (unpinned.length > 0) {
-      fail(`${contractPath}: every Codex review command must name the ${codexReviewDefaults.familyLabel} family with -m ${codexReviewDefaults.model}, since Codex's own default can be a small tier and a pinned id goes stale (found ${unpinned.join(' | ')})`);
+    for (const problem of codexExecInvocationProblems(content ?? '', codexReviewDefaults, contractPath)) {
+      fail(problem);
     }
   }
 }
 if (codexReviewDefaults) {
+  try {
+    for (const problem of syncCodexReviewDefaults({ repoRoot, check: true })) {
+      fail(problem);
+    }
+  } catch (error) {
+    fail(error.message);
+  }
   requireTextTokens(
     'plugins/analytics-verify/skills/analytics-verify/SKILL.md',
     [`codex exec -m ${codexReviewDefaults.model}`, 'codex debug models --bundled'],
     'a Codex verifier that names its model',
   );
-  const verifierConfigPath = 'plugins/analytics-verify/skills/analytics-verify/verifier.json';
-  const verifierConfig = readJson(verifierConfigPath);
-  if (verifierConfig !== undefined) {
-    if (verifierConfig.model !== codexReviewDefaults.model) {
-      fail(
-        `${verifierConfigPath}: "model" must match ${CODEX_REVIEW_DEFAULTS_FILE} (${JSON.stringify(codexReviewDefaults.model)}, found ${JSON.stringify(verifierConfig.model)})`,
-      );
-    }
-    if (verifierConfig.effort !== codexReviewDefaults.effort) {
-      fail(
-        `${verifierConfigPath}: "effort" must match ${CODEX_REVIEW_DEFAULTS_FILE} (${JSON.stringify(codexReviewDefaults.effort)}, found ${JSON.stringify(verifierConfig.effort)})`,
-      );
-    }
-    if (verifierConfig.min_effort !== codexReviewDefaults.effort) {
-      fail(
-        `${verifierConfigPath}: "min_effort" must match ${CODEX_REVIEW_DEFAULTS_FILE} effort (${JSON.stringify(codexReviewDefaults.effort)}, found ${JSON.stringify(verifierConfig.min_effort)})`,
-      );
-    }
-  }
 }
 for (const contractPath of [
   'README.md',

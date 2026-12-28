@@ -131,14 +131,29 @@ const rows = [
   ['codex-review-defaults.json carrying an unknown key', 'codex-review-defaults.json',
     (m) => ({ ...m, extra: true }), /unexpected key\(s\): extra/],
   ['verifier.json model drifting from codex-review-defaults.json', 'plugins/analytics-verify/skills/analytics-verify/verifier.json',
-    (m) => ({ ...m, model: ALT_MODEL }), /"model" must match codex-review-defaults\.json/],
+    (m) => ({ ...m, model: ALT_MODEL }), /stale relative to codex-review-defaults\.json[\s\S]*verifier\.json/],
   ['verifier.json effort drifting from codex-review-defaults.json', 'plugins/analytics-verify/skills/analytics-verify/verifier.json',
-    (m) => ({ ...m, effort: ALT_EFFORT }), /"effort" must match codex-review-defaults\.json/],
+    (m) => ({ ...m, effort: ALT_EFFORT }), /stale relative to codex-review-defaults\.json[\s\S]*verifier\.json/],
   ['verifier.json min_effort drifting from codex-review-defaults.json', 'plugins/analytics-verify/skills/analytics-verify/verifier.json',
-    (m) => ({ ...m, min_effort: ALT_EFFORT }), /"min_effort" must match codex-review-defaults\.json/],
-  ['cross-model-review.md drifting from codex-review-defaults.json', 'plugins/workflow/skills/shared/cross-model-review.md',
+    (m) => ({ ...m, min_effort: ALT_EFFORT }), /stale relative to codex-review-defaults\.json[\s\S]*verifier\.json/],
+  ['README.md codex exec model drifting from codex-review-defaults.json', 'README.md',
+    (src) => src.replace(`-m ${ACTIVE_DEFAULTS.model} \\`, `-m ${ALT_MODEL} \\`),
+    /stale relative to codex-review-defaults\.json[\s\S]*README\.md/],
+  ['ledger.md min_effort drifting from codex-review-defaults.json', 'plugins/analytics-verify/skills/analytics-verify/references/ledger.md',
+    (src) => src.replace(`and \`min_effort\` (default\n${ACTIVE_DEFAULTS.effort}).`, `and \`min_effort\` (default\n${ALT_EFFORT}).`),
+    /stale relative to codex-review-defaults\.json[\s\S]*ledger\.md/],
+  ['analytics-verify SKILL.md bundled suffix drifting from codex-review-defaults.json', 'plugins/analytics-verify/skills/analytics-verify/SKILL.md',
+    (src) => src.replace(`\`-${ACTIVE_DEFAULTS.model}\` slug`, `\`-${ALT_MODEL}\` slug`),
+    /stale relative to codex-review-defaults\.json[\s\S]*SKILL\.md/],
+  ['one cross-model-review.md command effort drifting from codex-review-defaults.json', 'plugins/workflow/skills/shared/cross-model-review.md',
+    (src) => src.replace(`model_reasoning_effort="${ACTIVE_DEFAULTS.effort}"`, `model_reasoning_effort="${ALT_EFFORT}"`),
+    new RegExp(`every Codex review command must name exactly one ${ACTIVE_DEFAULTS.familyLabel} model`)],
+  ['cross-model-review.md model drifting from codex-review-defaults.json', 'plugins/workflow/skills/shared/cross-model-review.md',
     (src) => src.replaceAll(`-m ${ACTIVE_DEFAULTS.model}`, `-m ${ALT_MODEL}`),
-    new RegExp(`every Codex review command must name the ${ACTIVE_DEFAULTS.familyLabel} family with -m ${ACTIVE_DEFAULTS.model}`)],
+    new RegExp(`every Codex review command must name exactly one ${ACTIVE_DEFAULTS.familyLabel} model`)],
+  ['a conflicting reviewer effort on a continuation line in cross-model-review.md', 'plugins/workflow/skills/shared/cross-model-review.md',
+    (src) => src.replace('  --output-schema "$SCHEMA" \\', `  -c 'model_reasoning_effort="${ALT_EFFORT}"' \\\n  --output-schema "$SCHEMA" \\`),
+    /with no conflicting continuation flags/],
 ];
 
 for (const [name, file, change, expected] of rows) {
@@ -148,6 +163,47 @@ for (const [name, file, change, expected] of rows) {
     assert.match(out, expected, out);
   });
 }
+
+test('sync-agent-skills fails closed on a conflicting continuation effort and never partially writes when a later target fails', (t) => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-defaults-atomic-'));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const clone = path.join(scratch, 'repo');
+  const cleanHome = path.join(scratch, 'home');
+  fs.mkdirSync(cleanHome);
+  fs.cpSync(repo, clone, { recursive: true });
+  const runIn = (argv) => spawnSync(process.execPath, argv, {
+    cwd: clone,
+    env: { PATH: process.env.PATH, HOME: cleanHome },
+    encoding: 'utf8',
+  });
+
+  const reviewPath = path.join(clone, 'plugins/workflow/skills/shared/cross-model-review.md');
+  const originalReview = fs.readFileSync(reviewPath, 'utf8');
+  fs.writeFileSync(
+    reviewPath,
+    originalReview.replace('  --output-schema "$SCHEMA" \\', `  -c 'model_reasoning_effort="${ALT_EFFORT}"' \\\n  --output-schema "$SCHEMA" \\`),
+  );
+  const conflictCheck = runIn(['plugins/workflow-agents/scripts/sync-agent-skills.mjs', '--check']);
+  assert.equal(conflictCheck.status, 1, conflictCheck.stdout + conflictCheck.stderr);
+  assert.match(conflictCheck.stdout + conflictCheck.stderr, /with no conflicting continuation flags/);
+  fs.writeFileSync(reviewPath, originalReview);
+
+  const earlierTargets = [
+    'plugins/workflow/skills/shared/cross-model-review.md',
+    'plugins/analytics-verify/skills/analytics-verify/verifier.json',
+    'plugins/analytics-verify/skills/analytics-verify/SKILL.md',
+    'plugins/analytics-verify/skills/analytics-verify/references/ledger.md',
+  ];
+  const before = new Map(earlierTargets.map((rel) => [rel, fs.readFileSync(path.join(clone, rel), 'utf8')]));
+  const readmePath = path.join(clone, 'README.md');
+  fs.writeFileSync(readmePath, fs.readFileSync(readmePath, 'utf8').replace('artifact reviews use', 'artifact reviews run'));
+  fs.writeFileSync(path.join(clone, 'codex-review-defaults.json'), `${JSON.stringify({ model: ALT_MODEL, effort: ALT_EFFORT }, null, 2)}\n`);
+  const failedSync = runIn(['plugins/workflow-agents/scripts/sync-agent-skills.mjs']);
+  assert.notEqual(failedSync.status, 0, 'broken README anchor must abort sync');
+  for (const rel of earlierTargets) {
+    assert.equal(fs.readFileSync(path.join(clone, rel), 'utf8'), before.get(rel), `${rel} must remain unmodified when a later target fails`);
+  }
+});
 
 test('editing codex-review-defaults.json and running sync-agent-skills updates every consumer cleanly and preserves unrelated prose', (t) => {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-defaults-sync-'));
