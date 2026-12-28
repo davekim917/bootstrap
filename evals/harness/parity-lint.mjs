@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PLUGINS } from './lib.mjs';
+import { readCodexReviewDefaults } from '../../plugins/workflow-agents/scripts/sync-agent-skills.mjs';
 
 /**
  * The workflow pair's public surface. `orchestrate` is NOT here: it ships in its
@@ -125,6 +126,7 @@ export function evaluateContracts({
   agentRoot = AGENT_ROOT,
   orchestrateRoot = ORCHESTRATE_ROOT,
   orchestrateAgentsRoot = ORCHESTRATE_AGENTS_ROOT,
+  codexReviewDefaults = readCodexReviewDefaults(),
 } = {}) {
   const failures = [];
   const checks = [];
@@ -203,7 +205,7 @@ export function evaluateContracts({
   }
 
   const exactCommands = [
-    `codex exec --ignore-user-config -m sol -c 'model_reasoning_effort="high"' -s read-only`,
+    codexReviewDefaults.codexExecCommand,
     'claude -p --model opus --effort high --safe-mode --no-session-persistence --tools "" --strict-mcp-config --output-format json',
   ];
   // Contract substance lives with whichever tree carries the file. After the

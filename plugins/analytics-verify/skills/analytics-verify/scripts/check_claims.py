@@ -2845,8 +2845,7 @@ class Deliverable:
         self.state, self.id, self.fp = state, did, fp
         self.path = os.path.join(state, did + '.log')
         self.opened = None
-        self.max_rounds = self.deadline_minutes = None
-        self.min_effort = 'high'
+        self.max_rounds = self.deadline_minutes = self.min_effort = None
         self.starts = []
         self.logged_ask = None
         if os.path.exists(self.path):
@@ -3521,7 +3520,7 @@ def _verifier_config():
         raise InputError(f'{VERIFIER_CONFIG} cannot be read: {exc}')
     if not isinstance(cfg, dict):
         raise InputError(f'{VERIFIER_CONFIG} must hold a JSON object')
-    effort, model, family = cfg.get('effort'), cfg.get('model', 'sol'), cfg.get('family')
+    effort, model, family = cfg.get('effort'), cfg.get('model'), cfg.get('family')
     tier = cfg.get('service_tier')
     sandbox = cfg.get('container_sandbox') if _in_agent_container() else cfg.get('sandbox')
     if effort not in EFFORTS:

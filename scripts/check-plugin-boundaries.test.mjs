@@ -5,8 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { readCodexReviewDefaults } from '../plugins/workflow-agents/scripts/sync-agent-skills.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ACTIVE_DEFAULTS = readCodexReviewDefaults(REPO);
+const ALT_MODEL = ACTIVE_DEFAULTS.model === 'sol' ? 'astra' : 'sol';
+const ALT_EFFORT = ACTIVE_DEFAULTS.effort === 'high' ? 'medium' : 'high';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pretooluse-walk-'));
 const repo = path.join(root, 'repo');
@@ -118,6 +122,23 @@ const rows = [
   ['an exemption removed from the map', 'scripts/check-plugin-boundaries.mjs',
     (src) => src.replace(/\n  \{\n    manifest: 'plugins\/orchestrate\/hooks\/orchestrate-hooks\.json',\n    matcher: '\^SendMessage\$',[\s\S]*?\n  \},/, ''),
     /revive-guard\.mjs\\?".* must set onFailure/],
+  ['codex-review-defaults.json naming a versioned gpt id', 'codex-review-defaults.json',
+    (m) => ({ ...m, model: 'gpt-5.4' }), /"model" must be a lowercase Codex family word/],
+  ['codex-review-defaults.json naming a single-letter model', 'codex-review-defaults.json',
+    (m) => ({ ...m, model: 'a' }), /"model" must be a lowercase Codex family word/],
+  ['codex-review-defaults.json naming an unsupported effort', 'codex-review-defaults.json',
+    (m) => ({ ...m, effort: 'ultra' }), /"effort" must be one of/],
+  ['codex-review-defaults.json carrying an unknown key', 'codex-review-defaults.json',
+    (m) => ({ ...m, extra: true }), /unexpected key\(s\): extra/],
+  ['verifier.json model drifting from codex-review-defaults.json', 'plugins/analytics-verify/skills/analytics-verify/verifier.json',
+    (m) => ({ ...m, model: ALT_MODEL }), /"model" must match codex-review-defaults\.json/],
+  ['verifier.json effort drifting from codex-review-defaults.json', 'plugins/analytics-verify/skills/analytics-verify/verifier.json',
+    (m) => ({ ...m, effort: ALT_EFFORT }), /"effort" must match codex-review-defaults\.json/],
+  ['verifier.json min_effort drifting from codex-review-defaults.json', 'plugins/analytics-verify/skills/analytics-verify/verifier.json',
+    (m) => ({ ...m, min_effort: ALT_EFFORT }), /"min_effort" must match codex-review-defaults\.json/],
+  ['cross-model-review.md drifting from codex-review-defaults.json', 'plugins/workflow/skills/shared/cross-model-review.md',
+    (src) => src.replaceAll(`-m ${ACTIVE_DEFAULTS.model}`, `-m ${ALT_MODEL}`),
+    new RegExp(`every Codex review command must name the ${ACTIVE_DEFAULTS.familyLabel} family with -m ${ACTIVE_DEFAULTS.model}`)],
 ];
 
 for (const [name, file, change, expected] of rows) {
@@ -127,3 +148,53 @@ for (const [name, file, change, expected] of rows) {
     assert.match(out, expected, out);
   });
 }
+
+test('editing codex-review-defaults.json and running sync-agent-skills updates every consumer cleanly and preserves unrelated prose', (t) => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-defaults-sync-'));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const clone = path.join(scratch, 'repo');
+  const cleanHome = path.join(scratch, 'home');
+  fs.mkdirSync(cleanHome);
+  fs.cpSync(repo, clone, { recursive: true });
+  const runIn = (argv) => spawnSync(process.execPath, argv, {
+    cwd: clone,
+    env: { PATH: process.env.PATH, HOME: cleanHome },
+    encoding: 'utf8',
+  });
+  const readmePath = path.join(clone, 'README.md');
+  const customNote = 'Operational note preserved across default syncs.';
+  fs.writeFileSync(
+    readmePath,
+    fs.readFileSync(readmePath, 'utf8').replace(
+      '\n\nClaude-authored artifact reviews use',
+      `\n\n${customNote}\n\nClaude-authored artifact reviews use`,
+    ),
+  );
+  const defaultsPath = path.join(clone, 'codex-review-defaults.json');
+  fs.writeFileSync(defaultsPath, `${JSON.stringify({ model: ALT_MODEL, effort: ALT_EFFORT }, null, 2)}\n`);
+  assert.equal(runIn(['plugins/workflow-agents/scripts/sync-agent-skills.mjs', '--check']).status, 1);
+  const synced = runIn(['plugins/workflow-agents/scripts/sync-agent-skills.mjs']);
+  assert.equal(synced.status, 0, synced.stdout + synced.stderr);
+  assert.equal(fs.readFileSync(readmePath, 'utf8').includes(customNote), true);
+  for (const argv of [
+    ['plugins/workflow-agents/scripts/sync-agent-skills.mjs', '--check'],
+    ['scripts/check-plugin-boundaries.mjs'],
+    ['evals/harness/parity-lint.mjs', '--all'],
+    ['--test', 'evals/harness/parity-lint.test.mjs'],
+  ]) {
+    const result = runIn(argv);
+    assert.equal(result.status, 0, `${argv.join(' ')} failed:\n${result.stdout}${result.stderr}`);
+  }
+  const verifier = JSON.parse(fs.readFileSync(path.join(clone, 'plugins/analytics-verify/skills/analytics-verify/verifier.json'), 'utf8'));
+  assert.equal(verifier.model, ALT_MODEL);
+  assert.equal(verifier.effort, ALT_EFFORT);
+  assert.equal(verifier.min_effort, ALT_EFFORT);
+  const expectedToken = new RegExp(`-m ${ALT_MODEL} -c 'model_reasoning_effort="${ALT_EFFORT}"'`);
+  assert.match(fs.readFileSync(path.join(clone, 'plugins/workflow/skills/shared/cross-model-review.md'), 'utf8'), expectedToken);
+  assert.match(fs.readFileSync(path.join(clone, 'plugins/workflow-agents/skills/shared/cross-model-review.md'), 'utf8'), expectedToken);
+  fs.writeFileSync(defaultsPath, `${JSON.stringify({ model: ACTIVE_DEFAULTS.model, effort: ACTIVE_DEFAULTS.effort }, null, 2)}\n`);
+  const rolledBack = runIn(['plugins/workflow-agents/scripts/sync-agent-skills.mjs']);
+  assert.equal(rolledBack.status, 0, rolledBack.stdout + rolledBack.stderr);
+  assert.equal(runIn(['plugins/workflow-agents/scripts/sync-agent-skills.mjs', '--check']).status, 0);
+  assert.equal(fs.readFileSync(readmePath, 'utf8').includes(customNote), true);
+});

@@ -27,6 +27,258 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 /** The one canonical home of every shared contract file. */
 export const CANONICAL_SHARED = path.join(REPO, 'plugins/workflow/skills/shared');
 
+export const CODEX_REVIEW_DEFAULTS_FILE = 'codex-review-defaults.json';
+export const CODEX_REVIEW_EFFORT_LEVELS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
+const MODEL_WORD_SOURCE = '[a-z][a-z-]*[a-z]';
+const FAMILY_WORD_SOURCE = '[A-Z][a-z-]*[a-z]';
+const MODEL_WORD_PATTERN = new RegExp(`^${MODEL_WORD_SOURCE}$`);
+
+function titleCase(word) {
+  return word[0].toUpperCase() + word.slice(1);
+}
+
+export function readCodexReviewDefaults(repoRoot = REPO) {
+  const filePath = path.join(repoRoot, CODEX_REVIEW_DEFAULTS_FILE);
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (error) {
+    throw new Error(`${CODEX_REVIEW_DEFAULTS_FILE}: ${error.message}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`${CODEX_REVIEW_DEFAULTS_FILE}: invalid JSON (${error.message})`);
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${CODEX_REVIEW_DEFAULTS_FILE}: must be a JSON object`);
+  }
+  const unknownKeys = Object.keys(parsed).filter((key) => key !== 'model' && key !== 'effort');
+  if (unknownKeys.length > 0) {
+    throw new Error(`${CODEX_REVIEW_DEFAULTS_FILE}: unexpected key(s): ${unknownKeys.join(', ')}`);
+  }
+  const { model, effort } = parsed;
+  if (typeof model !== 'string' || !MODEL_WORD_PATTERN.test(model) || model.startsWith('gpt-')) {
+    throw new Error(
+      `${CODEX_REVIEW_DEFAULTS_FILE}: "model" must be a lowercase Codex family word (e.g. "astra", "sol"), never a versioned id (found ${JSON.stringify(model)})`,
+    );
+  }
+  if (!CODEX_REVIEW_EFFORT_LEVELS.includes(effort)) {
+    throw new Error(
+      `${CODEX_REVIEW_DEFAULTS_FILE}: "effort" must be one of ${CODEX_REVIEW_EFFORT_LEVELS.join(', ')} (found ${JSON.stringify(effort)})`,
+    );
+  }
+  const familyLabel = titleCase(model);
+  return Object.freeze({
+    model,
+    effort,
+    familyLabel,
+    codexExecCommand: `codex exec --ignore-user-config -m ${model} -c 'model_reasoning_effort="${effort}"' -s read-only`,
+  });
+}
+
+function replaceExactCount(text, regex, replacement, expectedCount, label) {
+  let count = 0;
+  const updated = text.replace(regex, (...args) => {
+    count += 1;
+    return typeof replacement === 'function' ? replacement(...args) : replacement;
+  });
+  if (count !== expectedCount) {
+    throw new Error(`${label}: expected ${expectedCount} match(es), found ${count}`);
+  }
+  return updated;
+}
+
+function renderCrossModelReview(text, defaults) {
+  const { model, effort, familyLabel, codexExecCommand } = defaults;
+  const article = /^[aeiou]/i.test(familyLabel) ? 'an' : 'a';
+  const effortLabel = titleCase(effort);
+  const familyWord = FAMILY_WORD_SOURCE;
+  const modelWord = MODEL_WORD_SOURCE;
+  let next = replaceExactCount(
+    text,
+    new RegExp(`codex exec --ignore-user-config -m ${modelWord} -c 'model_reasoning_effort="(?:low|medium|high|xhigh|max)"' -s read-only`, 'g'),
+    codexExecCommand,
+    2,
+    'plugins/workflow/skills/shared/cross-model-review.md (codex exec command)',
+  );
+  for (const [pattern, replacement, label] of [
+    [
+      new RegExp(`It names the ${familyWord} family rather than a versioned id, so a new ${familyWord} release needs no edit here\\.`, 'g'),
+      `It names the ${familyLabel} family rather than a versioned id, so a new ${familyLabel} release needs no edit here.`,
+      'family intro',
+    ],
+    [
+      new RegExp(`it turns \`${modelWord}\` into the fleet's current ${familyWord} id at call time`, 'g'),
+      `it turns \`${model}\` into the fleet's current ${familyLabel} id at call time`,
+      'shim translation',
+    ],
+    [
+      new RegExp(`so put the id in place of \`${modelWord}\` before the run, never sending it a bare \`${modelWord}\`:`, 'g'),
+      `so put the id in place of \`${model}\` before the run, never sending it a bare \`${model}\`:`,
+      'non-shim substitution',
+    ],
+    [
+      new RegExp(`\\(\`"visibility": "list"\`\\) \`-${modelWord}\` model`, 'g'),
+      `(\`"visibility": "list"\`) \`-${model}\` model`,
+      'listed suffix',
+    ],
+    [
+      new RegExp(`endswith\\("-${modelWord}"\\)`, 'g'),
+      `endswith("-${model}")`,
+      'bundled jq filter',
+    ],
+    [
+      new RegExp(`and it always picks (?:a|an) ${familyWord}\\.`, 'g'),
+      `and it always picks ${article} ${familyLabel}.`,
+      'always picks family',
+    ],
+    [
+      new RegExp(`a CLI can run (?:a|an) ${familyWord} released after its build`, 'g'),
+      `a CLI can run ${article} ${familyLabel} released after its build`,
+      'newer release note',
+    ],
+    [
+      new RegExp(`never name a model other than ${familyWord} or its resolved id\\.`, 'g'),
+      `never name a model other than ${familyLabel} or its resolved id.`,
+      'model restriction',
+    ],
+    [
+      new RegExp(`using the ${familyWord} model resolution rules above`, 'g'),
+      `using the ${familyLabel} model resolution rules above`,
+      'agy fallback model resolution',
+    ],
+    [
+      /(?:Low|Medium|High|Xhigh|Max) effort is the (?:default|Codex default \(high for Claude\))\./g,
+      `${effortLabel} effort is the Codex default (high for Claude).`,
+      'default effort prose',
+    ],
+  ]) {
+    next = replaceExactCount(next, pattern, replacement, 1, `plugins/workflow/skills/shared/cross-model-review.md (${label})`);
+  }
+  return next;
+}
+
+function renderVerifierJson(text, defaults) {
+  const parsed = JSON.parse(text);
+  const updated = {
+    ...parsed,
+    effort: defaults.effort,
+    min_effort: defaults.effort,
+    model: defaults.model,
+  };
+  return `${JSON.stringify(updated, null, 2)}\n`;
+}
+
+function renderAnalyticsVerifySkill(text, defaults) {
+  const { model, effort } = defaults;
+  const modelWord = MODEL_WORD_SOURCE;
+  let next = text;
+  for (const [pattern, replacement, label] of [
+    [
+      new RegExp(`agent that is \`codex exec -m ${modelWord}\`,`, 'g'),
+      `agent that is \`codex exec -m ${model}\`,`,
+      'codex exec command',
+    ],
+    [
+      new RegExp(`\`${modelWord}\` is for NanoClaw's \`codex\` shim;`, 'g'),
+      `\`${model}\` is for NanoClaw's \`codex\` shim;`,
+      'shim model word',
+    ],
+    [
+      new RegExp(`the lowest-\`priority\` \`-${modelWord}\` slug from \`codex debug models --bundled\` in its\\n      \`model\` first, never a bare \`${modelWord}\`\\.`, 'g'),
+      `the lowest-\`priority\` \`-${model}\` slug from \`codex debug models --bundled\` in its\n      \`model\` first, never a bare \`${model}\`.`,
+      'bundled slug fallback',
+    ],
+    [
+      /> model> at (?:low|medium|high|xhigh|max) effort in a Codex session/g,
+      `> model> at ${effort} effort in a Codex session`,
+      'stamp example',
+    ],
+  ]) {
+    next = replaceExactCount(next, pattern, replacement, 1, `plugins/analytics-verify/skills/analytics-verify/SKILL.md (${label})`);
+  }
+  return next;
+}
+
+function renderAnalyticsVerifyLedger(text, defaults) {
+  return replaceExactCount(
+    text,
+    /and `min_effort` \(default\n(?:low|medium|high|xhigh|max)\)\./g,
+    `and \`min_effort\` (default\n${defaults.effort}).`,
+    1,
+    'plugins/analytics-verify/skills/analytics-verify/references/ledger.md (min_effort default)',
+  );
+}
+
+function renderReadme(text, defaults) {
+  const { model, effort, familyLabel } = defaults;
+  const familyWord = FAMILY_WORD_SOURCE;
+  const modelWord = MODEL_WORD_SOURCE;
+  let next = text;
+  for (const [pattern, replacement, label] of [
+    [
+      new RegExp(`It is named as the ${familyWord} family, not a versioned id:`, 'g'),
+      `It is named as the ${familyLabel} family, not a versioned id:`,
+      'family intro',
+    ],
+    [
+      new RegExp(`runs the current ${familyWord} id\\.`, 'g'),
+      `runs the current ${familyLabel} id.`,
+      'current family id',
+    ],
+    [
+      new RegExp(`${familyWord} id of lowest \`priority\` in \`codex debug models --bundled\` in place of \`${modelWord}\` before the run\\.`, 'g'),
+      `${familyLabel} id of lowest \`priority\` in \`codex debug models --bundled\` in place of \`${model}\` before the run.`,
+      'bundled priority substitution',
+    ],
+    [
+      /Claude-authored artifact reviews use \((?:low|medium|high|xhigh|max) default, explicit validated overrides allowed\):/g,
+      `Claude-authored artifact reviews use (${effort} default, explicit validated overrides allowed):`,
+      'default effort label',
+    ],
+    [
+      new RegExp(`codex exec \\\\\\n  --ignore-user-config \\\\\\n  -m ${modelWord} \\\\\\n  -c 'model_reasoning_effort="(?:low|medium|high|xhigh|max)"' \\\\\\n  -s read-only`, 'g'),
+      `codex exec \\\n  --ignore-user-config \\\n  -m ${model} \\\n  -c 'model_reasoning_effort="${effort}"' \\\n  -s read-only`,
+      'codex exec block',
+    ],
+  ]) {
+    next = replaceExactCount(next, pattern, replacement, 1, `README.md (${label})`);
+  }
+  return next;
+}
+
+export function syncCodexReviewDefaults({ repoRoot = REPO, check = false } = {}) {
+  const defaults = readCodexReviewDefaults(repoRoot);
+  const targets = [
+    ['plugins/workflow/skills/shared/cross-model-review.md', renderCrossModelReview],
+    ['plugins/analytics-verify/skills/analytics-verify/verifier.json', renderVerifierJson],
+    ['plugins/analytics-verify/skills/analytics-verify/SKILL.md', renderAnalyticsVerifySkill],
+    ['plugins/analytics-verify/skills/analytics-verify/references/ledger.md', renderAnalyticsVerifyLedger],
+    ['README.md', renderReadme],
+  ];
+  const stale = [];
+  for (const [relative, render] of targets) {
+    const filePath = path.join(repoRoot, relative);
+    if (!fs.existsSync(filePath)) {
+      throw new Error(`missing Codex review defaults target: ${relative}`);
+    }
+    const current = fs.readFileSync(filePath, 'utf8');
+    const expected = render(current, defaults);
+    if (current !== expected) {
+      stale.push(relative);
+      if (!check) fs.writeFileSync(filePath, expected);
+    }
+  }
+  if (check && stale.length > 0) {
+    return [
+      `sync-agent-skills[codex-review-defaults]: stale relative to ${CODEX_REVIEW_DEFAULTS_FILE}:\n  ${stale.join('\n  ')}`,
+    ];
+  }
+  return [];
+}
+
 export const TEAM_SKILLS = [
   'team',
 ];
@@ -203,6 +455,8 @@ function reconcileAlwaysOn(check) {
 function main() {
   const check = process.argv.includes('--check');
   const problems = [
+    // Sync canonical defaults before mirroring so workflow-agents receives the updated cross-model-review.md in one pass.
+    ...syncCodexReviewDefaults({ repoRoot: REPO, check }),
     ...reconcile({
       label: 'sync-agent-skills[workflow-agents]',
       root: AGENT_SKILLS,
@@ -220,8 +474,8 @@ function main() {
 
   const action = check ? 'verified' : 'generated';
   console.log(
-    `sync-agent-skills: ${action} ${TEAM_SKILLS.length} skills, ${SHARED.length} shared contracts, `
-    + 'and always-on.md in plugins/workflow-agents',
+    `sync-agent-skills: ${action} ${CODEX_REVIEW_DEFAULTS_FILE} targets, ${TEAM_SKILLS.length} skills, `
+    + `${SHARED.length} shared contracts, and always-on.md in plugins/workflow-agents`,
   );
 }
 

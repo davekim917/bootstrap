@@ -28,10 +28,10 @@ When the artifact author is Claude, invoke Codex with settings that do not inher
 `config.toml`:
 
 ```sh
-codex exec --ignore-user-config -m sol -c 'model_reasoning_effort="high"' -s read-only
+codex exec --ignore-user-config -m astra -c 'model_reasoning_effort="medium"' -s read-only
 ```
 
-The command names the model because Codex's own default is not chosen for review: with the user config ignored, Codex runs whatever default its server currently serves, and that can be a small tier. It names the Sol family rather than a versioned id, so a new Sol release needs no edit here. Before running it, check which `codex` is on PATH. NanoClaw's wrapper carries the marker `nanoclaw-codex-rotation-shim` in its first lines (`head -c 512 "$(command -v codex)" | grep -q nanoclaw-codex-rotation-shim` succeeds); it turns `sol` into the fleet's current Sol id at call time and prints `codex-exec: model=<id>`. Any other `codex` has no family words, so put the id in place of `sol` before the run, never sending it a bare `sol`: a configured provider could answer to a deployment of that name. The id is the `slug` of the listed (`"visibility": "list"`) `-sol` model with the lowest `priority` in the catalog this CLI build ships, which `codex debug models --bundled | jq -er '[.models[] | select(.visibility == "list" and (.slug | endswith("-sol")))] | sort_by(.priority) | .[0].slug // empty'` prints (without `jq`, read those fields from the JSON yourself). `--bundled` skips `config.toml`, provider sign-in and the network, so the lookup starts no provider or credential helper a user config sets up (codex still loads `$CODEX_HOME/.env` at startup, as every codex command does), and it always picks a Sol. It can trail the server's catalog by a release: a CLI can run a Sol released after its build, which its bundle does not list. Only when that catalog lists no such model, record `nonzero-exit`. Never drop `-m`, and never name a model other than Sol or its resolved id. Record the id the run reports (the `model:` line of the run header) as the reviewer, never an alias, and stop if that id is a small tier.
+The command names the model because Codex's own default is not chosen for review: with the user config ignored, Codex runs whatever default its server currently serves, and that can be a small tier. It names the Astra family rather than a versioned id, so a new Astra release needs no edit here. Before running it, check which `codex` is on PATH. NanoClaw's wrapper carries the marker `nanoclaw-codex-rotation-shim` in its first lines (`head -c 512 "$(command -v codex)" | grep -q nanoclaw-codex-rotation-shim` succeeds); it turns `astra` into the fleet's current Astra id at call time and prints `codex-exec: model=<id>`. Any other `codex` has no family words, so put the id in place of `astra` before the run, never sending it a bare `astra`: a configured provider could answer to a deployment of that name. The id is the `slug` of the listed (`"visibility": "list"`) `-astra` model with the lowest `priority` in the catalog this CLI build ships, which `codex debug models --bundled | jq -er '[.models[] | select(.visibility == "list" and (.slug | endswith("-astra")))] | sort_by(.priority) | .[0].slug // empty'` prints (without `jq`, read those fields from the JSON yourself). `--bundled` skips `config.toml`, provider sign-in and the network, so the lookup starts no provider or credential helper a user config sets up (codex still loads `$CODEX_HOME/.env` at startup, as every codex command does), and it always picks an Astra. It can trail the server's catalog by a release: a CLI can run an Astra released after its build, which its bundle does not list. Only when that catalog lists no such model, record `nonzero-exit`. Never drop `-m`, and never name a model other than Astra or its resolved id. Record the id the run reports (the `model:` line of the run header) as the reviewer, never an alias, and stop if that id is a small tier.
 
 If Codex answers with its usage limit, record `nonzero-exit` and treat Codex as unavailable for this
 review. Never rerun it yourself with a different `CODEX_HOME`: a host that has spare Codex logins
@@ -50,7 +50,7 @@ family before selecting a reviewer, because `agy` can run different model famili
 or Claude). Choose a reviewer from a different model family using the Codex or Claude transport in this
 section (adding the structured-output flags from "Prompt and verdict" below — `--output-schema` and
 `--output-last-message` for Codex, or `--json-schema` for Claude): if the author model family is Gemini,
-review with Codex (`codex exec`, using the Sol model resolution rules above) or Claude (`claude -p`); if
+review with Codex (`codex exec`, using the Astra model resolution rules above) or Claude (`claude -p`); if
 the author model family is Claude, review with Codex (`codex exec`). If the actual author model family
 cannot be determined or no other-family reviewer is available, do not claim cross-model independence —
 label coverage `degraded`.
@@ -68,7 +68,7 @@ Inside a container that cannot create user namespaces, Codex's sandbox cannot st
 command the reviewer tries fails and nothing is written, so it reviews the stdin bundle alone. That is
 the contract anyway, which is why the bundle must carry the callers and contracts named above. Review
 only the supplied source bundle, do not edit files or invoke side-effecting tools, and return the
-requested verdict. Preserve execution mode, permissions and persistence flags. High effort is the default.
+requested verdict. Preserve execution mode, permissions and persistence flags. Medium effort is the Codex default (high for Claude).
 An explicit reviewer effort override is allowed only after validating support against the actual
 CLI/model and passing it through its native flag/config field. Record the requested and effective
 setting; never emulate an effort change with prompt wording. Unsupported settings are a preflight
@@ -98,7 +98,7 @@ four substitution markers (below), and enforce its schema at the CLI boundary ra
 plugin root, and `OUT` to the path where Codex should write the final JSON response):
 
 ```sh
-codex exec --ignore-user-config -m sol -c 'model_reasoning_effort="high"' -s read-only \
+codex exec --ignore-user-config -m astra -c 'model_reasoning_effort="medium"' -s read-only \
   --output-schema "$SCHEMA" \
   --output-last-message "$OUT"
 ```
