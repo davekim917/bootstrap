@@ -137,10 +137,10 @@ function codexExecInvocations(markdown) {
   return invocations;
 }
 
-function recordConfigSetting(raw, models, efforts) {
+function recordConfigSetting(raw, configModels, efforts) {
   const setting = stripOuterQuotes(raw.trim());
   const modelMatch = /^model\s*=\s*(.+)$/.exec(setting);
-  if (modelMatch) models.push(stripOuterQuotes(modelMatch[1].trim()));
+  if (modelMatch) configModels.push(stripOuterQuotes(modelMatch[1].trim()));
   const effortMatch = /^model_reasoning_effort\s*=\s*(.+)$/.exec(setting);
   if (effortMatch) efforts.push(stripOuterQuotes(effortMatch[1].trim()));
 }
@@ -154,7 +154,9 @@ export function codexExecInvocationProblems(markdown, defaults, label) {
   for (const invocation of invocations) {
     const tokens = tokenizeCommand(invocation);
     const models = [];
+    const configModels = [];
     const efforts = [];
+    const cliEfforts = [];
     for (let i = 0; i < tokens.length; i += 1) {
       const token = tokens[i];
       if (token === '--') break;
@@ -166,24 +168,26 @@ export function codexExecInvocationProblems(markdown, defaults, label) {
       } else if (token.startsWith('-m') && token.length > 2) {
         models.push(stripOuterQuotes(token.slice(2).replace(/^=/, '')));
       } else if (token === '-c' || token === '--config') {
-        recordConfigSetting(tokens[i + 1] ?? '', models, efforts);
+        recordConfigSetting(tokens[i + 1] ?? '', configModels, efforts);
         i += 1;
       } else if (token.startsWith('--config=')) {
-        recordConfigSetting(token.slice(9), models, efforts);
+        recordConfigSetting(token.slice(9), configModels, efforts);
       } else if (token.startsWith('-c') && token.length > 2) {
-        recordConfigSetting(token.slice(2).replace(/^=/, ''), models, efforts);
+        recordConfigSetting(token.slice(2).replace(/^=/, ''), configModels, efforts);
       } else if (token === '--effort') {
-        efforts.push(stripOuterQuotes(tokens[i + 1] ?? ''));
+        cliEfforts.push(stripOuterQuotes(tokens[i + 1] ?? ''));
         i += 1;
       } else if (token.startsWith('--effort=')) {
-        efforts.push(stripOuterQuotes(token.slice(9)));
+        cliEfforts.push(stripOuterQuotes(token.slice(9)));
       }
     }
     if (
       models.length !== 1
       || models[0] !== defaults.model
+      || configModels.length > 0
       || efforts.length !== 1
       || efforts[0] !== defaults.effort
+      || cliEfforts.length > 0
     ) {
       invalid.push(invocation);
     }
@@ -368,7 +372,7 @@ function renderReadme(text, defaults) {
   return next;
 }
 
-export function syncCodexReviewDefaults({ repoRoot = REPO, check = false } = {}) {
+function planCodexReviewDefaults(repoRoot = REPO) {
   const defaults = readCodexReviewDefaults(repoRoot);
   const targets = [
     ['plugins/workflow/skills/shared/cross-model-review.md', renderCrossModelReview, true],
@@ -392,19 +396,26 @@ export function syncCodexReviewDefaults({ repoRoot = REPO, check = false } = {})
     planned.push({ relative, filePath, expected, changed: current !== expected });
   }
   const stale = planned.filter((entry) => entry.changed).map((entry) => entry.relative);
-  if (check) {
-    const problems = [...invocationProblems];
-    if (stale.length > 0) {
-      problems.push(
-        `sync-agent-skills[codex-review-defaults]: stale relative to ${CODEX_REVIEW_DEFAULTS_FILE}:\n  ${stale.join('\n  ')}`,
-      );
-    }
-    return problems;
+  return { planned, invocationProblems, stale };
+}
+
+function defaultsProblems(plan) {
+  const problems = [...plan.invocationProblems];
+  if (plan.stale.length > 0) {
+    problems.push(
+      `sync-agent-skills[codex-review-defaults]: stale relative to ${CODEX_REVIEW_DEFAULTS_FILE}:\n  ${plan.stale.join('\n  ')}`,
+    );
   }
-  if (invocationProblems.length > 0) {
-    throw new Error(invocationProblems.join('\n'));
+  return problems;
+}
+
+export function syncCodexReviewDefaults({ repoRoot = REPO, check = false } = {}) {
+  const plan = planCodexReviewDefaults(repoRoot);
+  if (check) return defaultsProblems(plan);
+  if (plan.invocationProblems.length > 0) {
+    throw new Error(plan.invocationProblems.join('\n'));
   }
-  for (const entry of planned) {
+  for (const entry of plan.planned) {
     if (entry.changed) fs.writeFileSync(entry.filePath, entry.expected);
   }
   return [];
@@ -448,7 +459,7 @@ export function transformSkill(text) {
  * `skills/` root. `transformSkill` is applied to SKILL.md and its steps only; the shared contracts
  * stay byte-identical, which is exactly what parity-lint checks.
  */
-function expectedFiles() {
+function expectedFiles(sharedOverrides = new Map()) {
   const files = new Map();
   for (const skill of TEAM_SKILLS) {
     const source = path.join(CLAUDE_SKILLS, skill, 'SKILL.md');
@@ -458,6 +469,10 @@ function expectedFiles() {
   for (const name of TEAM_STEPS) files.set(name, transformSkill(fs.readFileSync(path.join(CLAUDE_SKILLS, name), 'utf8')));
   for (const name of SKILL_SCRIPTS) files.set(name, fs.readFileSync(path.join(CLAUDE_SKILLS, name), 'utf8'));
   for (const name of SHARED) {
+    if (sharedOverrides.has(name)) {
+      files.set(path.join('shared', name), sharedOverrides.get(name));
+      continue;
+    }
     const source = path.join(CANONICAL_SHARED, name);
     if (!fs.existsSync(source)) throw new Error(`missing canonical shared contract: ${source}`);
     files.set(path.join('shared', name), fs.readFileSync(source, 'utf8'));
@@ -568,11 +583,14 @@ function reconcile({ label, root, expected, expectedTopLevel, check }) {
   return problems;
 }
 
-function reconcileAlwaysOn(check) {
+function readCanonicalAlwaysOn() {
   if (!fs.existsSync(CLAUDE_ALWAYS_ON)) {
     throw new Error(`missing canonical always-on directive: ${CLAUDE_ALWAYS_ON}`);
   }
-  const canonical = fs.readFileSync(CLAUDE_ALWAYS_ON, 'utf8');
+  return fs.readFileSync(CLAUDE_ALWAYS_ON, 'utf8');
+}
+
+function reconcileAlwaysOn(canonical, check) {
   if (fs.existsSync(AGENT_ALWAYS_ON) && fs.readFileSync(AGENT_ALWAYS_ON, 'utf8') === canonical) {
     return [];
   }
@@ -585,17 +603,35 @@ function reconcileAlwaysOn(check) {
 
 function main() {
   const check = process.argv.includes('--check');
+  // Render and validate every canonical input in memory before writing any target.
+  const defaultsPlan = planCodexReviewDefaults(REPO);
+  if (!check && defaultsPlan.invocationProblems.length > 0) {
+    throw new Error(defaultsPlan.invocationProblems.join('\n'));
+  }
+  const sharedOverrides = new Map();
+  if (!check) {
+    const reviewEntry = defaultsPlan.planned.find(
+      (entry) => entry.relative === 'plugins/workflow/skills/shared/cross-model-review.md',
+    );
+    if (reviewEntry) sharedOverrides.set('cross-model-review.md', reviewEntry.expected);
+  }
+  const expected = expectedFiles(sharedOverrides);
+  const alwaysOn = readCanonicalAlwaysOn();
+  if (!check) {
+    for (const entry of defaultsPlan.planned) {
+      if (entry.changed) fs.writeFileSync(entry.filePath, entry.expected);
+    }
+  }
   const problems = [
-    // Sync canonical defaults before mirroring so workflow-agents receives the updated cross-model-review.md in one pass.
-    ...syncCodexReviewDefaults({ repoRoot: REPO, check }),
+    ...(check ? defaultsProblems(defaultsPlan) : []),
     ...reconcile({
       label: 'sync-agent-skills[workflow-agents]',
       root: AGENT_SKILLS,
-      expected: expectedFiles(),
+      expected,
       expectedTopLevel: new Set([...TEAM_SKILLS, 'shared']),
       check,
     }),
-    ...reconcileAlwaysOn(check),
+    ...reconcileAlwaysOn(alwaysOn, check),
   ];
 
   if (problems.length > 0) {

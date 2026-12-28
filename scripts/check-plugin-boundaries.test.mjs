@@ -34,7 +34,8 @@ function check() {
 function mutate(file, change) {
   const full = path.join(repo, file);
   const before = fs.readFileSync(full, 'utf8');
-  const after = file.endsWith('.json') ? JSON.stringify(change(JSON.parse(before)), null, 2) : change(before);
+  const trailingNewline = before.endsWith('\n') ? '\n' : '';
+  const after = file.endsWith('.json') ? `${JSON.stringify(change(JSON.parse(before)), null, 2)}${trailingNewline}` : change(before);
   assert.notEqual(after, before, `mutation of ${file} changed nothing`);
   fs.writeFileSync(full, after);
   try {
@@ -154,6 +155,9 @@ const rows = [
   ['a conflicting reviewer effort on a continuation line in cross-model-review.md', 'plugins/workflow/skills/shared/cross-model-review.md',
     (src) => src.replace('  --output-schema "$SCHEMA" \\', `  -c 'model_reasoning_effort="${ALT_EFFORT}"' \\\n  --output-schema "$SCHEMA" \\`),
     /with no conflicting continuation flags/],
+  ['a codex exec invocation substituting -c model= and --effort for required flags', 'plugins/workflow/skills/shared/cross-model-review.md',
+    (src) => `${src}\ncodex exec --ignore-user-config -c 'model="${ACTIVE_DEFAULTS.model}"' --effort ${ACTIVE_DEFAULTS.effort} -s read-only\n`,
+    /with no conflicting continuation flags/],
 ];
 
 for (const [name, file, change, expected] of rows) {
@@ -196,12 +200,23 @@ test('sync-agent-skills fails closed on a conflicting continuation effort and ne
   ];
   const before = new Map(earlierTargets.map((rel) => [rel, fs.readFileSync(path.join(clone, rel), 'utf8')]));
   const readmePath = path.join(clone, 'README.md');
-  fs.writeFileSync(readmePath, fs.readFileSync(readmePath, 'utf8').replace('artifact reviews use', 'artifact reviews run'));
+  const originalReadme = fs.readFileSync(readmePath, 'utf8');
+  fs.writeFileSync(readmePath, originalReadme.replace('artifact reviews use', 'artifact reviews run'));
   fs.writeFileSync(path.join(clone, 'codex-review-defaults.json'), `${JSON.stringify({ model: ALT_MODEL, effort: ALT_EFFORT }, null, 2)}\n`);
   const failedSync = runIn(['plugins/workflow-agents/scripts/sync-agent-skills.mjs']);
   assert.notEqual(failedSync.status, 0, 'broken README anchor must abort sync');
   for (const rel of earlierTargets) {
     assert.equal(fs.readFileSync(path.join(clone, rel), 'utf8'), before.get(rel), `${rel} must remain unmodified when a later target fails`);
+  }
+
+  fs.writeFileSync(readmePath, originalReadme);
+  const allTargets = [...earlierTargets, 'README.md'];
+  const beforeMissingSkill = new Map(allTargets.map((rel) => [rel, fs.readFileSync(path.join(clone, rel), 'utf8')]));
+  fs.rmSync(path.join(clone, 'plugins/workflow/skills/team/SKILL.md'));
+  const failedMissingSkill = runIn(['plugins/workflow-agents/scripts/sync-agent-skills.mjs']);
+  assert.notEqual(failedMissingSkill.status, 0, 'missing canonical skill must abort sync before any write');
+  for (const rel of allTargets) {
+    assert.equal(fs.readFileSync(path.join(clone, rel), 'utf8'), beforeMissingSkill.get(rel), `${rel} must remain unmodified when a canonical skill is missing`);
   }
 });
 
