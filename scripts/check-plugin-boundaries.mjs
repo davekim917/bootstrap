@@ -5,6 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RETIRED_AGENT_NAMES, discoverRetiredAgents } from './retire-bootstrap-agents.mjs';
+import {
+  codexExecInvocationProblems,
+  readCodexReviewDefaults,
+  syncCodexReviewDefaults,
+} from '../plugins/workflow-agents/scripts/sync-agent-skills.mjs';
 
 /** The five effort shims the orchestrate plugin dispatches to, one per level. */
 const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -781,11 +786,11 @@ for (const retiredScript of [
 if (claudeManifest?.name !== 'bootstrap-workflow') {
   fail('plugins/workflow/.claude-plugin/plugin.json name must be bootstrap-workflow');
 }
-if (claudeManifest?.version !== '6.5.3') {
-  fail(`bootstrap-workflow release must be version 6.5.3 (found ${claudeManifest?.version})`);
+if (claudeManifest?.version !== '6.6.0') {
+  fail(`bootstrap-workflow release must be version 6.6.0 (found ${claudeManifest?.version})`);
 }
-if (codexManifest?.version !== '3.5.3') {
-  fail(`bootstrap-workflow-agents release must be version 3.5.3 (found ${codexManifest?.version})`);
+if (codexManifest?.version !== '3.6.0') {
+  fail(`bootstrap-workflow-agents release must be version 3.6.0 (found ${codexManifest?.version})`);
 }
 // One directory, two manifests: the version is pinned on both and they must agree.
 if (orchestrateClaudeManifest?.version !== '3.8.5') {
@@ -983,12 +988,24 @@ for (const fileName of [
   }
 }
 
+let codexReviewDefaults;
+try {
+  codexReviewDefaults = readCodexReviewDefaults(repoRoot);
+} catch (error) {
+  fail(error.message);
+}
+
 const crossModelTokens = [
   'codex exec',
   '--ignore-user-config',
-  '-m sol',
+  ...(codexReviewDefaults
+    ? [
+        `-m ${codexReviewDefaults.model}`,
+        `endswith("-${codexReviewDefaults.model}")`,
+        `model_reasoning_effort="${codexReviewDefaults.effort}"`,
+      ]
+    : []),
   'codex debug models --bundled',
-  'model_reasoning_effort="high"',
   '-s read-only',
   '3600000',
   '60-minute',
@@ -1030,26 +1047,26 @@ for (const contractPath of [
   if (forbidden.length > 0) {
     fail(`${contractPath}: cross-model review must keep the read-only Codex sandbox and 60-minute ceiling (found ${forbidden.join(', ')})`);
   }
-  const unpinned = (content ?? '').split('\n').filter((line) => {
-    if (!/^codex exec\b/.test(line.trim())) return false;
-    const tokens = line.replace(/\s#.*$/, '').replace(/\s--(\s.*)?$/, '').trim().split(/\s+/);
-    const models = tokens.flatMap((token, i) => {
-      if (token === '-m' || token === '--model') return [tokens[i + 1] ?? ''];
-      if (token.startsWith('--model')) return [token.startsWith('--model=') ? token.slice(8) : ''];
-      if (token.startsWith('-m')) return [token.slice(2).replace(/^=/, '')];
-      return [];
-    });
-    return models.length !== 1 || models[0] !== 'sol';
-  });
-  if (unpinned.length > 0) {
-    fail(`${contractPath}: every Codex review command must name the Sol family with -m sol, since Codex's own default can be a small tier and a pinned id goes stale (found ${unpinned.join(' | ')})`);
+  if (codexReviewDefaults) {
+    for (const problem of codexExecInvocationProblems(content ?? '', codexReviewDefaults, contractPath)) {
+      fail(problem);
+    }
   }
 }
-requireTextTokens(
-  'plugins/analytics-verify/skills/analytics-verify/SKILL.md',
-  ['codex exec -m sol', 'codex debug models --bundled'],
-  'a Codex verifier that names its model',
-);
+if (codexReviewDefaults) {
+  try {
+    for (const problem of syncCodexReviewDefaults({ repoRoot, check: true })) {
+      fail(problem);
+    }
+  } catch (error) {
+    fail(error.message);
+  }
+  requireTextTokens(
+    'plugins/analytics-verify/skills/analytics-verify/SKILL.md',
+    [`codex exec -m ${codexReviewDefaults.model}`, 'codex debug models --bundled'],
+    'a Codex verifier that names its model',
+  );
+}
 for (const contractPath of [
   'README.md',
   'plugins/workflow/skills/shared/cross-model-review.md',
@@ -1059,7 +1076,10 @@ for (const contractPath of [
 ]) {
   const versioned = (readText(contractPath) ?? '').match(/gpt-\d[\w.-]*/g) ?? [];
   if (versioned.length > 0) {
-    fail(`${contractPath}: a Codex reviewer or verifier names the Sol family (-m sol), never a versioned id, which goes stale at the next release (found ${[...new Set(versioned)].join(', ')})`);
+    const familyHint = codexReviewDefaults
+      ? `the ${codexReviewDefaults.familyLabel} family (-m ${codexReviewDefaults.model})`
+      : 'a Codex family word';
+    fail(`${contractPath}: a Codex reviewer or verifier names ${familyHint}, never a versioned id, which goes stale at the next release (found ${[...new Set(versioned)].join(', ')})`);
   }
 }
 

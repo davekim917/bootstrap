@@ -300,7 +300,7 @@ Every verifier round is logged in one file per deliverable in the state folder, 
 `ask.deliverable_id`, wherever the working folder is. The first start fixes the budget from
 `verifier.json`: `max_rounds` (default 4, the last of them the cut round), the wall clock
 `deliverable_deadline_minutes` (default 45, counted from the first start) and `min_effort` (default
-high). A later edit to `verifier.json` applies to new deliverables only.
+medium). A later edit to `verifier.json` applies to new deliverables only.
 
 - Every start counts, a timeout included, except one marked `round --unreachable <report>` before any
   report for it exists and before its run's deadline; the fourth unreachable start in a row ends the

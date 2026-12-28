@@ -85,10 +85,10 @@ included.
    ```
    Use the first verifier you have:
    1. **A different model family on a fresh session** that can reach the same data. From a Claude
-      agent that is `codex exec -m sol`, which `verify` runs by default with the model, effort,
-      family, sandbox and deadline in `<skill-dir>/verifier.json`. `sol` is for NanoClaw's `codex` shim; with any other
-      `codex`, put the lowest-`priority` `-sol` slug from `codex debug models --bundled` in its
-      `model` first, never a bare `sol`.
+      agent that is `codex exec -m astra`, which `verify` runs by default with the model, effort,
+      family, sandbox and deadline in `<skill-dir>/verifier.json`. `astra` is for NanoClaw's `codex` shim; with any other
+      `codex`, put the lowest-`priority` `-astra` slug from `codex debug models --bundled` in its
+      `model` first, never a bare `astra`.
    2. **A fresh-context subagent:** `verify ... --runner subagent --verifier-family F --verifier-model M
       --verifier-effort E` writes the prompt and exits 5; start the subagent with exactly that text, at
       that effort set explicitly, then `verify --collect` (same ledger and deliverables) publishes its
@@ -134,7 +134,7 @@ included.
    you back to step 6. The stamp goes in your message, not the verified file, and copies the receipt's
    `STAMP:` line, `SAME-FAMILY CHECK` and `LOW-EFFORT CHECK` included:
    > Verified: ledger PASS (41 numbers, 3 relations), CSV reproduces exactly; checked by <verifier
-   > model> at high effort in a Codex session, CLEAR in round 2 of 4. Not checked: store shelf stock.
+   > model> at medium effort in a Codex session, CLEAR in round 2 of 4. Not checked: store shelf stock.
 
    Below the stamp, paste the receipt's Notes word for word under "Notes from the check (not blocking):". The
    message carries the verified file, the stamp and those Notes, nothing new; with a facts file, go to step

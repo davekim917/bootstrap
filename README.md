@@ -16,13 +16,13 @@ receives security, rollback, and verification depth.
 
 | Runtime | Plugin | Version | What it provides |
 |---|---|---:|---|
-| Claude Code | `bootstrap-workflow` | 6.5.3 | The `team` skill, the safety gates, and the always-on operating-model directive |
-| Codex / OpenCode / agy | `bootstrap-workflow-agents` | 3.5.3 | The same, runtime-neutral |
+| Claude Code | `bootstrap-workflow` | 6.6.0 | The `team` skill, the safety gates, and the always-on operating-model directive |
+| Codex / OpenCode / agy | `bootstrap-workflow-agents` | 3.6.0 | The same, runtime-neutral |
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.5 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
 | Claude Code / Codex / agy | `wwpd` | 1.2.2 | What Would Poteto Do — the WW*D lens for building software: the senior engineer beside a non-engineer builder, one plain-language call, the next step and the proof |
 | Claude Code / Codex / agy | `wwed` | 1.4.2 | What Would Elon Do — the WW*D lens for subtraction and cycle time: Musk's five-step algorithm decides what should exist and what can be cut, fenced off from human gates and irreversible surfaces |
 | Claude Code / Codex / agy | `wwdd` | 1.1.3 | What Would Dave Do — the WW*D lens for data trust: the principal data, analytics & AI architect, with BuilderLexicon-precise vocabulary and reconciliation or eval proof |
-| Claude Code / Codex / agy | `analytics-verify` | 2.2.0 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
+| Claude Code / Codex / agy | `analytics-verify` | 2.3.0 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
 | Claude Code / Codex / agy | `test-audit` | 1.5.0 | Authoring gate for tests and the rules that protect an existing one, with an always-on nudge; adapted from OpenClaw (MIT) |
 | Claude Code / Codex / OpenCode / agy | `project-audit` | 1.0.0 | `/project-audit [code] [tests] [ci] [comments] [instructions] [sessions]`: audits a project or the areas you name, findings first in one numbered list, nothing changed until you approve by number. Holds what were the `ci-audit`, `comment-audit` and `instruction-audit` skills and `test-audit`'s sweep |
 | Claude Code / Codex / OpenCode | `comment-rule` | 2.2.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet |
@@ -242,18 +242,19 @@ Choose the other family relative to the artifact author, not the coordinator.
 The review receives source artifacts, not the lead model's conclusions, and is non-mutating.
 Findings are hypotheses until verified by the lead. The plugin explicitly selects reviewer model and
 effort and ignores host and container Codex configuration. The Codex model is named because Codex's own
-default can be a small tier. It is named as the Sol family, not a versioned id: a host `codex` that
-resolves family words (NanoClaw's) runs the current Sol id. With any other `codex`, the reviewer puts the listed
-Sol id of lowest `priority` in `codex debug models --bundled` in place of `sol` before the run. The run header's `model:` line is
-recorded, and a small tier there stops the review.
+default can be a small tier. It is named as the Astra family, not a versioned id: a host `codex` that
+resolves family words (NanoClaw's) runs the current Astra id. With any other `codex`, the reviewer puts the listed
+Astra id of lowest `priority` in `codex debug models --bundled` in place of `astra` before the run. The run header's `model:` line is
+recorded, and a small tier there stops the review. The Codex review and analytics-verify defaults live in
+`codex-review-defaults.json`; edit it and run `node plugins/workflow-agents/scripts/sync-agent-skills.mjs` to update every file.
 
-Claude-authored artifact reviews use (high default, explicit validated overrides allowed):
+Claude-authored artifact reviews use (medium default, explicit validated overrides allowed):
 
 ```bash
 codex exec \
   --ignore-user-config \
-  -m sol \
-  -c 'model_reasoning_effort="high"' \
+  -m astra \
+  -c 'model_reasoning_effort="medium"' \
   -s read-only
 ```
 

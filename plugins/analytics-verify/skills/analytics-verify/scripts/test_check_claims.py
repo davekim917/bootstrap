@@ -136,7 +136,7 @@ def fill_round(text, n):
     return text.replace(ROUND_SLOT, str(n)).replace(BASIS_SLOT, 'initial' if n == 1 else 'changed_line')
 
 
-TEST_CONFIG = {'effort': 'high', 'min_effort': 'high', 'model': 'sol', 'family': 'openai', 'service_tier': 'fast',
+TEST_CONFIG = {'effort': 'medium', 'min_effort': 'medium', 'model': 'astra', 'family': 'openai', 'service_tier': 'fast',
                'sandbox': 'workspace-write', 'container_sandbox': 'danger-full-access', 'deadline_minutes': 1,
                'deliverable_deadline_minutes': 600, 'max_rounds': 50}
 FAMILY_OF = {'other': 'openai', 'same': 'anthropic'}
@@ -2896,10 +2896,16 @@ class SubagentRunner(ReceiptCase):
         self.assertFalse(os.path.exists(os.path.join(self.state, DID + '.log')))
 
     def test_a_low_effort_subagent_is_stamped_low_effort(self):
-        code, out = self.receipt(family='same', effort='medium')
+        code, out = self.receipt(family='same', effort='low')
         self.assertEqual(code, 0, out)
         self.assertIn('[SAME-FAMILY CHECK, LOW-EFFORT CHECK: say so in the stamp]', out)
-        self.assertIn('at medium effort via subagent', out)
+        self.assertIn('at low effort via subagent', out)
+
+    def test_a_medium_effort_subagent_meets_default_min_effort(self):
+        code, out = self.receipt(family='other', effort='medium')
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('LOW-EFFORT CHECK', out)
+        self.assertIn('effort at or above medium', out)
 
     def test_the_stamp_takes_the_lower_of_the_asked_and_reported_effort(self):
         text = self.report(family='other', effort='xhigh')
@@ -2986,9 +2992,9 @@ if mode == 'crash-after-draft':
     sys.exit(1)
 print('OpenAI Codex v0.0.0-fake', flush=True)
 print('--------', flush=True)
-print('model: gpt-fake-sol', flush=True)
-if os.environ.get('FAKE_EFFORT', 'high') != 'none':
-    print('reasoning effort: ' + os.environ.get('FAKE_EFFORT', 'high'), flush=True)
+print('model: gpt-fake-astra', flush=True)
+if os.environ.get('FAKE_EFFORT', 'medium') != 'none':
+    print('reasoning effort: ' + os.environ.get('FAKE_EFFORT', 'medium'), flush=True)
 if os.environ.get('FAKE_SESSION', 'printed') != 'none':
     print('session id: ' + (resumed or os.environ.get('FAKE_SESSION', FRESH_ID)), flush=True)
 print('--------', flush=True)
@@ -3056,6 +3062,9 @@ class Verify(ReceiptCase):
     def config(self, cfg):
         self.use_config(cfg)
 
+    def report(self, *args, effort='medium', **kw):
+        return super().report(*args, effort=effort, **kw)
+
     def env(self, mode, **extra):
         return {'PATH': self.bin + os.pathsep + '/usr/bin:/bin', 'HOME': self.dir,
                 'FAKE_MODE': mode, 'FAKE_RECORD': self.record, cc.STATE_ENV: self.state,
@@ -3082,7 +3091,7 @@ class Verify(ReceiptCase):
         self.assertLess(took, 20, out)
         self.assertIn('VERDICT: CLEAR (verify-r1.md)', out)
         self.assertIn('RESULT: PASS', out)
-        self.assertIn('verifier run model: gpt-fake-sol', out)
+        self.assertIn('verifier run model: gpt-fake-astra', out)
         self.assert_gone(self.launched()['pid'])
 
     def test_a_descendant_that_ignores_sigterm_dies_after_its_leader_exits(self):
@@ -3192,7 +3201,7 @@ class Verify(ReceiptCase):
             code, out = run(['verify', self.led, self.doc, '--notes', self.notes, '--author-family', 'openai'])
         self.assertIn('"verifier": {"family": "openai", ...}', self.launched()['prompt'])
         self.assertEqual(code, 0, out)
-        self.assertIn('STAMP: verifier gpt-fake-sol (openai) at high effort via codex, round 1 of 50; SAME-FAMILY CHECK', out)
+        self.assertIn('STAMP: verifier gpt-fake-astra (openai) at medium effort via codex, round 1 of 50; SAME-FAMILY CHECK', out)
         self.assertIn('[SAME-FAMILY CHECK: say so in the stamp]', out)
 
     def test_a_run_header_without_an_effort_is_stamped_unknown_and_low_effort(self):
@@ -3234,13 +3243,13 @@ class Verify(ReceiptCase):
                 code, out, _ = self.verify('done-then-linger', '--fresh',
                                            FAKE_REPORT=self.write(f'{effort}.md', self.report(effort=effort)))
                 self.assertEqual(code, 1, out)
-                self.assertIn(f'the verdict says effort {effort}, but the run header says high', out)
+                self.assertIn(f'the verdict says effort {effort}, but the run header says medium', out)
 
     def test_a_report_with_an_unknown_effort_is_stamped_with_the_effort_of_its_run(self):
         code, out, _ = self.verify('done-then-linger',
                                    FAKE_REPORT=self.write('unknown.md', self.report(effort='unknown')))
         self.assertEqual(code, 0, out)
-        self.assertIn('STAMP: verifier gpt-fake-sol (openai) at high effort via codex', out)
+        self.assertIn('STAMP: verifier gpt-fake-astra (openai) at medium effort via codex', out)
         self.assertNotIn('LOW-EFFORT CHECK', out)
 
     def test_a_draft_that_cannot_be_published_atomically_stays_a_draft(self):
@@ -3316,7 +3325,7 @@ class Verify(ReceiptCase):
         self.verify('done-then-linger')
         rec = self.launched()
         argv = rec['argv']
-        self.assertEqual(argv[:10], ['exec', '-m', 'sol', '-c', 'model_reasoning_effort=high',
+        self.assertEqual(argv[:10], ['exec', '-m', 'astra', '-c', 'model_reasoning_effort=medium',
                                      '-c', 'service_tier=fast', '-s', 'workspace-write',
                                      '-C'])
         self.assertEqual(argv[10:12], [self.dir, '--skip-git-repo-check'])
@@ -3364,6 +3373,24 @@ class Verify(ReceiptCase):
         self.assertEqual(code, 2, out)
         self.assertIn('needs "sandbox"', out)
         self.assertFalse(os.path.exists(os.path.join(self.state, DID + '.log')))
+
+    def test_a_config_without_a_model_is_refused_before_any_round(self):
+        self.config({'model': None})
+        code, out, _ = self.verify('done-then-linger')
+        self.assertEqual(code, 2, out)
+        self.assertIn('"model" must be a non-empty string', out)
+        self.assertFalse(os.path.exists(os.path.join(self.state, DID + '.log')))
+
+    def test_shipped_verifier_config_loads_with_expected_defaults(self):
+        shipped = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(cc.__file__))), 'verifier.json')
+        with open(shipped, encoding='utf-8') as fh:
+            raw = json.load(fh)
+        with mock.patch.object(cc, 'VERIFIER_CONFIG', shipped):
+            cfg = cc._verifier_config()
+        self.assertEqual(cfg['model'], raw['model'])
+        self.assertEqual(cfg['effort'], raw['effort'])
+        self.assertEqual(cfg['min_effort'], raw['min_effort'])
+        self.assertEqual(cfg['min_effort'], cfg['effort'])
 
     def test_a_signal_to_verify_stops_the_verifier_and_is_not_a_pass(self):
         import signal
@@ -3417,11 +3444,11 @@ class Verify(ReceiptCase):
         self.assertEqual([(e['report'], e['mode'], e['sha256']) for e in done],
                          [(f'verify-r{n}.md', mode, cc.sha256(os.path.join(self.dir, f'verify-r{n}.md')))
                           for n, mode in ((1, 'fresh'), (2, 'resumed'))])
-        self.assertEqual(done[0]['verifier'], {'family': 'openai', 'model': 'gpt-fake-sol', 'effort': 'high',
-                                               'requested_model': 'sol', 'requested_effort': 'high'})
+        self.assertEqual(done[0]['verifier'], {'family': 'openai', 'model': 'gpt-fake-astra', 'effort': 'medium',
+                                               'requested_model': 'astra', 'requested_effort': 'medium'})
         call = self.calls()[-1]
         done = call['argv'][call['argv'].index('--output-last-message') + 1]
-        self.assertEqual(call['argv'], ['exec', 'resume', FRESH_ID, '-m', 'sol', '-c', 'model_reasoning_effort=high',
+        self.assertEqual(call['argv'], ['exec', 'resume', FRESH_ID, '-m', 'astra', '-c', 'model_reasoning_effort=medium',
                                         '-c', 'service_tier=fast', '-c', 'sandbox_mode=workspace-write',
                                         '--skip-git-repo-check', '--output-last-message', done, '-'])
         self.assertEqual(os.path.realpath(call['cwd']), os.path.realpath(self.dir))

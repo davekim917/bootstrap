@@ -1,7 +1,7 @@
 {
-  "effort": "high",
-  "min_effort": "high",
-  "model": "sol",
+  "effort": "medium",
+  "min_effort": "medium",
+  "model": "astra",
   "family": "openai",
   "sandbox": "workspace-write",
   "container_sandbox": "danger-full-access",
