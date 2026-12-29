@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "bootstrap-workflow-agents",
-      "version": "3.6.0",
+      "version": "3.7.0",
       "description": "One team delivery skill with seven steps, proportional independent review, and bounded safe publication.",
       "source": {
         "source": "local",
@@ -104,7 +104,7 @@
     },
     {
       "name": "test-audit",
-      "version": "1.5.0",
+      "version": "1.6.0",
       "description": "Authoring gate for tests and the rules that protect an existing one, with an always-on nudge to run the gate and never weaken an existing test. Adapted from OpenClaw (MIT).",
       "source": {
         "source": "local",

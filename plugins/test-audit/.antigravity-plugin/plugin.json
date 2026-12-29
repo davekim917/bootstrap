@@ -1,6 +1,6 @@
 {
   "name": "test-audit",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "displayName": "Test audit",
   "description": "Authoring gate for tests, and the rules that protect an existing one: junk patterns, retention bar, containment, and preservation proof before any deletion, with an always-on nudge. Adapted from OpenClaw (MIT).",
   "author": {
