@@ -65,12 +65,13 @@ purpose, or the expected answer was wrong, say so, update the check in the same
 change, and give the reason. A new skip or todo marker needs a reason and a
 tracked follow-up. A focus marker (`.only` and its equivalents) never lands.
 
-**A justified relaxation carries a negative control.** Correcting an answer key
-or contract that is genuinely wrong is allowed: say how you know it was wrong.
-Any change that makes a test, scorer, answer key, threshold, or allowlist
-accept more must also replay a known-wrong answer or failing input against the
-relaxed check and show that it still fails, for the intended reason. Record the
-command and the failing output.
+**A justified relaxation or key correction carries a negative control.**
+Correcting an answer key or contract that is genuinely wrong is allowed: say how
+you know it was wrong. Any change that corrects an answer key, even one that
+swaps one accepted answer for another, or that makes a test, scorer, threshold,
+or allowlist accept more must also replay a known-wrong answer or failing input
+against the changed check and show that it still fails, for the intended reason.
+Record the command and the failing output.
 
 **A regression test must fail on the pre-fix code** for the intended reason,
 then pass after the fix at the owning boundary. Show that failure: run the
