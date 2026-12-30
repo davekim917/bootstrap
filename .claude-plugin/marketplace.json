@@ -13,7 +13,7 @@
       "name": "bootstrap-workflow",
       "source": "./plugins/workflow",
       "description": "One team delivery skill with seven steps, proportional independent review, and bounded safe publication.",
-      "version": "6.6.0"
+      "version": "6.7.0"
     },
     {
       "name": "bootstrap-orchestrate",
@@ -55,7 +55,7 @@
       "name": "test-audit",
       "source": "./plugins/test-audit",
       "description": "Authoring gate for tests and the rules that protect an existing one, with an always-on nudge to run the gate and never weaken an existing test. Adapted from OpenClaw (MIT).",
-      "version": "1.5.0"
+      "version": "1.6.0"
     },
     {
       "name": "comment-rule",

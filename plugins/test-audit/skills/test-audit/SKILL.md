@@ -58,11 +58,20 @@ public name, or generated artifact.
 
 **Existing tests are not yours to weaken.** Never delete or loosen an existing
 test's assertions, cases, parameter rows, fixtures, snapshots, or thresholds
-just to make a change pass. If an existing test fails, either your change
-broke a contract (fix the code) or the contract changed on purpose. In that
-case, say so, update the test in the same change, and give the reason. A new
-skip or todo marker needs a reason and a tracked follow-up. A focus marker
-(`.only` and its equivalents) never lands.
+just to make a change pass. The same goes for an eval's scorer, answer key and
+pass threshold, and for any allowlist a check reads. If an existing check fails
+because your change broke a contract, fix the code. If the contract changed on
+purpose, or the expected answer was wrong, say so, update the check in the same
+change, and give the reason. A new skip or todo marker needs a reason and a
+tracked follow-up. A focus marker (`.only` and its equivalents) never lands.
+
+**A justified relaxation or key correction carries a negative control.**
+Correcting an answer key or contract that is genuinely wrong is allowed: say how
+you know it was wrong. Any change that corrects an answer key, even one that
+swaps one accepted answer for another, or that makes a test, scorer, threshold,
+or allowlist accept more must also replay a known-wrong answer or failing input
+against the changed check and show that it still fails, for the intended reason.
+Record the command and the failing output.
 
 **A regression test must fail on the pre-fix code** for the intended reason,
 then pass after the fix at the owning boundary. Show that failure: run the

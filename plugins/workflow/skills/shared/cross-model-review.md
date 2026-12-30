@@ -231,7 +231,10 @@ Always applied:
   separately demonstrated defect. On a fix or a feature, no new warehouse, compute pool or runner
   for one job where an existing one fits; the finding names the existing one. Not a finding when the
   change states why the existing one cannot serve: a different cost owner to isolate, a size it
-  cannot take, or a security boundary.
+  cannot take, or a security boundary. No prompt, skill or allowlist rule papers over an ambiguous
+  tool, schema or data model that a human or another agent would also hit; the finding names the
+  upstream primitive to change and is `SHOULD-FIX`, or `MUST-FIX` only when the rule is destructive
+  or breaks a guard or contract.
 - **Comments** — judge every comment the change adds: keep it only when a reader, human or agent,
   would get something wrong without it (an external system's quirk, why the obvious approach is
   wrong). Narration, restatement and history are findings to cut; a `file:line` or PR/issue/ticket
@@ -244,6 +247,9 @@ Always applied:
   inconsistent state; retries are bounded; an error path that loses user data is a blocker.
 - **Verification quality** — tests exercise the criteria, not the implementation's shape, and would
   fail if the logic broke; evidence in `run.md` is actual output valid for the exact artifact/environment/command, not restated intent.
+  A change that edits a test oracle, eval scorer, answer key, pass threshold or allowlist shows a
+  negative control: a known-wrong input or answer that the edited check still rejects for the
+  intended reason.
 
 Applied when the changed surface warrants:
 

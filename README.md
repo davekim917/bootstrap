@@ -16,14 +16,14 @@ receives security, rollback, and verification depth.
 
 | Runtime | Plugin | Version | What it provides |
 |---|---|---:|---|
-| Claude Code | `bootstrap-workflow` | 6.6.0 | The `team` skill, the safety gates, and the always-on operating-model directive |
-| Codex / OpenCode / agy | `bootstrap-workflow-agents` | 3.6.0 | The same, runtime-neutral |
+| Claude Code | `bootstrap-workflow` | 6.7.0 | The `team` skill, the safety gates, and the always-on operating-model directive |
+| Codex / OpenCode / agy | `bootstrap-workflow-agents` | 3.7.0 | The same, runtime-neutral |
 | Claude Code / Codex / OpenCode | `bootstrap-orchestrate` | 3.8.5 | `/orchestrate` and the rules for every sub-agent spawn (effort, helper lifetime, model), plus the five effort shims it dispatches to |
 | Claude Code / Codex / agy | `wwpd` | 1.2.2 | What Would Poteto Do — the WW*D lens for building software: the senior engineer beside a non-engineer builder, one plain-language call, the next step and the proof |
 | Claude Code / Codex / agy | `wwed` | 1.4.2 | What Would Elon Do — the WW*D lens for subtraction and cycle time: Musk's five-step algorithm decides what should exist and what can be cut, fenced off from human gates and irreversible surfaces |
 | Claude Code / Codex / agy | `wwdd` | 1.1.3 | What Would Dave Do — the WW*D lens for data trust: the principal data, analytics & AI architect, with BuilderLexicon-precise vocabulary and reconciliation or eval proof |
 | Claude Code / Codex / agy | `analytics-verify` | 2.3.0 | Claim ledger, check script and independent-verifier loop for analytics and research deliverables, with an always-on nudge |
-| Claude Code / Codex / agy | `test-audit` | 1.5.0 | Authoring gate for tests and the rules that protect an existing one, with an always-on nudge; adapted from OpenClaw (MIT) |
+| Claude Code / Codex / agy | `test-audit` | 1.6.0 | Authoring gate for tests and the rules that protect an existing one, with an always-on nudge; adapted from OpenClaw (MIT) |
 | Claude Code / Codex / OpenCode / agy | `project-audit` | 1.0.0 | `/project-audit [code] [tests] [ci] [comments] [instructions] [sessions]`: audits a project or the areas you name, findings first in one numbered list, nothing changed until you approve by number. Holds what were the `ci-audit`, `comment-audit` and `instruction-audit` skills and `test-audit`'s sweep |
 | Claude Code / Codex / OpenCode | `comment-rule` | 2.2.0 | One comment checker for CI, merge gates and write-time feedback: no `file:line` or PR/issue/ticket history in comments; every new comment line listed for a reviewer to judge; an opt-in per-file ratchet |
 
@@ -462,7 +462,7 @@ removes it on every runtime at once. Codex ties a hook approval to a fingerprint
 whole installed plugin, every file but `__pycache__`, `.venv`, `*.pyc` and `*.egg-info`, so an upgrade that
 changes one (a version bump or a new manifest included) invalidates it: until re-trusted, Codex runs none of that plugin's hooks, neither its
 `SessionStart` directive nor its `PreToolUse` guard. **Upgrading to workflow-agents 2.60.0, analytics-verify 1.6.0 or
-test-audit 1.2.0 needs that re-approval for each of the three**; no other plugin with Codex hooks changed in that release. **Upgrading to test-audit 1.3.0, 1.3.1 and 1.4.0, or to comment-rule 2.1.0 (its `apply_patch` feedback hook), needs it again, and so do workflow-agents 3.1.0, test-audit 1.5.0 and comment-rule 2.2.0** wherever the saved trust carries a bundle fingerprint (a legacy approval with none is re-baselined to the new bundle without a prompt). For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with
+test-audit 1.2.0 needs that re-approval for each of the three**; no other plugin with Codex hooks changed in that release. **Upgrading to test-audit 1.3.0, 1.3.1 and 1.4.0, or to comment-rule 2.1.0 (its `apply_patch` feedback hook), needs it again, and so do workflow-agents 3.1.0 and later, test-audit 1.5.0 and later, and comment-rule 2.2.0** wherever the saved trust carries a bundle fingerprint (a legacy approval with none is re-baselined to the new bundle without a prompt). For a Git-backed Codex marketplace install, refresh the marketplace snapshot first with
 `codex plugin marketplace upgrade davekim917-bootstrap` before reinstalling the plugin and
 verifying the installed version (local-path marketplace installs read the local checkout directly
 and do not need `codex plugin marketplace upgrade davekim917-bootstrap`). Then, in an interactive
